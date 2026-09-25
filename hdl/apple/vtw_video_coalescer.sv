@@ -118,8 +118,11 @@ module vtw_video_coalescer (
                 end
                 SELECT_PAGE: begin
                     next_page_q <= next_page_q + 9'd1;
+                    // The address matters only after a page is selected.
+                    // Load it every scan step so the dirty-page lookup
+                    // does not drive the address register's clock enable.
+                    scan_addr_q <= {next_page_q, 8'd0};
                     if (select_page) begin
-                        scan_addr_q <= {next_page_q, 8'd0};
                         state_q <= FETCH_BYTE;
                     end
                 end
@@ -130,7 +133,7 @@ module vtw_video_coalescer (
                     end else if (scan_addr_q[7:0] == 8'hFF) begin
                         state_q <= SELECT_PAGE;
                     end else begin
-                        scan_addr_q <= scan_addr_q + 17'd1;
+                        scan_addr_q[7:0] <= scan_addr_q[7:0] + 8'd1;
                         state_q <= FETCH_BYTE;
                     end
                 end
@@ -139,7 +142,7 @@ module vtw_video_coalescer (
                         if (scan_addr_q[7:0] == 8'hFF) begin
                             state_q <= SELECT_PAGE;
                         end else begin
-                            scan_addr_q <= scan_addr_q + 17'd1;
+                            scan_addr_q[7:0] <= scan_addr_q[7:0] + 8'd1;
                             state_q <= FETCH_BYTE;
                         end
                     end

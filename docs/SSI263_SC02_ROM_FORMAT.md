@@ -2,7 +2,7 @@
 
 ## Scope
 
-This note records the format of the supplied SSI-263A parameter ROM and the
+This note records the format of the SSI-263A parameter ROM and the
 use of its low nibbles in the archived SC-02 prototype schematic. Since
 F1.3.8dev1 the active table is that ROM again, byte for byte. From F1.2.5-d2
 to F1.3.7 the table used amplitude targets read from an SSI-263P die. A
@@ -13,12 +13,12 @@ The net and latch behavior below is exact for the saved prototype schematic
 and its ROM. It does not prove that the final production SSI-263 die used the
 same inner wiring. Use a real production-card capture to settle any difference.
 
-The checked-in active table is
-[`hdl/apple/ssi263_sc02_rom.mem`](../hdl/apple/ssi263_sc02_rom.mem). It is
-the first 512 bytes of a previously supplied `ssi263a.bin`, which commit
-`9ddcdc3` first added. The maker of that file is not known. Its other 1,536
-bytes are zero, so the table and the hashes below give the full file.
-The 2 KiB source image has these identities:
+Henri Asseily transcribed the SSI-263A parameter table from photos of the
+chip die, then verified the values against other sources.
+
+The [active table](../hdl/apple/ssi263_sc02_rom.mem) matches the first
+512 bytes of `ssi263a.bin`, which commit `9ddcdc3` added. The remaining
+1,536 bytes are zero. The hashes below identify the full 2 KiB file.
 
 - CRC32: `CC0A72EE`
 - SHA-256:

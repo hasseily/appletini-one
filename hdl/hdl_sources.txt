@@ -1,4 +1,5 @@
 appletini_yarz_top.sv
+apple/apple_bus_board.sv
 globals.sv
 cdc_bit_sync.sv
 cdc_bus_sampled.sv
@@ -15,6 +16,8 @@ constraints/appletini_yarz.xdc
 constraints/video_cdc_impl.xdc
 apple/apple_top.sv
 apple/apple_bus_wrapper.sv
+apple/apple_b1_dma_owner.sv
+apple/apple_b1_slot_decode.sv
 apple/apple_bus_client_policy_gate.sv
 apple/apple_machine_safety_policy.sv
 apple/apple_slot7_devsel_guard.sv

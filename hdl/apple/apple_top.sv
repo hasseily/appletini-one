@@ -32,15 +32,27 @@ module apple_top(
     input apple_m2sel_pin,
     input apple_m2b0_pin,
     input apple_devsel_n_pin,
-    inout apple_inh_pin,
+    input apple_inh_pin,
     inout apple_res_pin,
-    inout apple_irq_pin,
+    input apple_irq_pin,
     inout apple_rdy_pin,
-    inout apple_dma_pin,
+    input apple_dma_pin,
     inout apple_nmi_pin,
-    output reg tini_oe_pin,
+    input board_id_valid,
+    input board_is_b1,
+    input board_park_request,
+    input [31:0] board_status,
+    input apple_iosel_n_pin,
+    input apple_iostrb_n_pin,
+    input apple_dma_in_pin,
+    output logic apple_irq_drive_low,
+    output logic apple_dma_drive_low,
+    output logic apple_inh_drive_low,
+    output logic b1_irq_drive_low,
+    output logic b1_dma_drive_low,
+    output logic b1_dmao_enable,
+    output logic board_parked,
     output logic tini_aux_oe_pin,
-    input tini_5v_pin,
     output reg tini_addr_dir_pin,
     output reg tini_data_dir_pin,
     output logic video_mode_50hz_out,
@@ -104,6 +116,10 @@ module apple_top(
     globals::AppleBus_read  physical_ab_read;
     globals::AppleBus_read  virtual_ab_read;
     globals::AppleBus_read  data_phase_ab_read;
+    globals::AppleBus_read  slot_data_phase_ab_read;
+    wire board_b1_valid = board_id_valid && board_is_b1;
+    logic b1_slot_select_ok;
+    logic [7:1] b1_expansion_claim;
     logic [7:0] virtual_data_phase_data;
     globals::AppleBus_read  onee_softswitch_ab_read;
     globals::AppleBus_read  softswitch_data_phase_ab_read;
@@ -209,10 +225,10 @@ module apple_top(
         .apple_devsel_n_raw     (apple_devsel_n_pin),
         .apple_reset_n_raw      (apple_res_pin),
         .apple_inh_n_raw        (apple_inh_pin),
-        .apple_irq_n_raw        (apple_irq_pin),
+        .apple_irq_n_raw        (board_is_b1 ? apple_dma_pin : apple_irq_pin),
         .apple_nmi_n_raw        (apple_nmi_pin),
         .apple_rdy_n_raw        (apple_rdy_pin),
-        .apple_dma_n_raw        (apple_dma_pin),
+        .apple_dma_n_raw        (board_is_b1 ? apple_irq_pin : apple_dma_pin),
         .onee_enable_effective  (onee_enable_effective),
         .force_outputs_off      (onee_force_outputs_off),
         .physical_bus_isolate   (physical_bus_isolate),
@@ -396,6 +412,13 @@ module apple_top(
                                   virtual_data_phase_data : physical_ab_read.data;
         softswitch_data_phase_ab_read = onee_softswitch_ab_read;
         softswitch_data_phase_ab_read.data = data_phase_ab_read.data;
+        slot_data_phase_ab_read = data_phase_ab_read;
+        // Keep the raw address boundary so a card clears its staged reply.
+        // The physical tag passes legacy cycles and never gates the private bus.
+        slot_data_phase_ab_read.serve_en = onee_enable_effective ?
+            virtual_ab_read.serve_en : physical_ab_read.serve_en && b1_slot_select_ok;
+        slot_data_phase_ab_read.data_en = onee_enable_effective ?
+            virtual_ab_read.data_en : physical_ab_read.data_en && b1_slot_select_ok;
     end
 
     soft_switch_manager ssm(
@@ -788,7 +811,9 @@ module apple_top(
         (iigs_slot3_profile_q &&
          (|{boot_menu_machine_id[3], boot_menu_machine_id[1:0]}));
     wire physical_bus_output_isolate = physical_bus_fault_isolate ||
-        !rstn[1] || !rstn[2];
+        !rstn[1] || !rstn[2] || !board_id_valid || board_park_request;
+    assign board_parked = board_park_request &&
+        (!board_b1_valid || b1_dmao_enable);
 
     wire card_slot1_enable = card_slot_enable_mask_q[1];
     wire card_slot2_enable = card_slot_enable_mask_q[2];
@@ -847,8 +872,48 @@ module apple_top(
                 iigs_slot7_io_allowed &&
                 |(iigs_late_slot & (iigs_slot3_profile_q ? 8'hF6 : 8'h80));
     end
-    wire physical_slave_select_ok = !iigs_ownership_q ||
+    wire iigs_slave_select_ok = !iigs_ownership_q ||
         (iigs_reply_select_q && physical_ab_read.res);
+    logic sampled_iosel_n, sampled_iostrb_n, sampled_devsel_n;
+    // The explicit GS slot-3 profile boots the logical slot 7 card. The
+    // pre-ID exception uses the existing live C02D and /M2SEL gates.
+    wire b1_slot3_bootstrap = iigs_slot3_profile_q &&
+                              iigs_rom_mask[7] && iigs_io_mask[7];
+    wire [7:1] b1_runtime_virtual_slots =
+        (machine_identity_legacy || iigs_virtual_cards_enabled) ?
+            card_host_enable_mask[7:1] &
+            (card_slot_enable_mask_q[7:1] |
+             {6'b0, card_feature_enable_mask_q[CARD_CTRL_FEATURE_SSC_ENABLE_BIT]}) : '0;
+    logic [7:1] b1_virtual_slots = '0;
+    always_ff @(posedge clk)
+        b1_virtual_slots <= b1_runtime_virtual_slots | {b1_slot3_bootstrap, 6'b0};
+    wire b1_internal_cn = sss.sw_intcxrom ||
+        (physical_sample_addr[10:8] == 3'd3 && !sss.sw_slotc3rom);
+    apple_b1_slot_decode b1_slot_decode (
+        .clk(clk),
+        .board_b1(board_b1_valid),
+        .enabled(board_b1_valid && !physical_bus_output_isolate),
+        .apple_reset_n(physical_ab_read.res),
+        .sample_en(physical_sample_late_en && physical_ab_read.cycle_valid),
+        .address(physical_sample_addr),
+        .iosel_n(sampled_iosel_n),
+        .iostrb_n(sampled_iostrb_n),
+        .devsel_n(sampled_devsel_n),
+        .internal_cn(b1_internal_cn),
+        .internal_c8(sss.sw_intcxrom || sss.c8_internal_rom),
+        .slot3_profile(iigs_slot3_profile_q),
+        .virtual_slots(b1_virtual_slots),
+        .expansion_claim(sss.io_select[7:1]),
+        .slot_expansion_claim(b1_expansion_claim),
+        .selected(b1_slot_select_ok)
+    );
+    wire physical_slave_select_ok = iigs_slave_select_ok && b1_slot_select_ok;
+    globals::SoftSwitchState slot_sss;
+    always_comb begin
+        slot_sss = sss;
+        if (!onee_enable_effective)
+            slot_sss.io_select = {b1_expansion_claim, 1'b0};
+    end
     // Pending device IRQs stay asserted across unrelated Apple accesses.
     wire physical_irq_allowed = machine_identity_legacy ||
         (machine_identity_iigs && iigs_slot3_profile_q);
@@ -952,8 +1017,9 @@ module apple_top(
      * every virtual-card request with the power-up/boot hold so RESET uses
      * the populated open-collector transistor on every Apple model. The
      * separate A2FPGA.RESET lane remains an input observer. */
-    assign apple_reset_n_out = physical_bus_fault_isolate ? 1'b1 :
-        (apple_reset_release && !ab_write_arb.assert_res);
+    assign apple_reset_n_out = board_id_valid && !board_park_request &&
+        (physical_bus_fault_isolate ||
+         (apple_reset_release && !ab_write_arb.assert_res));
     assign menu_chime_start = menu_chime_start_q;
     logic smartport_active;
     logic disk2_active;
@@ -1465,7 +1531,7 @@ module apple_top(
     logic [31:0] busdbg_ghost_write;
     logic        busdbg_clear_pulse;
     logic        vtw_iiplus_dma_refresh_active;
-    apple_bus_wrapper apple_bus_wrapper_i (
+    apple_bus_wrapper #(.EXTERNAL_BOARD_PADS(1'b1)) apple_bus_wrapper_i (
         .res_filtered_out(res_filtered_dbg),
         .data_tick_out(physical_data_tick),
         .dbg_lost_cycle_count(dbg_lost_cycle_count),
@@ -1492,14 +1558,26 @@ module apple_top(
         .apple_m2sel_pin(apple_m2sel_pin),
         .apple_m2b0_pin(apple_m2b0_pin),
         .apple_devsel_n_pin(apple_devsel_n_pin),
-        .apple_inh_pin(apple_inh_pin),
+        .apple_inh_sense_n(apple_inh_pin),
         .apple_res_pin(apple_res_pin),
-        .apple_irq_pin(apple_irq_pin),
+        .apple_irq_sense_n(apple_irq_pin),
         .apple_rdy_pin(apple_rdy_pin),
-        .apple_dma_pin(apple_dma_pin),
+        .apple_dma_sense_n(apple_dma_pin),
         .apple_nmi_pin(apple_nmi_pin),
-        .tini_oe_pin(tini_oe_pin),
-        .tini_5v_pin(tini_5v_pin), // hardcoded to 0 (active low)
+        .tini_5v_pin(1'b0),
+        .board_b1_valid(board_b1_valid),
+        .apple_iosel_n_pin(apple_iosel_n_pin),
+        .apple_iostrb_n_pin(apple_iostrb_n_pin),
+        .apple_dma_in_pin(apple_dma_in_pin),
+        .apple_irq_drive_low(apple_irq_drive_low),
+        .apple_dma_drive_low(apple_dma_drive_low),
+        .apple_inh_drive_low(apple_inh_drive_low),
+        .b1_irq_drive_low(b1_irq_drive_low),
+        .b1_dma_pin_drive_low(b1_dma_drive_low),
+        .b1_dmao_enable(b1_dmao_enable),
+        .sampled_iosel_n(sampled_iosel_n),
+        .sampled_iostrb_n(sampled_iostrb_n),
+        .sampled_devsel_n(sampled_devsel_n),
         .tini_addr_dir_pin(tini_addr_dir_pin),
         .tini_data_dir_pin(tini_data_dir_pin),
         .ab_read(physical_ab_read),
@@ -1682,7 +1760,7 @@ module apple_top(
         .audio_sample_tick(audio_sample_tick),
         .iigs_data_tick(native_gs_active && physical_data_tick && phasor_enabled),
         .sss(sss),
-        .ab_read(gate_slot_ab(data_phase_ab_read, phasor_enabled,
+        .ab_read(gate_slot_ab(slot_data_phase_ab_read, phasor_enabled,
                               phasor_location2 ? 8'h04 : 8'h10, iigs_bus_permissions)),
         .serve_data(ab_read.data),
         .ab_write(mb1_ab_write),
@@ -1729,7 +1807,7 @@ module apple_top(
         .resetn(rstn[3]),
         .card_resetn(rstn[2]),
         .enabled(card_slot2_enable),
-        .ab_read(gate_slot_ab(data_phase_ab_read, card_slot2_bus_enable, 8'h04, iigs_bus_permissions)),
+        .ab_read(gate_slot_ab(slot_data_phase_ab_read, card_slot2_bus_enable, 8'h04, iigs_bus_permissions)),
         .as_common(as_common),
         .ps_wr_en(as_client.awvalid),
         .ps_rdata(slot2_ps_rdata),
@@ -1856,7 +1934,7 @@ module apple_top(
     applicard_card applicard_card_i (
         .clk(clk),
         .rstn(rstn[2]),
-        .ab_read(gate_slot_ab(data_phase_ab_read, card_slot5_bus_enable, 8'h20, iigs_bus_permissions)),
+        .ab_read(gate_slot_ab(slot_data_phase_ab_read, card_slot5_bus_enable, 8'h20, iigs_bus_permissions)),
         .card_enabled(card_slot5_bus_enable),
         .disk2_timing_active(disk2_sound_spinning),
         // A stand-alone motherboard owns the only virtual bus even before
@@ -1874,8 +1952,8 @@ module apple_top(
     pc_transporter_card pc_transporter_card_i (
         .clk(clk),
         .rstn(rstn[2]),
-        .ab_read(gate_slot_ab(data_phase_ab_read, pct_bus_enable, 8'h20, iigs_bus_permissions)),
-        .sss(sss),
+        .ab_read(gate_slot_ab(slot_data_phase_ab_read, pct_bus_enable, 8'h20, iigs_bus_permissions)),
+        .sss(slot_sss),
         .card_enabled(pct_bus_enable),
         .virtual_bus(onee_enable_effective),
         .own_bus_master(vtw_bus_owned),
@@ -1899,7 +1977,7 @@ module apple_top(
     uthernet2_card uthernet2_card_i (
         .clk(clk),
         .rstn(rstn[2]),
-        .ab_read(gate_slot_ab(data_phase_ab_read, card_slot1_bus_enable, 8'h02, iigs_bus_permissions)),
+        .ab_read(gate_slot_ab(slot_data_phase_ab_read, card_slot1_bus_enable, 8'h02, iigs_bus_permissions)),
         .sss(sss),
         .slot_assign(3'h1),
         .ab_write(uthernet_ab_write),
@@ -1929,8 +2007,8 @@ module apple_top(
     ssc_card ssc_card_i (
         .clk(clk),
         .rstn(rstn[2]),
-        .ab_read(gate_slot_ab(data_phase_ab_read, card_ssc_bus_enable, 8'h02, iigs_bus_permissions)),
-        .sss(sss),
+        .ab_read(gate_slot_ab(slot_data_phase_ab_read, card_ssc_bus_enable, 8'h02, iigs_bus_permissions)),
+        .sss(slot_sss),
         .slot_assign(3'h1),
         .ab_write(ssc_ab_write),
         .tx_count(ssc_tx_count),
@@ -1979,7 +2057,7 @@ module apple_top(
     disk2_card disk2_card_i (
         .clk(clk),
         .rstn(rstn[2]),
-        .ab_read(gate_slot_ab(data_phase_ab_read, disk2_card_enabled, 8'h40, iigs_bus_permissions)),
+        .ab_read(gate_slot_ab(slot_data_phase_ab_read, disk2_card_enabled, 8'h40, iigs_bus_permissions)),
         .rom_serve_en(ab_read.serve_en && disk2_live_handoff_serve &&
                       (!iigs_ownership_q || iigs_late_slot[6])),
         .sss(sss),
@@ -2100,7 +2178,7 @@ module apple_top(
         .ab_read(smartport_ab_read),
         .apple_bus_visible(vtw_smartport_visible),
         .overlay_bus_visible(slot7_overlay_devsel_visible),
-        .sss(sss),
+        .sss(slot_sss),
         // SuperSprite wins the shared slot when enabled.
         .slot_assign(3'h7),
         .as_common(as_common),
@@ -2198,7 +2276,7 @@ module apple_top(
         .clk(clk),
         .rstn(rstn[2]),
         .ab_read(boot_menu_ab_read),
-        .sss(sss),
+        .sss(slot_sss),
         .disk2_enabled(card_slot6_bus_enable),
         .apple_video_mode_valid(video_mode_50hz_valid),
         .apple_video_mode_50hz(video_mode_50hz),
@@ -2229,8 +2307,8 @@ module apple_top(
         .enabled(no_slot_clock_enabled),
         .slot_mask(no_slot_clock_slot_mask),
         .time_bcd(nsc_time_bcd_q),
-        .ab_read(gate_slot_ab(ab_read, 1'b1, no_slot_clock_slot_mask, iigs_bus_permissions)),
-        .sss(sss),
+        .ab_read(gate_slot_ab(slot_data_phase_ab_read, 1'b1, no_slot_clock_slot_mask, iigs_bus_permissions)),
+        .sss(slot_sss),
         .write_time_bcd(nsc_write_time_bcd),
         .write_time_strobe(nsc_write_time_strobe),
         .ab_write(no_slot_clock_ab_write)
@@ -2732,7 +2810,7 @@ module apple_top(
         .devsel_required       (physical_slot7_devsel_required),
         // The guard reads no data. SmartPort and the boot card replace the
         // byte, and SuperSprite reads it only at data_en.
-        .ab_read_in            (data_phase_ab_read),
+        .ab_read_in            (slot_data_phase_ab_read),
         .physical_ab_read      (physical_ab_read),
         .supersprite_write_in  (supersprite_ab_write),
         .smartport_write_in    (smartport_ab_write),
@@ -3265,6 +3343,7 @@ module apple_top(
             end
 
             case (as_common.araddr)
+                8'hC6: as_client_rdata_q <= board_status;
                 CARD_CTRL_REG_SLOT_ENABLE_MASK:   as_client_rdata_q <= card_slot_enable_mask_q;
                 CARD_CTRL_REG_FEATURE_ENABLE_MASK: as_client_rdata_q <= card_feature_enable_mask_q;
                 CARD_CTRL_REG_SOFTSW_STATE:        as_client_rdata_q <= {10'h000, current_softswitch_state};

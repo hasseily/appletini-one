@@ -122,13 +122,13 @@ def static_contract_checks() -> None:
     slot7_guard = instance_text(
         apple, "apple_slot7_devsel_guard apple_slot7_devsel_guard_i"
     )
-    require(".ab_read(gate_slot_ab(data_phase_ab_read, card_slot4_bus_enable, 8'h10, iigs_bus_permissions))"
+    require(".ab_read(gate_slot_ab(slot_data_phase_ab_read, phasor_enabled,"
             in mockingboard and ".serve_data(ab_read.data)" in mockingboard and
-            ".ab_read(gate_slot_ab(data_phase_ab_read, card_slot5_bus_enable, 8'h20, iigs_bus_permissions))"
+            ".ab_read(gate_slot_ab(slot_data_phase_ab_read, card_slot5_bus_enable, 8'h20, iigs_bus_permissions))"
             in applicard and
-            ".ab_read_in            (data_phase_ab_read)" in slot7_guard,
+            ".ab_read_in            (slot_data_phase_ab_read)" in slot7_guard,
             "data_en cards must take the captured data byte")
-    physical_bus = instance_text(apple, "apple_bus_wrapper apple_bus_wrapper_i")
+    physical_bus = instance_text(apple, "apple_bus_wrapper_i (")
     require("onee_virtual_res_n" not in physical_bus and
             ".apple_res_pin(apple_res_pin)" in physical_bus,
             "virtual warm reset must not enter the physical RESET path")

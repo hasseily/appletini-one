@@ -7,7 +7,9 @@
 // apple_bus_wrapper, then verifies that a motherboard-style RAM model sees
 // the write and supplies the following read.  This is the boundary that a
 // falsely acknowledged bus transaction can otherwise bypass.
-module tb_applicard_bus_master;
+module tb_applicard_bus_master #(
+    parameter bit BOARD_B1 = 1'b0
+);
     timeunit 1ns;
     timeprecision 1ps;
 
@@ -28,6 +30,13 @@ module tb_applicard_bus_master;
     wire        apple_rdy_pin;
     wire        apple_dma_pin;
     wire        apple_nmi_pin;
+    wire        dma_drive_low, dmao_enable;
+    wire        b1_dma_n;
+
+    // Give the digital B1 model a delayed pull-up. This tests that grant
+    // handback waits for the sense input, without assuming a board RC value.
+    assign #(120ns, 0ns) b1_dma_n = !dma_drive_low;
+    assign apple_dma_pin = BOARD_B1 && !b1_dma_n ? 1'b0 : 1'bz;
 
     // Model the real bus residue instead of making every released cycle look
     // like an inert $FFFF read. Strong card/motherboard drivers update these
@@ -77,7 +86,7 @@ module tb_applicard_bus_master;
     logic tini_data_dir_pin;
 
     logic [31:0] dbg_ghost_write_w;
-    apple_bus_wrapper wrapper_i (
+    apple_bus_wrapper #(.EXTERNAL_BOARD_PADS(BOARD_B1)) wrapper_i (
         .clk(clk),
         .rstn(rstn),
         .physical_bus_isolate(1'b0),
@@ -96,6 +105,15 @@ module tb_applicard_bus_master;
         .m2sel_active_high(1'b0),
         .host_is_iiplus(1'b0),
         .iiplus_dma_refresh_active(1'b0),
+        .board_b1_valid(BOARD_B1),
+        .apple_iosel_n_pin(1'b1),
+        .apple_iostrb_n_pin(1'b1),
+        .apple_dma_in_pin(1'b1),
+        .apple_irq_sense_n(apple_dma_pin), // B1 ball V19
+        .apple_dma_sense_n(apple_irq_pin), // B1 ball U22
+        .apple_inh_sense_n(apple_inh_pin),
+        .b1_dma_pin_drive_low(dma_drive_low),
+        .b1_dmao_enable(dmao_enable),
         .apple_data_pin(apple_data_pin),
         .apple_addr_pin(apple_addr_pin),
         .apple_rw_pin(apple_rw_pin),
@@ -324,7 +342,14 @@ module tb_applicard_bus_master;
             dma_sessions++;
             if (phi0 !== 1'b0 || tini_addr_dir_pin)
                 $fatal(1, "DMA asserted outside a released PH1 bus");
+            if (BOARD_B1 && dmao_enable !== 1'b0)
+                $fatal(1, "DMA asserted before the outgoing grant was blocked");
         end
+    end
+
+    always @(posedge dmao_enable) begin
+        if (BOARD_B1 && rstn && apple_dma_pin !== 1'b1)
+            $fatal(1, "outgoing grant returned before physical DMA released");
     end
 
     always @(posedge tini_addr_dir_pin) begin
@@ -575,4 +600,8 @@ module tb_applicard_bus_master;
         #100ms;
         $fatal(1, "tb_applicard_bus_master timeout");
     end
+endmodule
+
+module tb_applicard_bus_master_b1;
+    tb_applicard_bus_master #(.BOARD_B1(1'b1)) bus_master();
 endmodule

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run PSRAM owned-throughput, native-contention, and handback regressions."""
+"""Run PSRAM capacity, owned-throughput, native-contention, and handback regressions."""
 from pathlib import Path
 import sys
 
@@ -12,6 +12,7 @@ def main() -> int:
     try:
         sources = [
             "hdl/globals.sv", "hdl/apple/vtw_bus_engine.sv",
+            "hdl/apple/soft_switch_manager.sv", "hdl/sim/tb_psram_capacity.sv",
             "hdl/apple/psram_simple.sv", "hdl/apple/psram_driver.sv",
             "hdl/sim/tb_psram_owned.sv", "hdl/sim/tb_psram_simple.sv",
         ]
@@ -20,7 +21,8 @@ def main() -> int:
         glbl = Path(sim.vivado_tool("xvlog")).parents[1] / "data/verilog/src/glbl.v"
         sim.run([sim.vivado_tool("xvlog"), str(glbl)], "xvlog_glbl.log")
         for bench, marker in [("tb_psram_owned", "PSRAM OWNED PASS"),
-                              ("tb_psram_simple", "ALL HANDSHAKES PASS")]:
+                              ("tb_psram_simple", "ALL HANDSHAKES PASS"),
+                              ("tb_psram_capacity", "PSRAM CAPACITY PASS")]:
             sim.run([sim.vivado_tool("xelab"), bench, "glbl", "-s", bench + "_snap",
                      "--timescale", "1ns/1ps", "-L", "unisims_ver"], bench + "_elab.log")
             output = sim.run([sim.vivado_tool("xsim"), bench + "_snap", "--runall"],

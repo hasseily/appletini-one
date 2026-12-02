@@ -61,6 +61,8 @@ package globals;
         logic irq;
         logic rdy;
         logic dma;
+        logic b1_dma_wait;  // A physical requester must wait for /DMA sense.
+        logic b1_dma_abort; // The pad interlock revoked an in-flight request.
         /* Sampled NMI# level (added for the vTW core's NMI input; the
          * motherboard 6502 sees the same line). Refreshed once per Apple
          * cycle like irq -- 1 MHz interrupt sampling, same as hardware. */

@@ -54,7 +54,7 @@ module appletini_yarz_top (
     // Apple //e Bus Interface - Bank 33
     //==========================================================================
 
-    // Control Signals - Assert (FPGA drives these open-collector)
+    // Control Signals - Assert (B1 external open-drain buffers and RESET hold)
     output logic        a2ctrl_irq_n,
     output logic        a2ctrl_nmi_n,
     output logic        a2ctrl_rdy_n,
@@ -63,16 +63,16 @@ module appletini_yarz_top (
     output logic        a2ctrl_reset_n,
 
     // Control Signals - Observe (FPGA reads these from bus)
-    inout  logic        a2fpga_dma_n,
+    inout  logic        a2fpga_dma_n,         // U22: A3 DMA#, B1 IRQ#
     inout  logic        a2fpga_rdy_n,
     inout  logic        a2fpga_inh_n,
     inout  logic        a2fpga_nmi_n,
     inout  logic        a2fpga_reset_n,
-    inout  logic        a2fpga_irq_n,
+    inout  logic        a2fpga_irq_n,         // V19: A3 IRQ#, B1 DMA#
 
     // Bus Transceiver Control
-    output logic        a2fpga_oe_n,          // Main transceiver output enable
-    output logic        a2fpga_oe_n_aux,      // Auxiliary OE (active high; legacy name)
+    output wire         a2fpga_oe_n,          // V18: A3 OE#, B1 OE_EN
+    output wire         a2fpga_oe_n_aux,      // Y20: A3 OE_AUX, B1 DMAO_EN
     output logic        a2fpga_dir_a,         // Address bus direction control
     output logic        a2fpga_dir_d,         // Data bus direction control
 
@@ -94,15 +94,18 @@ module appletini_yarz_top (
     input  logic        a2fpga_m2b0,          // M2B0 status
     input  logic        a2fpga_m2sel,         // M2SEL slot select
     input  logic        a2fpga_devsel_n,      // DEVSEL# slot decode
+    input  logic        a2fpga_iostrb_n,      // B1 I/O STROBE# expansion window
+    input  logic        a2fpga_iosel_n,       // B1 I/O SELECT# slot ROM
+    input  logic        a2fpga_dma_in,        // B1 incoming DMA grant
 
     //==========================================================================
     // DVI Video Output - Bank 34
     //==========================================================================
 
     // Parallel RGB to TFP410
-    output logic [4:0]  dvi_red,
-    output logic [5:0]  dvi_grn,
-    output logic [4:0]  dvi_blu,
+    output logic [7:0]  dvi_red,
+    output logic [7:0]  dvi_grn,
+    output logic [7:0]  dvi_blu,
 
     // Video Timing and Control
     output logic        dvi_clk,              // Pixel clock
@@ -165,10 +168,7 @@ module appletini_yarz_top (
     output logic        eth_wr_n,             // W5100S WR#
     output logic        eth_cs_n,             // W5100S CS#
     output logic        eth_rst_n,            // W5100S RST#
-    input  logic        eth_int_n,            // W5100S INT#
-
-    // USB System
-    input  logic        usb_sys_fault_n       // USB power fault indicator
+    input  logic        eth_int_n             // W5100S INT#
 );
 
     //==========================================================================
@@ -750,17 +750,49 @@ module appletini_yarz_top (
     logic apple_video_mode_50hz;
     logic apple_vblank_start_pulse;
     logic apple_reset_n_out;
+    wire board_id_valid;
+    wire board_is_b1;
+    wire board_park_request;
+    wire board_parked;
+    wire [31:0] board_status;
+    wire a3_aux_enable;
+    wire b1_dmao_enable;
+    wire apple_irq_drive_low;
+    wire apple_dma_drive_low;
+    wire b1_irq_drive_low;
+    wire b1_dma_drive_low;
+    wire apple_inh_drive_low;
 
-    // Only A2CTRL.RESET is populated on the production board. It carries
-    // both the boot-time hold and every virtual-card RESET request through
-    // the dedicated open-collector transistor. A2FPGA.RESET is observation
-    // only. The other planned assertion pins are physically unconnected;
-    // IRQ is driven low/high-Z through the bidirectional A2FPGA.IRQ lane.
-    assign a2ctrl_irq_n = 1'b1;
+    apple_bus_board apple_bus_board_i (
+        .clk(fclk_clk0),
+        .rstn(peripheral_133M_aresetn[4]),
+        .board_command_write(as_clients[0].awvalid && as_common.awaddr == 8'hC6 && &as_common.wstrb),
+        .board_command(as_common.wdata),
+        .board_parked(board_parked),
+        .board_id_valid(board_id_valid),
+        .board_is_b1(board_is_b1),
+        .board_park_request(board_park_request),
+        .board_status(board_status),
+        .a3_aux_enable(a3_aux_enable),
+        .b1_dmao_enable(b1_dmao_enable),
+        .irq_drive_low(apple_irq_drive_low),
+        .dma_drive_low(apple_dma_drive_low),
+        .b1_irq_drive_low(b1_irq_drive_low),
+        .b1_dma_drive_low(b1_dma_drive_low),
+        .inh_drive_low(apple_inh_drive_low),
+        .main_enable_pad(a2fpga_oe_n),
+        .aux_enable_pad(a2fpga_oe_n_aux),
+        .sense_u22(a2fpga_dma_n),
+        .sense_v19(a2fpga_irq_n),
+        .sense_w21(a2fpga_inh_n),
+        .b1_irq_drv_n(a2ctrl_irq_n),
+        .b1_dma_drv_n(a2ctrl_dma_n),
+        .b1_inh_drv_n(a2ctrl_inh_n)
+    );
+
+    // W20 holds RESET on both boards. The sense lane only reads RESET#.
     assign a2ctrl_nmi_n = 1'b1;
     assign a2ctrl_rdy_n = 1'b1;
-    assign a2ctrl_dma_n = 1'b1;
-    assign a2ctrl_inh_n = 1'b1;
     assign a2ctrl_reset_n = apple_reset_n_out;
     wire [3:0] psram_oe;
     wire [3:0] psram_a_i;
@@ -777,6 +809,11 @@ module appletini_yarz_top (
         .as_common(as_common),
         .as_vtw_phasor_wdata(as_vtw_phasor_wdata),
         .as_vtw_phasor_wstrb(as_vtw_phasor_wstrb),
+        .board_id_valid(board_id_valid),
+        .board_is_b1(board_is_b1),
+        .board_park_request(board_park_request),
+        .board_parked(board_parked),
+        .board_status(board_status),
         .as_client(as_clients[0]),
         .smartport_as_client(as_clients[2]),
         .boot_menu_as_client(as_clients[4]),
@@ -794,15 +831,22 @@ module appletini_yarz_top (
         .apple_m2sel_pin(a2fpga_m2sel),
         .apple_m2b0_pin(a2fpga_m2b0),
         .apple_devsel_n_pin(a2fpga_devsel_n),
+        .apple_iostrb_n_pin(a2fpga_iostrb_n),
+        .apple_iosel_n_pin(a2fpga_iosel_n),
+        .apple_dma_in_pin(a2fpga_dma_in),
         .apple_inh_pin(a2fpga_inh_n),
         .apple_res_pin(a2fpga_reset_n),
         .apple_irq_pin(a2fpga_irq_n),
         .apple_rdy_pin(a2fpga_rdy_n),
         .apple_dma_pin(a2fpga_dma_n),
         .apple_nmi_pin(a2fpga_nmi_n),
-        .tini_oe_pin(a2fpga_oe_n),
-        .tini_aux_oe_pin(a2fpga_oe_n_aux),
-        .tini_5v_pin(1'b0),
+        .apple_irq_drive_low(apple_irq_drive_low),
+        .apple_dma_drive_low(apple_dma_drive_low),
+        .b1_irq_drive_low(b1_irq_drive_low),
+        .b1_dma_drive_low(b1_dma_drive_low),
+        .apple_inh_drive_low(apple_inh_drive_low),
+        .tini_aux_oe_pin(a3_aux_enable),
+        .b1_dmao_enable(b1_dmao_enable),
         .tini_addr_dir_pin(a2fpga_dir_a),
         .tini_data_dir_pin(a2fpga_dir_d),
         .video_mode_50hz_out(apple_video_mode_50hz),
@@ -868,9 +912,12 @@ module appletini_yarz_top (
         .apple_video_mode_50hz(apple_video_mode_50hz),
         .apple_vblank_start_pulse(apple_vblank_start_pulse),
         .axi_read_if(s_axi_hp0_read),
-        .dvi_red(dvi_red),
-        .dvi_grn(dvi_grn),
-        .dvi_blu(dvi_blu),
+        .dvi_red(dvi_red[7:3]),
+        .dvi_grn(dvi_grn[7:2]),
+        .dvi_blu(dvi_blu[7:3]),
+        .dvi_red_low(dvi_red[2:0]),
+        .dvi_grn_low(dvi_grn[1:0]),
+        .dvi_blu_low(dvi_blu[2:0]),
         .dvi_clk(dvi_clk),
         .dvi_de(dvi_de),
         .dvi_hsync(dvi_hsync),

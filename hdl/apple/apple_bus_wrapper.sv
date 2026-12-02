@@ -421,14 +421,14 @@ module apple_bus_wrapper #(
         end
     end
 
-    /* Tag the byte with its sampled selection. The live GS selection and
-     * INH/DMA permission can each revoke an already staged byte. */
+    /* A GS-qualified cycle always needs the current slot select. Only legacy
+     * hosts can own physical DMA, and their grant gates emit and override
+     * below. Keep the grant FSM off the GS reply-select path to DIR_D. */
     wire physical_data_en_safe =
         physical_data_en_q &&
         (!physical_ownership_dependent_q || inh_allowed) &&
         physical_select_allowed_q &&
-        (!gs_m2_qualify || physical_slave_select_ok ||
-         (board_b1 && b1_client_owned && physical_addr_rw_en_q && !physical_rw_q));
+        (!gs_m2_qualify || physical_slave_select_ok);
     wire drive_live = bus_emit_state && physical_data_en_safe;
     wire read_response_live =
         drive_live && (!physical_addr_rw_en_q || physical_rw_q);

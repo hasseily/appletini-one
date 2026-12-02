@@ -294,6 +294,7 @@ foreach {domain clock_name} {fabric clk_out1_zynq_ps_bd_clk_wiz_1_0
     }
 }
 set fabric_clock [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0]
+appletini_timing_margin::check_bus_output_limits $fabric_clock 10.000 8.000
 # The pre-placement hook must have given the direction pads their own sources.
 set direction_source_twins [llength [get_cells -quiet -hierarchical     -filter {NAME =~ *_dirtwin && IS_PRIMITIVE}]]
 dict set build_info direction_source_twins $direction_source_twins

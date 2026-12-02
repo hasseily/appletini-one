@@ -1,4 +1,4 @@
-# Give the Apple direction-pin logic its own copy of each source register.
+# Give the Apple direction and transceiver control pads local source registers.
 #
 # a2fpga_dir_a and a2fpga_dir_d have a 10 ns register-to-pad limit. About 25
 # registers all over the fabric feed them through two to four LUT levels:
@@ -15,8 +15,9 @@
 #
 # No logic function, state or bus phase changes. This is the replication that
 # phys_opt_design does after placement, done before placement.
+source [file join [file dirname [info script]] fabric_timing_margin.tcl]
 namespace eval appletini_dir_twins {
-    variable ports {a2fpga_dir_a a2fpga_dir_d}
+    variable ports $::appletini_timing_margin::pad_names
     variable ff_types {FDRE FDSE FDCE FDPE}
     variable suffix _dirtwin
 
@@ -46,7 +47,7 @@ namespace eval appletini_dir_twins {
         variable suffix
         set pads [get_ports -quiet $ports]
         if {[llength $pads] != [llength $ports]} {
-            error "Expected both Apple direction ports."
+            error "Expected all Apple control pads."
         }
         if {[llength [get_cells -quiet -hierarchical -filter \
                 "NAME =~ *$suffix"]] != 0} {
@@ -69,8 +70,8 @@ namespace eval appletini_dir_twins {
                 lappend skipped "$cell ($ref)"
                 continue
             }
-            if {[is_protected $cell]} {
-                lappend skipped "$cell (DONT_TOUCH)"
+            if {[is_protected $cell] || [get_property -quiet ASYNC_REG $cell] eq "1"} {
+                lappend skipped "$cell (protected or synchronizer)"
                 continue
             }
             set q_net [get_nets -quiet -of_objects [get_pins $cell/Q]]

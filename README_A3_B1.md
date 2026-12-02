@@ -8,30 +8,54 @@ and one F1.3.12dev1 firmware package. B1 requires Golden B2.0.7.
 
 ## Build status
 
-Golden B2.0.7 passed its standalone package audit. The build used the
-existing PS platform, and the image contains only the FSBL and Golden
-bootloader. Its SHA-256 is
-`4b83d6b29e5d41afa17a348e152d7943433290f3f6c6bfaae8ea770c669c1d53`.
+Vivado 2025.2 exported the common A3/B1 application from clean commit
+`348ca2f5e4daa4c4c8145f6628f029213cb61b04` in full build
+`20261202T135634Z-348ca2f5-full`. It ran synthesis and implementation
+from scratch with eight threads and a temporary setup margin of 0.800 ns.
+The next clean full build, `20261202T143528Z-348ca2f5-full`, reproduced
+all three slack values and the exact FPGA configuration payload. The review
+package uses the first build.
 
-The best routed application build measured −0.309 ns setup slack,
-+0.044 ns hold slack, and 103 failing setup endpoints. The release
-gate requires at least +0.050 ns of setup slack, so the common
-`FIRMWARE.BIN` and its package audit remain pending. The worst setup
-path was in the PSRAM launch logic. The build passed route, hold, and
-bus-skew checks. The corrected DVI check confirmed that all 27
-data and sync outputs use distinct package-matched I/O registers.
+| Routed result at nominal constraints | Worst slack | Release minimum |
+| --- | ---: | ---: |
+| Setup | +0.078 ns | +0.050 ns |
+| Hold | +0.041 ns | 0.000 ns |
+| Pulse width | +0.265 ns | 0.000 ns |
 
-The rerun with a 0.400 ns temporary optimization margin reduced the
-failure count to 14, with −0.539 ns setup slack at the nominal limits.
-Further physical optimization at nominal constraints brought that run
-to −0.428 ns. The +0.050 ns release gate stayed in force for both runs.
+Vivado reported zero failing endpoints, unconstrained internal endpoints,
+missing constraint objects and route errors. Bus skew passed. The limiting
+setup path runs from bit 1 to bit 4 of the Disk II drive 0 bit-position
+counter on the 7.499 ns fabric clock. All 27 DVI data and sync outputs
+use distinct package-matched I/O registers.
 
-In that routed checkpoint, the FPGA raw PHI0-to-DIR_D path measured
-7.463 ns against its 8.000 ns limit. The raw DMA IN paths to T22,
-DIR_A and DIR_D measured 9.092–9.251 ns against 10.000 ns limits.
-The fabric-to-T22 and fabric-to-DIR_D paths still missed their bounds
-by 0.105 ns and 0.125 ns respectively. These figures come from Vivado
-static timing.
+F1.3.11 shipped at +0.214 ns setup slack. Its TURBO fixes moved address
+selection earlier and shortened cache write paths. This candidate also
+prepares the PSRAM command before the half-cycle pin launch, registers the
+TURBO tag match, keeps DMA arbitration out of the IIgs slave data select,
+and extends F1.3.11's local register replication to seven Apple control pads.
+
+| Routed FPGA path | Delay | Limit |
+| --- | ---: | ---: |
+| PHI0 to DIR_D | 6.987 ns | 8.000 ns |
+| DMA IN to the T22 /DMA command | 8.048 ns | 10.000 ns |
+| DMA IN to DIR_A | 8.668 ns | 10.000 ns |
+| DMA IN to DIR_D | 9.174 ns | 10.000 ns |
+
+The smallest fabric-to-control-pad slack was +0.223 ns at DIR_D. The
+external buffers, supervisor delays and physical /DMA rise time require
+the bench checks below.
+
+The package audit matched the PL partition byte for byte to the exported
+bitstream and checked both Vitis platform copies of the XSA. The firmware
+includes the verified CPU1 image. The B2.0.7 Golden contains only the FSBL
+and Golden bootloader. The production B1 boot validator accepted both
+packages. SHA-256 identifies the review files below.
+
+| File | SHA-256 |
+| --- | --- |
+| `FIRMWARE.BIN` | `588a0ef2996d4c1977a2a2301f3d5cf4ae1e5821429cb5da26d5bc7a229b5eac` |
+| `BOOT.BIN` | `d4e17c0f6dcbf5d4100e4537b80415b224cc76e2346089da1af6cee2479936cc` |
+| `appletini_yarz_top.bit` | `f12ef31d9aa8959d204c972ee6795543a9e2e846062cc626daaf92427260ddb8` |
 
 ## Board and host identity
 
@@ -65,8 +89,10 @@ response also requires /IOSTRB and an unambiguous owner.
 
 - **A3 with Golden B2.0.6.** The Appletini firmware manifest keeps the
   same layout. Use the normal [SD updater or serial recovery](README_BOOT_UPDATE.md)
-  with the common `FIRMWARE.BIN`. The updated Golden still allows A3
-  legacy recovery and multiboot.
+  with the common `FIRMWARE.BIN`. The original F1.3.11 Golden code
+  installed and selected the candidate in simulated flash. The online
+  updater accepts stable versions and skips this development build.
+  The updated Golden still allows A3 legacy recovery and multiboot.
 - **Blank B1.** Start with erased QSPI. Select JTAG boot with S116 DIP2
   alone ON. Use `scripts/program_boot.bat` with the compatible
   `BOOT.BIN` at flash offset zero. Program the same `FIRMWARE.BIN` as A3
@@ -101,45 +127,47 @@ hold and pulse-width slack, and no failing or unconstrained internal
 endpoint.
 
 ```powershell
+$env:APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS = '0.800'
 vivado -mode batch -source scripts/create_project.tcl
 vivado -mode batch -source scripts/build_and_export_xsa.tcl
-vitis -s .\scripts\create_vitis_workspace.py
+$runId = '<passing-build-id>'
+python scripts/package_timing_firmware.py $runId
 ```
 
-In the example, set `$run` to the new passing run's directory. Keep both
-candidate packages in a separate output directory. Pass the bitstream
-explicitly to prevent fallback to a retained Vitis copy.
+The packager builds Vitis from the named run's exact XSA, passes its
+bitstream to Bootgen and writes `FIRMWARE.BIN` inside the run directory.
+Use a short checkout path on Windows so that the ARM compiler can write
+its BSP dependency files. Set `$run` to the passing run's directory.
 
 ```powershell
-$run = '.timing_runs\<passing-build-id>'
+$run = Join-Path '.timing_runs' $runId
 $ws = '.\vitis_workspace'
-$out = '.\build\a3b1-review'
 $platform = "$ws\appletini_platform"
 $fsbl = "$platform\export\appletini_platform\sw\boot\fsbl.elf"
 $frontend = "$ws\frontend\build\frontend.elf"
 $golden = "$ws\bootloader\build\bootloader.elf"
 $bit = "$run\appletini_yarz_top.bit"
 $xsa = "$run\appletini_yarz_top.xsa"
-New-Item -ItemType Directory -Force $out
-scripts\make_firmware_bin.bat "$out\FIRMWARE.BIN" $fsbl $bit $frontend
-scripts\make_boot_bin.bat "$out\BOOT.BIN" $fsbl $golden
+scripts\make_boot_bin.bat "$run\BOOT.BIN" $fsbl $golden
 
 python scripts/audit_firmware_release.py `
-    --firmware "$out\FIRMWARE.BIN" --fsbl $fsbl --frontend $frontend `
+    --firmware "$run\FIRMWARE.BIN" --fsbl $fsbl --frontend $frontend `
     --bitstream $bit --xsa $xsa --candidate-dcp "$run\candidate.dcp" `
     --run-manifest "$run\manifest.txt" --version F1.3.12dev1 --boot-version B2.0.7 `
     --platform-xsa "$platform\hw\appletini_yarz_top.xsa" `
     --platform-xsa "$platform\export\appletini_platform\hw\appletini_yarz_top.xsa" `
     --core1-elf "$ws\frontend_core1\build\frontend_core1.elf" `
     --core1-blob "$ws\frontend\src\core1_blob.bin" `
-    --golden "$out\BOOT.BIN" --golden-elf $golden --output "$out\FIRMWARE_AUDIT.json"
-python scripts/test_a3b1_boot.py --images "$out\BOOT.BIN" "$out\FIRMWARE.BIN"
+    --golden "$run\BOOT.BIN" --golden-elf $golden --output "$run\FIRMWARE_AUDIT.json"
+python scripts/test_a3b1_boot.py --images "$run\BOOT.BIN" "$run\FIRMWARE.BIN"
 ```
 
 The package audit compares the flash layout, application PL payload,
 linked programs and build inputs. The boot policy test compiles the
 production validators with a native GCC or Clang. It can run under
-Ubuntu in WSL with the two package paths expressed as Linux paths.
+Ubuntu in WSL with the two package paths expressed as Linux paths. Add
+`--legacy-images` followed by the published F1.3.11 Golden and firmware
+to check that A3 still accepts both and B1 rejects them.
 
 ## Timing and measurements
 
@@ -264,8 +292,14 @@ to check that DMA OUT waits for the physical /DMA sense path. The full
 TransWarp pin-level session also passed through both board models.
 
 The vTW USB joystick bench stops at its incidental $C07x trigger check.
-The same assertion fails in a separate simulation built from the
-F1.3.11 sources.
+This checkout and F1.3.11 both count 29 of the 30 expected triggers.
+In both runs all four paddles were active, USB polling was off and the
+CPU stayed at the selected TURBO speed. All four paddle speed calibration
+cases passed before that check.
+
+The Disk II suite passed its seven timing benches, including physical
+bus access, WOZ read/write and the TURBO speed matrix. All 20 standard
+disk image checks and 66 WOZ checks passed.
 
 The bench steps above are pending on physical A3 and B1 boards.
 The simulation gives no measurement of the B1 supervisor delay, bus

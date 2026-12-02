@@ -97,15 +97,24 @@ int main(int argc, char **argv)
     uint8_t update[4096];
     mb_reader_t reader = {update, read_bytes, 0};
     memset(flash, 0xff, sizeof flash);
-    if (argc == 3) {
+    if (argc == 3 || (argc == 4 && strcmp(argv[3], "legacy") == 0)) {
         char version[32];
         load(argv[1], flash + MB_GOLDEN_OFFSET, MB_GOLDEN_SIZE);
         load(argv[2], flash + MB_APPLETINI_OFFSET, MB_APPLETINI_CAPACITY);
         assert(mb_golden_installed_version(&nor, version, sizeof version, &offset) == MB_OK);
         assert(offset == MB_GOLDEN_OFFSET);
-        assert(mb_golden_available_b1(&nor, &offset) == MB_OK && offset == MB_GOLDEN_OFFSET);
-        assert(mb_select_b1(&nor, &selection) == MB_OK && selection.boot_offset == MB_APPLETINI_OFFSET);
-        printf("PASS: actual Golden %s and firmware accepted by production B1 policy\n", version);
+        assert(mb_select(&nor, 0, &selection) == MB_OK &&
+               selection.boot_offset == MB_APPLETINI_OFFSET);
+        if (argc == 4) {
+            assert(mb_golden_available_b1(&nor, &offset) == MB_E_UNAVAILABLE);
+            assert(mb_select_b1(&nor, &selection) == MB_E_MARKER);
+            printf("PASS: A3 accepts released Golden %s and firmware; B1 rejects both\n", version);
+        } else {
+            assert(mb_golden_available_b1(&nor, &offset) == MB_OK && offset == MB_GOLDEN_OFFSET);
+            assert(mb_select_b1(&nor, &selection) == MB_OK &&
+                   selection.boot_offset == MB_APPLETINI_OFFSET);
+            printf("PASS: A3 and B1 accept candidate Golden %s and firmware\n", version);
+        }
         return 0;
     }
     assert(argc == 7);
@@ -236,6 +245,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--images", nargs=2, type=Path, metavar=("BOOT.BIN", "FIRMWARE.BIN"),
                         help="also check actual packages with the production validators")
+    parser.add_argument("--legacy-images", nargs=2, type=Path, metavar=("BOOT.BIN", "FIRMWARE.BIN"),
+                        help="also verify A3 accepts and B1 rejects a published A3-only release")
     args = parser.parse_args()
     compiler = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
     if not compiler:
@@ -260,6 +271,8 @@ def main():
         subprocess.run([str(binary), *map(str, paths)], check=True)
         if args.images:
             subprocess.run([str(binary), *map(str, args.images)], check=True)
+        if args.legacy_images:
+            subprocess.run([str(binary), *map(str, args.legacy_images), "legacy"], check=True)
         harness.write_text(STRAPS)
         (work / "sleep.h").write_text("void usleep(unsigned useconds);\n")
         subprocess.run([compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",

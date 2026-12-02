@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Native offline tests for stable release selection and streamed SD preparation.
 
-All synthetic Bootgen images are built here from fixed bytes, then checked by
-production multiboot.c. Retained release binaries are extra integration inputs,
-not dependencies needed to generate or run the synthetic cases.
+The default run builds its Bootgen images from fixed bytes and checks them with
+production multiboot.c. Use --release-firmware or --release-golden to also
+check an archived F1.3.11 release asset against its published hash and version.
 """
 import argparse
 import copy
@@ -69,6 +69,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--core-only',action='store_true')
     parser.add_argument('--output',type=Path,default=ROOT/'build/online-update-tests',help='native test output directory')
+    parser.add_argument('--release-firmware',type=Path,metavar='PATH',help='check the published F1.3.11 FIRMWARE.BIN')
+    parser.add_argument('--release-golden',type=Path,metavar='PATH',help='check the B2.0.6 BOOT.BIN shipped with F1.3.11')
     args=parser.parse_args()
     compiler=find_native_c_compiler()
     if not compiler: raise RuntimeError('Native C compiler required')
@@ -161,11 +163,24 @@ def main():
     got=run('parse',live,97,31)
     case('captured-github-latest-F134-exact-two-names',got[0]=='1' and got[1]=='F1.3.4' and got[2]=='1' and got[4]=='1')
     actual=[]
-    for path,kind,version in [(ROOT/'firmwares/firmware-F1.3.4/FIRMWARE.BIN',0,'F1.3.4'),
-                              (ROOT/'BOOT.BIN',1,'B2.0.6')]:
-        if path.is_file():
-            case('retained-'+path.name+'-loaded-version',run('image',path,kind)==['0',version])
-            actual.append(dict(path=str(path.relative_to(ROOT)),sha256=hashlib.sha256(path.read_bytes()).hexdigest(),version=version))
+    # Published SHA-256 values from docs/releases/F1.3.11.md.
+    for path,kind,version,expected_sha in (
+        (args.release_firmware,0,'F1.3.11','9fde545ec6c3aeb92f67b0a7d7128a62042aaa2243aa45f8d2f3c5b38bc4b55d'),
+        (args.release_golden,1,'B2.0.6','6382353ddd83d3f4fa3f4d447acac741b7d76a06501cb35042b69d190914222c'),
+    ):
+        if path is None:
+            continue
+        path=path.resolve()
+        if not path.is_file():
+            parser.error(f'Release image {version} missing: {path}')
+        digest=hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest!=expected_sha:
+            parser.error(f'{path}: expected {version} SHA-256 {expected_sha}, got {digest}')
+        got=run('image',path,kind)
+        if got!=['0',version]:
+            raise AssertionError(f'{path}: expected validator result 0 {version}, got {got}')
+        results.append('retained-'+version+'-loaded-version')
+        actual.append(dict(path=str(path),sha256=digest,version=version))
     summary=dict(core_cases=len(results),cases=results,retained_images=actual,
                  source_hashes={s:hashlib.sha256((ROOT/s).read_bytes()).hexdigest() for s in sources})
     (out/'core-validation.json').write_text(json.dumps(summary,indent=2)+'\n')

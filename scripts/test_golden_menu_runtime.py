@@ -26,6 +26,7 @@ typedef uint64_t XTime;
 typedef struct { unsigned pending,online_update_install_pending; char status[128]; } config_menu_t;
 typedef struct { int updated,verified,reset_required; uint32_t boot_offset; char error_msg[96]; } golden_self_update_result_t;
 enum { UART0_BASE=0,UART1_BASE=1 };
+enum { FAULT_COGS_BUSY=35, FAULT_PARK_TIMEOUT };
 /* Match the BSP's deliberately unparenthesized expression. */
 #define COUNTS_PER_SECOND 100000000U / 2U
 #define GOLDEN_SELF_UPDATE_TRIAL_OFFSET 0x100000U
@@ -33,6 +34,7 @@ static unsigned fault,events,gsu_calls,holds,stops,finished,rebooted,prepare,res
 static unsigned reset_polls,reset_syncs,legacy_reads,legacy_writes,smartport_polls;
 static unsigned handed_off,pending_count,dma_claims,dma_releases,dma_busy,dma_granted;
 static unsigned reset_cleanups;
+static unsigned park_calls;
 static unsigned online_finished;
 static psdma_owner_t dma_owner;
 static uint8_t g_golden_boot_update_request,g_firmware_switch_active,g_firmware_switch_fault;
@@ -74,6 +76,7 @@ static unsigned screenshot_service_busy(void) { return fault==1; }
 static unsigned printer_service_job_active(void) { return fault==2; }
 static unsigned http_download_active(void) { return fault==33; }
 static unsigned online_update_active(void) { return fault==34; }
+static int cogs_service_active(void) { return fault==FAULT_COGS_BUSY; }
 static unsigned config_menu_usb0_sd_remote_active(config_menu_t *m) { (void)m;return fault==4; }
 static unsigned config_menu_ethernet_ftp_sd_remote_active(config_menu_t *m) { (void)m;return fault==21; }
 static unsigned menu_platform_get_golden_boot_file_present(void *p) { assert(p==NULL);return fault!=6; }
@@ -146,7 +149,15 @@ static void usb_sdd_service_stop(void) { ++stops; }
 static int usb_storage_service_disconnect(void) { ++stops;return 0; }
 static void Xil_DCacheFlush(void) { event('x'); }
 static void uart_puts(unsigned uart,const char *text) { assert(uart==UART0_BASE && text); }
+static int board_revision_park_bus(void) {
+    assert(prepare==1 && boot_register==GOLDEN_SELF_UPDATE_TRIAL_OFFSET/0x8000U);
+    assert(holds==1 && stops==3 && events>0 && order[events-1]=='x');
+    ++park_calls;
+    event('P');
+    return fault==FAULT_PARK_TIMEOUT ? -1 : 0;
+}
 static void control_reboot_preselected_golden(void) {
+    assert(fault!=FAULT_PARK_TIMEOUT && park_calls==1 && order[events-1]=='P');
     assert(boot_register==GOLDEN_SELF_UPDATE_TRIAL_OFFSET/0x8000U && holds==1 && stops==3);
     assert(strchr(order,'g')<strchr(order,'b') && strchr(order,'b')<strchr(order,'h'));
     if(fault!=20 && fault!=22) {
@@ -167,7 +178,7 @@ static void config_menu_online_update_finished(config_menu_t *m,const char *erro
 
 SCENARIOS = r'''
 int main(void) {
-    config_menu_t menu={0};
+    static config_menu_t menu;
     assert(ticks_to_us(0)==0 && ticks_to_us(1)==0);
     assert(ticks_to_us(4999999)==99999 && ticks_to_us(5000000)==100000);
     assert(ticks_to_us(5000001)==100000 && ticks_to_us(5000050)==100001);
@@ -183,8 +194,9 @@ int main(void) {
     assert(saved==original && requested && vtw_ctrl==original && reset_syncs==1);
     control_service_golden_boot_update(&menu);
     assert(!gsu_calls&&!holds&&!finished);
-    for(fault=0;fault<=34;++fault) {
+    for(fault=0;fault<=FAULT_PARK_TIMEOUT;++fault) {
         events=gsu_calls=holds=stops=finished=rebooted=prepare=restores=refreshes=0;
+        park_calls=0;
         reset_polls=reset_syncs=legacy_reads=legacy_writes=smartport_polls=0;
         dma_claims=dma_releases=dma_granted=reset_cleanups=online_finished=0; handed_off=fault==27;
         dma_owner=fault==29 ? PSDMA_OWNER_SMARTPORT:PSDMA_OWNER_NONE;
@@ -202,8 +214,17 @@ int main(void) {
             assert(menu.online_update_install_pending && !online_finished);
             assert(dma_claims==1&&!dma_releases&&dma_owner==PSDMA_OWNER_FIRMWARE_UPDATE);
             assert(!reset_cleanups);
+        } else if(fault==FAULT_PARK_TIMEOUT) {
+            assert(park_calls==1 && !rebooted && gsu_calls==1);
+            assert(restores==1 && boot_register==0x123 && order[events-1]=='r');
+            assert(g_firmware_switch_active && g_firmware_switch_fault);
+            assert(dma_owner==PSDMA_OWNER_FIRMWARE_UPDATE && !dma_releases);
+            assert(vtw_ctrl==CARD_CTRL_VTW_CTRL_APPLE_RES_BIT && !reset_cleanups);
+            assert(!(read_reg(CARD_CTRL_APPLE_RESET_STATUS_REG)&CARD_CTRL_APPLE_RESET_RES_BIT));
+            assert(finished==1 && !menu.pending && online_finished==1 && !menu.online_update_install_pending);
+            assert(!strcmp(menu.status,"Apple bus park timed out; power cycle required"));
         } else {
-            assert(!rebooted&&!stops&&finished==1&&!menu.pending&&menu.status[0]);
+            assert(!park_calls&&!rebooted&&!stops&&finished==1&&!menu.pending&&menu.status[0]);
             assert(online_finished==1 && !menu.online_update_install_pending);
             assert(holds==(fault==15 ? 1U:0U));
             if(fault==15||fault==17) {
@@ -227,6 +248,10 @@ int main(void) {
             if(fault==27) assert(!dma_claims);
             if(fault==29||fault==30) assert(dma_claims==1 && !dma_granted && !strchr(order,'d') && !reset_syncs && !gsu_calls);
             if(fault==32) assert(!smartport_polls&&dma_claims==1&&dma_releases==1);
+            if(fault==FAULT_COGS_BUSY) {
+                assert(!dma_claims && !reset_syncs);
+                assert(!strcmp(menu.status,"Finish downloads, SD sharing, screenshots and printing first"));
+            }
         }
     }
     /* The same failure from a local SD update has no online modal to finish. */
@@ -234,6 +259,7 @@ int main(void) {
     menu.pending=1;menu.online_update_install_pending=0;g_golden_boot_update_request=1;
     control_service_golden_boot_update(&menu);
     assert(finished==1 && !menu.pending && !online_finished);
+    puts("PASS: verified Golden trial reboots after bus park; timeout restores the boot register and holds Apple RESET and DMA ownership");
     puts("PASS: HTTP/update ownership blocks flash; every failed online BOOT installation clears its pending modal, local updates stay independent");
     puts("PASS: production deferred Golden update and physical-reset acknowledgement/readback/delay, unsupported legacy DMA, original-control recovery, and retained reset on safe halt");
     puts("PASS: real BSP frequency/2 expression and exact 100ms conversion boundary");
@@ -265,7 +291,7 @@ def main():
     print(result.stdout,end="")
     (OUT / "validation.json").write_text(json.dumps({
         "hardware_test":False,"native_production_helpers":True,
-        "APPLETINI_HTTP_SERVICE":True,"injected_scenarios":35,
+        "APPLETINI_HTTP_SERVICE":True,"injected_scenarios":37,
         "main_sha256":hashlib.sha256((ROOT / "ps_sources/frontend/main.c").read_bytes()).hexdigest(),
         "harness_sha256":hashlib.sha256(harness.read_bytes()).hexdigest(),
         "exit_code":result.returncode,"stdout":result.stdout,

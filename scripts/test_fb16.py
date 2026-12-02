@@ -67,8 +67,8 @@ def test_fb16_blits_narrow_at_store():
             "and double in-register")
     require("const uint32_t *src, int src_w, int src_h" in c,
             "2x blits keep BGRA32 source signatures (Apple ring stays 32-bit)")
-    require("memcpy(dst, src + skip, (size_t)width * FB16_BPP);" in c,
-            "expanded rows must be copied contiguously to the noncached output")
+    require("memcpy(dst_row, src_row, (size_t)draw_w * FB16_BPP);" in c,
+            "expanded rows must be copied contiguously to the output")
     require("fb32" not in c and "FB32" not in c,
             "no fb32 remnants in fb16.c")
 
@@ -99,13 +99,12 @@ def test_pl_scanout_is_565():
     require("output logic [15:0]  pixel_rgb565," in rdr and
             '.READ_DATA_WIDTH     (16),' in rdr,
             "fb_reader must emit 16-bit pixels from a 64->16 FIFO")
-    require("dvi_red_r <= fb_pixel[15:11];" in top and
-            "dvi_grn_r <= fb_pixel[10:5];" in top and
-            "dvi_blu_r <= fb_pixel[4:0];" in top,
-            "video_top must map RGB565 straight onto the 5:6:5 pins")
+    require("dvi_red_r <= masked_pixel[15:11];" in top and
+            "dvi_grn_r <= masked_pixel[10:5];" in top and
+            "dvi_blu_r <= masked_pixel[4:0];" in top,
+            "video_top must map all 16 RGB565 bits to the original pins")
     require("truncat" not in top.lower(),
-            "no truncation stage may remain: the framebuffer and the wire "
-            "are the same 16 bits")
+            "the original 16 output bits must preserve the framebuffer pixel")
 
 
 def test_no_fb32_remnants_in_output_consumers():

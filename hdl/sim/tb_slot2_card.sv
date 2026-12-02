@@ -65,7 +65,8 @@ module tb_slot2_card;
     mockingboard phasor (
         .clk, .rstn(phasor_enabled && use_real_phasors), .apple_q3_raw(1'b0),
         .standalone(1'b0), .iigs_data_tick(1'b0), .ab_read(phasor_bus),
-        .serve_data(ab_read.data), .sss, .slot_assign(phasor_location2 ? 3'd2 : 3'd4),
+        .serve_data(ab_read.data), .sss,
+        .slot_assign(use_real_phasors ? (phasor_location2 ? 3'd2 : 3'd4) : 3'd0),
         .pan(48'h888888888888), .ssi_pan(8'h88), .audio_control(32'd0),
         .audio_sample_tick(1'b0), .ab_write(phasor_reply),
         .audio_l(), .audio_r(), .dbg_ssi_irq(), .dbg_ssi_backend_done(),
@@ -201,6 +202,12 @@ module tb_slot2_card;
         ab_read.data_en = 1'b0;
         ab_read.rw = 1'b1;
         settle();
+        // The real Phasor feeds a time-shared PSG. Leave the normal Apple
+        // bus interval between transactions so its event queues can drain.
+        if (use_real_phasors) begin
+            repeat (128) @(posedge clk);
+            #1;
+        end
     endtask
 
     task automatic bus_expect(input logic [15:0] address,
@@ -296,6 +303,7 @@ module tb_slot2_card;
             ab_read.phi0_tick = 1'b1;
             @(negedge clk);
             ab_read.phi0_tick = 1'b0;
+            repeat (128) @(negedge clk);
         end
         check(ab_write.assert_irq && !phasor4_reply.assert_irq,
               "slot-2 timer IRQ reached the wrong client");
@@ -326,6 +334,7 @@ module tb_slot2_card;
             ab_read.phi0_tick = 1'b1;
             @(negedge clk);
             ab_read.phi0_tick = 1'b0;
+            repeat (128) @(negedge clk);
         end
         check(ab_write.assert_irq, "slot-2 timer did not reassert before move");
         as_common.awaddr = 8'hAD;

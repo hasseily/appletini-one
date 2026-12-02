@@ -652,27 +652,25 @@ def test_phasor_is_apple_bus_driven() -> None:
             "normal Apple-driven Phasor reset, clock, and mix paths must remain direct")
 
 
-def test_virtual_irq_uses_bidirectional_open_collector_lane() -> None:
+def test_virtual_irq_uses_revision_specific_open_drain_path() -> None:
     wrapper = read(APPLE_BUS_WRAPPER_SV)
     apple_top = read(APPLE_TOP_SV)
     top = read(APPLETINI_YARZ_TOP_SV)
+    board = read(REPO_ROOT / "hdl/apple/apple_bus_board.sv")
 
-    require("inout  wire                   apple_irq_pin" in wrapper and
-            "wire apple_irq_drive_low = rstn && !physical_bus_isolate &&" in wrapper and
-            "ab_write.assert_irq &&" in wrapper and
-            "(!host_is_iiplus || !irq_rearm_release_q);" in wrapper and
-            "assign apple_irq_pin = apple_irq_drive_low ? 1'b0 : 1'bz;" in wrapper and
-            "apple_irq_n_out" not in wrapper,
-            "bus wrapper must assert IRQ low/high-Z through the physical "
-            "bidirectional lane only while the physical bus is active, with "
-            "II+-only phase-locked re-arm notches")
-    require("inout apple_irq_pin" in apple_top and
-            "apple_irq_n_out" not in apple_top,
-            "apple_top must preserve the physical IRQ lane as bidirectional")
-    require("inout  logic        a2fpga_irq_n" in top and
-            "assign a2ctrl_irq_n = 1'b1;" in top and
-            "apple_irq_n_out" not in top,
-            "top-level must use A2FPGA.IRQ because the planned A2CTRL.IRQ pin is DNC")
+    require("assign apple_irq_drive_low = rstn && !physical_bus_isolate &&" in wrapper and
+            "b1_irq_request_q <= physical_irq_allowed && ab_write.assert_irq;" in wrapper and
+            "assign b1_irq_drive_low = rstn && !physical_bus_isolate && b1_irq_request_q;" in wrapper and
+            "(!host_is_iiplus || !irq_rearm_release_q)" in wrapper,
+            "IRQ must honor physical isolation and re-arm only on A3 II/II+")
+    require(".apple_irq_drive_low(apple_irq_drive_low)" in apple_top and
+            ".irq_drive_low(apple_irq_drive_low)" in top and
+            ".b1_irq_drive_low(b1_irq_drive_low)" in apple_top and
+            ".b1_irq_drive_low(b1_irq_drive_low)" in top and
+            ".sense_v19(a2fpga_irq_n)" in top and ".b1_irq_drv_n(a2ctrl_irq_n)" in top and
+            "assign sense_v19 = a3_drive_enabled && irq_drive_low ? 1'b0 : 1'bz;" in board and
+            "assign b1_irq_drv_n = !(b1_drive_enabled && b1_irq_drive_low);" in board,
+            "IRQ must use the A3 bidirectional pad or B1 open-drain driver")
 
 
 TESTS = [
@@ -688,7 +686,7 @@ TESTS = [
     test_phasor_pan_registers_and_menu_schema,
     test_phasor_relocation_contract,
     test_phasor_is_apple_bus_driven,
-    test_virtual_irq_uses_bidirectional_open_collector_lane,
+    test_virtual_irq_uses_revision_specific_open_drain_path,
 ]
 
 

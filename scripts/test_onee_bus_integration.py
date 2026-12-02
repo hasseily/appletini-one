@@ -174,7 +174,7 @@ def static_checks() -> None:
         "wire disk2_card_enabled =\n"
         "        card_slot6_bus_enable &&\n"
         "        (onee_enable_effective || disk2_active_timing_q);" in top and
-        ".ab_read(gate_slot_ab(data_phase_ab_read, disk2_card_enabled, 8'h40, iigs_bus_permissions))" in top and
+        ".ab_read(gate_slot_ab(slot_data_phase_ab_read, disk2_card_enabled, 8'h40, iigs_bus_permissions))" in top and
         "assign vtw_disk2_active = vtw_core_run_eff && vtw_bus_owned &&" in top and
         "                              (onee_enable_effective ||\n"
         "                               disk2_active_timing_q) &&" in top,

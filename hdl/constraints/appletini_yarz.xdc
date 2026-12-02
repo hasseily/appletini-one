@@ -13,7 +13,7 @@
 
 ################################################################################
 # Apple //e Bus Interface - Bank 33
-# All signals interface via level translators (bidirectional) or open-collector
+# A3 uses TXS translators. B1 uses buffers, transceivers and open-drain drivers.
 ################################################################################
 
 ## Apple //e Control Signals - Assert (Output from FPGA)
@@ -32,10 +32,15 @@ set_property IOSTANDARD LVCMOS33 [get_ports a2ctrl_dma_n]
 set_property PACKAGE_PIN W22 [get_ports a2ctrl_inh_n]
 set_property IOSTANDARD LVCMOS33 [get_ports a2ctrl_inh_n]
 
+# These FPGA outputs feed local LVC07A inputs on B1. U334 supplies the
+# open-drain edge on the slot side. Use the same FPGA slew as DIR_A/D.
+set_property SLEW FAST [get_ports {a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n}]
+
 set_property PACKAGE_PIN W20 [get_ports a2ctrl_reset_n]
 set_property IOSTANDARD LVCMOS33 [get_ports a2ctrl_reset_n]
 
-## Apple //e Control Signals - Observe (Input to FPGA)
+## Apple //e Control Signals - Observe (also assert IRQ#, DMA#, INH# on A3)
+# U22 is DMA# on A3 and IRQ# on B1.
 set_property PACKAGE_PIN U22 [get_ports a2fpga_dma_n]
 set_property -dict {IOSTANDARD LVCMOS33 PULLTYPE PULLUP} \
     [get_ports a2fpga_dma_n]
@@ -56,11 +61,14 @@ set_property PACKAGE_PIN V20 [get_ports a2fpga_reset_n]
 set_property -dict {IOSTANDARD LVCMOS33 PULLTYPE PULLUP} \
     [get_ports a2fpga_reset_n]
 
+# V19 is IRQ# on A3 and DMA# on B1.
 set_property PACKAGE_PIN V19 [get_ports a2fpga_irq_n]
 set_property -dict {IOSTANDARD LVCMOS33 DRIVE 16 SLEW FAST PULLTYPE PULLUP} \
     [get_ports a2fpga_irq_n]
 
 ## Apple //e Bus Transceiver Control
+# V18 is OE# on A3 and OE_EN on B1. Y20 is OE_AUX on A3 and DMAO_EN on B1.
+# Leave the pulls on these two pins to the board so each has a safe idle state.
 set_property PACKAGE_PIN V18 [get_ports a2fpga_oe_n]
 set_property IOSTANDARD LVCMOS33 [get_ports a2fpga_oe_n]
 
@@ -186,6 +194,14 @@ set_property PACKAGE_PIN AB17 [get_ports a2fpga_devsel_n]
 set_property -dict {IOSTANDARD LVCMOS33 PULLTYPE PULLUP} \
     [get_ports a2fpga_devsel_n]
 
+# B1 slot strobes and incoming DMA grant. A3 leaves these balls open.
+set_property -dict {PACKAGE_PIN V13 IOSTANDARD LVCMOS33 PULLTYPE PULLUP} \
+    [get_ports a2fpga_iostrb_n]
+set_property -dict {PACKAGE_PIN W13 IOSTANDARD LVCMOS33 PULLTYPE PULLUP} \
+    [get_ports a2fpga_iosel_n]
+set_property -dict {PACKAGE_PIN Y13 IOSTANDARD LVCMOS33 PULLTYPE PULLUP} \
+    [get_ports a2fpga_dma_in]
+
 ################################################################################
 # DVI Video Output - Bank 34
 # Parallel video to TFP410 DVI transmitter
@@ -204,63 +220,42 @@ set_property IOSTANDARD LVCMOS33 [get_ports dvi_hsync]
 set_property PACKAGE_PIN T19 [get_ports dvi_vsync]
 set_property IOSTANDARD LVCMOS33 [get_ports dvi_vsync]
 
-## DVI Red Channel (5-bit)
-set_property PACKAGE_PIN L18 [get_ports {dvi_red[0]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_red[0]}]
+## DVI color channels. A3 uses red/blue [7:3] and green [7:2].
+set_property PACKAGE_PIN M16 [get_ports {dvi_red[0]}]
+set_property PACKAGE_PIN M15 [get_ports {dvi_red[1]}]
+set_property PACKAGE_PIN H15 [get_ports {dvi_red[2]}]
+set_property PACKAGE_PIN L18 [get_ports {dvi_red[3]}]
+set_property PACKAGE_PIN K18 [get_ports {dvi_red[4]}]
+set_property PACKAGE_PIN K20 [get_ports {dvi_red[5]}]
+set_property PACKAGE_PIN K19 [get_ports {dvi_red[6]}]
+set_property PACKAGE_PIN L19 [get_ports {dvi_red[7]}]
 
-set_property PACKAGE_PIN K18 [get_ports {dvi_red[1]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_red[1]}]
+set_property PACKAGE_PIN N18 [get_ports {dvi_grn[0]}]
+set_property PACKAGE_PIN L16 [get_ports {dvi_grn[1]}]
+set_property PACKAGE_PIN P16 [get_ports {dvi_grn[2]}]
+set_property PACKAGE_PIN N17 [get_ports {dvi_grn[3]}]
+set_property PACKAGE_PIN R16 [get_ports {dvi_grn[4]}]
+set_property PACKAGE_PIN R18 [get_ports {dvi_grn[5]}]
+set_property PACKAGE_PIN T17 [get_ports {dvi_grn[6]}]
+set_property PACKAGE_PIN T18 [get_ports {dvi_grn[7]}]
 
-set_property PACKAGE_PIN K20 [get_ports {dvi_red[2]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_red[2]}]
+set_property PACKAGE_PIN J18 [get_ports {dvi_blu[0]}]
+set_property PACKAGE_PIN R15 [get_ports {dvi_blu[1]}]
+set_property PACKAGE_PIN M20 [get_ports {dvi_blu[2]}]
+set_property PACKAGE_PIN P18 [get_ports {dvi_blu[3]}]
+set_property PACKAGE_PIN T16 [get_ports {dvi_blu[4]}]
+set_property PACKAGE_PIN P17 [get_ports {dvi_blu[5]}]
+set_property PACKAGE_PIN P15 [get_ports {dvi_blu[6]}]
+set_property PACKAGE_PIN N15 [get_ports {dvi_blu[7]}]
 
-set_property PACKAGE_PIN K19 [get_ports {dvi_red[3]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_red[3]}]
-
-set_property PACKAGE_PIN L19 [get_ports {dvi_red[4]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_red[4]}]
-
-## DVI Green Channel (6-bit)
-set_property PACKAGE_PIN P16 [get_ports {dvi_grn[0]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_grn[0]}]
-
-set_property PACKAGE_PIN N17 [get_ports {dvi_grn[1]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_grn[1]}]
-
-set_property PACKAGE_PIN R16 [get_ports {dvi_grn[2]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_grn[2]}]
-
-set_property PACKAGE_PIN R18 [get_ports {dvi_grn[3]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_grn[3]}]
-
-set_property PACKAGE_PIN T17 [get_ports {dvi_grn[4]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_grn[4]}]
-
-set_property PACKAGE_PIN T18 [get_ports {dvi_grn[5]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_grn[5]}]
-
-## DVI Blue Channel (5-bit)
-set_property PACKAGE_PIN P18 [get_ports {dvi_blu[0]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_blu[0]}]
-
-set_property PACKAGE_PIN T16 [get_ports {dvi_blu[1]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_blu[1]}]
-
-set_property PACKAGE_PIN P17 [get_ports {dvi_blu[2]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_blu[2]}]
-
-set_property PACKAGE_PIN P15 [get_ports {dvi_blu[3]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_blu[3]}]
-
-set_property PACKAGE_PIN N15 [get_ports {dvi_blu[4]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {dvi_blu[4]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {dvi_red[*] dvi_grn[*] dvi_blu[*]}]
 
 ## DVI I2C (DDC/EDID)
 set_property PACKAGE_PIN L17 [get_ports dvi_scl]
-set_property IOSTANDARD LVCMOS33 [get_ports dvi_scl]
+set_property -dict {IOSTANDARD LVCMOS33 PULLTYPE PULLUP} [get_ports dvi_scl]
 
 set_property PACKAGE_PIN M17 [get_ports dvi_sda]
-set_property IOSTANDARD LVCMOS33 [get_ports dvi_sda]
+set_property -dict {IOSTANDARD LVCMOS33 PULLTYPE PULLUP} [get_ports dvi_sda]
 
 ## DVI Hot Plug Detect
 set_property PACKAGE_PIN K21 [get_ports dvi_hpd]
@@ -396,10 +391,6 @@ set_property PACKAGE_PIN C22 [get_ports eth_rst_n]
 set_property IOSTANDARD LVCMOS33 [get_ports eth_rst_n]
 set_property PACKAGE_PIN C20 [get_ports eth_int_n]
 set_property IOSTANDARD LVCMOS33 [get_ports eth_int_n]
-
-## USB System Fault
-set_property PACKAGE_PIN H15 [get_ports usb_sys_fault_n]
-set_property IOSTANDARD LVCMOS33 [get_ports usb_sys_fault_n]
 
 ################################################################################
 # Clock Constraints
@@ -582,7 +573,7 @@ set_output_delay -clock dvi_clk_out -min -1.4 \
 set a2_bus_in_ports [get_ports {a2fpga_a[*] a2fpga_d[*] a2fpga_rdwr_n \
     a2fpga_clk a2fpga_7m a2fpga_q3 a2fpga_m2sel a2fpga_m2b0 \
     a2fpga_devsel_n a2fpga_inh_n a2fpga_reset_n a2fpga_irq_n \
-    a2fpga_rdy_n a2fpga_dma_n}]
+    a2fpga_rdy_n a2fpga_dma_n a2fpga_iosel_n a2fpga_iostrb_n a2fpga_dma_in}]
 set_max_delay -datapath_only 5.0 -from $a2_bus_in_ports
 
 # The six ONE//e watched lanes also drive one dedicated async-set capture flop
@@ -603,12 +594,19 @@ set_max_delay -datapath_only 10.0 \
             {NAME =~ *onee_menu_audio_mute_cdc_i/sync_meta_reg}] \
         -filter {REF_PIN_NAME == D}]
 
-# The level-shifter direction outputs race the pad tristate enables at the
-# board transceivers by design; bound them so that race margin is
-# placement-independent as well. (Plain set_max_delay: -datapath_only is
-# invalid without -from and Vivado drops the constraint. The oe_n pins are
-# static pass-throughs of the 5V presence detect and need no bound.)
+# Keep the fabric direction and driver changes bounded at the pads. These
+# bounds exclude the board paths. B1 adds up to 5.1 ns for the PHI0 and slot
+# strobe buffer, 6.3 ns through a bus transceiver, 8.5/7.5 ns to enable/disable
+# it, 3.6 ns through the open-drain driver and 5.4 ns through the sense buffer.
+# The physical open-drain release also depends on the host pull-up and load.
 set_max_delay 10.0 -to [get_ports {a2fpga_dir_a a2fpga_dir_d}]
+set_max_delay 10.0 -to [get_ports {a2fpga_oe_n a2fpga_oe_n_aux \
+    a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n}]
+
+# Losing the incoming grant must suppress a B1 physical DMA drive without
+# waiting for the synchronized sample used by the ownership state machine.
+set_max_delay -datapath_only 10.0 -from [get_ports a2fpga_dma_in] \
+    -to [get_ports {a2ctrl_dma_n a2fpga_dir_a a2fpga_dir_d}]
 
 # In //e mode the physical PHI0 input directly closes the data-bus drive
 # window. Bound that release path separately so the level translator turns
@@ -666,11 +664,12 @@ set_switching_activity -signal_rate 0.001 -static_probability 0.5 \
                 a2fpga_reset_n a2fpga_irq_n \
                 a2fpga_oe_n a2fpga_oe_n_aux a2fpga_dir_a a2fpga_dir_d \
                 a2fpga_7m a2fpga_q3 a2fpga_m2b0 a2fpga_m2sel a2fpga_devsel_n \
+                a2fpga_iosel_n a2fpga_iostrb_n a2fpga_dma_in \
                 dvi_scl dvi_sda dvi_hpd \
                 audio_i2s_lrck audio_i2s_sdata audio_i2s_bick audio_spdif_out \
                 i2c0_rtc_int_n i2c0_rtc_clkout i2c0_temp_alert_n \
                 eth_d[*] eth_a[*] eth_rd_n eth_wr_n eth_cs_n \
-                eth_rst_n eth_int_n usb_sys_fault_n}]
+                eth_rst_n eth_int_n}]
 
 ################################################################################
 # CDC reset synchronizer false paths
@@ -696,6 +695,8 @@ set_false_path -through \
 
 ## Bitstream Configuration
 set_property BITSTREAM.GENERAL.COMPRESS TRUE [current_design]
+# The bootloader checks this configuration word before loading PL on B1.
+set_property BITSTREAM.CONFIG.USR_ACCESS 0x41334231 [current_design]
 set_property CONFIG_VOLTAGE 3.3 [current_design]
 set_property CFGBVS VCCO [current_design]
 

@@ -137,8 +137,9 @@ def test_hdl() -> None:
             "sparse DMA must be blocked during Disk II timing")
     require(".vtw_bus_owned(vtw_bus_owned)" in top,
             "AD8088 sparse DMA must not contend with vTW")
-    require(".vtw_enabled(vtw_enable_eff || onee_enable_effective)" in top,
-            "AD8088 sparse DMA must block before vTW or ONE//e bus ownership")
+    require(".vtw_enabled(vtw_enable_eff || onee_enable_effective ||\n"
+            "                     machine_gs_m2_qualify)" in top,
+            "AD8088 sparse DMA must block under vTW, ONE//e, and the IIgs policy")
     require("as_common.wdata[7]" in card and "AD8088_CONTROL_CANCEL_BUS" in
             text("ps_sources/frontend/ad8088_service.c"),
             "timed-out sparse DMA must have an explicit cancel path")
@@ -261,9 +262,12 @@ def test_ui_and_build() -> None:
             "slot-5 selector enum missing")
     require('"ALF AD8088 Plus (640K)"' in tabs and '"Z80 Appli-Card"' in tabs,
             "UI must offer both mutually exclusive slot-5 cards")
-    require("control_apply_slot5_service" in main_c and
-            "applicard_service_set_enabled(0U)" in main_c and
-            "ad8088_service_set_enabled(0U)" in main_c,
+    switch_fn = main_c.split("static void control_set_slot5_processor(", 1)[1]
+    require("const bool active = enable != 0U &&" in main_c and
+            "applicard_service_set_enabled((uint8_t)z80_active)" in main_c and
+            "ad8088_service_set_enabled((uint8_t)ad8088_active)" in main_c and
+            switch_fn.index("control_apply_slot5_service(0U)") <
+            switch_fn.index("REG_WRITE(APPLICARD_REG_MODE,"),
             "personality switch must disarm both CPU services first")
     require("config_menu_ad8088_active" in config and
             "TURN TRANSWARP OFF BEFORE ENABLING AD8088" in config and

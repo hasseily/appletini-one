@@ -443,7 +443,7 @@ module tb_vtw_engine_unit;
         check_event(ebase+2, 1'b1, 16'h0400, 8'h00,
                     "flush: video-window sync after drain");
 
-        // ---- 5. Non-window sync overtakes queued posted writes ----
+        // ---- 5. C01x status reads follow posted memory-switch writes ----
         wait_cycles(1);
         strobes_on = 0;
         ebase = events.size();
@@ -453,7 +453,21 @@ module tb_vtw_engine_unit;
         strobes_on = 1;
         sync_finish(rd);
         wait_cycles(4);
-        check_event(ebase+0, 1'b1, 16'hC010, 8'h00,
+        check_event(ebase+0, 1'b0, 16'h2200, 8'h71, "C01x: posted 1 first");
+        check_event(ebase+1, 1'b0, 16'h2201, 8'h72, "C01x: posted 2 second");
+        check_event(ebase+2, 1'b1, 16'hC010, 8'h00, "C01x: status read after drain");
+
+        // ---- 5a. Other sync I/O can overtake queued posted writes ----
+        wait_cycles(1);
+        strobes_on = 0;
+        ebase = events.size();
+        push_posted(16'h2200, 8'h71);
+        push_posted(16'h2201, 8'h72);
+        sync_start(16'hC030, 1'b1, 8'h00);
+        strobes_on = 1;
+        sync_finish(rd);
+        wait_cycles(4);
+        check_event(ebase+0, 1'b1, 16'hC030, 8'h00,
                     "overtake: sync I/O before posted drain");
         check_event(ebase+1, 1'b0, 16'h2200, 8'h71, "overtake: posted 1 after");
         check_event(ebase+2, 1'b0, 16'h2201, 8'h72, "overtake: posted 2 after");

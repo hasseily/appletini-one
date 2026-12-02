@@ -586,7 +586,7 @@ def test_no_vidhd_identity_and_slot_layout() -> None:
     slot2 = read(REPO_ROOT / "hdl/apple/slot2_card.sv")
     require("slot2_card slot2_card_i" in top and
             ".enabled(card_slot2_enable)" in top and
-            ".ab_read(gate_slot_ab(data_phase_ab_read, card_slot2_bus_enable, 8'h04, iigs_bus_permissions))" in top and
+            ".ab_read(gate_slot_ab(slot_data_phase_ab_read, card_slot2_bus_enable, 8'h04, iigs_bus_permissions))" in top and
             "mouse_card mouse_card_i" in top and
             ".rstn(slot2_mouse_selected)" in top and
             ".ab_read(mouse_ab_read)" in top and

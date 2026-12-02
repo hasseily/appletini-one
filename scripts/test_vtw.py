@@ -23,9 +23,11 @@ OUT_DIR = ROOT / "build" / "vtw_sim"
 
 SOURCES = [
     "hdl/globals.sv",
+    "hdl/cdc_bit_sync.sv",
     "hdl/cdc_bus_sampled.sv",
     "hdl/reset_sync.sv",
     "hdl/apple/soft_switch_manager.sv",
+    "hdl/apple/apple_b1_dma_owner.sv",
     "hdl/apple/apple_bus_wrapper.sv",
     "hdl/apple/apple_bus_write_arbiter.sv",
     "hdl/apple/apple_c01x_status_decode.sv",
@@ -87,6 +89,7 @@ BENCHES = [
     ("tb_vtw_engine_unit", "VTW ENGINE UNIT PASS"),
     ("tb_vtw_pc_event_pipeline", "VTW PC EVENT PIPELINE PASS"),
     ("tb_vtw_system", "VTW SYSTEM PASS"),
+    ("tb_vtw_system_b1", "VTW SYSTEM PASS"),
     ("tb_smartport_reset", "SP RESET PASS"),
     ("tb_smartport_shortcut", "SP SHORTCUT PASS"),
     ("tb_linear_text_overlay", "LINEAR TEXT OVERLAY PASS"),
@@ -387,7 +390,7 @@ def static_checks() -> None:
             "wire disk2_card_enabled =\n"
             "        card_slot6_bus_enable &&\n"
             "        (onee_enable_effective || disk2_active_timing_q);" in top and
-            ".ab_read(gate_slot_ab(data_phase_ab_read, disk2_card_enabled, 8'h40, iigs_bus_permissions))" in top and
+            ".ab_read(gate_slot_ab(slot_data_phase_ab_read, disk2_card_enabled, 8'h40, iigs_bus_permissions))" in top and
             "wire disk2_live_handoff_serve =\n"
             "        !onee_enable_effective && card_slot6_bus_enable && disk2_active &&\n"
             "        !disk2_active_timing_q;" in top and
@@ -455,8 +458,9 @@ def static_checks() -> None:
     irq_pad_properties = set(zip(irq_pad_tokens[0::2],
                                  irq_pad_tokens[1::2]))
     require("assign apple_res_pin = 1'bz;" in wrapper and
-            "assign apple_reset_n_out = physical_bus_fault_isolate ? 1'b1 :" in top and
-            "(apple_reset_release && !ab_write_arb.assert_res);" in top,
+            "assign apple_reset_n_out = board_id_valid && !board_park_request &&" in top and
+            "(physical_bus_fault_isolate ||" in top and
+            "(apple_reset_release && !ab_write_arb.assert_res));" in top,
             "all internal RESET requests must use the dedicated A2CTRL "
             "transistor while A2FPGA.RESET remains observation-only and "
             "ONE//e isolation releases the transistor")
@@ -688,7 +692,7 @@ def static_checks() -> None:
             ".I3(host_is_iiplus)," in wrapper and
             ".I4(physical_addr_rw_en_q)," in wrapper and
             ".I5(physical_data_override_allowed)," in wrapper and
-            "physical_bus_emit_allowed = bus_emit_state && !physical_bus_isolate;" in wrapper and
+            "physical_bus_emit_allowed = bus_emit_state && !physical_bus_isolate &&" in wrapper and
             "physical_data_override_allowed = data_override_safe &&" in wrapper and
             ".O(apple_data_enable)" in wrapper and
             "physical_data_en_q    <= ab_write.wr_data_en;" in wrapper and
@@ -714,7 +718,8 @@ def static_checks() -> None:
     require("TAP_IRQ_REARM_RELEASE = TAP_DATA_SNAP - 8;" in wrapper and
             "TAP_IRQ_REARM_ASSERT  = TAP_DATA_SNAP - 4;" in wrapper and
             "always_ff @(posedge clk)" in wrapper and
-            "(!host_is_iiplus || !irq_rearm_release_q);" in wrapper and
+            "b1_irq_drive_low = rstn && !physical_bus_isolate && b1_irq_request_q" in wrapper and
+            "(!host_is_iiplus || !irq_rearm_release_q)" in wrapper and
             "{NAME =~ *apple_bus_wrapper_i/irq_rearm_release_q_reg}" in xdc and
             {("IOSTANDARD", "LVCMOS33"),
              ("DRIVE", "16"),
@@ -726,6 +731,7 @@ def static_checks() -> None:
     require("TAP_DMA_REARM_RELEASE = TAP_DATA_SNAP - 8;" in wrapper and
             "TAP_DMA_REARM_ASSERT  = TAP_DATA_SNAP - 4;" in wrapper and
             "iiplus_dma_refresh_active && dma_rearm_release_q" in wrapper and
+            "b1_dma_pin_drive_low = b1_dma_drive_low;" in wrapper and
             "!physical_bus_isolate && vtw_host_is_iiplus_q;" in top and
             ".iiplus_dma_refresh_active(vtw_iiplus_dma_refresh_active)" in top and
             "{NAME =~ *apple_bus_wrapper_i/dma_rearm_release_q_reg}" in xdc and

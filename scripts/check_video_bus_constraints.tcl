@@ -138,7 +138,7 @@ puts "PASS: six Apple capture, 26 FIFO Gray, eight mask frame-token, and 446 mas
 # Port attributes survive retiming, but check the actual package-facing FFs
 # too so a missing or renamed register cannot silently lose IOB packing.
 set checked_dvi_ports [get_ports {dvi_red[*] dvi_grn[*] dvi_blu[*] dvi_de dvi_hsync dvi_vsync}]
-if {[llength $checked_dvi_ports] != 19} {error "Expected all 19 registered DVI data and sync ports"}
+if {[llength $checked_dvi_ports] != 27} {error "Expected all 27 registered DVI data and sync ports"}
 set checked_dvi_registers {}
 foreach port $checked_dvi_ports {
     if {![get_property IOB $port]} {error "Missing DVI port IOB property: $port"}
@@ -161,4 +161,4 @@ foreach port $checked_dvi_ports {
     }
     lappend checked_dvi_registers $driver
 }
-puts "PASS: all 19 distinct DVI output registers retain IOB properties and package-matched OLOGIC.OUTFF placement."
+puts "PASS: all 27 distinct DVI output registers retain IOB properties and package-matched OLOGIC.OUTFF placement."

@@ -39,10 +39,10 @@ module psram_driver (
     output logic       psram_clk
 );
 
-    logic is_quad;
     logic [31:0] sh_ce_n_tape;
     logic [31:0] sh_clken_tape;
     logic [31:0] sh_oe_tape;
+    logic [31:0] sh_quad_oe_tape;
     logic [31:0] sh_rd_en_tape;
     logic [63:0] sh_wr_a_tape; // includes cmd+address
     logic [63:0] sh_wr_b_tape;
@@ -79,7 +79,6 @@ module psram_driver (
     logic prev_ce_n;
     logic [2:0] ce_rest_cycles;
     logic [63:0] read_shift_q;
-    logic launch_quad_q;
 
     // Registered command captured on the cycle of valid && ready. The
     // master is then free to change the inputs.
@@ -102,10 +101,12 @@ module psram_driver (
     localparam QPI_WRITE    = 8'h02; // QPIW_QUAD template
     localparam QPI_READ     = 8'hEB; // QPIR_QUAD template
 
-    localparam CMD_S_QUAD = 1'b0;
-    localparam CMD_Q_QUAD = 1'b1;
-    localparam QPIW_QUAD  = 1'b1;
-    localparam QPIR_QUAD  = 1'b1;
+    // ENTER_QPI is the sole single-lane command. Put each opcode bit on
+    // DQ0 of its own nibble so all launches use the same shift and pins.
+    wire [31:0] enter_qpi_nibbles;
+    for (genvar i = 0; i < 8; i++) begin : serial_opcode
+        assign enter_qpi_nibbles[i*4 +: 4] = {3'b000, ENTER_QPI[i]};
+    end
 
     // Op-completion detection. The "operation finished its useful work"
     // moment is *not* the CE-high transition — that's just the chip's
@@ -141,7 +142,6 @@ module psram_driver (
             cmd_q   <= 8'd0;
             addr_q  <= 24'd0;
             wdata_q <= 64'd0;
-            launch_quad_q <= 1'b0;
         end else begin
             start_pulse <= 0;
             rvalid      <= 0;
@@ -170,15 +170,6 @@ module psram_driver (
                     wdata_q     <= wdata;
                     start_pulse <= 1;
                     state       <= BUSY;
-                    case (cmd)
-                        ENTER_QPI:     launch_quad_q <= CMD_S_QUAD;
-                        RESET_ENABLE,
-                        RESET,
-                        TOGGLE_WRAP:   launch_quad_q <= CMD_Q_QUAD;
-                        QPI_WRITE:     launch_quad_q <= QPIW_QUAD;
-                        QPI_READ:      launch_quad_q <= QPIR_QUAD;
-                        default:       launch_quad_q <= is_quad;
-                    endcase
                 end
             end
             BUSY: begin
@@ -206,10 +197,7 @@ module psram_driver (
         psram_clk = psram_clk_oddr;
     end
 
-    // on cycles when OE is 0, OE[3:0] = 4'b0
-    // on cycles when OE is 1, if QUAD is 0, OE[3:0] = {3'b0, 1'b1}, and 1 bit of wr_shift_a/_b is consumed
-    // on cycles when OE is 1, if QUAD is 1, OE[3:0] = {4'b1}
-    // on cycles when RD_EN is 1, rd_shift = {rd_shift_a/b[59:0], a/b_samp[3:0]} (always quad)
+    // DQ0 has its own enable tape. DQ[3:1] share the quad enable tape.
 
     // tape for SPI general commands
     localparam [31:0] CMD_S_CE_N_TAPE  = {{ 9{1'b0}}, {23{1'b1}} }; // CE_N (inverted) launches on next negedge
@@ -250,9 +238,8 @@ module psram_driver (
 
     wire [3:0] a_samp = dcount_edge ? a_neg : a_pos;
     wire [3:0] b_samp = dcount_edge ? b_neg : b_pos;
-    wire [63:0] read_word_quad = {{read_shift_q[59:32], b_samp}, {read_shift_q[27:0], a_samp}};
-    wire [63:0] read_word_spi  = {{read_shift_q[62:32], b_samp[1]}, {read_shift_q[30:0], a_samp[1]}};
-    wire [63:0] read_word_next = is_quad ? read_word_quad : read_word_spi;
+    // Only QPI_READ opens the capture window.
+    wire [63:0] read_word_next = {read_shift_q[59:32], b_samp, read_shift_q[27:0], a_samp};
 
 
     // note that we aren't setting any ADDITIONAL delay on the IDELAYE2
@@ -364,15 +351,9 @@ module psram_driver (
     end
 
     always @(negedge clk) begin
-        if (launch_quad_q) begin
-            psram_oe <= {4{sh_oe_tape[31]}};
-            psram_a_o <= sh_wr_a_tape[63:60];
-            psram_b_o <= sh_wr_b_tape[63:60];
-        end else begin
-            psram_oe <= {3'b0, sh_oe_tape[31]};
-            psram_a_o <= {3'b0, sh_wr_a_tape[63]};
-            psram_b_o <= {3'b0, sh_wr_b_tape[63]};
-        end
+        psram_oe <= {{3{sh_quad_oe_tape[31]}}, sh_oe_tape[31]};
+        psram_a_o <= sh_wr_a_tape[63:60];
+        psram_b_o <= sh_wr_b_tape[63:60];
     end
 
     // ------------------------------------------------------------------------
@@ -380,10 +361,10 @@ module psram_driver (
     // ------------------------------------------------------------------------
     always @(posedge clk) begin
         if (!resetn) begin
-            is_quad <= 0;
             sh_ce_n_tape <= -1;
             sh_clken_tape <= 0;
             sh_oe_tape <= 0;
+            sh_quad_oe_tape <= 0;
             sh_rd_en_tape <= 0;
             sh_wr_a_tape <= 0;
             sh_wr_b_tape <= 0;
@@ -394,17 +375,11 @@ module psram_driver (
             sh_ce_n_tape <= {sh_ce_n_tape[30:0],1'b1};
             sh_clken_tape <= {sh_clken_tape[30:0],1'b0};
             sh_oe_tape <= {sh_oe_tape[30:0],1'b0};
+            sh_quad_oe_tape <= {sh_quad_oe_tape[30:0],1'b0};
             sh_rd_en_tape <= {sh_rd_en_tape[30:0],1'b0};
             if (sh_oe_tape[31]) begin
-                // if oe is enabled this cycle, shift the
-                // wr tapes by 1/4 bits based on is_quad
-                if (is_quad) begin
-                    sh_wr_a_tape <= {sh_wr_a_tape[59:0],4'b0};
-                    sh_wr_b_tape <= {sh_wr_b_tape[59:0],4'b0};
-                end else begin
-                    sh_wr_a_tape <= {sh_wr_a_tape[62:0],1'b0};
-                    sh_wr_b_tape <= {sh_wr_b_tape[62:0],1'b0};
-                end
+                sh_wr_a_tape <= {sh_wr_a_tape[59:0],4'b0};
+                sh_wr_b_tape <= {sh_wr_b_tape[59:0],4'b0};
             end
             if (sh_rd_en_tape[31]) begin
                 read_shift_q <= read_word_next;
@@ -417,34 +392,17 @@ module psram_driver (
                 end
                 case (cmd_q)
                     ENTER_QPI: begin // CMD_S template
-                        is_quad <= CMD_S_QUAD;
+                        sh_quad_oe_tape <= '0;
                         sh_ce_n_tape <= CMD_S_CE_N_TAPE;
                         sh_clken_tape <= CMD_S_CLKEN_TAPE;
                         sh_oe_tape <= CMD_S_OE_TAPE;
                         sh_rd_en_tape <= CMD_S_RD_EN_TAPE;
-                        sh_wr_a_tape <= {cmd_q, 56'b0};
-                        sh_wr_b_tape <= {cmd_q, 56'b0};
+                        sh_wr_a_tape <= {enter_qpi_nibbles, 32'b0};
+                        sh_wr_b_tape <= {enter_qpi_nibbles, 32'b0};
                     end
-                    RESET_ENABLE: begin // CMD_Q template
-                        is_quad <= CMD_Q_QUAD;
-                        sh_ce_n_tape <= CMD_Q_CE_N_TAPE;
-                        sh_clken_tape <= CMD_Q_CLKEN_TAPE;
-                        sh_oe_tape <= CMD_Q_OE_TAPE;
-                        sh_rd_en_tape <= CMD_Q_RD_EN_TAPE;
-                        sh_wr_a_tape <= {cmd_q, 56'b0};
-                        sh_wr_b_tape <= {cmd_q, 56'b0};
-                    end
-                    RESET: begin // CMD_Q template
-                        is_quad <= CMD_Q_QUAD;
-                        sh_ce_n_tape <= CMD_Q_CE_N_TAPE;
-                        sh_clken_tape <= CMD_Q_CLKEN_TAPE;
-                        sh_oe_tape <= CMD_Q_OE_TAPE;
-                        sh_rd_en_tape <= CMD_Q_RD_EN_TAPE;
-                        sh_wr_a_tape <= {cmd_q, 56'b0};
-                        sh_wr_b_tape <= {cmd_q, 56'b0};
-                    end
+                    RESET_ENABLE, RESET,
                     TOGGLE_WRAP: begin // CMD_Q template
-                        is_quad <= CMD_Q_QUAD;
+                        sh_quad_oe_tape <= CMD_Q_OE_TAPE;
                         sh_ce_n_tape <= CMD_Q_CE_N_TAPE;
                         sh_clken_tape <= CMD_Q_CLKEN_TAPE;
                         sh_oe_tape <= CMD_Q_OE_TAPE;
@@ -453,7 +411,7 @@ module psram_driver (
                         sh_wr_b_tape <= {cmd_q, 56'b0};
                     end
                     QPI_WRITE: begin // QPIW_QUAD template
-                        is_quad <= QPIW_QUAD;
+                        sh_quad_oe_tape <= QPIW_OE_TAPE;
                         sh_ce_n_tape <= QPIW_CE_N_TAPE;
                         sh_clken_tape <= QPIW_CLKEN_TAPE;
                         sh_oe_tape <= QPIW_OE_TAPE;
@@ -462,7 +420,7 @@ module psram_driver (
                         sh_wr_b_tape <= {cmd_q, chip_addr, wdata_q[63:32]};
                     end
                     QPI_READ: begin // QPIR_QUAD template
-                        is_quad <= QPIR_QUAD;
+                        sh_quad_oe_tape <= QPIR_OE_TAPE;
                         sh_ce_n_tape <= QPIR_CE_N_TAPE;
                         sh_clken_tape <= QPIR_CLKEN_TAPE;
                         sh_oe_tape <= QPIR_OE_TAPE;

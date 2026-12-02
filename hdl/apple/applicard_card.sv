@@ -192,7 +192,8 @@ module applicard_card (
     wire bus_blocked = disk2_timing_active || vtw_enabled || vtw_bus_owned;
     wire bus_busy = bus_pending_q || (bus_state_q != BUS_IDLE);
     wire buffer_bus_write = bus_state_q == BUS_DRIVE &&
-                            ab_read.data_en && bus_rw_q && bus_bulk_q;
+                            ab_read.data_en && bus_rw_q && bus_bulk_q &&
+                            !ab_read.b1_dma_abort;
     wire buffer_axi_write = as_client.awvalid &&
                             as_common.awaddr == AXI_REG_BUS_BUFFER0 &&
                             !bus_busy;
@@ -516,7 +517,9 @@ module applicard_card (
                      * card must own what this cycle's PH0 decodes, or the
                      * decaying residue of the interrupted access replays --
                      * as a rogue write when that access was a write. */
-                    if (bus_park_delay_q != 4'd0) begin
+                    if (ab_read.b1_dma_wait) begin
+                        bus_park_delay_q <= BUS_PARK_DELAY_CLKS;
+                    end else if (bus_park_delay_q != 4'd0) begin
                         bus_park_delay_q <= bus_park_delay_q - 4'd1;
                     end else begin
                         bus_drive_addr_q <= BUS_PARK_ADDR;
@@ -530,14 +533,14 @@ module applicard_card (
                          * write on the error path as anywhere else. */
                         bus_error_q <= 1'b1;
                         if (bus_blocked) bus_blocked_cause_q <= 1'b1;
-                        if (ab_read.drive_en) begin
+                        if (ab_read.drive_en && !ab_read.b1_dma_wait) begin
                             bus_drive_addr_q <= BUS_PARK_ADDR;
                             bus_drive_rw_q   <= 1'b1;
                             bus_addr_drive_q <= 1'b1;
                             bus_data_drive_q <= 1'b0;
                             bus_state_q      <= BUS_RELEASE_PARK;
                         end
-                    end else if (ab_read.drive_en) begin
+                    end else if (ab_read.drive_en && !ab_read.b1_dma_wait) begin
                         bus_drive_addr_q <= BUS_PARK_ADDR;
                         bus_drive_rw_q   <= 1'b1;
                         bus_addr_drive_q <= 1'b1;
@@ -681,6 +684,21 @@ module applicard_card (
                 end else begin
                     bus_cancel_pending_q <= 1'b1;
                 end
+            end
+
+            if (bus_state_q != BUS_IDLE &&
+                (ab_read.b1_dma_abort ||
+                 (bus_state_q == BUS_DMA_GRACE_1 &&
+                  ab_read.b1_dma_wait && bus_stop_requested))) begin
+                bus_error_q <= 1'b1;
+                bus_pending_q <= 1'b0;
+                bus_done_q <= 1'b1;
+                bus_state_q <= BUS_IDLE;
+                bus_addr_drive_q <= 1'b0;
+                bus_data_drive_q <= 1'b0;
+                bus_dma_q <= 1'b0;
+                bus_cancel_pending_q <= 1'b0;
+                bus_recovery_q <= BUS_RECOVERY_CYCLES;
             end
 
             // A mode switch is a hard transaction boundary for both virtual

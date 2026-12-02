@@ -9,7 +9,9 @@
 // 6502 bus timing windows.
 //////////////////////////////////////////////////////////////////////////////////
 
-module apple_bus_wrapper (
+module apple_bus_wrapper #(
+    parameter bit EXTERNAL_BOARD_PADS = 1'b0
+) (
     input  logic                  clk,
     input  logic                  rstn,
     /* Direct physical-output kill for stand-alone ONE//e mode. This gate
@@ -65,6 +67,22 @@ module apple_bus_wrapper (
      * across Apple RESET, when live machine identification is unavailable.
      * Every such session automatically refreshes the translated /DMA hold. */
     input  logic                  iiplus_dma_refresh_active,
+    input  logic                  board_b1_valid,
+    input  logic                  apple_iosel_n_pin,
+    input  logic                  apple_iostrb_n_pin,
+    input  logic                  apple_dma_in_pin,
+    input  logic                  apple_irq_sense_n,
+    input  logic                  apple_dma_sense_n,
+    input  logic                  apple_inh_sense_n,
+    output logic                  apple_irq_drive_low,
+    output logic                  apple_dma_drive_low,
+    output logic                  apple_inh_drive_low,
+    output logic                  b1_irq_drive_low,
+    output logic                  b1_dma_pin_drive_low,
+    output logic                  b1_dmao_enable,
+    output logic                  sampled_iosel_n,
+    output logic                  sampled_iostrb_n,
+    output logic                  sampled_devsel_n,
 
     // Apple II edge connector
     inout  wire  [7:0]            apple_data_pin,
@@ -162,9 +180,17 @@ module apple_bus_wrapper (
     logic        dma_clean;
     logic        nmi_clean;
     logic [10:0] misc_clean;
+    wire sense_v19_clean, sense_u22_clean;
+    wire board_b1 = EXTERNAL_BOARD_PADS && board_b1_valid;
+    wire irq_sense_n = EXTERNAL_BOARD_PADS ? apple_irq_sense_n : apple_irq_pin;
+    wire dma_sense_n = EXTERNAL_BOARD_PADS ? apple_dma_sense_n : apple_dma_pin;
+    wire inh_sense_n = EXTERNAL_BOARD_PADS ? apple_inh_sense_n : apple_inh_pin;
     assign {rw_clean, phi0_clean, m2sel_clean, m2b0_clean, devsel_n_clean,
-            inh_clean, res_clean, irq_clean, rdy_clean, dma_clean,
+            inh_clean, res_clean, sense_v19_clean, rdy_clean, sense_u22_clean,
             nmi_clean} = misc_clean;
+    // Sample both balls directly into IOBs before selecting the revision.
+    assign irq_clean = board_b1 ? sense_u22_clean : sense_v19_clean;
+    assign dma_clean = board_b1 ? sense_v19_clean : sense_u22_clean;
 
     /* RES# hysteresis filter, symmetric: ~2 us of continuous level in
      * either direction before the filtered value changes. The //e reset
@@ -208,8 +234,8 @@ module apple_bus_wrapper (
         .clk(clk), .resetn(rstn),
         .din({apple_rw_pin, apple_phi0_pin, apple_m2sel_pin,
               apple_m2b0_pin, apple_devsel_n_pin,
-              apple_inh_pin, apple_res_pin,
-              apple_irq_pin, apple_rdy_pin, apple_dma_pin,
+              inh_sense_n, apple_res_pin,
+              irq_sense_n, apple_rdy_pin, dma_sense_n,
               apple_nmi_pin}),
         .dout(misc_clean)
     );
@@ -275,6 +301,43 @@ module apple_bus_wrapper (
     // ------------------------------------------------------------------
     wire phi0_rise               = phi0_filt && !prev_phi0_filt;
     wire phi0_fall               = !phi0_filt && prev_phi0_filt;
+    wire b1_dma_drive_low, b1_dma_owned, b1_client_owned, b1_dma_abort;
+    wire iosel_n_clean, iostrb_n_clean;
+    if (EXTERNAL_BOARD_PADS) begin : board_b1_pads
+        wire grant_clean;
+        // The pad inputs remain live during park. Reset must not clear a
+        // sample to a value that could prematurely finish DMA handback.
+        cdc_bus_iob #(.WIDTH(3)) b1_clean_sync (
+            .clk(clk), .resetn(1'b1),
+            .din({apple_iosel_n_pin, apple_iostrb_n_pin, apple_dma_in_pin}),
+            .dout({iosel_n_clean, iostrb_n_clean, grant_clean})
+        );
+        apple_b1_dma_owner dma_owner (
+            .clk(clk), .board_b1_valid(board_b1),
+            .request(ab_write.assert_dma),
+            .permitted(rstn && !physical_bus_isolate && res_clean && inh_allowed),
+            // Both requesters launch at TAP_DRIVE_ADDR. Allow their request
+            // registers to reach the arbiter before sampling this PHI1 tap.
+            .phi0_edge(phi0_rise || phi0_fall),
+            .drive_point(addr_pipe[TAP_DRIVE_ADDR + 4]),
+            .grant_raw(apple_dma_in_pin), .grant_sample(grant_clean),
+            .dma_n_sample(dma_clean), .dma_drive_low(b1_dma_drive_low),
+            .dmao_enable(b1_dmao_enable), .owned(b1_dma_owned),
+            .client_owned(b1_client_owned),
+            .abort_request(b1_dma_abort)
+        );
+    end else begin : legacy_control_pads
+        assign iosel_n_clean = 1'b1;
+        assign iostrb_n_clean = 1'b1;
+        assign b1_dma_drive_low = 1'b0;
+        assign b1_dmao_enable = 1'b1;
+        assign b1_dma_owned = 1'b0;
+        assign b1_client_owned = 1'b0;
+        assign b1_dma_abort = 1'b0;
+        assign apple_irq_pin = apple_irq_drive_low ? 1'b0 : 1'bz;
+        assign apple_dma_pin = apple_dma_drive_low ? 1'b0 : 1'bz;
+        assign apple_inh_pin = apple_inh_drive_low ? 1'b0 : 1'bz;
+    end
     wire addr_phase_begin        = addr_pipe[TAP_ADDR_BEGIN];
     wire addr_phase_snap_bus     = addr_pipe[TAP_ADDR_SNAP];
     wire addr_phase_sss_ready    = addr_pipe[TAP_SSS_READY];
@@ -312,8 +375,10 @@ module apple_bus_wrapper (
      * every existing data-enable truth-table entry unchanged when inactive. */
     // Address and R/W drive only while an arbiter client explicitly requests
     // ownership; otherwise both buses remain tri-stated.
-    wire apple_addr_rw_enable = ab_write.wr_addr_rw_en && inh_allowed &&
-                                !physical_bus_isolate;
+    wire addr_rw_requested = ab_write.wr_addr_rw_en && inh_allowed &&
+                             !physical_bus_isolate;
+    wire apple_addr_rw_enable = addr_rw_requested &&
+                                (!board_b1 || (res_clean && b1_dma_owned));
 
     /* Card responses settle many fabric clocks before TAP_DATA_EMIT. Register
      * the physical data tuple so the 12-client arbiter does not remain on the
@@ -331,6 +396,8 @@ module apple_bus_wrapper (
     wire physical_bus_master_now = ab_write.assert_dma ||
                                    ab_write.wr_addr_rw_en ||
                                    ab_write.wr_dma_data_en;
+    wire b1_drive_without_grant = board_b1 && physical_addr_rw_en_q &&
+                                  !(res_clean && b1_dma_owned);
     always_ff @(posedge clk) begin
         /* The cleared enable masks this byte during reset, so the data flops
          * need no reset input or extra control set. */
@@ -347,7 +414,8 @@ module apple_bus_wrapper (
             physical_rw_q         <= ab_write.wr_rw;
             physical_ownership_dependent_q <= ab_write.assert_inh ||
                                               physical_bus_master_now;
-            physical_select_allowed_q <= physical_bus_master_now ||
+            physical_select_allowed_q <= (physical_bus_master_now &&
+                (!board_b1 || b1_client_owned)) ||
                 (ab_read_r.cycle_valid && ab_read_r.rw &&
                  physical_slave_select_ok);
         end
@@ -359,7 +427,8 @@ module apple_bus_wrapper (
         physical_data_en_q &&
         (!physical_ownership_dependent_q || inh_allowed) &&
         physical_select_allowed_q &&
-        (!gs_m2_qualify || physical_slave_select_ok);
+        (!gs_m2_qualify || physical_slave_select_ok ||
+         (board_b1 && b1_client_owned && physical_addr_rw_en_q && !physical_rw_q));
     wire drive_live = bus_emit_state && physical_data_en_safe;
     wire read_response_live =
         drive_live && (!physical_addr_rw_en_q || physical_rw_q);
@@ -374,8 +443,8 @@ module apple_bus_wrapper (
     logic [5:0] dma_write_phase_q;
 
     wire phi0_clean_rise = phi0_clean && !phi0_clean_q;
-    wire dma_write_request = ab_write.wr_dma_data_en &&
-                             apple_addr_rw_enable && !ab_write.wr_rw;
+    wire dma_write_request = ab_write.wr_dma_data_en && addr_rw_requested &&
+                             (!board_b1 || b1_client_owned) && !ab_write.wr_rw;
 
     /* At 133.333 MHz, the IOB + two synchronizer flops make phi0_clean_rise
      * visible 22.5..30 ns after the slot edge. Eighteen more clocks plus the
@@ -473,9 +542,10 @@ module apple_bus_wrapper (
      *       (PHI0 || (!host_is_iiplus && addr_rw_enable))) ||
      *   physical_data_override_allowed
      * INIT bit order is {I5,I4,I3,I2,I1,I0}. */
-    wire physical_bus_emit_allowed = bus_emit_state && !physical_bus_isolate;
+    wire physical_bus_emit_allowed = bus_emit_state && !physical_bus_isolate &&
+                                     !b1_drive_without_grant;
     wire physical_data_override_allowed = data_override_safe &&
-                                           !physical_bus_isolate;
+        !physical_bus_isolate && !b1_drive_without_grant;
     wire apple_data_enable;
     (* LOC = "SLICE_X104Y23", BEL = "A6LUT", DONT_TOUCH = "TRUE" *)
     LUT6 #(.INIT(64'hFFFF_FFFF_8088_8080)) apple_data_enable_lut (
@@ -489,6 +559,10 @@ module apple_bus_wrapper (
     );
     wire [7:0] apple_data_out =
         iiplus_read_hold_active ? iiplus_read_data_q : physical_data_q;
+    wire dbg_data_enable = !physical_bus_isolate &&
+        (!board_b1 || !physical_addr_rw_en_q || b1_client_owned) &&
+        (data_override_safe || (drive_live &&
+         (apple_phi0_pin || (!host_is_iiplus && physical_addr_rw_en_q))));
 
     assign apple_data_pin = apple_data_enable ? apple_data_out : 8'hzz;
     assign apple_addr_pin = apple_addr_rw_enable ? ab_write.wr_addr : 16'hzzzz;
@@ -508,15 +582,16 @@ module apple_bus_wrapper (
      * level-low behavior, and ab_write.assert_irq remains a level for the vTW
      * core's internal interrupt path. Driving is still low/high-Z only,
      * preserving the open-collector electrical contract. */
-    wire apple_irq_drive_low = rstn && !physical_bus_isolate &&
-                               physical_irq_allowed &&
-                               ab_write.assert_irq &&
-                               (!host_is_iiplus || !irq_rearm_release_q);
-    assign apple_irq_pin = apple_irq_drive_low ? 1'b0 : 1'bz;
+    logic b1_irq_request_q = 1'b0;
+    always_ff @(posedge clk)
+        b1_irq_request_q <= physical_irq_allowed && ab_write.assert_irq;
+    assign apple_irq_drive_low = rstn && !physical_bus_isolate &&
+        physical_irq_allowed && ab_write.assert_irq &&
+        (!host_is_iiplus || !irq_rearm_release_q);
+    assign b1_irq_drive_low = rstn && !physical_bus_isolate && b1_irq_request_q;
     // INH must only flip in the addr-phase window, so it's registered
-    assign apple_inh_pin = (!physical_bus_isolate &&
-                            apple_inh_assert && inh_allowed)
-                                                 ? 1'b0 : 1'bz;
+    assign apple_inh_drive_low = !physical_bus_isolate && apple_inh_assert &&
+                                 inh_allowed && !b1_drive_without_grant;
     /* A2FPGA.RESET is the bidirectional observation lane through U234.
      * Never assert RESET through that translator: every Appletini-generated
      * reset is merged onto the populated A2CTRL.RESET transistor in
@@ -532,10 +607,9 @@ module apple_bus_wrapper (
      * the established continuous-low path. */
     wire apple_dma_requested = !physical_bus_isolate &&
                                ab_write.assert_dma && inh_allowed;
-    wire apple_dma_drive_low =
-        apple_dma_requested &&
+    assign apple_dma_drive_low = apple_dma_requested &&
         !(iiplus_dma_refresh_active && dma_rearm_release_q);
-    assign apple_dma_pin = apple_dma_drive_low ? 1'b0 : 1'bz;
+    assign b1_dma_pin_drive_low = b1_dma_drive_low;
 
     // Tini board glue. Keep the main translators enabled as an input-only
     // monitor during ONE//e. Isolation already releases every FPGA-side
@@ -546,7 +620,15 @@ module apple_bus_wrapper (
     assign tini_data_dir_pin = apple_data_enable;
     // Tini board's addr direction follows our addr-drive enable.
     assign tini_addr_dir_pin = apple_addr_rw_enable;
-    assign ab_read           = ab_read_r;
+    always_comb begin
+        ab_read = ab_read_r;
+        ab_read.b1_dma_wait = board_b1 && !b1_client_owned;
+        ab_read.b1_dma_abort = board_b1 && b1_dma_abort;
+    end
+    // Feed the B1 ownership tag on the same edge that loads ab_read.addr.
+    assign sampled_iosel_n = iosel_n_clean;
+    assign sampled_iostrb_n = iostrb_n_clean;
+    assign sampled_devsel_n = devsel_n_clean;
 
     // ------------------------------------------------------------------
     // Sequential
@@ -555,7 +637,7 @@ module apple_bus_wrapper (
      * remains low. Once per Apple cycle it is released for four fabric clocks,
      * then reasserted early enough to be low at the raw-PHI0 CPU sample. */
     always_ff @(posedge clk) begin
-        if (!rstn || !host_is_iiplus || !ab_write.assert_irq) begin
+        if (!rstn || board_b1 || !host_is_iiplus || !ab_write.assert_irq) begin
             irq_rearm_release_q <= 1'b0;
         end else if (data_pipe[TAP_IRQ_REARM_RELEASE]) begin
             irq_rearm_release_q <= 1'b1;
@@ -568,7 +650,7 @@ module apple_bus_wrapper (
      * /DMA. The 30 ns high-Z notch is phase locked late in PHI0 and ends
      * before the next PHI1 drive point. */
     always_ff @(posedge clk) begin
-        if (!rstn || !iiplus_dma_refresh_active ||
+        if (!rstn || board_b1 || !iiplus_dma_refresh_active ||
             !apple_dma_requested) begin
             dma_rearm_release_q <= 1'b0;
         end else if (data_pipe[TAP_DMA_REARM_RELEASE]) begin
@@ -822,7 +904,7 @@ module apple_bus_wrapper (
             // Two-tap data-window probe (self-served cycles excluded).
             if (dbg_snap_early) begin
                 dbg_early_data_q <= data_clean;
-                dbg_self_drive_q <= apple_data_enable;
+                dbg_self_drive_q <= dbg_data_enable;
             end
             if (dbg_snap_late && !dbg_self_drive_q &&
                 data_clean != dbg_early_data_q) begin

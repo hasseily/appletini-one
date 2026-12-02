@@ -46,7 +46,7 @@ def main() -> int:
     presets_start = source.index("typedef struct {", source.index("/* Speed presets shown"))
     presets = source[presets_start:source.index("/* Single authority", presets_start)]
     setter = extract(source, "void config_menu_set_vtw_speed(config_menu_t *menu,",
-                     "/* Mockingboard / Phasor")
+                     "\n}\n") + "\n}\n"
     coerce = extract(source, "static void config_menu_coerce_vtw_speed(",
                      "/* Config 104 exposed")
     parse = extract(source, 'strcmp(key, "vtw.speed.mode") == 0) {',

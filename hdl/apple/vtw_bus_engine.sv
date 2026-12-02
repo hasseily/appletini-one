@@ -322,6 +322,7 @@ module vtw_bus_engine #(
         cyc_q != CYC_POST_FETCH && cyc_q != CYC_POST_LOAD && cyc_q != CYC_POST;
     assign post_cycle = cyc_q == CYC_POST;
     wire post_pop   = (session_q == S_RUN) && ab_read.res && enable &&
+                      !ab_read.b1_dma_abort &&
                       (cyc_q == CYC_POST_FETCH);
     /* Apple RES# is a transaction boundary: queued posted writes are
      * discarded (the reset flow rewrites the screen; a real TW's write
@@ -681,7 +682,7 @@ module vtw_bus_engine #(
                                    ? S_RESET_HOLD
                                    : S_RELEASE;
                     end
-                    else if (ab_read.drive_en) begin
+                    else if (ab_read.drive_en && !ab_read.b1_dma_wait) begin
                         begin
                             wr_addr_q       <= host_is_iiplus
                                              ? IIPLUS_PARK_ADDR
@@ -957,6 +958,21 @@ module vtw_bus_engine #(
                     session_q       <= S_OFF;
                 end
             endcase
+
+            if (ab_read.b1_dma_abort) begin
+                // The pad no longer owns the bus. Do not complete a cycle
+                // from motherboard data or replay a partly issued write.
+                session_q <= S_OFF;
+                cyc_q <= CYC_PARKED;
+                stock_run_cnt_q <= '0;
+                wr_addr_rw_en_q <= 1'b0;
+                wr_data_en_q <= 1'b0;
+                assert_dma_q <= 1'b0;
+                resp_rdata_q <= 8'hFF;
+                resp_valid_q <= ab_read.res &&
+                    (sync_pending_q || (sync_req_valid && sync_req_ready));
+                sync_pending_q <= 1'b0;
+            end
 
             /* The soft-switch trail restarts at every Apple reset so a
              * post-reset capture contains only post-reset accesses (the

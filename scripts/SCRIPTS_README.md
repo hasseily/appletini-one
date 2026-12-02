@@ -48,21 +48,22 @@ alone does not set the worker count. The route hook runs the single post-route
 physical optimization; the separate post-route run step, forced TNS cleanup,
 and automatic rescue passes are disabled.
 
-Before logic optimization, the flow applies a temporary `0.200 ns` fabric
-setup margin and tightens the Apple direction limits by the same amount.
-After routing, `finish_video_timing.tcl` applies `0.200 ns` to the pixel clock
+Before logic optimization, the flow applies a temporary fabric setup margin
+and tightens the seven 10 ns Apple control pad limits by the same amount.
+The default margin is 0.200 ns. Set `APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS`
+to select a margin from 0.200 to 1.000 ns in 0.001 ns steps.
+After routing, `finish_video_timing.tcl` applies the same margin to the pixel clock
 and runs one `phys_opt_design -directive AggressiveExplore` across all path
 groups, with both setup margins active. It then restores both clocks and
 the Apple output requirements. Applying the pixel margin before placement
 was measured and rejected.
 
-Before placement, `replicate_direction_sources.tcl` gives the logic of the
-two Apple direction pads its own source registers. About 25 registers all
-over the fabric feed `a2fpga_dir_a` and `a2fpga_dir_d` under a 10 ns limit,
-and most have many other loads. For each one the hook adds a twin flip-flop
+Before placement, `replicate_direction_sources.tcl` gives the two direction pads,
+the two translator enables, and the IRQ, DMA and INH driver inputs local source
+registers. For each eligible source with loads outside these paths, the hook adds a twin flip-flop
 with the same D, CE, reset and clock nets and the same INIT, and moves only
 the load pins inside the direction logic to the twin. Each twin equals its
-original in every clock cycle, so no logic, state or bus phase changes. The
+original in every clock cycle. The hook skips synchronizers and protected registers. The
 hook reads its result back from the netlist and stops the build on any
 difference. The manifest records the hook hash and the twin count of the
 routed design. In ten runs without the hook a direction path was the worst

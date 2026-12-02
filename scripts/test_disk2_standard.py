@@ -633,14 +633,19 @@ def test_empty_or_disabled_disk2_track_requests_stay_quiet() -> None:
     require("out->enabled = g_disk2_enabled;" in source and
             "out->enabled = (uint8_t)((status >> 2U) & 0x01U);" not in source,
             "Disk II activity must report the effective service state, not a stale PL bit")
-    slot_control = re.search(
-        r"static void control_set_slot_enabled\(.*?\n}\n\nstatic const char",
-        frontend_main,
-        re.S)
+    slot_control = re.search(r"static void control_set_slot_enabled\([^)]*\)\s*\{.*?\n}",
+                             frontend_main, re.S)
+    disk2_policy = re.search(r"static void control_apply_disk2_policy\(void\)\s*\{.*?\n}",
+                             frontend_main, re.S)
     require(slot_control is not None and
-            "if (slot == 6U)" in slot_control.group(0) and
-            "g_card_slot_effective_mask & slot_bit" in slot_control.group(0) and
-            "vtw_service_set_disk2_config_enabled(" in slot_control.group(0),
+            re.search(r"if \(slot == 6U\)\s*\{\s*control_apply_disk2_policy\(\);",
+                      slot_control.group(0)) and
+            disk2_policy is not None and
+            "1UL << CARD_CTRL_SLOT_DISK2" in disk2_policy.group(0) and
+            "vtw_service_set_disk2_config_enabled(" in disk2_policy.group(0) and
+            "g_card_slot_effective_mask & disk2_bit" in disk2_policy.group(0) and
+            "control_iigs_virtual_slots_active()" in disk2_policy.group(0) and
+            "g_card_slot_enable_mask & disk2_bit" in disk2_policy.group(0),
             "Slot 6 config changes must flow through the effective Disk II owner")
 
 

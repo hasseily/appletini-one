@@ -374,7 +374,7 @@ def main():
         heap_bytes = golden_symbols["HeapLimit"] - golden_symbols["HeapBase"]
         need(stack_bytes == heap_bytes == 0x10000, "Golden stack and heap must each reserve 64 KiB")
         golden = {"checked": True, "manifest": asdict(golden_footer), "partitions": golden_parts,
-                  "fsbl": fsbl_check, "bootloader": golden_check, "bitstream_usr_access": "0x41334231",
+                  "fsbl": fsbl_check, "bootloader": golden_check, "pl_partitions": 0,
                   "stack_bytes": stack_bytes, "heap_bytes": heap_bytes}
     golden_display = b"Golden Boot: %s\0" in front_bytes or (
         b"%s: %s   Available: %s\0" in front_bytes and
@@ -413,6 +413,8 @@ def main():
                               "ELF BSS is not stored in the image; startup zeroing is not executed by this audit.",
                               "Platform XSA identity is checked only for explicit --platform-xsa inputs; PS build freshness needs build evidence."],
               "audit_script": {"path": str(Path(__file__).resolve()), "sha256": digest(Path(__file__).read_bytes())}}
+    if args.golden:
+        report["bitstream"]["usr_access"] = "0x41334231"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps({"status": "PASS", "version": args.version,

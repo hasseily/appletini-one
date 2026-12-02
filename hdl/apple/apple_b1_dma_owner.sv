@@ -25,7 +25,9 @@ module apple_b1_dma_owner #(
     logic [AGE_WIDTH-1:0] edge_age = '1;
     logic [2:0] settle = '0;
     logic require_new_request = 1'b0;
-    logic grant_guard = 1'b0;
+    // Both the raw pad interlock and its synchronizer must see the same
+    // sticky loss event, including a pulse entirely between fabric edges.
+    (* DONT_TOUCH = "TRUE" *) logic grant_guard = 1'b0;
 
     // Latch even a grant loss shorter than a fabric period. A returning
     // grant cannot re-enable a driver until this transaction has ended.

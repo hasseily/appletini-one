@@ -95,8 +95,8 @@ proc set_max_delay {args} {
         }
         set ::phi_limit $limit
     } else {
-        if {[lindex $args end] ne "a2fpga_dir_a a2fpga_dir_d"} {
-            error "Direction constraint selector changed"
+        if {[lindex $args end] ne "a2fpga_dir_a a2fpga_dir_d a2fpga_oe_n a2fpga_oe_n_aux a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n"} {
+            error "Apple control pad selector changed"
         }
         set ::dir_limit $limit
     }
@@ -177,7 +177,8 @@ def main() -> int:
         assert int(interp.eval("llength $repairs")) == expected_repairs
 
     for variable, value, message in [
-        ("missing_port", "a2fpga_dir_a", "Expected both Apple direction ports"),
+        ("missing_port", "a2fpga_dir_a", "Expected all Apple control pads"),
+        ("missing_port", "a2ctrl_dma_n", "Expected all Apple control pads"),
         ("missing_path", "1", "No timing path"),
         ("dir_limit", "11.0", "Expected 10.000 ns"),
         ("phi_limit", "9.0", "Expected 8.000 ns"),

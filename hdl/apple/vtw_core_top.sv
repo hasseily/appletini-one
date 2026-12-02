@@ -362,8 +362,7 @@ module vtw_core_top (
     logic        pf_is_code_q;
     logic [15:0] pf_addr_q;
     (* DONT_TOUCH = "TRUE" *) logic [7:0] pf_rdata_q;
-    logic [8:0]  pf_tag_q;
-    logic        pf_read_valid_q;
+    logic        pf_tag0_hit, pf_tag1_hit;
     wire         pf_complete;
     wire         pf_accept;
     /* Fused fetch. With an opcode the core also gets the two code bytes
@@ -376,10 +375,6 @@ module vtw_core_top (
     logic [1:0]  turbo_ahead_valid_q;
     logic [15:0] pf_ahead_q;
     logic [1:0]  pf_ahead_valid_q;
-    logic [15:0] pf_base_q;        // address of the first word of the lookup
-    logic [15:0] pf_next_q;        // address of the second word
-    logic [8:0]  pf_tag1_q;
-    logic        pf_read1_valid_q;
     logic        pf_op_word1_q;    // the opcode is in the second word
     logic [1:0]  pf_ahead_word1_q; // the same for the two bytes ahead
     logic [1:0]  pf_ahead_in_q;    // the byte ahead is inside the window
@@ -1088,7 +1083,6 @@ module vtw_core_top (
     // Decode cache completion and response selection with one state bit.
     (* fsm_encoding = "one_hot" *) xstate_t xstate_q;
     // In X_CAPTURE the only possible completion is a prefetched byte.
-    wire pf_tag0_hit, pf_tag1_hit;
     wire [1:0] pf_ahead_hit = {pf_ahead_word1_q[1] ? pf_tag1_hit : pf_tag0_hit,
                                pf_ahead_word1_q[0] ? pf_tag1_hit : pf_tag0_hit};
     assign core_ahead_valid = fuse_disable ? 2'b00 :
@@ -1807,12 +1801,6 @@ module vtw_core_top (
      * keeps a 16-bit compare out of the core enable. The speed mode and the
      * video barrier are taken at the lookup (see pf_valid_q), one clock
      * before the use, as the cached path takes them at its capture. */
-    assign pf_tag0_hit = pf_read_valid_q &&
-                         pf_tag_q == 9'(pf_base_q[15:TURBO_BYTE_INDEX_BITS]) &&
-                         pf_base_q[15:12] != 4'hC;
-    assign pf_tag1_hit = pf_read1_valid_q &&
-                         pf_tag1_q == 9'(pf_next_q[15:TURBO_BYTE_INDEX_BITS]) &&
-                         pf_next_q[15:12] != 4'hC;
     wire pf_tag_hit = pf_op_word1_q ? pf_tag1_hit : pf_tag0_hit;
     // 1 = PC moved by one byte, 3 = by one byte and fused operand bytes;
     // the lookup took the same operand count.
@@ -2000,17 +1988,13 @@ module vtw_core_top (
             pf_rdata_q          <= 8'hFF;
             pf_ahead_q          <= '0;
             pf_ahead_valid_q    <= 2'b00;
-            pf_base_q           <= '0;
-            pf_next_q           <= '0;
-            pf_tag1_q           <= '0;
-            pf_read1_valid_q    <= 1'b0;
+            pf_tag0_hit         <= 1'b0;
+            pf_tag1_hit         <= 1'b0;
             pf_op_word1_q       <= 1'b0;
             pf_ahead_word1_q    <= 2'b00;
             pf_ahead_in_q       <= 2'b00;
             turbo_ahead_q       <= '0;
             turbo_ahead_valid_q <= 2'b00;
-            pf_tag_q            <= '0;
-            pf_read_valid_q     <= 1'b0;
             cycle_addr_q        <= '0;
             cycle_wdata_q       <= '0;
             cycle_rw_q          <= 1'b1;
@@ -2246,8 +2230,12 @@ module vtw_core_top (
             // Prefetch: look up every clock; the entry is valid only in
             // the clock after a completed cached read.
             pf_addr_q       <= pf_opcode_addr;
-            pf_base_q       <= pf_base_addr;
-            pf_next_q       <= pf_next_addr;
+            // Compare each tag at lookup. The next opcode and its operands
+            // use the two saved hit bits directly on the CPU enable path.
+            pf_tag0_hit <= pf_read_valid && pf_base_addr[15:12] != 4'hC &&
+                           pf_read_tag == pf_base_addr[15:TURBO_BYTE_INDEX_BITS];
+            pf_tag1_hit <= pf_read1_valid && pf_next_addr[15:12] != 4'hC &&
+                           pf_read1_tag == pf_next_addr[15:TURBO_BYTE_INDEX_BITS];
             unique case (core_fused_bytes)
                 2'd1: begin
                     pf_rdata_q <= pf_candidate[1];
@@ -2265,16 +2253,12 @@ module vtw_core_top (
             pf_op_word1_q    <= pf_start >= 3'd4;
             pf_ahead_word1_q <= {pf_start >= 3'd2, pf_start >= 3'd3};
             pf_ahead_in_q    <= {pf_start <= 3'd5, 1'b1};
-            pf_tag1_q        <= 9'(pf_read1_tag);
-            pf_read1_valid_q <= pf_read1_valid;
             // A cached write commits on this edge, after the lookup read:
             // no bytes ahead when the write is in one of the two words.
             pf_ahead_valid_q <=
                 {2{cycle_rw_q || xstate_q != X_TURBO_DONE ||
                    (cycle_addr_q[15:2] != pf_base_addr[15:2] &&
                     cycle_addr_q[15:2] != pf_next_addr[15:2])}};
-            pf_tag_q        <= 9'(pf_read_tag);
-            pf_read_valid_q <= pf_read_valid;
             // A cached write commits on this same edge, after the lookup
             // read. The entry is then good unless the write is to the
             // byte that was looked up.

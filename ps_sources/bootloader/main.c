@@ -3,6 +3,7 @@
 #include "xiltimer.h"
 
 #include "../image_versions.h"
+#include "../lib/board_revision.h"
 #include "../lib/golden_self_update.h"
 #include "../lib/uart.h"
 #include "../lib/multiboot.h"
@@ -106,6 +107,10 @@ int main(void)
     int run_rc;
 
     uart_init_both(GOLDEN_UART_BAUD);
+    board_revision_read();
+    uart_puts(UART0_BASE, "[GOLDEN] Board revision ");
+    uart_puts(UART0_BASE, board_revision_name(board_revision_current()));
+    uart_puts(UART0_BASE, "\r\n");
     golden_led_init();   /* MIO0 status LED, default off */
     current_boot_offset = boot_control_current_qspi_image_offset();
     /* Any reset after this point starts its search at primary. If primary is
@@ -121,6 +126,7 @@ int main(void)
     /* Linked proof that golden validates both product slots. */
     uart_puts(UART0_BASE, MB_GOLDEN_MARKER "\r\n");
     uart_puts(UART1_BASE, MB_GOLDEN_MARKER "\r\n");
+    uart_puts(UART0_BASE, BOARD_REV_COMPAT_MARKER "\r\n");
 
     if (current_boot_offset == GOLDEN_SELF_UPDATE_TRIAL_OFFSET) {
         uart_puts(UART0_BASE, "[GOLDEN] Running golden trial; repairing primary now\r\n");

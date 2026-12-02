@@ -48,7 +48,7 @@ CORE1_SHARED_SOURCES = (
     "compositor_layout.c",
 )
 CORE1_EXCLUDED_LIBS = {
-    "amp.c", "lodepng.c", "psdma.c", "golden_self_update.c",
+    "amp.c", "lodepng.c", "psdma.c", "golden_self_update.c", "board_revision.c",
     "multiboot.c", "multiboot_platform.c",
 }
 

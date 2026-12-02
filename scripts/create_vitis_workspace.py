@@ -1017,6 +1017,14 @@ def create_and_build_app(name, src_subdir, domain="standalone_ps7_cortexa9_0"):
         f"Set {name} optimization to {opt_level}",
         lambda: set_userconfig_optimization(name, opt_level),
     )
+    if name == "bootloader":
+        # Match the release bootloader's reservation. The flash installer
+        # keeps two 4 KiB buffers live while it calls the image validators.
+        run_step(
+            "Set bootloader stack and heap",
+            lambda: ensure_userconfig_flag(
+                name, "-Wl,--defsym,_STACK_SIZE=0x00010000,--defsym,_HEAP_SIZE=0x00010000"),
+        )
     # These sources are only valid/useful in the frontend app: amp.c
     # references core1_blob_start/end emitted by core0, and lodepng.c
     # exists only for the frontend bezel loader.
@@ -1038,6 +1046,7 @@ def create_and_build_app(name, src_subdir, domain="standalone_ps7_cortexa9_0"):
             lambda: ensure_userconfig_sources_absent(
                 "frontend_core1",
                 ["../../../ps_sources/lib/golden_self_update.c",
+                 "../../../ps_sources/lib/board_revision.c",
                  "../../../ps_sources/lib/multiboot.c",
                  "../../../ps_sources/lib/multiboot_platform.c"],
             ),

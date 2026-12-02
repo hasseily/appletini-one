@@ -7,11 +7,11 @@
  * Increment the firmware dev number for each new development image.
  * Drop the dev suffix when preparing a release.
  */
-#define APPLETINI_BOOT_IMAGE_VERSION_SHORT      "B2.0.6"
-#define APPLETINI_BOOT_IMAGE_VERSION_FULL       "Boot B2.0.6"
+#define APPLETINI_BOOT_IMAGE_VERSION_SHORT      "B2.0.7"
+#define APPLETINI_BOOT_IMAGE_VERSION_FULL       "Boot B2.0.7"
 
-#define APPLETINI_FIRMWARE_IMAGE_VERSION_SHORT  "F1.3.11"
-#define APPLETINI_FIRMWARE_IMAGE_VERSION_FULL   "Firmware F1.3.11"
+#define APPLETINI_FIRMWARE_IMAGE_VERSION_SHORT  "F1.3.12dev1"
+#define APPLETINI_FIRMWARE_IMAGE_VERSION_FULL   "Firmware F1.3.12dev1"
 
 /* Current updater/flash layout configuration shown in firmware UI. */
 #define APPLETINI_FLASH_LAYOUT_LABEL            "QSPI 16MB Appletini + Multitini"

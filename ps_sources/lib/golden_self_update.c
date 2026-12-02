@@ -1,4 +1,5 @@
 #include "golden_self_update.h"
+#include "board_revision.h"
 
 #include <limits.h>
 #include <stdarg.h>
@@ -539,6 +540,17 @@ static int target_preflight(const image_reader_t *reader,
                      "golden target lacks the linked multiboot golden capability");
         return XST_FAILURE;
     }
+    if (board_revision_current() != BOARD_REV_A3) {
+        const mb_reader_t mb_reader = {
+            (void *)reader, target_multiboot_read, reader->size
+        };
+        if (board_revision_current() != BOARD_REV_B1 ||
+            mb_require_b1_capability(&mb_reader, 1) != MB_OK) {
+            result_error(out, GSU_E_TARGET_MARKER,
+                         "golden target does not support this board");
+            return XST_FAILURE;
+        }
+    }
     out->payload_size = target->manifest.payload_size;
     out->payload_crc32 = target->manifest.payload_crc32;
     return XST_SUCCESS;
@@ -619,7 +631,8 @@ static int fallback_preflight(qspi_nor_t *nor,
     flash.context = nor;
     flash.read = fallback_flash_read;
     flash.capacity = MB_FLASH_SIZE;
-    if (mb_select(&flash, MB_PRODUCT_NONE, &selected) != MB_OK ||
+    if ((board_revision_current() == BOARD_REV_B1 ? mb_select_b1(&flash, &selected) :
+         mb_select(&flash, MB_PRODUCT_NONE, &selected)) != MB_OK ||
         (selected.product == MB_PRODUCT_NONE && selected.legacy == 0U)) {
         result_error(out, GSU_E_FALLBACK_IMAGE,
                      "no live verified recovery firmware in either slot");

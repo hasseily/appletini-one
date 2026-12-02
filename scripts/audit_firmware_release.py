@@ -286,15 +286,18 @@ def main():
     parser.add_argument("--platform-xsa", type=Path, action="append", default=[])
     parser.add_argument("--core1-elf", type=Path)
     parser.add_argument("--core1-blob", type=Path)
+    parser.add_argument("--golden", type=Path, help="Common A3/B1 Golden BOOT.BIN")
+    parser.add_argument("--golden-elf", type=Path, help="Linked Golden bootloader ELF")
     parser.add_argument("--output", type=Path, default=OUT / "FIRMWARE_AUDIT.json")
     args = parser.parse_args()
     output = args.output.resolve()
     need(output.is_relative_to(ROOT) and not output.exists(),
          "Audit output must be a new file inside this project")
     need(bool(args.core1_elf) == bool(args.core1_blob), "Provide both core1 ELF and blob")
+    need(bool(args.golden) == bool(args.golden_elf), "Provide both Golden image and ELF")
     paths = {name: getattr(args, name).resolve() for name in
              ("firmware", "fsbl", "frontend", "bitstream", "xsa", "run_manifest")}
-    for name in ("candidate_dcp", "core1_elf", "core1_blob"):
+    for name in ("candidate_dcp", "core1_elf", "core1_blob", "golden", "golden_elf"):
         if getattr(args, name):
             paths[name] = getattr(args, name).resolve()
     for i, path in enumerate(args.platform_xsa):
@@ -308,7 +311,9 @@ def main():
         bits = [name for name in z.namelist() if name.lower().endswith(".bit")]
         need(len(bits) == 1 and z.read(bits[0]) == data["bitstream"], "XSA embeds a different bitstream")
         xsa_member = bits[0]
-    footer = image_manifest.verify_image(paths["firmware"], image_manifest.ROLE_FIRMWARE, True)
+    footer = image_manifest.verify_image(
+        paths["firmware"], image_manifest.ROLE_FIRMWARE, True,
+        expected_product="appletini" if args.golden else None)
     need(len(data["firmware"]) <= 0x00600000, "Firmware exceeds the 6 MiB flash slot")
     raw = data["firmware"][:footer.payload_size]
     parts = bootgen_partitions(raw)
@@ -341,6 +346,36 @@ def main():
     need(label in b"".join(s["data"] for s in front_segments), "Wrong loaded frontend version")
     need(boot_label not in b"".join(s["data"] for s in front_segments), "Frontend still embeds a misleading static boot label")
     front_bytes = b"".join(s["data"] for s in front_segments)
+    golden = {"checked": False}
+    if args.golden:
+        identity = b"APPLETINI-A3B1-COMPAT-V1"
+        need(expected.find(bytes.fromhex("3001a00141334231"), 0, 256) >= 0,
+             "Missing A3/B1 USR_ACCESS in explicit FPGA bitstream")
+        need(identity in front_bytes, "Missing A3/B1 capability in frontend loads")
+        golden_footer = image_manifest.verify_image(
+            paths["golden"], image_manifest.ROLE_GOLDEN, True)
+        need(len(data["golden"]) <= 0x00100000, "Golden exceeds the 1 MiB flash slot")
+        golden_raw = data["golden"][:golden_footer.payload_size]
+        golden_parts = bootgen_partitions(golden_raw)
+        fsbl_parts = [p for p in golden_parts if p["image"] == paths["fsbl"].name]
+        loader_parts = [p for p in golden_parts if p["image"] == paths["golden_elf"].name]
+        need(len(fsbl_parts) == 1 and golden_parts[0] is fsbl_parts[0] and
+             len(fsbl_parts) + len(loader_parts) == len(golden_parts) and
+             all(p["attributes"] == 0x10 for p in golden_parts),
+             "Golden must contain only the selected FSBL and Golden bootloader")
+        fsbl_check, _, _, _ = check_elf(golden_raw, fsbl_parts, data["fsbl"], "Golden FSBL")
+        golden_check, golden_segments, _, golden_symbols = check_elf(
+            golden_raw, loader_parts, data["golden_elf"], "Golden bootloader")
+        golden_bytes = b"".join(s["data"] for s in golden_segments)
+        need(identity in golden_bytes, "Missing A3/B1 capability in Golden loads")
+        golden_log_version = ("[GOLDEN] Boot image version: Boot " + args.boot_version).encode("ascii")
+        need(golden_log_version in golden_bytes, "Wrong Golden bootloader version")
+        stack_bytes = golden_symbols["__stack"] - golden_symbols["_stack_end"]
+        heap_bytes = golden_symbols["HeapLimit"] - golden_symbols["HeapBase"]
+        need(stack_bytes == heap_bytes == 0x10000, "Golden stack and heap must each reserve 64 KiB")
+        golden = {"checked": True, "manifest": asdict(golden_footer), "partitions": golden_parts,
+                  "fsbl": fsbl_check, "bootloader": golden_check, "bitstream_usr_access": "0x41334231",
+                  "stack_bytes": stack_bytes, "heap_bytes": heap_bytes}
     golden_display = b"Golden Boot: %s\0" in front_bytes or (
         b"%s: %s   Available: %s\0" in front_bytes and
         b"Golden Boot\0" in front_bytes and
@@ -368,7 +403,7 @@ def main():
               "audited_utc": datetime.now(timezone.utc).isoformat(), "timing": timing,
               "inputs": {name: {"path": str(path), "size_bytes": len(data[name]), "sha256": digest(data[name])}
                          for name, path in paths.items()}, "manifest": asdict(footer), "partitions": parts,
-              "elf_checks": elf_checks, "core1": core1,
+              "elf_checks": elf_checks, "core1": core1, "golden": golden,
               "bitstream": {"xsa_member": xsa_member, "xsa_embedded_bitstream_matches": True,
                             "configuration_matches": True, "endian": "native" if actual == native else "word-swapped",
                             "noop_padding_bytes": padding, "header_fields": bit_fields},

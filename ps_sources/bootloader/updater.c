@@ -1,4 +1,5 @@
 #include "updater.h"
+#include "../lib/board_revision.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -80,8 +81,11 @@ int updater_select_firmware(uint32_t *boot_offset)
     const mb_flash_t *flash = mb_platform_flash();
     mb_selection_t selected;
     mb_metadata_t metadata;
+    const board_revision_t board = board_revision_current();
     if (boot_offset == NULL || flash == NULL ||
-        mb_select(flash, MB_PRODUCT_NONE, &selected) != MB_OK ||
+        (board != BOARD_REV_A3 && board != BOARD_REV_B1) ||
+        (board == BOARD_REV_B1 ? mb_select_b1(flash, &selected) :
+         mb_select(flash, MB_PRODUCT_NONE, &selected)) != MB_OK ||
         (selected.product == MB_PRODUCT_NONE && selected.legacy == 0U)) {
         return XST_FAILURE;
     }
@@ -152,7 +156,11 @@ static void install_update_file(updater_result_t *r, const update_file_t *entry)
     /* Tagged contents choose the slot. Original v1 Appletini F >= 1.1.0 may
      * restore A only after its loaded frontend identity and recovery checks.
      * Filename changes never identify a generic v1 image as either product. */
-    rc = mb_install(flash, &source, &installed);
+    switch (board_revision_current()) {
+    case BOARD_REV_A3: rc = mb_install(flash, &source, &installed); break;
+    case BOARD_REV_B1: rc = mb_install_b1(flash, &source, &installed); break;
+    default: rc = MB_E_UNAVAILABLE; break;
+    }
     fr = f_close(&file);
     if (rc != MB_OK) {
         file_err(r, 20 + rc, entry->source, "multiboot validation or installation failed");

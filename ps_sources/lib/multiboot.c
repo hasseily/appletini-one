@@ -411,6 +411,83 @@ int mb_firmware_validate(const mb_reader_t *reader, mb_image_t *out)
     if (rc==MB_OK) out->product=MB_PRODUCT_APPLETINI;
     return rc;
 }
+/* Bootgen writes PCAP words little endian. Check the AXSS write in the
+ * configuration header before frame data. */
+static int pl_b1_header(const mb_reader_t *r, uint32_t start, uint32_t size)
+{
+    uint8_t header[256];
+    uint32_t offset = 0;
+    if (size > sizeof header) size = sizeof header;
+    if (read_at(r, start, header, size) != MB_OK) return MB_E_READ;
+    while (range(offset, 4U, size) && le32(header + offset) != 0xAA995566U)
+        offset += 4U;
+    offset += 4U;
+    while (range(offset, 4U, size)) {
+        const uint32_t command = le32(header + offset);
+        const uint32_t words = command & 0x7ffU;
+        offset += 4U;
+        if ((command >> 29) != 1U || !range(offset, words * 4U, size))
+            break;
+        if (command == 0x3001A001U)
+            return le32(header + offset) == 0x41334231U ? MB_OK : MB_E_MARKER;
+        offset += words * 4U;
+    }
+    return MB_E_MARKER;
+}
+
+int mb_require_b1_capability(const mb_reader_t *r, int golden)
+{
+    static const uint8_t encoded[] = {
+        0xE4,0xF5,0xF5,0xE9,0xE0,0xF1,0xEC,0xEB,0xEC,0x88,0xE4,0x96,
+        0xE7,0x94,0x88,0xE6,0xEA,0xE8,0xF5,0xE4,0xF1,0x88,0xF3,0x94
+    };
+    uint8_t h[0xa0], iht[64], pht[64], buf[IO_SIZE];
+    char marker[sizeof encoded + 1U];
+    uint32_t payload_size, po, count, previous_end = FRONTEND_EXEC_ADDRESS;
+    int rc = bootgen_validate(r, &payload_size);
+    int executed = 0, found = 0, pl_found = 0;
+    if (rc != MB_OK) return rc;
+    if (read_at(r, 0, h, sizeof h) != MB_OK ||
+        read_at(r, le32(h + 0x98), iht, sizeof iht) != MB_OK)
+        return MB_E_READ;
+    po = le32(h + 0x9c);
+    count = le32(iht + 4);
+    marker_decode(marker, encoded, sizeof encoded);
+    for (uint32_t i = 1U; i < count; ++i) {
+        uint32_t attr, load, exec, start, size, matched = 0;
+        if (read_at(r, po + i * 64U, pht, sizeof pht) != MB_OK) return MB_E_READ;
+        attr = le32(pht + 24) & 0xf0U;
+        load = le32(pht + 12);
+        exec = le32(pht + 16);
+        start = le32(pht + 20) * 4U;
+        size = le32(pht + 4) * 4U;
+        if (attr == 0x20U) {
+            if (golden || pl_found || executed || load || exec) return MB_E_IMAGE;
+            rc = pl_b1_header(r, start, size);
+            if (rc != MB_OK) return rc;
+            pl_found = 1;
+            continue;
+        }
+        if (attr != 0x10U || (!golden && !pl_found) ||
+            load < previous_end || size > UINT32_MAX - load ||
+            (!executed && (load != FRONTEND_EXEC_ADDRESS || exec != FRONTEND_EXEC_ADDRESS)) ||
+            (executed && exec)) return MB_E_IMAGE;
+        executed = 1;
+        previous_end = load + size;
+        for (uint32_t off = 0; off < size && !found;) {
+            uint32_t n = size - off;
+            if (n > sizeof buf) n = sizeof buf;
+            if (read_at(r, start + off, buf, n) != MB_OK) return MB_E_READ;
+            for (uint32_t j = 0; j < n && !found; ++j) {
+                matched = marker_step(marker, matched, buf[j]);
+                found = matched == sizeof encoded;
+            }
+            off += n;
+        }
+    }
+    return executed && found ? MB_OK : MB_E_MARKER;
+}
+
 static int flash_image(const mb_flash_t *f, uint32_t offset, uint32_t capacity,
                        uint32_t product, int legacy, uint32_t role, int golden,
                        mb_image_t *out)
@@ -714,6 +791,44 @@ int mb_golden_available(const mb_flash_t *f, uint32_t *offset_out)
     }
     if (flash_image(f,MB_GOLDEN_TRIAL_OFFSET,MB_GOLDEN_SIZE,0,1,1U,1,&image)==MB_OK) {
         if (offset_out) *offset_out=MB_GOLDEN_TRIAL_OFFSET;
+        return MB_OK;
+    }
+    return MB_E_UNAVAILABLE;
+}
+
+int mb_select_b1(const mb_flash_t *f, mb_selection_t *out)
+{
+    mb_image_t image;
+    flash_reader_t context;
+    mb_reader_t reader;
+    int rc;
+    if (!out) return MB_E_ARGUMENT;
+    memset(out, 0, sizeof *out);
+    rc = mb_slot_verify(f, MB_PRODUCT_APPLETINI, &image);
+    if (rc != MB_OK) return rc;
+    if (image.version != 2U) return MB_E_UNAVAILABLE;
+    reader = slot_reader(f, MB_APPLETINI_OFFSET, image.image_size, &context);
+    rc = mb_require_b1_capability(&reader, 0);
+    if (rc != MB_OK) return rc;
+    out->product = MB_PRODUCT_APPLETINI;
+    out->boot_offset = MB_APPLETINI_OFFSET;
+    out->image = image;
+    return MB_OK;
+}
+
+int mb_golden_available_b1(const mb_flash_t *f, uint32_t *offset_out)
+{
+    if (!flash_valid(f, 0)) return MB_E_ARGUMENT;
+    for (uint32_t offset = MB_GOLDEN_OFFSET; offset <= MB_GOLDEN_TRIAL_OFFSET;
+         offset += MB_GOLDEN_TRIAL_OFFSET) {
+        flash_reader_t context;
+        mb_reader_t reader;
+        mb_image_t image;
+        if (flash_image(f, offset, MB_GOLDEN_SIZE, 0, 1, 1U, 1, &image) != MB_OK)
+            continue;
+        reader = slot_reader(f, offset, image.image_size, &context);
+        if (mb_require_b1_capability(&reader, 1) != MB_OK) continue;
+        if (offset_out) *offset_out = offset;
         return MB_OK;
     }
     return MB_E_UNAVAILABLE;
@@ -1094,13 +1209,18 @@ int mb_update_finish(const mb_flash_t *f, const mb_image_t *source)
     if (legacy) m.request_product=MB_PRODUCT_APPLETINI;
     return metadata_commit(f,&m);
 }
-int mb_install(const mb_flash_t *f, const mb_reader_t *source, mb_image_t *out)
+static int install(const mb_flash_t *f, const mb_reader_t *source, mb_image_t *out,
+                   int require_b1)
 {
     mb_image_t image; uint8_t buf[IO_SIZE],verify[IO_SIZE],ident[4],zero[4]={0};
-    uint32_t base,capacity,off; int rc;
+    uint32_t base,capacity,off,state=crc32_init(); int rc;
     if (!flash_valid(f,1) || !source || !out) return MB_E_ARGUMENT;
     memset(out,0,sizeof *out);
     rc=mb_firmware_validate(source,&image); if (rc!=MB_OK) return rc;
+    if (require_b1) {
+        if (image.product!=MB_PRODUCT_APPLETINI || image.version!=2U) return MB_E_UNAVAILABLE;
+        rc=mb_require_b1_capability(source,0); if (rc!=MB_OK) return rc;
+    }
     capacity=mb_product_capacity(image.product); base=mb_product_offset(image.product);
     if (image.image_size>capacity) return MB_E_IMAGE;
     rc=mb_update_begin(f,image.product); if (rc!=MB_OK) return rc;
@@ -1113,15 +1233,29 @@ int mb_install(const mb_flash_t *f, const mb_reader_t *source, mb_image_t *out)
         uint32_t n=image.image_size-off;
         if (n>IO_SIZE) n=IO_SIZE;
         if (read_at(source,off,buf,n)!=MB_OK) return MB_E_READ;
+        if (require_b1) state=crc32_update(state,buf,n);
         if (off<=BOOT_IDENT_OFFSET && BOOT_IDENT_OFFSET-off<n) memset(buf+BOOT_IDENT_OFFSET-off,0xff,4);
         if (f->program(f->context,base+off,buf,n)) return MB_E_PROGRAM;
         if (f->read(f->context,base+off,verify,n)) return MB_E_READ;
         if (memcmp(buf,verify,n)) return MB_E_VERIFY;
         off+=n;
     }
+    /* BootROM may see XLNX even if metadata was never committed. Verify that
+     * the bytes read back are from the same compatible source we preflighted. */
+    if (require_b1 && crc32_finish(state)!=image.image_crc32) return MB_E_VERIFY;
     if (f->program(f->context,base+BOOT_IDENT_OFFSET,ident,4)) return MB_E_PROGRAM;
     rc=mb_update_finish(f,&image);
     if (rc!=MB_OK) return rc;
     *out=image;
     return MB_OK;
+}
+
+int mb_install(const mb_flash_t *f, const mb_reader_t *source, mb_image_t *out)
+{
+    return install(f, source, out, 0);
+}
+
+int mb_install_b1(const mb_flash_t *f, const mb_reader_t *source, mb_image_t *out)
+{
+    return install(f, source, out, 1);
 }

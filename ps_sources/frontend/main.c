@@ -16,6 +16,7 @@
 #include "../lib/framebuffer.h"
 #include "../lib/uart.h"
 #include "../lib/common.h"
+#include "../lib/board_revision.h"
 #include "../lib/axisimple_mmio.h"
 #include "../lib/i2c.h"
 #include "../lib/dac_ak4493.h"
@@ -2115,6 +2116,11 @@ static void control_reboot_qspi_image(void *ctx, uint32_t boot_offset)
 
     (void)ctx;
 
+    if (board_revision_park_bus() != 0) {
+        uart_puts(UART0_BASE, "Apple bus park timed out; power cycle required\r\n");
+        return;
+    }
+
     /* Select the 32 KiB-aligned QSPI image used by the next soft reset. */
     REG_WRITE(slcr_unlock, slcr_unlock_key);
     REG_WRITE(devcfg_multiboot, multiboot & 0x1FFFU);
@@ -2129,7 +2135,13 @@ static void control_reboot_qspi_image(void *ctx, uint32_t boot_offset)
 
 static void control_reboot_system(void *ctx)
 {
-    control_reboot_qspi_image(ctx, GOLDEN_SELF_UPDATE_PRIMARY_OFFSET);
+    uint32_t offset = GOLDEN_SELF_UPDATE_PRIMARY_OFFSET;
+    if (board_revision_current() == BOARD_REV_B1 &&
+        mb_platform_golden_offset(&offset) != MB_OK) {
+        uart_puts(UART0_BASE, "No compatible Golden image; restart cancelled\r\n");
+        return;
+    }
+    control_reboot_qspi_image(ctx, offset);
 }
 
 static int control_write_multiboot_checked(uint32_t value)
@@ -2734,6 +2746,11 @@ static void control_service_firmware_switch(config_menu_t *menu)
     uart_puts(UART0_BASE, golden_updater ?
         "Saved media; rebooting into Golden updater\r\n" :
         "multiboot: saved media; rebooting through golden\r\n");
+    if (board_revision_park_bus() != 0) {
+        error = "APPLE BUS PARK TIMED OUT; POWER CYCLE REQUIRED";
+        g_firmware_switch_fault = 1U;
+        goto failed;
+    }
     control_reboot_preselected_golden();
     return;
 
@@ -2923,6 +2940,10 @@ static void control_service_golden_boot_update(config_menu_t *menu)
     (void)usb_storage_service_disconnect();
     Xil_DCacheFlush();
     uart_puts(UART0_BASE, "Golden Boot: trial verified; rebooting into the new Golden\r\n");
+    if (board_revision_park_bus() != 0) {
+        error = "Apple bus park timed out; power cycle required";
+        goto failed;
+    }
     control_reboot_preselected_golden();
     return;
 
@@ -4809,6 +4830,16 @@ int main(void)
 
     axisimple_mmio_mmu_init();
     uart_init_both(921600U);
+    board_revision_read();
+    uart_puts(UART0_BASE, "Board revision ");
+    uart_puts(UART0_BASE, board_revision_name(board_revision_current()));
+    uart_puts(UART0_BASE, "\r\n");
+    if (board_revision_publish() != 0) {
+        uart_puts(UART0_BASE, "Board ID handoff failed; Apple bus disabled\r\n");
+        for (;;) {
+            __asm__ volatile ("wfi");
+        }
+    }
 
     memset(&ui, 0, sizeof(ui));
     slot2_gamepad_service_init();
@@ -4818,6 +4849,7 @@ int main(void)
     uart_puts(UART0_BASE, "text_ui_test main start\r\n");
     uart_puts(UART0_BASE, "Firmware image: " APPLETINI_FIRMWARE_IMAGE_VERSION_FULL "\r\n");
     uart_puts(UART0_BASE, MB_APPLETINI_MARKER "\r\n");
+    uart_puts(UART0_BASE, BOARD_REV_COMPAT_MARKER "\r\n");
     uart_puts(UART0_BASE, "Debug UART: UART0\r\n");
     uart_puts(UART0_BASE, "Control UART: UART1 + UART0\r\n");
     uart_puts(UART0_BASE, "==============================\r\n");

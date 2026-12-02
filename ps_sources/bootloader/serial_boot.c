@@ -13,6 +13,7 @@
 #include "../image_versions.h"
 #include "../lib/crc32.h"
 #include "../lib/golden_self_update.h"
+#include "../lib/board_revision.h"
 #include "../lib/multiboot_platform.h"
 #include "../lib/number_parse.h"
 #include "../lib/qspi_nor.h"
@@ -647,6 +648,12 @@ static serial_boot_action_t select_firmware_command(int argc, char **argv)
         return SERIAL_BOOT_ACTION_NONE;
     }
     product = str_ieq(argv[1], "appletini") ? MB_PRODUCT_APPLETINI : MB_PRODUCT_MULTITINI;
+    if (board_revision_current() != BOARD_REV_A3) {
+        if (board_revision_current() == BOARD_REV_B1 && product == MB_PRODUCT_APPLETINI)
+            return SERIAL_BOOT_ACTION_BOOT_FIRMWARE;
+        serial_puts_both("[SER] Product unavailable on this board\r\n");
+        return SERIAL_BOOT_ACTION_NONE;
+    }
     flash = mb_platform_flash();
     if (flash == NULL) {
         serial_puts_both("[SER] Firmware selection failed: flash unavailable\r\n");

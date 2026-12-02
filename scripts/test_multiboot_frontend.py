@@ -97,6 +97,7 @@ static psdma_owner_t dma_owner;
 static unsigned dma_busy,dma_claims,dma_releases,dma_granted;
 static unsigned reset_cleanups,late_pending;
 static unsigned cpu1_hold_error, restart_calls;
+static unsigned park_error;
 static unsigned online_busy, update_allowed, online_failures, last_request_product;
 static unsigned online_prepare_calls;
 static int online_prepare_result;
@@ -230,7 +231,12 @@ static uint32_t amp_release_core1(void) { ++restart_calls; return 0U; } /* Hold 
 static void compositor_request_full_refresh(void) {}
 static void Xil_DCacheFlush(void) {}
 static void uart_puts(uint32_t uart, const char *text) { (void)uart; (void)text; }
+static int board_revision_park_bus(void) {
+    event('P');
+    return (int)park_error;
+}
 static void control_reboot_preselected_golden(void) {
+    assert(event_count && events[event_count-1]=='P');
     assert(hw_multiboot==(requests ? 32U : MB_GOLDEN_OFFSET));
     if(!isolated && host_allowed) {
         assert(hw_vtw&CARD_CTRL_VTW_CTRL_APPLE_RES_BIT);
@@ -275,6 +281,7 @@ static config_menu_t prepare(void) {
     dma_owner=PSDMA_OWNER_NONE; dma_busy=dma_claims=dma_releases=dma_granted=0;
     reset_cleanups=late_pending=0;
     cpu1_hold_error=restart_calls=0;
+    park_error=0;
     online_busy=online_failures=last_request_product=0; update_allowed=1;
     online_prepare_calls=0; online_prepare_result=0;
     event_count=0; events[0]=0;
@@ -426,6 +433,12 @@ int main(void) {
     assert(dma_owner==PSDMA_OWNER_FIRMWARE_UPDATE&&!dma_releases);
     assert(!reset_cleanups);
     assert(hw_multiboot==32 && strstr(menu.status,"RECOVERY FAILED"));
+    menu=prepare(); park_error=1;
+    control_service_firmware_switch(&menu);
+    assert(strchr(events,'P') && !strchr(events,'B'));
+    assert(!resets && hw_multiboot==64 && clears==1);
+    assert(g_firmware_switch_active && g_firmware_switch_fault && menu.status_warning);
+    assert(dma_owner==PSDMA_OWNER_FIRMWARE_UPDATE && !dma_releases);
     menu=prepare(); pending_count=3;
     control_service_firmware_switch(&menu);
     assert(resets==1 && worker_calls==1 && requests==1 && !pending_count);

@@ -85,6 +85,9 @@ int mb_image_validate(const mb_reader_t *reader, uint32_t expected_product,
  * APPLETINI without altering its original payload or manifest. Generic v1
  * Multitini/unknown images remain migration fallbacks, not update candidates. */
 int mb_firmware_validate(const mb_reader_t *reader, mb_image_t *out);
+/* Call after full image validation. The marker must be in loaded PS bytes.
+ * Firmware must also have one PL partition with the A3/B1 configuration ID. */
+int mb_require_b1_capability(const mb_reader_t *reader, int golden);
 /* Verify a tagged Appletini firmware or manifest Golden download and return
  * its stable F/B version from loaded CPU0 bytes. Never writes flash. */
 int mb_update_image_validate(const mb_reader_t *reader, uint8_t is_golden,
@@ -102,6 +105,7 @@ int mb_slot_verify(const mb_flash_t *flash, uint32_t product, mb_image_t *out);
  * only tagged probes omit payload reads. out may be NULL. */
 int mb_slot_probe(const mb_flash_t *flash, uint32_t product, mb_image_t *out);
 int mb_golden_available(const mb_flash_t *flash, uint32_t *boot_offset_out);
+int mb_golden_available_b1(const mb_flash_t *flash, uint32_t *boot_offset_out);
 /* Discover the linked version in the installed Golden executable, preferring
  * the primary copy and falling back to trial only on validation/read failure.
  * Manifest images require their complete payload CRC and Golden identity.
@@ -116,6 +120,7 @@ int mb_golden_installed_version(const mb_flash_t *flash, char *version,
  * Unknown legacy remains the last fallback and needs old v4 metadata or a
  * committed legacy record, plus a complete live recovery-capable v1 image. */
 int mb_select(const mb_flash_t *flash, uint32_t requested, mb_selection_t *out);
+int mb_select_b1(const mb_flash_t *flash, mb_selection_t *out);
 int mb_set_default(const mb_flash_t *flash, uint32_t product);
 int mb_set_request(const mb_flash_t *flash, uint32_t product);
 /* Validate Golden live, probe committed target eligibility/headers/footer,
@@ -134,5 +139,6 @@ int mb_clear_request(const mb_flash_t *flash);
 int mb_update_begin(const mb_flash_t *flash, uint32_t product);
 int mb_update_finish(const mb_flash_t *flash, const mb_image_t *image);
 int mb_install(const mb_flash_t *flash, const mb_reader_t *source, mb_image_t *out);
+int mb_install_b1(const mb_flash_t *flash, const mb_reader_t *source, mb_image_t *out);
 
 #endif

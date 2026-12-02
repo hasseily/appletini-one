@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 #include "multiboot_platform.h"
+#include "board_revision.h"
 #include "qspi_nor.h"
 #include "xstatus.h"
 
@@ -13,6 +14,15 @@ static int golden_cached;
 static int golden_cached_available;
 static int golden_cached_version_status = MB_E_UNAVAILABLE;
 static char golden_cached_version[32];
+
+static int golden_available(uint32_t *offset)
+{
+    switch (board_revision_current()) {
+    case BOARD_REV_A3: return mb_golden_available(&flash, offset);
+    case BOARD_REV_B1: return mb_golden_available_b1(&flash, offset);
+    default: return MB_E_UNAVAILABLE;
+    }
+}
 
 static int flash_read(void *context, uint32_t offset, void *destination, uint32_t length)
 {
@@ -56,7 +66,12 @@ int mb_platform_status(uint32_t current_product, mb_platform_status_t *status)
     if (status == NULL) return MB_E_ARGUMENT;
     memset(status, 0, sizeof(*status));
     if (mb_platform_open() != MB_OK) return MB_E_READ;
-    status->golden_available = mb_golden_available(&flash, &golden_offset) == MB_OK;
+    status->golden_available = golden_available(&golden_offset) == MB_OK;
+    if (board_revision_current() == BOARD_REV_B1) {
+        status->appletini_present = mb_select_b1(&flash, &selection) == MB_OK;
+        status->default_product = MB_PRODUCT_APPLETINI;
+        return MB_OK;
+    }
     status->appletini_present = mb_slot_verify(&flash, MB_PRODUCT_APPLETINI, NULL) == MB_OK;
     status->multitini_present = mb_slot_verify(&flash, MB_PRODUCT_MULTITINI, NULL) == MB_OK;
     if (mb_metadata_load(&flash, &metadata) == MB_OK) {
@@ -80,7 +95,7 @@ static int cache_golden_identity(void)
 {
     if (golden_cached) return MB_OK;
     if (mb_platform_open() != MB_OK) return MB_E_READ;
-    golden_cached_available = mb_golden_available(&flash, NULL) == MB_OK;
+    golden_cached_available = golden_available(NULL) == MB_OK;
     golden_cached_version_status = mb_golden_installed_version(&flash,
         golden_cached_version, (uint32_t)sizeof(golden_cached_version), NULL);
     /* Flash writes and boot decisions still validate live images. A successful
@@ -110,6 +125,11 @@ int mb_platform_status_ui(uint32_t current_product, mb_platform_status_t *status
     memset(status, 0, sizeof(*status));
     if (cache_golden_identity() != MB_OK) return MB_E_READ;
     status->golden_available = golden_cached_available;
+    if (board_revision_current() == BOARD_REV_B1) {
+        status->appletini_present = mb_slot_probe(&flash, MB_PRODUCT_APPLETINI, NULL) == MB_OK;
+        status->default_product = MB_PRODUCT_APPLETINI;
+        return MB_OK;
+    }
     rc = mb_metadata_load(&flash, &metadata);
     if (rc == MB_E_READ) return rc;
     if (rc == MB_OK) {
@@ -128,11 +148,15 @@ int mb_platform_status_ui(uint32_t current_product, mb_platform_status_t *status
 
 int mb_platform_set_default(uint32_t product)
 {
+    if (board_revision_current() == BOARD_REV_B1)
+        return product == MB_PRODUCT_APPLETINI ? MB_OK : MB_E_UNAVAILABLE;
     return mb_platform_open() == MB_OK ? mb_set_default(&flash, product) : MB_E_READ;
 }
 
 int mb_platform_request(uint32_t product)
 {
+    if (board_revision_current() == BOARD_REV_B1)
+        return product == MB_PRODUCT_APPLETINI ? MB_OK : MB_E_UNAVAILABLE;
     return mb_platform_open() == MB_OK ? mb_set_request(&flash, product) : MB_E_READ;
 }
 
@@ -140,6 +164,10 @@ int mb_platform_prepare_request(uint32_t product, uint32_t *golden_offset)
 {
     if (golden_offset == NULL) return MB_E_ARGUMENT;
     *golden_offset = UINT32_MAX;
+    if (board_revision_current() == BOARD_REV_B1) {
+        if (product != MB_PRODUCT_APPLETINI) return MB_E_UNAVAILABLE;
+        return mb_platform_golden_offset(golden_offset);
+    }
     return mb_platform_open() == MB_OK ?
         mb_prepare_request(&flash, product, golden_offset) : MB_E_READ;
 }
@@ -170,5 +198,5 @@ int mb_platform_clear_request(void)
 
 int mb_platform_golden_offset(uint32_t *offset)
 {
-    return mb_platform_open() == MB_OK ? mb_golden_available(&flash, offset) : MB_E_READ;
+    return mb_platform_open() == MB_OK ? golden_available(offset) : MB_E_READ;
 }

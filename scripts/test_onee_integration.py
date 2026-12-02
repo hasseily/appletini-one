@@ -14,6 +14,7 @@ OUT_DIR = ROOT / "build" / "onee_integration_sim"
 APPLE_TOP = ROOT / "hdl" / "apple" / "apple_top.sv"
 WRAPPER = ROOT / "hdl" / "apple" / "apple_bus_wrapper.sv"
 TOP = ROOT / "hdl" / "appletini_yarz_top.sv"
+BOARD_PADS = ROOT / "hdl" / "apple" / "apple_bus_board.sv"
 XDC = ROOT / "hdl" / "constraints" / "appletini_yarz.xdc"
 BENCH = ROOT / "hdl" / "sim" / "tb_apple_bus_isolation.sv"
 
@@ -50,6 +51,7 @@ def run(command: list[str], log_name: str) -> str:
 def static_checks() -> None:
     apple_top = APPLE_TOP.read_text(encoding="utf-8")
     wrapper = WRAPPER.read_text(encoding="utf-8")
+    board_pads = BOARD_PADS.read_text(encoding="utf-8")
     top = TOP.read_text(encoding="utf-8")
     xdc = XDC.read_text(encoding="utf-8")
 
@@ -96,13 +98,13 @@ def static_checks() -> None:
         ("apple_devsel_n_raw", "apple_devsel_n_pin"),
         ("apple_reset_n_raw", "apple_res_pin"),
         ("apple_inh_n_raw", "apple_inh_pin"),
-        ("apple_irq_n_raw", "apple_irq_pin"),
+        ("apple_irq_n_raw", "board_is_b1 ? apple_dma_pin : apple_irq_pin"),
         ("apple_nmi_n_raw", "apple_nmi_pin"),
         ("apple_rdy_n_raw", "apple_rdy_pin"),
-        ("apple_dma_n_raw", "apple_dma_pin"),
+        ("apple_dma_n_raw", "board_is_b1 ? apple_irq_pin : apple_dma_pin"),
     ):
         require(
-            re.search(rf"\.{port}\s*\({signal}\)", apple_top) is not None,
+            re.search(rf"\.{port}\s*\({re.escape(signal)}\)", apple_top) is not None,
             f"guard input {port} must use raw {signal}",
         )
     require(
@@ -111,8 +113,9 @@ def static_checks() -> None:
     )
     require(
         "assign tini_aux_oe_pin = !physical_bus_isolate;" in apple_top and
-        ".tini_aux_oe_pin(a2fpga_oe_n_aux)" in top and
-        "assign a2fpga_oe_n_aux = 1'b1;" not in top,
+        ".tini_aux_oe_pin(a3_aux_enable)" in top and
+        ".aux_enable_pad(a2fpga_oe_n_aux)" in top and
+        "board_is_b1 ? b1_dmao_enable : (a3_aux_enable && !park_q)" in board_pads,
         "ONE//e must disable the bidirectional auxiliary translator",
     )
     for port, signal in (
@@ -167,8 +170,9 @@ def static_checks() -> None:
         "physical wrapper must remain separate and receive the direct kill",
     )
     require(
-        "assign apple_reset_n_out = physical_bus_fault_isolate ? 1'b1 :" in apple_top,
-        "dedicated physical RESET must release under isolation",
+        "assign apple_reset_n_out = board_id_valid && !board_park_request &&" in apple_top and
+        "(physical_bus_fault_isolate ||" in apple_top,
+        "physical RESET must release under ONE//e isolation after board identification",
     )
     require(
         "onee_enable_effective ||" in apple_top and
@@ -179,17 +183,16 @@ def static_checks() -> None:
 
     for contract in (
         "ab_write.wr_addr_rw_en && inh_allowed &&\n"
-        "                                !physical_bus_isolate",
-        "physical_bus_emit_allowed = bus_emit_state && !physical_bus_isolate;",
+        "                             !physical_bus_isolate;",
+        "physical_bus_emit_allowed = bus_emit_state && !physical_bus_isolate &&",
         "physical_data_override_allowed = data_override_safe &&\n"
-        "                                           !physical_bus_isolate;",
+        "        !physical_bus_isolate && !b1_drive_without_grant;",
         ".I0(physical_bus_emit_allowed)",
         ".I5(physical_data_override_allowed)",
         ".O(apple_data_enable)",
-        "wire apple_irq_drive_low = !physical_bus_isolate",
-        "assign apple_inh_pin = (!physical_bus_isolate",
+        "assign apple_irq_drive_low = rstn && !physical_bus_isolate",
+        "assign apple_inh_drive_low = !physical_bus_isolate",
         "wire apple_dma_requested = !physical_bus_isolate",
-        "assign tini_oe_pin       = tini_5v_pin;",
     ):
         require(contract in wrapper, f"missing physical isolation gate: {contract}")
 
@@ -206,6 +209,7 @@ def main() -> int:
             "--sv",
             str(ROOT / "hdl" / "globals.sv"),
             str(ROOT / "hdl" / "cdc_bus_sampled.sv"),
+            str(ROOT / "hdl" / "apple" / "apple_b1_dma_owner.sv"),
             str(WRAPPER),
             str(BENCH),
         ],

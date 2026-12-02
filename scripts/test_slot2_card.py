@@ -33,7 +33,7 @@ def integration_checks() -> None:
         ".resetn(rstn[3])",
         ".card_resetn(rstn[2])",
         ".enabled(card_slot2_enable)",
-        ".ab_read(gate_slot_ab(data_phase_ab_read,card_slot2_bus_enable,8'h04,iigs_bus_permissions))",
+        ".ab_read(gate_slot_ab(slot_data_phase_ab_read,card_slot2_bus_enable,8'h04,iigs_bus_permissions))",
         ".ps_wr_en(as_client.awvalid)",
         ".ps_rdata(slot2_ps_rdata)",
         ".mouse_selected(slot2_mouse_selected)",
@@ -126,11 +126,11 @@ def main() -> int:
     )
     shutil.copyfile(ROOT / ROM, OUT_DIR / Path(ROM).name)
     sources = [
+        "hdl/globals.sv",
         *(path for path in PHASOR_SOURCES if path not in {
             "hdl/globals.sv", "hdl/apple/apple_bus_write_arbiter.sv",
             "hdl/sim/tb_vtw_ssi263_bus.sv",
         }),
-        "hdl/globals.sv",
         "hdl/apple/apple_bus_write_arbiter.sv",
         "hdl/apple/mouse_card.sv",
         "hdl/apple/slot2_gamepad_card.sv",

@@ -306,7 +306,7 @@ def test_disk2_slot6_uses_boot_handoff_gate() -> None:
             "wire disk2_card_enabled =\n"
             "        card_slot6_bus_enable &&\n"
             "        (onee_enable_effective || disk2_active_timing_q);" in source and
-            ".ab_read(gate_slot_ab(data_phase_ab_read, disk2_card_enabled, 8'h40, iigs_bus_permissions))" in source and
+            ".ab_read(gate_slot_ab(slot_data_phase_ab_read, disk2_card_enabled, 8'h40, iigs_bus_permissions))" in source and
             "wire disk2_live_handoff_serve =\n"
             "        !onee_enable_effective && card_slot6_bus_enable && disk2_active &&\n"
             "        !disk2_active_timing_q;" in source and

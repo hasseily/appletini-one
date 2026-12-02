@@ -1,0 +1,111 @@
+`timescale 1ns / 1ps
+
+module apple_b1_dma_owner #(
+    // At 133.333 MHz, 512 clocks without an accepted PHI0 edge is 3.84 us.
+    parameter int PHI0_TIMEOUT_CLKS = 512
+) (
+    input  logic clk,
+    input  logic board_b1_valid,
+    input  logic request,
+    input  logic permitted,
+    input  logic phi0_edge,
+    input  logic drive_point,
+    input  logic grant_raw,
+    input  logic grant_sample,
+    input  logic dma_n_sample,
+    output logic dma_drive_low,
+    output logic dmao_enable,
+    output logic owned,
+    output logic client_owned,
+    output logic abort_request
+);
+    typedef enum logic [2:0] {IDLE, BLOCK, ASSERT_DMA, OWNED, HANDBACK} state_t;
+    state_t state = IDLE;
+    localparam int AGE_WIDTH = $clog2(PHI0_TIMEOUT_CLKS + 1);
+    logic [AGE_WIDTH-1:0] edge_age = '1;
+    logic [2:0] settle = '0;
+    logic require_new_request = 1'b0;
+    logic grant_guard = 1'b0;
+
+    // Latch even a grant loss shorter than a fabric period. A returning
+    // grant cannot re-enable a driver until this transaction has ended.
+    always_ff @(posedge clk or negedge grant_raw) begin
+        if (!grant_raw)
+            grant_guard <= 1'b0;
+        else if (state == IDLE)
+            grant_guard <= grant_sample;
+    end
+
+    // Only the pad path uses the raw grant and asynchronous inhibit. The
+    // requesters and ownership FSM use synchronized grant-loss information.
+    logic grant_guard_sync;
+    cdc_bit_sync grant_guard_cdc (
+        .clk(clk), .resetn(1'b1), .din(grant_guard), .dout(grant_guard_sync)
+    );
+    wire clock_live = edge_age < AGE_WIDTH'(PHI0_TIMEOUT_CLKS);
+    wire can_drive = board_b1_valid && permitted &&
+                     clock_live && grant_guard_sync && grant_sample;
+    wire pad_grant = clock_live && grant_raw && grant_guard;
+    assign dma_drive_low = board_b1_valid && permitted && pad_grant &&
+                           (state == ASSERT_DMA || state == OWNED);
+    assign dmao_enable = state == IDLE;
+    assign owned = pad_grant && state == OWNED;
+    assign client_owned = can_drive && state == OWNED;
+    assign abort_request = request && (require_new_request ||
+                           ((state == ASSERT_DMA || state == OWNED) && !can_drive));
+
+    // Keep the handback state across bus reset or isolation. Those conditions
+    // revoke permission immediately, but the outgoing grant still waits for
+    // the actual motherboard /DMA voltage to reach the sense buffer threshold.
+    always_ff @(posedge clk) begin
+        if (!board_b1_valid)
+            edge_age <= '1;
+        else if (phi0_edge)
+            edge_age <= '0;
+        else if (clock_live)
+            edge_age <= edge_age + 1'b1;
+
+        if (!request)
+            require_new_request <= 1'b0;
+
+        case (state)
+            IDLE: begin
+                if (drive_point && request && can_drive &&
+                    dma_n_sample && !require_new_request) begin
+                    state <= BLOCK;
+                    settle <= '0;
+                end
+            end
+            BLOCK: begin
+                // Allow 30 ns between commanding U334/U434 to block the
+                // outgoing grant and asserting the separate /DMA driver.
+                if (!request || !can_drive || !dma_n_sample) begin
+                    state <= IDLE;
+                end else if (settle == 3'd3) begin
+                    state <= ASSERT_DMA;
+                end else begin
+                    settle <= settle + 1'b1;
+                end
+            end
+            ASSERT_DMA, OWNED: begin
+                // If /DMA never went low, stop at the next drive point.
+                if (!request || !can_drive || (state == ASSERT_DMA && drive_point)) begin
+                    state <= HANDBACK;
+                    settle <= '0;
+                    require_new_request <= request;
+                end else if (!dma_n_sample) begin
+                    state <= OWNED;
+                end
+            end
+            HANDBACK: begin
+                // Flush the pad buffer and synchronizer before trusting a
+                // high sample. This is a minimum, independent of bus RC rise.
+                if (settle != 3'd7)
+                    settle <= settle + 1'b1;
+                else if (dma_n_sample)
+                    state <= IDLE;
+            end
+            default: state <= IDLE;
+        endcase
+    end
+endmodule

@@ -17,7 +17,9 @@
 // PHI1, /DMA transitions stay inside PHI1, no queue drops, no invalid
 // routes, and the 1 MHz lock paces the core to one cycle per Apple cycle.
 
-module tb_vtw_system;
+module tb_vtw_system #(
+    parameter bit BOARD_B1 = 1'b0
+);
 
     timeunit 1ns;
     timeprecision 1ps;
@@ -40,6 +42,12 @@ module tb_vtw_system;
     wire        apple_rdy_pin;
     wire        apple_dma_pin;
     wire        apple_nmi_pin;
+    wire        dma_drive_low, dmao_enable;
+    wire        b1_dma_n;
+
+    // Deliberately delay the simulated release independently of the command.
+    assign #(120ns, 0ns) b1_dma_n = !dma_drive_low;
+    assign apple_dma_pin = BOARD_B1 && !b1_dma_n ? 1'b0 : 1'bz;
 
     assign (weak0, weak1) apple_data_pin = 8'hFF;
     assign (weak0, weak1) apple_addr_pin = 16'hFFFF;
@@ -71,7 +79,7 @@ module tb_vtw_system;
 
     logic tini_oe_pin, tini_addr_dir_pin, tini_data_dir_pin;
 
-    apple_bus_wrapper wrapper_i (
+    apple_bus_wrapper #(.EXTERNAL_BOARD_PADS(BOARD_B1)) wrapper_i (
         .clk(clk),
         .rstn(rstn),
         .physical_bus_isolate(1'b0),
@@ -84,6 +92,15 @@ module tb_vtw_system;
         .m2sel_active_high(1'b0),
         .host_is_iiplus(1'b0),
         .iiplus_dma_refresh_active(1'b0),
+        .board_b1_valid(BOARD_B1),
+        .apple_iosel_n_pin(1'b1),
+        .apple_iostrb_n_pin(1'b1),
+        .apple_dma_in_pin(1'b1),
+        .apple_irq_sense_n(apple_dma_pin), // B1 ball V19
+        .apple_dma_sense_n(apple_irq_pin), // B1 ball U22
+        .apple_inh_sense_n(apple_inh_pin),
+        .b1_dma_pin_drive_low(dma_drive_low),
+        .b1_dmao_enable(dmao_enable),
         .apple_data_pin(apple_data_pin),
         .apple_addr_pin(apple_addr_pin),
         .apple_rw_pin(apple_rw_pin),
@@ -549,11 +566,20 @@ module tb_vtw_system;
         end
     end
 
-    /* /DMA transitions only during PHI1 (Apple IIe Tech Note #2). */
+    /* Acquisition must start during PHI1. B1 can release asynchronously
+     * when reset revokes permission, and the bus can rise later. */
     always @(apple_dma_pin) begin
         if (rstn) begin
-            check(phi0 === 1'b0, "/DMA transition outside PHI1");
+            if (!BOARD_B1 || apple_dma_pin === 1'b0)
+                check(phi0 === 1'b0, "/DMA transition outside PHI1");
+            if (BOARD_B1 && apple_dma_pin === 1'b0)
+                check(dmao_enable === 1'b0, "DMA asserted before the grant was blocked");
         end
+    end
+
+    always @(posedge dmao_enable) begin
+        if (BOARD_B1 && rstn)
+            check(apple_dma_pin === 1'b1, "grant returned before physical DMA released");
     end
 
     // ------------------------------------------------------------------
@@ -1529,4 +1555,8 @@ module tb_vtw_system;
         $finish;
     end
 
+endmodule
+
+module tb_vtw_system_b1;
+    tb_vtw_system #(.BOARD_B1(1'b1)) system_bench();
 endmodule

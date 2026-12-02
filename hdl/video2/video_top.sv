@@ -44,6 +44,9 @@ module video_top (
     output logic [4:0]   dvi_red,
     output logic [5:0]   dvi_grn,
     output logic [4:0]   dvi_blu,
+    output logic [2:0]   dvi_red_low,
+    output logic [1:0]   dvi_grn_low,
+    output logic [2:0]   dvi_blu_low,
     output logic         dvi_clk,
     output logic         dvi_de,
     output logic         dvi_hsync,
@@ -310,9 +313,14 @@ module video_top (
     // ------------------------------------------------------------------
     // DVI output stage -- pixel_clk domain
     // ------------------------------------------------------------------
-    (* IOB = "TRUE" *) reg [4:0] dvi_red_r;
-    (* IOB = "TRUE" *) reg [5:0] dvi_grn_r;
-    (* IOB = "TRUE" *) reg [4:0] dvi_blu_r;
+    // Keep distinct launch registers so the repeated bits can use their
+    // own IOBs at the same clock edge as the original RGB565 pins.
+    (* IOB = "TRUE", DONT_TOUCH = "TRUE" *) reg [4:0] dvi_red_r;
+    (* IOB = "TRUE", DONT_TOUCH = "TRUE" *) reg [5:0] dvi_grn_r;
+    (* IOB = "TRUE", DONT_TOUCH = "TRUE" *) reg [4:0] dvi_blu_r;
+    (* IOB = "TRUE", DONT_TOUCH = "TRUE" *) reg [2:0] dvi_red_low_r;
+    (* IOB = "TRUE", DONT_TOUCH = "TRUE" *) reg [1:0] dvi_grn_low_r;
+    (* IOB = "TRUE", DONT_TOUCH = "TRUE" *) reg [2:0] dvi_blu_low_r;
     (* IOB = "TRUE" *) reg       dvi_de_r;
     (* IOB = "TRUE" *) reg       dvi_hsync_r;
     (* IOB = "TRUE" *) reg       dvi_vsync_r;
@@ -339,6 +347,9 @@ module video_top (
             dvi_red_r <= 0;
             dvi_grn_r <= 0;
             dvi_blu_r <= 0;
+            dvi_red_low_r <= 0;
+            dvi_grn_low_r <= 0;
+            dvi_blu_low_r <= 0;
             dvi_de_r <= 0;
             dvi_hsync_r <= 0;
             dvi_vsync_r <= 0;
@@ -349,10 +360,14 @@ module video_top (
              * the current cycle; rd_en advances to the next pixel. */
             fb_pixel_rd_en <= video_de_i;
 
-            /* RGB565 maps directly onto the 5:6:5 pins. */
+            /* A3 uses the upper bits. B1 fills the new low bits by
+             * repeating the high bits of each RGB565 channel. */
             dvi_red_r <= masked_pixel[15:11];
             dvi_grn_r <= masked_pixel[10:5];
             dvi_blu_r <= masked_pixel[4:0];
+            dvi_red_low_r <= masked_pixel[15:13];
+            dvi_grn_low_r <= masked_pixel[10:9];
+            dvi_blu_low_r <= masked_pixel[4:2];
             dvi_de_r <= masked_de;
             dvi_hsync_r <= masked_hsync;
             dvi_vsync_r <= masked_vsync;
@@ -378,6 +393,9 @@ module video_top (
     assign dvi_red   = dvi_red_r;
     assign dvi_grn   = dvi_grn_r;
     assign dvi_blu   = dvi_blu_r;
+    assign dvi_red_low = dvi_red_low_r;
+    assign dvi_grn_low = dvi_grn_low_r;
+    assign dvi_blu_low = dvi_blu_low_r;
     assign dvi_de    = dvi_de_r;
     assign dvi_hsync = dvi_hsync_r;
     assign dvi_vsync = dvi_vsync_r;

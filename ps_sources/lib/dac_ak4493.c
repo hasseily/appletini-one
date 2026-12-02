@@ -62,7 +62,7 @@ int dac_reset_ak4493(XIicPs *i2c)
         {0x02, 0x00},         /* Control 3 */
         {0x03, 0xFF},         /* LCH ATT: 0 dB */
         {0x04, 0xFF},         /* RCH ATT: 0 dB */
-        {0x05, 0x00},         /* Control 4 */
+        {0x05, 0x00},         /* Control 4: keep released A3 settings, B1 fixes polarity in hardware */
         {0x06, 0x00},         /* DSD1 */
         {0x07, 0x00},         /* Control 5 */
         {0x08, 0x00},         /* Sound Control */

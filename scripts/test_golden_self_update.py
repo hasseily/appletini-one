@@ -400,7 +400,8 @@ def test_preflight_and_ab_commit_order() -> None:
 
     fallback = section(source, "static int fallback_preflight(",
                        "static int program_target_except_ident(")
-    require("mb_select(&flash, MB_PRODUCT_NONE, &selected) != MB_OK" in fallback and
+    require("mb_select(&flash, MB_PRODUCT_NONE, &selected)" in fallback and
+            "board_revision_current() == BOARD_REV_B1 ? mb_select_b1(&flash, &selected)" in fallback and
             "selected.product == MB_PRODUCT_NONE && selected.legacy == 0U" in fallback and
             "no live verified recovery firmware in either slot" in fallback,
             "fallback preflight must prove a valid recovery firmware before any golden write")

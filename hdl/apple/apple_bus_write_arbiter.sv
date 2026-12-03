@@ -29,19 +29,18 @@ module apple_bus_write_arbiter #(
     always_comb begin
         for (int i = 0; i < NUM_CLIENTS; i++) begin
             gated_writes[i] = client_writes[i];
+            // Each ownership bit implies an ownership-dependent tuple.
+            // Qualify it directly so another request bit cannot enter its pad path.
+            gated_writes[i].wr_addr_rw_en = inh_allowed && client_writes[i].wr_addr_rw_en;
+            gated_writes[i].wr_dma_data_en = inh_allowed && client_writes[i].wr_dma_data_en;
+            gated_writes[i].assert_dma = inh_allowed && client_writes[i].assert_dma;
+            gated_writes[i].assert_inh = inh_allowed && client_writes[i].assert_inh;
             if (!inh_allowed &&
                 (client_writes[i].assert_inh ||
                  client_writes[i].assert_dma ||
                  client_writes[i].wr_addr_rw_en ||
-                 client_writes[i].wr_dma_data_en)) begin
-                /* Atomic fail-closed drop. No part of an INH-backed serve or
-                 * bus-master tuple may reach a physical output by itself. */
-                gated_writes[i].assert_inh     = 1'b0;
-                gated_writes[i].assert_dma     = 1'b0;
-                gated_writes[i].wr_data_en     = 1'b0;
-                gated_writes[i].wr_dma_data_en = 1'b0;
-                gated_writes[i].wr_addr_rw_en  = 1'b0;
-            end
+                 client_writes[i].wr_dma_data_en))
+                gated_writes[i].wr_data_en = 1'b0;
         end
     end
 

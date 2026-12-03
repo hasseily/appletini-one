@@ -70,6 +70,10 @@ routed design. In ten runs without the hook a direction path was the worst
 path each time (-0.09 to -0.45 ns). With it, the first run had +0.27 ns on
 both pads.
 
+For A3/B1, the [dev1 and dev2 timing notes](../README_A3_B1.md#timing-options-for-the-next-build)
+record the +0.480 ns build settings, the hard-pblock trial, and which paths
+to compare on the next build.
+
 The build reopens the final design and checks both clocks' nominal
 uncertainty, the original board requirements, all 32 Apple/Gray-pointer
 bounds, and the full timing/route reports. Export requires global setup

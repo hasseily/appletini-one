@@ -110,7 +110,7 @@ module soft_switch_manager (
         end else if (!iigs_profile) begin
             // Losing observation invalidates the live map. An old report
             // cannot seed it again after a private ONE//e session.
-            iigs_report_seen <= iigs_report_seen || iigs_boot_mask_valid;
+            iigs_report_seen <= iigs_boot_mask_valid;
             iigs_live_mask <= 8'h00;
             iigs_live_mask_valid <= 1'b0;
         end else begin

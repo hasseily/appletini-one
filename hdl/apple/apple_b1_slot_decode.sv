@@ -12,7 +12,6 @@ module apple_b1_slot_decode (
     input  logic devsel_n,
     input  logic internal_cn,
     input  logic internal_c8,
-    input  logic slot3_profile,
     input  logic [7:1] virtual_slots,
     input  logic [7:1] expansion_claim,
     output logic [7:1] slot_expansion_claim,
@@ -28,8 +27,7 @@ module apple_b1_slot_decode (
     wire [2:0] io_slot = address[6:4];
     wire physical_cn = !iosel_n &&
                        (physical_slot == 3'd0 || physical_slot == cn_slot);
-    wire learned_or_configured = (physical_slot != 3'd0) || slot3_profile;
-    wire virtual_cn = learned_or_configured && physical_slot != cn_slot &&
+    wire virtual_cn = physical_slot != cn_slot &&
                       virtual_slots[cn_slot];
     wire cn_selected = !internal_cn && (physical_cn || virtual_cn);
     wire [7:1] live_expansion_claim = (foreign_claim || internal_c8) ?
@@ -44,8 +42,8 @@ module apple_b1_slot_decode (
         else if (c8)
             select_now = address != 16'hCFFF && !iostrb_n && (|live_expansion_claim);
         else if (device_io)
-            select_now = !devsel_n || (learned_or_configured &&
-                         io_slot != physical_slot && virtual_slots[io_slot]);
+            select_now = (!devsel_n && (physical_slot == 0 || physical_slot == io_slot)) ||
+                         (io_slot != physical_slot && virtual_slots[io_slot]);
     end
 
     always_ff @(posedge clk) begin

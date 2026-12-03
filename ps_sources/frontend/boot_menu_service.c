@@ -60,7 +60,7 @@ static boot_menu_handoff_t g_vtw_boot_saved_handoff;
 
 static void machine_refresh_boot_rom_policy(void);
 
-static void boot_menu_service_patch_c8_byte(uint8_t offset, uint8_t value)
+static void boot_menu_service_patch_c8_byte(uint16_t offset, uint8_t value)
 {
     REG_WRITE(BOOT_MENU_REG_C8_PATCH,
               ((uint32_t)offset << 8) | (uint32_t)value);
@@ -80,9 +80,9 @@ static void boot_menu_service_update_boot_gate(void)
 
 static void boot_menu_service_set_vbl_delay(uint8_t x_count, uint8_t y_count)
 {
-    const uint8_t x_offset = g_vtw_boot_rom_installed != 0U ?
+    const uint16_t x_offset = g_vtw_boot_rom_installed != 0U ?
         BOOT_MENU_VTW_C8_DELAY_X_OFFSET : BOOT_MENU_C8_PATCH_DELAY_X_OFFSET;
-    const uint8_t y_offset = g_vtw_boot_rom_installed != 0U ?
+    const uint16_t y_offset = g_vtw_boot_rom_installed != 0U ?
         BOOT_MENU_VTW_C8_DELAY_Y_OFFSET : BOOT_MENU_C8_PATCH_DELAY_Y_OFFSET;
 
     boot_menu_service_patch_c8_byte(x_offset,
@@ -95,10 +95,10 @@ static void boot_menu_service_set_iiplus_vapor_delay(uint8_t x_count,
                                                      uint8_t y_count)
 {
     boot_menu_service_patch_c8_byte(
-        (uint8_t)BOOT_MENU_C8_PATCH_IIPLUS_VAPOR_X_OFFSET,
+        BOOT_MENU_C8_PATCH_IIPLUS_VAPOR_X_OFFSET,
         x_count);
     boot_menu_service_patch_c8_byte(
-        (uint8_t)BOOT_MENU_C8_PATCH_IIPLUS_VAPOR_Y_OFFSET,
+        BOOT_MENU_C8_PATCH_IIPLUS_VAPOR_Y_OFFSET,
         y_count);
 }
 
@@ -297,7 +297,7 @@ void boot_menu_service_install_vtw_boot_gate(uint8_t armed)
     /* This whole-page write is cold-start only. Warm resets continue to patch
      * only the timing immediates through apply_video_rom_patch(). */
     for (i = 0U; i < sizeof(boot_menu_vtw_start_c8_rom); ++i) {
-        boot_menu_service_patch_c8_byte((uint8_t)i,
+        boot_menu_service_patch_c8_byte((uint16_t)i,
                                         boot_menu_vtw_start_c8_rom[i]);
     }
     g_vtw_boot_rom_installed = 1U;
@@ -563,14 +563,10 @@ static void machine_observe_status(uint32_t status)
     const uint8_t observed_mode = machine_mode_from_id(id);
     const uint32_t safety = REG_READ(BOOT_MENU_REG_IIGS_SLOT_CONFIG);
     const uint32_t profile = REG_READ(CARD_CTRL_IIGS_PROFILE_REG);
-    const uint8_t profile_conflict =
-        (profile & CARD_CTRL_IIGS_PROFILE_SLOT3_BIT) != 0U &&
-        id != 0U && observed_mode != CARD_MACHINE_MODE_IIGS;
 
     if (g_machine_identity_fault == 0U &&
         ((safety & BOOT_MENU_MACHINE_ID_FAULT) != 0U ||
-         (profile & CARD_CTRL_IIGS_PROFILE_ID_FAULT_BIT) != 0U ||
-         profile_conflict != 0U)) {
+         (profile & CARD_CTRL_IIGS_PROFILE_ID_FAULT_BIT) != 0U)) {
         g_machine_identity_fault = 1U;
         uart_puts(UART0_BASE,
                   "machine: hardware identity fault; strict policy active\r\n");

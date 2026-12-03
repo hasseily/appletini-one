@@ -20,8 +20,8 @@
 ;     $CA00-$CA0F that boot_menu_card decodes only while we own the
 ;     $C800 expansion-ROM window.
 ;   - No screen-hole byte is touched.
-;   - Code is split between the slot page ($Cn00-$CnFF) and a single
-;     expansion ROM page at $C800-$C8FF for the bulky VBL helpers.
+;   - Code is split between the slot page ($Cn00-$CnFF) and the
+;     expansion ROM at $C800-$C9FF for the bulky VBL helpers.
 ;     boot_start reads $CFFF first to evict any prior expansion-ROM
 ;     owner; the soft-switch manager re-asserts our ownership on the
 ;     next slot-ROM instruction fetch.
@@ -67,10 +67,6 @@ STATUS_OPEN_MENU         = $40   ; open the menu now, no prompt, no 'A' wait
 ; Machine-identification report: command byte $2i where i = machine id.
 ; boot_menu_card latches the low nibble into status_word[15:12] for the
 ; firmware. Ids: 1=II/II+, 2=IIe, 3=enhanced IIe, 4=IIgs.
-; Identification technique per Apple II Miscellaneous Tech Note #7:
-; SEC / JSR $FE1F leaves carry CLEAR only on a IIgs; $FBB3 = $06 marks
-; the IIe family; $FBC0 = $E0 marks an enhanced IIe, otherwise IIe.
-; A IIc has no expansion slots, so its $FBC0 = $00 case is unreachable.
 CMD_MID_IIFAMILY = $21
 CMD_MID_IIE      = $22
 CMD_MID_IIE_ENH  = $23
@@ -88,9 +84,12 @@ CMD_AUX_ABSENT   = $30
 CMD_AUX_PRESENT  = $31
 ALTZP_OFF        = $C008
 ALTZP_ON         = $C009
-IDGS             = $FE1F
-MID_FBB3         = $FBB3
-MID_FBC0         = $FBC0
+SAVED_KEY        = $CA05
+SAVED_SWITCH     = $CA06
+AUX_BYTE0        = $CA07
+AUX_BYTE1        = $CA08
+AUX_RESULT       = $CA09
+CMD_VIDEO_STATE  = $28
 
           * = $C700
 
@@ -138,7 +137,7 @@ boot_continue:
           bne wait_loop
 
 open_direct:
-          jsr vbl_mousecard_sync
+          jsr direct_menu_sync
           ; vbl_mousecard_sync returns through vbl_emit with Z clear.
           ; Taken BNE and JMP are both three cycles, but BNE saves a byte.
           bne open_menu
@@ -149,7 +148,7 @@ wait_loop:
           and #$01
           bne window_done
 
-          lda KBD
+          jsr boot_key
           bpl wait_loop
           sta KBDSTRB
           and #$5f
@@ -174,7 +173,7 @@ menu_loop:
           jsr bm_status
           and #STATUS_PS_CLOSE_REQUEST
           bne close_menu
-          lda KBD
+          jsr boot_key
           bpl menu_loop
           sta KBDSTRB
           jsr bm_key
@@ -298,7 +297,7 @@ bm_key:
           * = $C800
 
           ; ============================================================
-          ; Expansion-ROM helpers (boot_menu_card $C800-$C8FF page).
+          ; Expansion-ROM helpers (boot_menu_card $C800-$C9FF).
           ; ============================================================
 
           ; MouseCard-style VBL sync using only RDVBLBAR:
@@ -355,9 +354,18 @@ wait_vbl_poll:
           ; notification point. vbl_iiplus_sync runs this twice, so the
           ; second lock starts just after our own inferred VBL event.
 vbl_iiplus_sync:
+          cmp #$02
+          beq bounded_frame
           jsr iiplus_vapor_edge
 wait_vbl_iiplus:
+          lda VBL_MODE
+          cmp #$02
+          beq bounded_frame
           jsr iiplus_vapor_edge
+          jmp vbl_emit
+
+bounded_frame:
+          jsr delay_frame_back
           jmp vbl_emit
 
 iiplus_vapor_edge:
@@ -389,55 +397,141 @@ iiplus_vapor_inner:
           ; 17029 cycles: one CPU cycle earlier than the 17030-cycle NTSC
           ; frame.  PAL firmware patching changes the two immediates to make
           ; the body 20264 cycles, for 20279-cycle PAL probe spacing.
-          ; Identify the host machine and report it to the firmware.
-          ; Must run only on machines where the monitor ROM is mapped
-          ; (always true during the autostart slot scan). GS note: on a
-          ; IIgs the boot scan runs in //e-compat mode and this still
-          ; works. The VBL helpers below assume //e RDVBLBAR polarity and
-          ; must not be used after switching a IIgs to native timing.
+          ; REP #$01 clears carry on a 65816 even in emulation mode.
+          ; $C2 is a two-byte NOP on the NMOS 6502 and the 65C02.
 machine_id_report:
           lda #$00
           sta VBL_MODE
+          sta SAVED_KEY
           sec
-          jsr IDGS
-          bcc mid_gs
-          lda MID_FBB3
-          cmp #$06
-          beq mid_iie_family
+          .byte $C2,$01
+          bcc mid_counter
+
+          ; A II/II+ aliases keyboard acknowledge at $C01x. Keep any
+          ; pending key before reading the //e 80-column status register.
+          lda KBD
+          sta SAVED_KEY
+          lda $C01F
+          sta SAVED_SWITCH
+          ldx #$04
+mid_check_80col:
+          sta $C00D
+          lda $C01F
+          bpl mid_ii
+          sta $C00C
+          lda $C01F
+          bmi mid_ii
+          dex
+          bne mid_check_80col
+          lda SAVED_SWITCH
+          bpl mid_iie
+          sta $C00D
+mid_iie:
+          lda #$00
+          sta SAVED_KEY
+          lda #CMD_MID_IIE
+          jmp mid_aux_probe
+mid_ii:
           lda #VBL_MODE_IIPLUS
           sta VBL_MODE
           lda #CMD_MID_IIFAMILY
-          bne mid_send
-mid_iie_family:
-          lda MID_FBC0
-          cmp #$e0
-          beq mid_iie_enh
-          lda #CMD_MID_IIE
-          jmp mid_aux_probe
-mid_iie_enh:
-          lda #CMD_MID_IIE_ENH
-          jmp mid_aux_probe
+          jmp mid_send
+
+          ; H[6:0] cycles through 00,40..7F. Require a line-parity
+          ; change and a changing vertical counter. Reject a stuck read.
+mid_counter:
+          ldx #$00
+          lda $C02E
+          sta AUX_RESULT
+          lda $C02F
+          and #$80
+          sta SAVED_SWITCH
+mid_counter_loop:
+          lda $C02F
+          and #$7F
+          beq mid_counter_valid
+          cmp #$40
+          bcc mid_unknown
+mid_counter_valid:
+          lda $C02F
+          and #$80
+          cmp SAVED_SWITCH
+          beq mid_counter_next
+          lda $C02E
+          cmp AUX_RESULT
+          bne mid_gs
+mid_counter_next:
+          dex
+          bne mid_counter_loop
+mid_unknown:
+          lda #$02
+          sta VBL_MODE
+          lda #$20
+          jmp mid_send
 mid_gs:
-          ; The slot-3 profile already observes the slow bus. Bracket the
-          ; vertical counter with horizontal reads to establish video phase.
+          lda #CMD_MID_IIGS
+          jsr bm_cmd
+          lda $C068
+          sta $C068
+          ldx #$07
+mid_seed_switch:
+          ldy status_regs,x
+          lda $C000,y
+          cpx #$07
+          bne mid_bit7
+          asl
+          asl
+mid_bit7:
+          cmp #$80
+          ldy switch_regs,x
+          bcc mid_write_switch
+          iny
+mid_write_switch:
+          sta $C000,y
+          dex
+          bpl mid_seed_switch
+          lda #CMD_VIDEO_STATE
+          jsr bm_cmd
+          lda $C022
+          sta BM_IO,y
+          lda $C029
+          sta BM_IO,y
+          lda $C02B
+          sta BM_IO,y
+          lda $C034
+          sta BM_IO,y
           lda $C02F
           lda $C02E
           lda $C02F
-          ; Report GS so the PL locks the identity.
-          ; $27 escapes the next command byte as the raw $C02D external-slot
-          ; mask. The PL locks the first pair and accepts exact warm repeats.
-          lda #CMD_MID_IIGS
-          jsr bm_cmd
           lda #CMD_IIGS_SLOT_MASK
           jsr bm_cmd
           lda IIGS_SLOT_REG
-          ; bm_cmd left Y at SLOT16. A valid external slot-7 mask is nonzero,
-          ; so skip the reload in the normal case; zero still falls through.
-          bne mid_send_y
 mid_send:
           ldy SLOT16
-mid_send_y:
           sta BM_IO,y
+          rts
+status_regs:
+          .byte $18,$17,$1F,$1E,$1A,$1B,$1D,$46
+switch_regs:
+          .byte $00,$0A,$0C,$0E,$50,$52,$56,$5E
+          ; In always-open mode the II+ prompt marker was never drawn.
+          ; Pace that menu, and the unknown-host path, with a bounded delay.
+direct_menu_sync:
+          lda VBL_MODE
+          beq direct_menu_vbl
+          lda #$02
+          sta VBL_MODE
+          jmp bounded_frame
+direct_menu_vbl:
+          jmp vbl_mousecard_sync
+boot_key:
+          lda SAVED_KEY
+          bpl live_key
+          ldy #$00
+          sty SAVED_KEY
+          rts
+live_key:
+          lda KBD
           rts
 
           ; IIe only: probe the aux slot with our provide forced off,
@@ -449,7 +543,13 @@ mid_aux_probe:
           lda #CMD_AUX_PROBE
           ldy SLOT16
           sta BM_IO,y
+          lda $C016
+          sta SAVED_SWITCH
           sta ALTZP_ON
+          lda $00
+          sta AUX_BYTE0
+          lda $01
+          sta AUX_BYTE1
           lda #$AA
           sta $00
           lda #$55
@@ -467,10 +567,19 @@ mid_aux_probe:
 mid_aux_no:
           lda #CMD_AUX_ABSENT
 mid_aux_send:
+          sta AUX_RESULT
+          lda AUX_BYTE0
+          sta $00
+          lda AUX_BYTE1
+          sta $01
+          lda SAVED_SWITCH
+          bmi mid_aux_keep
           sta ALTZP_OFF
+mid_aux_keep:
+          lda AUX_RESULT
           sta BM_IO,y
           txa
-          bne mid_send
+          jmp mid_send
 
 delay_frame_back:
           txa

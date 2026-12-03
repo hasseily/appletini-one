@@ -531,30 +531,22 @@ module apple_bus_wrapper #(
      * unconstrained incremental run moved the equivalent inferred LUT seven
      * columns away and changed this path from +0.362 ns to -0.052 ns.
      *
-     * Keep the bus phase and staged response enable as separate LUT inputs.
-     * This keeps raw PHI0 as the release input of the placed LUT. INH safety
-     * stays in a small pre-gate fed by the staged response tag. Isolation
-     * directly kills both the emit and override inputs, so every drive path
-     * releases without a clock edge. No extra LUT follows the raw-PHI0 LUT.
-     *
-     * LUT inputs implement:
-     *   (physical_bus_emit_allowed && physical_data_en_safe &&
-     *       (PHI0 || (!host_is_iiplus && addr_rw_enable))) ||
-     *   physical_data_override_allowed
+     * PHI0 and the pad interlock enter the last LUT directly. The interlock
+     * revokes normal replies and DMA overrides without waiting for a clock.
+     * With the interlock open, allow an override or an enabled reply during
+     * PHI0 (also PHI1 for a non-II+ address master).
      * INIT bit order is {I5,I4,I3,I2,I1,I0}. */
-    wire physical_bus_emit_allowed = bus_emit_state && !physical_bus_isolate &&
-                                     !b1_drive_without_grant;
-    wire physical_data_override_allowed = data_override_safe &&
-        !physical_bus_isolate && !b1_drive_without_grant;
+    wire pad_drive_allowed = !physical_bus_isolate && !b1_drive_without_grant;
+    wire address_master_hold = !host_is_iiplus && physical_addr_rw_en_q;
     wire apple_data_enable;
     (* LOC = "SLICE_X104Y23", BEL = "A6LUT", DONT_TOUCH = "TRUE" *)
-    LUT6 #(.INIT(64'hFFFF_FFFF_8088_8080)) apple_data_enable_lut (
-        .I0(physical_bus_emit_allowed),
+    LUT6 #(.INIT(64'hFFFF_8880_0000_0000)) apple_data_enable_lut (
+        .I0(bus_emit_state),
         .I1(physical_data_en_safe),
         .I2(apple_phi0_pin),
-        .I3(host_is_iiplus),
-        .I4(physical_addr_rw_en_q),
-        .I5(physical_data_override_allowed),
+        .I3(address_master_hold),
+        .I4(data_override_safe),
+        .I5(pad_drive_allowed),
         .O(apple_data_enable)
     );
     wire [7:0] apple_data_out =

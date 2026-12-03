@@ -111,7 +111,7 @@ def static_checks() -> None:
         "client_writes[i].assert_dma ||" in arbiter
         and "client_writes[i].wr_addr_rw_en ||" in arbiter
         and "client_writes[i].wr_dma_data_en" in arbiter
-        and "gated_writes[i].wr_data_en     = 1'b0;" in arbiter,
+        and "gated_writes[i].wr_data_en = 1'b0;" in arbiter,
         "denied ownership must discard the whole response tuple",
     )
     require(

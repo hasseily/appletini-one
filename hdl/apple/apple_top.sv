@@ -40,6 +40,7 @@ module apple_top(
     inout apple_nmi_pin,
     input board_id_valid,
     input board_is_b1,
+    input board_b1_valid,
     input board_park_request,
     input [31:0] board_status,
     input apple_iosel_n_pin,
@@ -117,7 +118,6 @@ module apple_top(
     globals::AppleBus_read  virtual_ab_read;
     globals::AppleBus_read  data_phase_ab_read;
     globals::AppleBus_read  slot_data_phase_ab_read, slot7_cycle_read;
-    wire board_b1_valid = board_id_valid && board_is_b1;
     logic b1_slot_select_ok;
     logic [7:1] b1_expansion_claim;
     logic [7:0] virtual_data_phase_data;

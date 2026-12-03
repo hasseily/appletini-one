@@ -184,11 +184,9 @@ def static_checks() -> None:
     for contract in (
         "ab_write.wr_addr_rw_en && inh_allowed &&\n"
         "                             !physical_bus_isolate;",
-        "physical_bus_emit_allowed = bus_emit_state && !physical_bus_isolate &&",
-        "physical_data_override_allowed = data_override_safe &&\n"
-        "        !physical_bus_isolate && !b1_drive_without_grant;",
-        ".I0(physical_bus_emit_allowed)",
-        ".I5(physical_data_override_allowed)",
+        "pad_drive_allowed = !physical_bus_isolate && !b1_drive_without_grant;",
+        ".I0(bus_emit_state)",
+        ".I5(pad_drive_allowed)",
         ".O(apple_data_enable)",
         "assign apple_irq_drive_low = rstn && !physical_bus_isolate",
         "assign apple_inh_drive_low = !physical_bus_isolate",

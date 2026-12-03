@@ -685,15 +685,14 @@ def static_checks() -> None:
     # synthesis, OA-window machine gate): the wiring must stay intact end
     # to end. The II+-specific hold is permitted only for read responses;
     # writes must still release directly at raw PHI0.
-    require("LUT6 #(.INIT(64'hFFFF_FFFF_8088_8080)) apple_data_enable_lut" in wrapper and
-            ".I0(physical_bus_emit_allowed)," in wrapper and
+    require("LUT6 #(.INIT(64'hFFFF_8880_0000_0000)) apple_data_enable_lut" in wrapper and
+            ".I0(bus_emit_state)," in wrapper and
             ".I1(physical_data_en_safe)," in wrapper and
             ".I2(apple_phi0_pin)," in wrapper and
-            ".I3(host_is_iiplus)," in wrapper and
-            ".I4(physical_addr_rw_en_q)," in wrapper and
-            ".I5(physical_data_override_allowed)," in wrapper and
-            "physical_bus_emit_allowed = bus_emit_state && !physical_bus_isolate &&" in wrapper and
-            "physical_data_override_allowed = data_override_safe &&" in wrapper and
+            ".I3(address_master_hold)," in wrapper and
+            ".I4(data_override_safe)," in wrapper and
+            ".I5(pad_drive_allowed)," in wrapper and
+            "pad_drive_allowed = !physical_bus_isolate && !b1_drive_without_grant;" in wrapper and
             ".O(apple_data_enable)" in wrapper and
             "physical_data_en_q    <= ab_write.wr_data_en;" in wrapper and
             "physical_data_q <= ab_write.wr_data;" in wrapper and

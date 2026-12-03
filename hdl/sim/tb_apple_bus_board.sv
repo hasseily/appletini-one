@@ -33,10 +33,16 @@ module tb_apple_bus_board;
     assign u22 = u22_external_low ? 1'b0 : 1'bz;
     assign v19 = v19_external_low ? 1'b0 : 1'bz;
 
+    wire accepted_b1;
+    always @(negedge clk) begin
+        #1;
+        if (accepted_b1 !== (board_valid && b1)) $fatal(1, "B1 handshake out of phase");
+    end
+
     apple_bus_board dut (
         .clk(clk), .rstn(rstn), .board_command_write(command_write),
         .board_command(command), .board_parked(park_ack),
-        .board_id_valid(board_valid), .board_is_b1(b1),
+        .board_id_valid(board_valid), .board_is_b1(b1), .board_b1_valid(accepted_b1),
         .board_park_request(park_request), .board_status(status),
         .a3_aux_enable(a3_aux_enable), .b1_dmao_enable(b1_dmao_enable),
         .irq_drive_low(irq_drive), .dma_drive_low(dma_drive), .inh_drive_low(inh_drive),

@@ -8,6 +8,7 @@ module apple_bus_board (
     input  logic        board_parked,
     output logic        board_id_valid,
     output logic        board_is_b1,
+    output logic        board_b1_valid,
     output logic        board_park_request,
     output logic [31:0] board_status,
 
@@ -33,6 +34,7 @@ module apple_bus_board (
     logic board_is_b1_q = 1'b0;
     logic valid_pending_q = 1'b0;
     logic valid_q = 1'b0;
+    logic b1_valid_q = 1'b0;
     logic park_q = 1'b0;
 
     wire keyed_write = board_command_write && board_command[31:16] == BOARD_KEY;
@@ -56,15 +58,20 @@ module apple_bus_board (
         if (!rstn) begin
             valid_pending_q <= 1'b0;
             valid_q <= 1'b0;
+            b1_valid_q <= 1'b0;
         end else begin
             valid_pending_q <= capture_id && (board_command[1] == board_command[0]);
-            if (valid_pending_q)
+            if (valid_pending_q) begin
                 valid_q <= 1'b1;
+                // Register the accepted B1 decode on the same handshake edge.
+                b1_valid_q <= board_is_b1_q;
+            end
         end
     end
 
     assign board_id_valid = rstn && valid_q;
     assign board_is_b1 = board_is_b1_q;
+    assign board_b1_valid = rstn && b1_valid_q;
     assign board_park_request = rstn && park_q;
     assign board_status = {BOARD_KEY, 12'b0, park_q && board_parked,
                            board_id_valid, board_id_q};
@@ -78,7 +85,7 @@ module apple_bus_board (
                             (board_is_b1 ? b1_dmao_enable : (a3_aux_enable && !park_q));
 
     wire a3_drive_enabled = board_id_valid && !board_is_b1 && !park_q;
-    wire b1_drive_enabled = board_id_valid && board_is_b1 && !park_q;
+    wire b1_drive_enabled = board_b1_valid && !park_q;
 
     // A3 asserts on the bidirectional sense lanes. B1 uses the separate
     // LVC07A drivers so reading DMA# observes the bus after release.

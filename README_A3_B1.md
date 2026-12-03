@@ -107,6 +107,52 @@ pass-through on both revisions. The board procedures below cover driver
 turnaround, physical /DMA rise, power-up and native video placement.
 [Slot and CPU test results](README_IIGS_VALIDATION.md#a3b1-automatic-slot-selection)
 
+### Timing options for the next build
+
+Start with a clean full build of the **current RTL** using the normal
+Vivado 2025.2 release profile, eight worker threads, and the existing soft
+`pblock_dir_twins`. Dev1 reached +0.480 ns at both `e7fc078` and
+`6735d49`. Dev2 used the same settings. The results below are worst
+setup slack after the flow restored the nominal constraints.
+
+| Temporary implementation margin | Direction-register pblock | Dev1 | Dev2 |
+| ---: | --- | ---: | ---: |
+| 0.800 ns | Soft (release default) | +0.480 ns | +0.052 ns |
+| 1.000 ns | Soft | +0.056 ns | +0.004 ns |
+| 0.800 ns | Hard (separate dev1 experiment, `d38cff91`) | +0.318 ns | Untested |
+
+1. **Try the 0.800 ns soft run first.** From a fresh PowerShell session
+   with the Vivado project created, run the commands below. The release
+   hook applies the fabric and Apple pad margin before placement, adds
+   pixel margin after routing, runs one `AggressiveExplore` physical
+   optimization, and restores nominal timing for signoff.
+
+   ```powershell
+   $env:APPLETINI_FULL_BUILD = '1'
+   $env:APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS = '0.800'
+   vivado -mode batch -source scripts/build_and_export_xsa.tcl
+   ```
+
+2. **Choose the next change from the failing or lowest-slack paths.**
+   Compare the start register, endpoint, logic delay and routing delay in
+   `.timing_runs/paths.csv` and the run's `timing_summary.rpt`. Dev1 was
+   limited by reset to T22. Dev2 was limited by host ID to V17. When a
+   control pad dominates, check that the direction-register replication
+   hook still reaches its source. Dev1 produced 39 twins. The RTL changes
+   in `e7fc078` registered B1 validity at the handshake, qualified each
+   DMA ownership request separately, and put PHI0 and the output interlock
+   directly on the final DIR_D LUT.
+
+3. **Compare one option per full run on the same source.** Try 1.000 ns
+   with the soft pblock. If routing to the control pads dominates, also
+   try 0.800 ns with `set_property IS_SOFT FALSE $area` on
+   `pblock_dir_twins` in `scripts/replicate_direction_sources.tcl`,
+   keeping its existing region. Record the margin and bitstream hash
+   with the result. If a candidate needs a specific minimum, set
+   `APPLETINI_MIN_SETUP_SLACK_NS` separately. That sets the export gate.
+   Compare final routed WNS, hold, pulse width, constraint and route checks
+   at the same nominal 10 ns control-pad and 8 ns PHI0-to-DIR_D limits.
+
 ## F1.3.12dev1 build baseline
 
 Vivado 2025.2 exported the common A3/B1 application from clean commit

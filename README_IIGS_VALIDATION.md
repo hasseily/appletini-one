@@ -17,6 +17,15 @@ reads of `$C068` and `$C02D` and left a stale C7 address at the connector.
 Neither board drove those reads. Both imported the state from the later
 slow write and received the map through the boot command port.
 
+F1.4.0dev2 adds eight cold boots with external `/DMA` held low through
+SmartPort handoff: both revisions, connectors 3 and 7, and legacy and GS
+reports. The test drives U22 on A3 and V19 on B1. It checks the sampled
+level, C7 signature, owned C8 ROM and scratch, and the host report.
+A signature probe alone cannot open a report session. Both cards leave
+address/RW, `/INH` and their own `/DMA` drivers released; B1 passes the
+grant. The P65C816 also executes the GS ROM through both boards with
+external `/DMA` low in connector 3 and released in connector 7.
+
 The CPU tests supply both values of AN3 at `$C046` bit 5, as specified
 by Apple's Hardware Reference. Multitini's motherboard model at the commit
 above returns `irq_pending[7:0]` there without connecting AN3 to bit 5.

@@ -7,8 +7,8 @@ selected. Reapplying other menu settings does not reset the mouse.
 
 These cards need the updated FPGA and frontend together. They work through
 the normal Apple bus and the private ONE//e bus, without requiring TransWarp.
-On a physical IIgs, slot 2 needs the opt-in physical-slot-3 profile and
-external slot-2 ownership. ONE//e keeps its separate slot policy.
+On a physical IIgs, boot through Appletini in logical slot 7 and set slot 2
+to **Your Card** to expose its device. ONE//e keeps its separate slot policy.
 The single Phasor can move between slots 4 and 2, keeping its audio settings.
 Selecting it in slot 2 removes it from slot 4. F1.3.7dev16 passed FPGA timing
 and package checks; board tests remain pending. See the

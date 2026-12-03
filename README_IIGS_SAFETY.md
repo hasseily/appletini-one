@@ -1,53 +1,32 @@
 # Apple IIgs safety profile
 
-The default setup uses Appletini in **physical slot 7**, with slot 7 set to
-**Your Card** in the IIgs Control Panel. Keep the physical slot-3 profile off
-for this setup. SmartPort remains in logical slot 7 in both profiles.
-
-Checkpoint 1 adds an opt-in setup for **physical slot 3**. Enable **IIgs
-physical slot 3 (after restart)** in Appletini's settings, or set
-`host.iigs.slot3=on` in its saved configuration. Restart Appletini to apply
-the setting before it releases the Apple reset hold. In the IIgs Control
-Panel, leave slot 3 on its internal 80-column setting and set each reserved
-logical slot to **Your Card**. Leave those physical slots free of conflicting
-cards. Appletini does not change the IIgs Control Panel settings.
-
-The slot-3 setup has passed source checks, simulation, and a ROM boot-order
-trace in GSSquared. The F1.3.7dev16 test package at
-`build/gs-support-single-phasor-firmware-m250/FIRMWARE.BIN` passed the selected PL timing
-gate and ARM/package audits. Board qualification remains pending. See the
-[validation record](README_IIGS_VALIDATION.md).
+A3 and B1 reserve logical slot 7 for the boot menu and SmartPort. Either board
+can occupy connector 1–7 on a II, II+, //e or IIgs. Start Appletini from
+logical slot 7. On a IIgs set that slot to **Your Card**. Leave other physical cards
+out of the logical windows reserved for Appletini. The motherboard supplies
+M2B0 for native video in slot 3 on ROM 0/1 and slots 1–6 on ROM 3.
 
 ## Boot and identity
 
-With the slot-3 profile selected, Appletini qualifies physical bus accesses
-with active-low `/M2SEL` from the start. A selected write to `$C02D` must map
-slot 7 externally before the first C7 boot reply. The ROM window must also
-permit external access. C8 and CA00 require a C7 claim, and boot commands
-require the existing report session. The physical slot-3 `/DEVSEL` selects
-`$C0B0–$C0BF`. It does not select virtual slot-7 I/O or ROM.
+After board identification and reset release, the first external C7 read
+gets the boot ROM. A3 uses the sampled address and soft switches. B1 also
+checks its local select on reads of its learned connector. Before host
+identification a GS fast access can resemble a legacy C7 read at the pins.
+This contention risk needs measurement.
 
-The default profile keeps its existing bootstrap behavior. It serves the
-normal C7/C8 reads before it knows the host and starts `/M2SEL` qualification
-when the boot ROM reports a IIgs. On a confirmed IIgs in the default profile,
-C0F also requires live physical `/DEVSEL`. The earlier unqualified reads on
-this path still carry a pre-ID contention risk on a IIgs.
+The owned C700 entry and WINDOW_BEGIN open the report session. The ROM
+tests CPU behaviour and the //e switches or GS video counters. It runs the
+existing `A:APPLETINI` menu. Apple warm reset retains the confirmed host.
+Conflicting families and malformed reports fault the physical interface.
 
-The boot ROM calls `SEC / JSR $FE1F` before testing legacy ROM ID bytes and
-displaying `A:APPLETINI`. It sends commands only through its report session.
-The card opens that session on the served C700 entry, C8 claim, and
-WINDOW_BEGIN command. The menu timeout does not close the report session.
-
-- `$21–$24` report II/II+, IIe, enhanced IIe, or IIgs.
-- `$26` starts the physical auxiliary-memory probe. `$30/$31` report its result.
-- `$27` escapes the next byte as the raw IIgs `$C02D` mask.
-
-The first native ID stays locked across Apple warm resets. Later reports
-within the legacy family leave that ID intact. A legacy/IIgs conflict, an
-unsupported report in the report session, or a legacy ID under the slot-3
-profile faults the physical policy. ONE//e cannot supply a physical-host
-report. The slot-3 setting does not establish the host's identity or enable
-optional cards before the ROM confirms a IIgs.
+- `$20` ends an inconclusive probe. Physical bus mastering stays disabled.
+- `$21–$24` report the legacy or GS family. Both //e variants use `$22`.
+- `$26` starts the auxiliary memory probe and `$30/$31` report its result.
+- On `$24` the PL starts qualifying accesses with active-low `/M2SEL`.
+  The ROM replays `$C068` and eight switch settings, then supplies four
+  video register bytes under `$28`. It brackets a V counter read with H reads.
+- `$27` introduces the raw slot map. A qualified live write after `$24`
+  wins over the reported snapshot. A raw report with slot 7 internal faults.
 
 ## Live ownership and interrupts
 
@@ -57,7 +36,7 @@ qualified write. It then follows qualified writes to `$C02D`, `$C068`, and
 the legacy switches. `$C02D` maps slots 1, 2, and 4 through 7. Slots 3 and 4
 have permanent C0n windows on the IIgs. Slot 3's ROM follows `$C00A/$C00B`.
 The global internal-ROM switch overrides Cn and C8 while leaving C0n
-available. Appletini reserves its slot-3 connection for the bus and M2B0.
+available. Native video uses M2B0 on pin 35.
 
 A selected external Cn access claims C8. An observed internal C3 access
 keeps C8 internal until a selected CFFF access or reset. CFFF releases the
@@ -72,12 +51,11 @@ buffered read replies. A remap closes the affected windows without
 resetting an enabled card's private state. PHI0 continues to advance video
 timing, Mockingboard timers, and Disk II rotation during fast-memory cycles.
 Mapped and configured Mousecard, Mockingboard/Phasor, PC Transporter, and
-SuperSprite can request IRQ in the slot-3 profile. Their physical IRQ
+SuperSprite can request IRQ on a confirmed IIgs. Their physical IRQ
 permission depends on live ROM ownership and the selected device mode.
-An unrelated or fast-memory access does not release a pending IRQ. The
-default physical-slot-7 GS profile keeps physical IRQ off.
+An unrelated or fast-memory access does not release a pending IRQ.
 
-| Logical slot | Slot-3 profile service | IIgs service displaced by external ROM |
+| Logical slot | Appletini service | IIgs service displaced by external ROM |
 | --- | --- | --- |
 | 1 | Uthernet II and SSC printer interface in separate I/O windows | Printer port |
 | 2 | Mousecard, 4Play, SNES MAX, or Phasor | Modem port |
@@ -95,13 +73,13 @@ Leave slot 4 internal to retain native mouse support on ROM 1. ROM 3 removes
 that firmware dependency. The virtual Mousecard does not replace the ADB
 mouse automatically. [Apple Technical Note 26](https://apple2.gs/technotes/tn-iigs-026/)
 
-Before identification in the default setup, the separate LINTXT path may
+Before identification, the separate LINTXT path may
 serve C0F with active `/M2SEL` and physical `/DEVSEL` when SuperSprite is off.
 It grants no SmartPort ROM/FIFO access or boot commands.
 
 ## Physical output policy
 
-Both GS profiles block `/INH`, `/DMA`, address/RW drive, host-memory
+The GS policy blocks `/INH`, `/DMA`, address/RW drive, host-memory
 replacement, RamWorks, vTW/TURBO, AD8088 host-memory access, and PS host-memory
 DMA. RDY and `/NMI` remain released. The dedicated open-collector reset
 path retains the boot hold and reset behavior. Only a supported legacy ROM
@@ -112,8 +90,7 @@ checks buffered replies against the live physical policy and applies
 reset, fault, and ONE//e isolation at the pad boundary. The private ONE//e
 arbiter stays separate.
 
-The slot-3 profile now includes native M2B0 capture and ordered video replay
-in source. It requires confirmed GS identity and observed scanner phase.
+The GS video path captures M2B0 and replays video events in order. It requires confirmed GS identity and observed scanner phase.
 The 704x232 output carries text colors, native SHR, and captured borders.
 Source tests do not qualify the physical sampling, exact raster timing,
 C029 bit-6 address behavior, or GS alternate language fonts. See the
@@ -127,13 +104,11 @@ Addresses below use the default `APPLE_DEBUG_BASE` of `0x40000000`.
 | Word index | Address | Access | Fields |
 | --- | --- | --- | --- |
 | `0xB6` | `0x400002D8` | Read | Bits 7:0 hold the live `$C02D` mask with reserved bits clear. Bit 8 marks the mask valid. Bits 23:16 hold the profile's live C0n mask. Bits 31:24 hold its live Cn mask. Bits 15:9 read zero. |
-| `0xB7` | `0x400002DC` | Read and set | Bit 0 sets the slot-3 profile during reset hold, physical reset, or isolation and stays set until PL reset. Bit 1 reports the combined identity/slot-policy fault. Bits 31:2 read zero. |
+| `0xB7` | `0x400002DC` | Read | Bit 0 reports a confirmed GS. Bit 1 reports the combined identity/slot-policy fault. Bits 31:2 read zero. |
 
-The C0n and Cn masks describe host ownership within the profile's slot
-range, independent of requested card enables. The default GS profile
-exposes bit 7 only in those two masks. The slot-3 profile exposes supported
-virtual slots 1, 2, and 4–7. Ignore the masks until bit 8 is set. Outside
-active GS ownership, `0xB6` reads zero.
+The C0n and Cn masks report live host ownership for slots 1, 2, and
+4–7. Ignore the masks until bit 8 is set. Outside active GS ownership,
+`0xB6` reads zero.
 
 Apple documents the slot map in the [IIgs Hardware Reference, chapter 8](https://downloads.reactivemicro.com/Apple%20II%20Items/Documentation/Manuals/IIgs/IIgs%20Hardware%20Reference.pdf).
 See [IIgs Technical Note 68](https://apple2.gs/technotes/tn-iigs-068/) for

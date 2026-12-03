@@ -1,13 +1,11 @@
 # Native IIgs capture records
 
-This is the source contract for support checkpoints 2 and 3. It does not
-establish board timing or image qualification. Full FPGA and ARM builds and
-packaging are deferred until the checkpoint source work is complete.
-
-Native video requires the physical-slot-3 profile and a confirmed IIgs ROM
-identity. The FPGA observes video-control writes before identification so
-it can retain ROM initialization. This observation grants no host-memory
-ownership. ONE//e keeps its existing private capture path.
+In F1.4.0dev1 the slot-7 boot ROM identifies a physical IIgs and sends
+`$24`. The FPGA then starts observing native video. The ROM replays the
+State register and video switches and sends the current video controls.
+Native rendering starts once the FPGA receives those controls. Use slot 3
+on ROM 0/1 or slots 1–6 on ROM 3 for the M2B0 bank signal. ONE//e uses
+its private capture path. [Simulation and board checks](README_IIGS_VALIDATION.md#a3b1-automatic-slot-selection)
 
 ## Record layout
 
@@ -18,12 +16,11 @@ Kind 3 is a native GS register write. It uses the existing kind-1 address,
 data, line, and cycle fields for `$C022`, `$C029`, `$C02B`, `$C034`, and
 `$C068`. This distinguishes native `$C029` from the synthetic SHR control.
 
-Kind 5 is a pre-identification GS shadow write. It uses the kind-0 memory
-half: address at bits 32:9, write-valid at bit 8, and data at bits 7:0.
-Bits 60:33 are zero. The explicit slot-3 observer emits only these qualified
-memory records before GS identity. Egress updates the shadow without running
-synthetic graphics hints. Timing and native controls start after the confirmed
-identity snapshot. This record grants no bus ownership or display permission.
+Kind 5 records a qualified memory write between the GS report and receipt of
+the four video-control bytes. It uses the kind-0 memory fields, with the
+address at bits 32:9, write-valid at bit 8 and data at bits 7:0. Bits 60:33
+are zero. Egress updates the video shadow for these writes. A later native
+entry snapshot starts timed rendering.
 
 Kind 4 is an ordered native state snapshot:
 

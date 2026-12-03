@@ -1,9 +1,8 @@
 # Slot placement and IIgs detection plan
 
-Design for the common A3/B1 image on `a3b1`. The current slot RTL is the
-one reviewed at `f379034`. F1.3.11 is the compatibility reference. The
-checks below distinguish measurements of existing software from proposed
-RTL and board tests.
+Design for the common A3/B1 image on `a3b1`. The plan compares the slot RTL at `f379034` with the F1.3.11 compatibility reference.
+The [A3/B1 validation record](README_IIGS_VALIDATION.md#a3b1-automatic-slot-selection)
+lists results for the implementation and pending board tests.
 
 ## Decisions
 
@@ -66,11 +65,12 @@ does not determine host identity or grant host-memory rights.
 
 Compare the served bytes with F1.3.11 through the physical read path,
 including the transition between the two ROMs. Keep the existing
-`LINTXT` discovery marker and its separate I/O permissions. The boot slot
-page and generated SmartPort ROMs match the F1.3.11 files in this checkout.
+`LINTXT` discovery marker and its separate I/O permissions. The boot page
+retains the F1.3.11 signature and calls the new C8 helpers. The generated
+SmartPort ROMs match F1.3.11 byte for byte.
 [Boot menu](hdl/apple/boot_menu_card.sv) · [SmartPort ROM checks](scripts/test_smartport_rom.py)
 
-## Why the present code cannot do this
+## Prior slot decoder at `f379034`
 
 On B1, `b1_runtime_virtual_slots` waits for host identity. Outside physical
 slot 7, the card's `/IOSEL` stays high on a `$C7xx` probe. The host cannot
@@ -367,8 +367,8 @@ not change, and the FPGA samples the write on the slow bus.
 | HIRES | `$C01D` | `$C056` / `$C057` |
 | AN3 | `$C046`, bit 5 | `$C05E` / `$C05F` |
 
-The AN3 status bit is from memory; confirm it against the Hardware
-Reference. Use one table-driven loop to keep the routine small.
+Apple's Hardware Reference lists $C046 bit 5 as the AN3 readback.
+A clear bit selects double hi-res. [Display soft switches, Table 4-7](https://downloads.reactivemicro.com/Apple%20II%20Items/Documentation/Manuals/IIgs/IIgs%20Hardware%20Reference.pdf#page=49) Use one table-driven loop to keep the routine small.
 
 Then have the GS ROM read the current
 text colour, New-Video, language/video standard and border registers
@@ -515,8 +515,7 @@ drive the physical Apple bus.
   CPU execution for those monitor builds. Use them as boot examples.
   The design no longer depends on that order. Electrical qualification
   still needs pin traces, including after a restart and on a ROM 0
-  motherboard. The //e trace is not yet written down in the repo; add
-  it to the record below, which holds only the GS traces.
+  motherboard. The record below gives the //e and GS traces.
   [Emulator trace record](README_IIGS_VALIDATION.md#rom-bootstrap-trace)
 - **Legacy boards.** Test A3 and B1 in slots 1–7 on the II/II+, //e and
   enhanced //e. Capture pin 39, connector selects and the data-driver

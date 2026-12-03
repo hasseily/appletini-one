@@ -64,6 +64,7 @@ class AppleMemory:
         self.boot_mapping = False
         self.columns80 = self.altchar = False
         self.c00a_writes = 0
+        self.c02d_writes = 0
         self.events = []
 
     @property
@@ -97,7 +98,7 @@ class AppleMemory:
         if 0xC800 <= address < 0xD000:
             if address == 0xCFFF:
                 self.intc8 = False
-            if self.boot_mapping and 0xC800 <= address < 0xC900:
+            if self.boot_mapping and 0xC800 <= address < 0xCA00:
                 return self.c8[address - 0xC800]
             if self.boot_mapping and 0xCA00 <= address < 0xCA10:
                 return self.ram[address]
@@ -129,6 +130,8 @@ class AppleMemory:
                     0xC00C: ("columns80", False), 0xC00D: ("columns80", True),
                     0xC00E: ("altchar", False), 0xC00F: ("altchar", True),
                     0xC054: ("page2", False), 0xC055: ("page2", True)}
+        if address == 0xC02D:
+            self.c02d_writes += 1
         if address in switches:
             name, state = switches[address]
             setattr(self, name, state)
@@ -175,6 +178,7 @@ def cold_probe(cpu, memory):
     cpu.pc = memory[0xFFFC] | memory[0xFFFD] << 8
     run(cpu, 0xC700, hook=lambda current: seen.add(current.pc))
     assert {0xFA62, 0xC2E2, 0xCA89, 0xFAB4} <= seen
+    assert memory.c02d_writes == 0, "enhanced IIe wrote a GS slot map before C700"
     assert memory.intcx is False
     assert memory.slot3_external == (not memory.aux_available)
 
@@ -192,7 +196,7 @@ def boot_report(cpu, memory, symbols, selector, old=False):
         nonlocal polls
         if gate is not None and current.pc == gate:
             polls += 1
-            assert memory.events[-2:] == [0x31 if memory.physical_aux else 0x30, 0x23]
+            assert memory.events[-2:] == [0x31 if memory.physical_aux else 0x30, 0x22]
             assert polls <= 40, "native ROM did not resume after policy acknowledgement"
             if polls == 30:
                 memory.provided = selector
@@ -307,7 +311,7 @@ def main():
     virtual.c8[symbols["VTW_BOOT_GATE_CONTROL"] + 1 - 0xC800] = 0
     virtual.c8[symbols["NATIVE_SLOT3_CONTROL"] + 1 - 0xC800] = 0
     call(cpu, symbols["MACHINE_ID_REPORT"])
-    assert virtual.events == [0x26, 0x31, 0x23]  # The probe sees private vTW RAM.
+    assert virtual.events == [0x26, 0x31, 0x22]  # The probe sees private vTW RAM.
     assert virtual.c00a_writes == native_c3_writes
     virtual.boot_mapping = virtual.intc8 = False
     assert prodos_slot_scan(cpu, virtual, prodos) == 0x8E

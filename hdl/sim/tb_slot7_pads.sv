@@ -2,7 +2,7 @@
 
 // Drive the connector of the production apple_top, including the board
 // handshake, real PHI0 sampling taps, card arbitration and direction pins.
-module tb_slot7_pads;
+module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     logic clk = 0, reset_n = 0, phi0 = 0, rw = 1, pin39 = 0, pin35 = 0;
     always #3.75 clk = !clk;
     logic [15:0] address = 0;
@@ -19,12 +19,18 @@ module tb_slot7_pads;
     tri bus_rw;
     assign addr = address;
     assign bus_rw = rw;
-    assign data = rw ? 8'hzz : write_data;
+    assign data = !rw ? write_data : (address == 16'hC061 ? 8'h80 : 8'hzz);
     assign res_n = reset_release ? 1'bz : 1'b0;
     assign v19 = b1_dma_n ? 1'bz : 1'b0;
     assign u22 = b1_irq_n ? 1'bz : 1'b0;
     assign inh = b1_inh_n ? 1'bz : 1'b0;
     logic local_selects = 1, strobe = 1;
+    logic incoming_grant = 1, foreign_dma = 0, host_reset = 0, color_clock = 0;
+    bit color_ref = 0;
+    always #139.68 color_ref = !color_ref;
+    wire slot_pin35 = color_clock ? color_ref : pin35;
+    assign res_n = host_reset ? 1'b0 : 1'bz;
+    assign v19 = foreign_dma ? 1'b0 : 1'bz;
     wire iosel_n = !(local_selects && address[15:8] == {5'b11000,connector});
     wire devsel_n = !(local_selects && address[15:4] == {9'h181,connector});
     wire iostrb_n = !(strobe && address[15:11] == 5'h19);
@@ -54,8 +60,8 @@ module tb_slot7_pads;
         .apple_data_pin(data), .apple_addr_pin(addr), .apple_rw_pin(bus_rw),
         .apple_res_pin(res_n), .apple_reset_n_out(reset_release), .apple_phi0_pin(phi0),
         .apple_7m_pin(1'b0), .apple_q3_pin(1'b0), .apple_m2sel_pin(pin39),
-        .apple_m2b0_pin(pin35), .apple_iosel_n_pin(iosel_n), .apple_iostrb_n_pin(iostrb_n),
-        .apple_devsel_n_pin(devsel_n), .apple_dma_in_pin(1'b1), .apple_inh_pin(inh),
+        .apple_m2b0_pin(slot_pin35), .apple_iosel_n_pin(iosel_n), .apple_iostrb_n_pin(iostrb_n),
+        .apple_devsel_n_pin(devsel_n), .apple_dma_in_pin(incoming_grant), .apple_inh_pin(inh),
         .apple_irq_pin(board_b1 ? u22 : v19), .apple_dma_pin(board_b1 ? v19 : u22),
         .apple_rdy_pin(rdy), .apple_nmi_pin(nmi), .board_id_valid(valid), .board_is_b1(board_b1),
         .board_park_request(park), .board_status(status), .board_parked(parked),
@@ -88,19 +94,47 @@ module tb_slot7_pads;
     task automatic write_byte(input logic [15:0] a, input logic [7:0] value);
         cycle(a, 0, value, 0);
     endtask
+    task automatic control_write(input logic [7:0] regnum, input logic [31:0] value);
+        common.awaddr = regnum; common.wdata = value; common.wstrb = '1;
+        ctrl.awvalid = 1; @(negedge clk); ctrl.awvalid = 0;
+    endtask
+    task automatic select_disk;
+        control_write(0, 'hC0);
+        common.awaddr = 4; common.wdata = 2; common.wstrb = '1;
+        menu.awvalid = 1; @(negedge clk); menu.awvalid = 0;
+    endtask
+    task automatic push_response(input logic [7:0] regnum, input logic [31:0] value);
+        common.awaddr = regnum; common.wdata = value; common.wstrb = '1;
+        sp.awvalid = 1; @(negedge clk); sp.awvalid = 0; @(negedge clk);
+    endtask
+    task automatic read_block;
+        // The PS side supplies a known block through its normal response FIFO.
+        // Perform the same DATA/DPOP bus pairs as the public ROM read loop.
+        write_byte('hCFF0, 1); write_byte('hCFF1, 1);
+        push_response(3, 6);
+        for (int i = 0; i < 128; i++)
+            push_response(5, {8'(i+3),8'(i+2),8'(i+1),8'(i)});
+        push_response(3, 8);
+        read_byte('hCFF1, 'h80);
+        for (int i = 0; i < 512; i++) begin
+            read_byte('hCFF0, 8'((i / 4) + (i % 4)));
+            write_byte('hCFF2, 0);
+        end
+    endtask
     task automatic config_write(input logic [31:0] word_value);
         command = word_value; board_write = 1; @(negedge clk);
         board_write = 0; repeat (4) @(negedge clk);
     endtask
     task automatic check_boot(input bit b1, input logic [2:0] slot, input bit gs);
-        reset_n = 0; connector = slot; address = 0; phi0 = 0; pin39 = 0;
+        reset_n = 0; host_reset = 0; color_clock = 0; pin35 = 0;
+        incoming_grant = 1; foreign_dma = 0; connector = slot; address = 0; phi0 = 0; pin39 = 0;
         repeat (8) @(negedge clk);
         if (main_oe !== 1'bz || aux_oe !== 1'bz) $fatal(1, "identity-invalid pads");
         reset_n = 1;
         config_write(b1 ? 32'hB01D0004 : 32'hB01D0007);
-        common.awaddr = 3; common.wdata = 3; common.wstrb = '1;
-        ctrl.awvalid = 1; @(negedge clk); ctrl.awvalid = 0;
+        control_write(3, 3);
         repeat (8) cycle(0, 1, 0, 0);
+        write_byte('hC068, slot[0] ? 'h10 : 0);
         write_byte('hC02D, 0);
         write_byte('hC007, 0);
         cycle('hC705, 1, 0, 0);
@@ -115,7 +149,13 @@ module tb_slot7_pads;
         if (gs) begin
             write_byte('hC0F0, 'h24);
             pin39 = 1; cycle('hC705, 1, 0, 0);
-            pin39 = 0; write_byte('hC0F0, 'h27); write_byte('hC0F0, 'h80);
+            pin39 = 0;
+            write_byte('hC068, slot[0] ? 'h10 : 0);
+            write_byte('h4000, 'hA5);
+            if (card.sss.addr_decode_late !== {7'b0,slot[0],16'h4000})
+                $fatal(1, "first GS RAM write after State replay %h", card.sss.addr_decode_late);
+            pin35 = slot[0]; color_clock = (slot == 3 || slot == 6);
+            write_byte('hC0F0, 'h27); write_byte('hC0F0, 'h80);
             read_byte('hC705, 'h03);
             if (!card.iigs_live_mask_valid || card.iigs_live_mask != 'h80)
                 $fatal(1, "missed map id=%h fault=%b reported=%b mask=%h seen=%b owner=%d session=%b escape=%b",
@@ -134,19 +174,62 @@ module tb_slot7_pads;
         if (b1 && slot == 7) begin
             local_selects = 0; cycle('hC705, 1, 0, 0); local_selects = 1;
         end
+        control_write(1, 2); // saved SuperSprite choice
+        cycle('hC705, 1, 0, 0);
+        write_byte('hC0F3, 0); cycle(0, 1, 0, 0);
+        if (card.ss_apple_video !== 0) $fatal(1, "SuperSprite video off failed");
+        write_byte('hC0F4, 0); cycle(0, 1, 0, 0);
+        if (card.ss_apple_video !== 1) $fatal(1, "SuperSprite video on failed");
+        control_write(1, 0);
+        read_byte('hC705, 'h03);
         if (gs) begin
+            if (slot <= 3) read_block(); // pin 35 high, low or colour reference
+            if (b1) begin
+                incoming_grant = 0; foreign_dma = 1;
+                cycle('h2000, 1, 0, 0);
+                if (aux_oe !== 1 || dir_a || !b1_dma_n)
+                    $fatal(1, "GS blocked an idle grant or asserted DMA");
+                incoming_grant = 1; cycle('h2000, 1, 0, 0);
+                if (aux_oe !== 1 || v19 !== 0 || !b1_dma_n)
+                    $fatal(1, "GS interfered with another card's DMA");
+                foreign_dma = 0;
+            end
             write_byte('hC02D, 0); cycle('hC705, 1, 0, 0);
         end
+        // A warm reset keeps storage mapped. Select Disk II for the next boot.
+        host_reset = 1; repeat (5) cycle(0, 1, 0, 0);
+        select_disk();
+        host_reset = 0; repeat (5) cycle(0, 1, 0, 0);
+        if (gs) write_byte('hC02D, 'hC0);
+        read_byte('hC700, 'hC9); // ordinary warm reset preserves runtime SmartPort
+        if (!gs) begin
+            cycle('hC061, 1, 0, 0); // enhanced IIe monitor sees Open-Apple
+        end else begin
+            // A card restart discards the old map and starts a fresh C7 session.
+            config_write(32'hB01D0008); cycle('hC705, 1, 0, 0);
+            reset_n = 0; repeat (8) @(negedge clk); reset_n = 1;
+            config_write(b1 ? 32'hB01D0004 : 32'hB01D0007);
+            control_write(3, 3);
+            select_disk();
+            repeat (8) cycle(0, 1, 0, 0);
+        end
+        read_byte('hC700, 'hA9);
+        write_byte('hC0F0, 1);
+        if (gs) begin
+            write_byte('hC0F0, 'h24);
+            write_byte('hC0F0, 'h27); write_byte('hC0F0, 'hC0);
+        end
+        write_byte('hC0F0, 2);
+        read_byte('hC600, 'hA2); read_byte('hC601, 'h20);
         config_write(32'hB01D0008); cycle('hC705, 1, 0, 0);
     endtask
-    initial begin
+    if (RUN_MATRIX) initial begin
         common = '0;
         ctrl.awvalid=0; sp.awvalid=0; menu.awvalid=0; dma.awvalid=0;
         mouse.awvalid=0; disk.awvalid=0; appli.awvalid=0; pct.awvalid=0;
         for (int rev = 0; rev < 2; rev++)
             for (int slot = 1; slot <= 7; slot++)
                 for (int gs = 0; gs < 2; gs++) begin
-                    pin35 = slot[0];
                     check_boot(rev[0],slot[2:0],gs[0]);
                 end
         $display("PASS physical slot-7 signatures, missed map, handoff and remap in 28 configurations");

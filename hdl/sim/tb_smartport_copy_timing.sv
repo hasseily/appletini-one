@@ -308,6 +308,9 @@ module tb_smartport_copy_timing;
         @(negedge clk); as_common.awaddr=addr;as_common.wdata=value;as_common.wstrb=15;sp_axi.awvalid=1;
         @(negedge clk); sp_axi.awvalid=0;repeat(2) @(negedge clk);
     endtask
+    logic [15:0] rdpage_address [1];
+    initial $readmemh("rdpage_address.mem", rdpage_address);
+
     task automatic run_case(input logic [1:0] speed,input logic rom,input logic rec,input integer dest);
         integer entry;
         @(negedge clk);resetn=0;vtw_enable=0;core_run=0; mode=speed; record_enable=rec;
@@ -321,7 +324,7 @@ module tb_smartport_copy_timing;
         p=16'h2100;
         emit(8'hAD);word_at(16'hCFF0); emit(8'h8D);word_at(16'hCFF2);
         emit(8'h91);emit(8'h44);emit(8'hC8);emit(8'hD0);emit(8'hF5);emit(8'h60);
-        entry=rom ? 16'hC9C5 : 16'h2100;
+        entry = rom ? rdpage_address[0] : 16'h2100;
         p=16'h2000;emit(8'h78);emit(8'hD8);
         emit(8'hA9);emit(0);emit(8'h8D);word_at(16'hC006);
         emit(8'h2C);word_at(16'hCFFF);emit(8'h2C);word_at(16'hC700);

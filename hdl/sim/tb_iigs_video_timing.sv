@@ -13,6 +13,8 @@ module tb_iigs_video_timing;
     logic [8:0] line_in_frame;
     logic [6:0] cycle_in_line;
 
+    logic video_seed_write = 0;
+    logic [31:0] video_seed = 0;
     apple_iigs_video_timing #(.CLOCK_TIMEOUT_BITS(4)) dut (.*);
     soft_switch_manager switches (
         .clk, .rstn(resetn), .ramworks_en(1'b1), .ramworks_16mb(1'b0), .iigs_profile(enabled),

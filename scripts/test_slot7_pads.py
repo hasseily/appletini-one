@@ -11,8 +11,7 @@ HDL = ROOT / "hdl"
 OUT = ROOT / "build/slot7_pads"
 
 
-def main():
-    OUT.mkdir(parents=True, exist_ok=True)
+def pad_sources(out):
     paths = [HDL / line.split("|")[0].strip()
              for line in (HDL / "hdl_sources.txt").read_text().splitlines()
              if line.strip() and not line.startswith("#")]
@@ -24,7 +23,13 @@ def main():
     sources.append(Path(vivado_tool("xvlog")).resolve().parents[1] / "data/verilog/src/glbl.v")
     for path in paths:
         if path.suffix == ".mem":
-            shutil.copyfile(path, OUT / path.name)
+            shutil.copyfile(path, out / path.name)
+    return sources
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    sources = pad_sources(OUT)
     file_list = OUT / "sources.f"
     file_list.write_text("".join(f'"{p.as_posix()}"\n' for p in sources))
     run([vivado_tool("xvlog"), "--sv", "-f", str(file_list)], OUT, OUT / "compile.log")

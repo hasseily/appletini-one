@@ -34,6 +34,8 @@ def timing_harness(top: str) -> str:
         counter_end = top.index("    /* psram_simple owns", counter_end)
         native_decls = """
     wire native_gs_observe = 1'b0;
+    wire video_seed_write = 1'b0;
+    wire [31:0] video_seed = '0;
     wire globals::AppleBus_read physical_ab_read = ab_read;
     logic native_gs_phase_locked, native_gs_tick;
     logic [7:0] native_gs_c022, native_gs_c029, native_gs_c02b;

@@ -622,7 +622,7 @@ def test_phasor_relocation_contract() -> None:
             "a slot move must reset the card and block its prior reply")
     require(".slot_assign(phasor_location2 ? 3'd2 : 3'd4)" in top and
             "phasor_location2 ? 8'h04 : 8'h10, iigs_bus_permissions" in top and
-            ".iigs_data_tick(native_gs_active && physical_data_tick && phasor_enabled)" in top,
+            ".iigs_data_tick(iigs_virtual_cards_enabled && physical_data_tick && phasor_enabled)" in top,
             "the chosen slot must own access while IIgs supplies a continuous late tick")
     config = read(CONFIG_MENU_C)
     phasor_config = read(CONFIG_MENU_PHASOR_C)

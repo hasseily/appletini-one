@@ -2256,12 +2256,8 @@ module apple_top(
         // Include C6 so the selected Disk II can see its first handoff fetch.
         boot_menu_ab_read = gate_slot_ab(slot7_cycle_read,
                                      !onee_enable_effective, 8'hC0, iigs_bus_permissions);
-        // No virtual phases reach this card, and every data consumer needs
-        // data_en. Keep its byte on the physical bus as well.
-        if (!machine_identity_reported && !physical_ab_read.dma) begin
-            boot_menu_ab_read.serve_en = 1'b0;
-            boot_menu_ab_read.data_en = 1'b0;
-        end
+        // An external master can run the boot ROM with /DMA held low.
+        // Its qualified slot accesses use the same physical data phases.
         boot_menu_ab_read.data = physical_ab_read.data;
         boot_menu_ab_read.res = physical_ab_read.res && !physical_bus_output_isolate;
     end

@@ -54,7 +54,7 @@ does not determine host identity or grant host-memory rights.
 | --- | --- |
 | FPGA gateware | In `apple_top.sv` and `apple_b1_slot_decode.sv`, admit the slot-7 boot session before host or connector ID. In `boot_menu_card.sv`, accept the ROM reports and address the larger C8 ROM. Qualify GS windows in `soft_switch_manager.sv` and `apple_slot7_devsel_guard.sv`. Start native GS video at the GS report as described in Part C. Keep the existing B1 arbiter and physical GS DMA veto. |
 | ARM firmware | Remove the slot-3 setting and startup write from the menu, `main.c` and `boot_menu_service.c`. Widen the C8 patch offset. Preserve the required slot-7 mask and reject physical GS vTW/TURBO starts from every control path. |
-| Apple ROMs | In `software/boot_menu_slot7.a65`, keep the C7 entry and prompt and identify the host without monitor bytes. On a confirmed GS, read and write back `$C068`, then report the video registers and slot map. Regenerate the PL and vTW C8 images with `build_boot_menu_rom.py` and `build_vtw_boot_start_rom.py`. The SmartPort ROM does not change. |
+| Apple ROMs | In `software/boot_menu_slot7.a65`, keep the C7 entry and prompt and identify the host without monitor bytes. On a confirmed GS, read and write back `$C068`, seed the eight other switches, then report the video registers and slot map. Regenerate the PL and vTW C8 images with `build_boot_menu_rom.py` and `build_vtw_boot_start_rom.py`. The SmartPort ROM does not change. |
 
 ### Host-visible slot-7 contract
 
@@ -157,10 +157,14 @@ The cause is pin 39:
 | IIgs | `/M2SEL` | Low on slow external slot-ROM reads. High on fast internal slot-ROM reads. |
 
 On A3, and on B1 outside physical slot 7, the decoder can see a C7
-address, R/W high and pin 39 high on a legacy host. A GS fast access
-does not guarantee a valid address on the slot bus. Measure what the
-card samples there. Today's `cycle_valid` skips the `/M2SEL` check
-until the host is known or the slot-3 profile is set.
+address, R/W high and pin 39 high on a legacy host. On a GS, the fast
+CPU clock and slot PHI0 run at different rates. Low `/M2SEL` qualifies
+the address for a slow bus cycle. With `/M2SEL` high, a PHI0-timed
+sample may still resemble `$C7xx` or `$C0xx`. Measure the address and
+R/W at the card's sample point to establish whether and how often that
+happens. Today's `cycle_valid` skips the `/M2SEL` check until the host
+is known or the slot-3 profile is set.
+[Apple IIgs Technical Note 68, Mega II Select](https://apple2.gs/technotes/tn-iigs-068/)
 
 Use F1.3.11's default-profile C7 rule while the host is unknown.
 Decode the sampled address, R/W, PHI0 and internal-ROM state, and ignore
@@ -260,6 +264,9 @@ or 65816 stays unidentified. It gets the boot menu and no virtual cards
 or DMA. Non-GS hosts with CPUs other than a 6502 or 65C02 are outside
 the supported configurations.
 
+Treat the value of an undriven GS fast-side read as unspecified. Host
+identification must work for any byte such a read returns.
+
 On a II or II+ a read of `$C010–$C01F` clears the keyboard strobe. This
 is from memory; confirm it on a board. Run the //e switch-readback probe
 where it cannot lose a key the boot menu waits for.
@@ -342,6 +349,26 @@ The GS reads the byte on its fast side. Writing the exact byte back
 preserves the host's switch settings and lets the existing FPGA decoder
 sample them on the slow bus with `/M2SEL` low.
 [Apple IIgs Hardware Reference, State register](https://downloads.reactivemicro.com/Apple%20II%20Items/Documentation/Manuals/IIgs/IIgs%20Hardware%20Reference.pdf#page=32) · [FPGA write decoder](hdl/apple/soft_switch_manager.sv)
+
+Then seed the eight switches the State register does not hold. If a
+pre-report sample resembles a switch access, the FPGA can update its
+copy even if the host left that switch alone. Read each switch's status
+bit and write to the address that selects its present value. The host's setting does
+not change, and the FPGA samples the write on the slow bus.
+
+| Switch | Status read, bit 7 | Write if clear / if set |
+| --- | --- | --- |
+| 80STORE | `$C018` | `$C000` / `$C001` |
+| SLOTC3ROM | `$C017` | `$C00A` / `$C00B` |
+| 80COL | `$C01F` | `$C00C` / `$C00D` |
+| ALTCHARSET | `$C01E` | `$C00E` / `$C00F` |
+| TEXT | `$C01A` | `$C050` / `$C051` |
+| MIXED | `$C01B` | `$C052` / `$C053` |
+| HIRES | `$C01D` | `$C056` / `$C057` |
+| AN3 | `$C046`, bit 5 | `$C05E` / `$C05F` |
+
+The AN3 status bit is from memory; confirm it against the Hardware
+Reference. Use one table-driven loop to keep the routine small.
 
 Then have the GS ROM read the current
 text colour, New-Video, language/video standard and border registers
@@ -447,7 +474,11 @@ drive the physical Apple bus.
    write. After `$24`, check that the ROM writes the same byte back and
    the first bank-0 write to `$4000` is captured in auxiliary memory.
    Repeat with `$C068 = $00` and expect main memory. Hold pin 35 low in
-   both runs so the State register alone picks the bank.
+   both runs so the State register alone picks the bank. For each of
+   the eight other switches, flip the FPGA copy with an unqualified
+   fast-cycle access before `$24`. After the seed, check that the copy
+   matches the host model and that the model's switch did not change.
+   Run each switch in both states.
    In physical GS mode, drive pin 35 low, high and as the colour
    reference. Check for identical bus replies, IRQs and SmartPort
    results. In ONE//e, toggle pin 35 alone and check that the interlock

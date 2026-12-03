@@ -149,8 +149,8 @@ def static_checks() -> None:
         "session_boot_target_disk2 <= boot_target_disk2;" in cold_scan and
         "slot7_hidden <= boot_target_disk2;" in cold_scan and
         ".ab_read(boot_menu_ab_read)" in top and
-        "boot_menu_ab_read = gate_slot_ab(slot7_devsel_ab_read, "
-        "!onee_enable_effective, 8'h80, iigs_bus_permissions);" in normalized_top and
+        "boot_menu_ab_read = gate_slot_ab(slot7_cycle_read, "
+        "!onee_enable_effective, 8'hC0, iigs_bus_permissions);" in normalized_top and
         "apple_bootstrap_guard" not in top,
         "ONE//e must sample the same slot-enabled boot target as the host",
     )
@@ -163,7 +163,7 @@ def static_checks() -> None:
         "        (onee_enable_effective || smartport_active)" in top and
         "else if (ab_read.addr_en) begin\n"
         "            vtw_smartport_visible_q <= vtw_smartport_visible_desired;" in top and
-        ".ab_read(gate_slot_ab(slot7_devsel_ab_read," in top and
+        ".ab_read(gate_slot_ab(slot7_cycle_read," in top and
         "supersprite_bus_visible, 8'h80, iigs_bus_permissions))" in top,
         "SmartPort-selected ONE//e must own slot 7 over saved SuperSprite",
     )

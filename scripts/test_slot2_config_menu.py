@@ -122,7 +122,7 @@ static void test_slot2_selector(void)
 typedef struct {
     uint8_t slot2_card, slot2_card_explicit, slot2_player_devices[4];
     uint8_t mouse_slot2_enabled, mouse_sensitivity;
-    uint8_t iigs_slot3_profile, mockingboard_slot4_enabled;
+    uint8_t mockingboard_slot4_enabled;
     uint8_t settings_loaded, session_only, vtw_turbo_enabled, size_multiplier;
     uint8_t video_legacy_horizontal, video_legacy_vertical, video_filter_explicit;
     uint8_t video_blur_strength, video_dot_bleed, video_smoothing_explicit;
@@ -344,7 +344,7 @@ int main(void)
     config_menu_set_phasor_slot(&m, 4);
     assert(applied_card==SLOT2_CARD_MOUSE && applied_slot4);
     assert(applied_slowdown_mask == (1U | VTW_SLOW_SLOT_BIT(4U)));
-    assert(applied_slowdown_cycles == CONFIG_DEFAULT_VTW_SLOWDOWN_CYCLES);
+    assert(applied_slowdown_cycles == m.vtw_slowdown_cycles);
     config_menu_set_phasor_slot(&m, 2);
     assert(applied_card==SLOT2_CARD_PHASOR && !m.mouse_slot2_enabled && m.item_focus==1);
     assert(!applied_slot4);

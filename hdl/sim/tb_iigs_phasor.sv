@@ -103,7 +103,8 @@ module tb_iigs_phasor;
         @(negedge clk);
         host.data_en = 0;
         iigs_data_tick = 0;
-        repeat (3) @(negedge clk);
+        // One 1 MHz slot cycle lasts 100 clocks at the bench's 100 MHz.
+        repeat (92) @(negedge clk);
     endtask
 
     task automatic pure_noise_probe(input logic [15:0] address,

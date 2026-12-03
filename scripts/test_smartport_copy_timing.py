@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 from test_onee_disk2_boot import SOURCES, vivado_tool
+from build_smartport_rom import assemble_source, preprocess_reference_source
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'build/smartport-copy-timing'
@@ -23,7 +24,11 @@ def main():
     for name in roms:
         shutil.copy2(ROOT / name, OUT / Path(name).name)
     rom = bytes(int(v, 16) for v in (ROOT / roms[1]).read_text().split())
-    assert rom[0x1C5:0x1D1] == bytes.fromhex('adf0cf8df2cf9144c8d0f560')
+    _, _, symbols = assemble_source(preprocess_reference_source(), include_symbols=True)
+    rdpage = symbols['RDPAGE']
+    offset = rdpage - 0xC800
+    assert rom[offset:offset + 12] == bytes.fromhex('adf0cf8df2cf9144c8d0f560')
+    (OUT / 'rdpage_address.mem').write_text(f'{rdpage:04X}\n', encoding='ascii')
     commands = [
         ('xvlog', ['--sv'] + [str(ROOT / name) for name in sources]),
         ('xelab', ['tb_smartport_copy_timing', '-s', 'copy_timing_snap',

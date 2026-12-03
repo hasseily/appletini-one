@@ -18,7 +18,8 @@
 // routes, and the 1 MHz lock paces the core to one cycle per Apple cycle.
 
 module tb_vtw_system #(
-    parameter bit BOARD_B1 = 1'b0
+    parameter bit BOARD_B1 = 1'b0,
+    parameter logic [2:0] CONNECTOR = 3'd7
 );
 
     timeunit 1ns;
@@ -93,8 +94,8 @@ module tb_vtw_system #(
         .host_is_iiplus(1'b0),
         .iiplus_dma_refresh_active(1'b0),
         .board_b1_valid(BOARD_B1),
-        .apple_iosel_n_pin(1'b1),
-        .apple_iostrb_n_pin(1'b1),
+        .apple_iosel_n_pin(!(apple_addr_pin[15:8] == {5'b11000, CONNECTOR})),
+        .apple_iostrb_n_pin(apple_addr_pin[15:11] != 5'b11001),
         .apple_dma_in_pin(1'b1),
         .apple_irq_sense_n(apple_dma_pin), // B1 ball V19
         .apple_dma_sense_n(apple_irq_pin), // B1 ball U22
@@ -107,7 +108,7 @@ module tb_vtw_system #(
         .apple_phi0_pin(phi0),
         .apple_m2sel_pin(1'b0),
         .apple_m2b0_pin(1'b0),
-        .apple_devsel_n_pin(1'b1),
+        .apple_devsel_n_pin(apple_addr_pin[15:4] != {9'h181, CONNECTOR}),
         .apple_inh_pin(apple_inh_pin),
         .apple_res_pin(apple_res_pin),
         .apple_irq_pin(apple_irq_pin),

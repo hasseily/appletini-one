@@ -30,10 +30,11 @@ class RomCpu:
                  target=1, exit_kind="timeout", armed=True):
         self.ram = bytearray(65536)
         self.ram[0xC700:0xC800] = slot
-        self.ram[0xC800:0xC900] = c8
+        self.ram[0xC800:0xCA00] = c8
         self.symbols = symbols
-        self.gate = symbols["VTW_BOOT_GATE_CONTROL"] + 1
-        self.ram[self.gate] = int(armed)
+        self.gate = symbols.get("VTW_BOOT_GATE_CONTROL", -2) + 1
+        if self.gate >= 0:
+            self.ram[self.gate] = int(armed)
         self.machine, self.gs_mask = machine, gs_mask
         self.target, self.exit_kind = target, exit_kind
         self.a = self.x = self.y = 0
@@ -42,8 +43,15 @@ class RomCpu:
         self.prompts = self.targets = self.gate_passes = self.frames = 0
         self.events = []
         self.halted = False
-        self.ram[0xFBB3] = 6 if machine in (2, 3) else 0
-        self.ram[0xFBC0] = 0xE0 if machine == 3 else 0
+        self.counter = 0
+        self.video_payload = 0
+        self.cpu816 = machine == 4
+        self.counter_runs = True
+        self.mmio_writes = []
+        self.columns80 = False
+        # Deliberately misleading monitor bytes on every host.
+        self.ram[0xFBB3] = 0 if machine in (2, 3) else 6
+        self.ram[0xFBC0] = 0xE0
 
     def flags(self, value):
         self.z, self.n = value == 0, bool(value & 0x80)
@@ -62,6 +70,12 @@ class RomCpu:
         self.pc &= 0xFFFF
 
     def read(self, address):
+        if address == 0xC01F and self.machine in (2, 3, 4):
+            return 0x80 if self.columns80 else 0
+        if address in (0xC02E, 0xC02F) and self.counter_runs:
+            line, horizontal = divmod(self.counter, 65)
+            return ((0x80 + line // 2) & 255 if address == 0xC02E else
+                    ((line & 1) << 7) | (horizontal + 63 if horizontal else 0))
         if address == 0xC02D:
             return self.gs_mask
         if address == 0xC000:
@@ -81,11 +95,19 @@ class RomCpu:
         return self.ram[address]
 
     def write(self, address, value):
+        if 0xC000 <= address <= 0xC0FF:
+            self.mmio_writes.append((address, value))
+        if address in (0xC00C, 0xC00D):
+            self.columns80 = address == 0xC00D
         self.ram[address] = value
         if address != 0xC0F0:
             return
         self.events.append(value)
-        if self.gs_escape:
+        if self.video_payload:
+            self.video_payload -= 1
+        elif value == 0x28:
+            self.video_payload = 4
+        elif self.gs_escape:
             self.gs_escape = False
         elif value == 0x27:
             self.gs_escape = True
@@ -99,27 +121,24 @@ class RomCpu:
             self.targets += 1
             self.halted = True
             return
-        if self.pc == 0xFE1F:
-            self.c = self.machine != 4
-            self.rts()
-            return
+        self.counter += 3
         if self.pc == self.symbols["SHOW_PROMPT"]:
             self.prompts += 1
         if self.pc in (self.symbols["VBL_MOUSECARD_SYNC"],
-                       self.symbols["WAIT_VBL_START"]):
+                       self.symbols["WAIT_VBL_START"], self.symbols["DIRECT_MENU_SYNC"]):
             self.frames += 1
             self.a, self.y = 5, self.ram[0xCA00]
             self.flags(self.a)
             self.rts()
             return
-        if self.pc == self.symbols["VTW_BOOT_GATE_CONTROL"]:
+        if self.pc == self.gate - 1:
             self.gate_passes += 1
         op = self.ram[self.pc]
         self.pc = (self.pc + 1) & 0xFFFF
-        if op in (0xA9, 0xA2, 0xA0, 0xC9, 0x29, 0xD0, 0xF0, 0x10, 0x90):
+        if op in (0xC2, 0xE0, 0xA9, 0xA2, 0xA0, 0xC9, 0x29, 0xD0, 0xF0, 0x10, 0x90, 0x30, 0xB0):
             operand = self.ram[self.pc]
             self.pc += 1
-        elif op in (0xAD, 0xAE, 0xAC, 0x8D, 0x8E, 0x99, 0xB9, 0x20, 0x4C):
+        elif op in (0xCD, 0xBC, 0x8C, 0xAD, 0xAE, 0xAC, 0x8D, 0x8E, 0x99, 0xB9, 0x20, 0x4C):
             operand = self.ram[self.pc] | (self.ram[self.pc + 1] << 8)
             self.pc += 2
         elif op in (0xA5, 0x85):
@@ -133,9 +152,18 @@ class RomCpu:
             self.x = self.flags(operand if op == 0xA2 else self.read(operand))
         elif op in (0xA0, 0xAC):
             self.y = self.flags(operand if op == 0xA0 else self.read(operand))
-        elif op == 0xC9:
-            self.c = self.a >= operand
-            self.flags((self.a - operand) & 255)
+        elif op == 0xC2:
+            if self.cpu816 and operand & 1:
+                self.c = False
+        elif op == 0xBC:
+            self.y = self.flags(self.read(operand + self.x))
+        elif op == 0x8C:
+            self.write(operand, self.y)
+        elif op in (0xE0, 0xCD, 0xC9):
+            left = self.x if op == 0xE0 else self.a
+            right = self.read(operand) if op == 0xCD else operand
+            self.c = left >= right
+            self.flags((left - right) & 255)
         elif op == 0x29:
             self.a = self.flags(self.a & operand)
         elif op in (0x8D, 0x85, 0x99):
@@ -148,9 +176,10 @@ class RomCpu:
             self.pc = operand
         elif op == 0x4C:
             self.pc = operand
-        elif op in (0xD0, 0xF0, 0x10, 0x90):
+        elif op in (0xD0, 0xF0, 0x10, 0x90, 0x30, 0xB0):
             take = (not self.z if op == 0xD0 else self.z if op == 0xF0 else
-                    not self.n if op == 0x10 else not self.c)
+                    not self.n if op == 0x10 else self.n if op == 0x30 else
+                    self.c if op == 0xB0 else not self.c)
             if take:
                 self.pc = (self.pc + (operand if operand < 128 else operand - 256)) & 65535
         elif op == 0x48:
@@ -208,7 +237,7 @@ def rom_tests():
                                 target=target, exit_kind=exit_kind)
                 native.run(until_hold=True)
                 assert native.gate_passes == 30 and native.prompts == native.targets == 0
-                assert native.events[-1] == 0x20 + machine and not native.pending
+                assert native.events[-1] == 0x22 and not native.pending
                 accelerated = RomCpu(slot, c8, symbols, machine=machine,
                                      target=target, exit_kind=exit_kind, armed=False)
                 accelerated.run()
@@ -223,6 +252,34 @@ def rom_tests():
         cpu = RomCpu(slot, c8, symbols, machine=machine, gs_mask=mask)
         cpu.run()
         assert cpu.targets == 1 and cpu.gate_passes == 0
+    pl = module("slot_rom_builder", ROOT / "scripts/build_boot_menu_rom.py")
+    for image in (pl.build(), generator.build()):
+        page, _, expansion, labels = image
+        for bit in (0, 1):
+            gs = RomCpu(page, expansion, labels, machine=4, armed=False)
+            gs.columns80 = bool(bit)
+            statuses = (0x18, 0x17, 0x1F, 0x1E, 0x1A, 0x1B, 0x1D, 0x46)
+            for reg in statuses:
+                gs.ram[0xC000 + reg] = (32 if reg == 0x46 else 128) * bit
+            gs.ram[0xC068] = 0x10 * bit
+            colors = (0x01, 0x27, 0x10, 0xF5)
+            for reg, value in zip((0x22, 0x29, 0x2B, 0x34), colors):
+                gs.ram[0xC000 + reg] = value
+            gs.run()
+            assert gs.events[1:9] == [0x24, 0x28, *colors, 0x27, 0x80]
+            replay = [addr for addr, _ in gs.mmio_writes
+                      if addr not in (0xC0F0, 0xC0F1)]
+            assert replay[:9] == [0xC068] + [0xC000 + reg + bit
+                for reg in (0x5E, 0x56, 0x52, 0x50, 0x0E, 0x0C, 0x0A, 0)]
+            assert (0xC068, 0x10 * bit) in gs.mmio_writes
+        unknown = RomCpu(page, expansion, labels, machine=2, armed=False)
+        unknown.cpu816, unknown.counter_runs = True, False
+        unknown.run(limit=12000)
+        assert unknown.events[1] == 0x20 and unknown.gate_passes == 0
+        for machine, report in ((1, 0x21), (2, 0x22), (3, 0x22)):
+            legacy = RomCpu(page, expansion, labels, machine=machine, armed=False)
+            legacy.run()
+            assert report in legacy.events and 0x24 not in legacy.events
     print("PASS actual ROM bytes: 12 saved-IIe holds, accelerated exits and native cancellations; II+/GS bypass")
 
 
@@ -256,8 +313,12 @@ typedef struct { ui_key_t key; uint8_t pressed,ascii; } ui_input_t;
 #include "../../ps_sources/frontend/boot_menu_service.c"
 #include "../../ps_sources/frontend/vtw_service.c"
 const uint8_t apple2e_cpu_rom[16384] = {0};
+uint8_t appletini_config_ramworks_16mb(void) { return 0; }
+uint8_t smartport_service_has_pending(void) { return 0; }
+void smartport_service_poll(void) {}
+void apple_fb_load_get(apple_fb_load_t *load) { *load = (apple_fb_load_t){0}; }
 static uint32_t card_regs[256], boot_regs[8];
-static uint8_t c8_rom[256];
+static uint8_t c8_rom[512];
 static XTime now_ticks, enabled_at;
 static unsigned ctrl_sticks,core_echo,core_writes,reset_writes,shadow_writes;
 static unsigned first_core_ctrl,first_core_target,slot7_hidden,restore_before_echo;
@@ -285,11 +346,11 @@ static uint32_t test_reg_read(uint32_t address) {
 }
 static void test_reg_write(uint32_t address,uint32_t value) {
     if(address==BOOT_MENU_REG_C8_PATCH) {
-        if(((value>>8)&255U)==BOOT_MENU_VTW_C8_GATE_OFFSET && !(value&255U) &&
+        if(((value>>8)&511U)==BOOT_MENU_VTW_C8_GATE_OFFSET && !(value&255U) &&
            expect_native_c3_before_release)
             assert(c8_rom[BOOT_MENU_NATIVE_C3_OFFSET]==1);
-        c8_rom[(value>>8)&255U]=(uint8_t)value;
-        if(((value>>8)&255U)==BOOT_MENU_VTW_C8_GATE_OFFSET&&(value&255U)==0U)
+        c8_rom[(value>>8)&511U]=(uint8_t)value;
+        if(((value>>8)&511U)==BOOT_MENU_VTW_C8_GATE_OFFSET&&(value&255U)==0U)
             trace_gate_cleared=1U;
         return;
     }
@@ -584,7 +645,8 @@ def native_tests():
         """), encoding="utf-8")
     harness = OUT / "startup.c"
     harness.write_text(PREAMBLE, encoding="utf-8")
-    compiler = shutil.which("gcc") or "C:/msys64/ucrt64/bin/gcc.exe"
+    from test_onee_input_service import find_native_c_compiler
+    compiler = str(find_native_c_compiler())
     env = dict(os.environ, PATH=str(Path(compiler).parent) + os.pathsep + os.environ.get("PATH", ""))
     executable = OUT / "startup.exe"
     subprocess.run([compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O0",

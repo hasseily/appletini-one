@@ -246,6 +246,47 @@ def test_vtw_write_preflight_rom_contract() -> None:
             "native writes must keep the original payload-only flow")
 
 
+def test_public_block_read_write() -> None:
+    caller, params, buffer = 0x0600, 0x0800, 0x42F1
+    pattern = bytes((i * 73 + i // 256) & 255 for i in range(512))
+    for entry in (0xC70A, 0xC70D):
+        for command in (1, 2):
+            reading = command == 1
+            reply = bytes([0]) + (pattern if reading else b"")
+            memory = SmartportMemory(0, b"", response=reply)
+            memory.data[0xC700:0xC800] = read_mem(SLOT_MEM)
+            memory.data[0xC800:0xD000] = read_mem(CONT_MEM)
+            code = bytes([0x20, entry & 255, entry >> 8])
+            if entry == 0xC70A:
+                arguments = bytes([command, 0x70, buffer & 255, buffer >> 8, 37, 0])
+                memory.data[0x42:0x48] = arguments
+                selector = 1
+            else:
+                arglist = bytes([3, 1, buffer & 255, buffer >> 8, 37, 0, 0, 0, 0])
+                arguments = bytes([command]) + arglist
+                memory.data[params:params + 9] = arglist
+                code += bytes([command, params & 255, params >> 8])
+                selector = 2
+            memory.data[caller:caller + len(code)] = code
+            if not reading:
+                memory.data[buffer:buffer + 512] = pattern
+            cpu = MPU(memory=memory, pc=caller)
+            cpu.sp = 0xFF
+            for _ in range(20000):
+                if cpu.pc == caller + len(code):
+                    break
+                cpu.step()
+            require(cpu.pc == caller + len(code) and cpu.a == 0 and
+                    not (cpu.p & cpu.CARRY) and cpu.sp == 0xFF,
+                    f"block {command} via ${entry:04X} failed at ${cpu.pc:04X}")
+            require(memory.ctrl_writes == [selector] and
+                    memory.command == arguments + (b"" if reading else pattern),
+                    f"block {command} via ${entry:04X} sent the wrong request")
+            require(memory.data[buffer:buffer + 512] == pattern and
+                    memory.pops == len(reply) and not memory.fifo and not memory.dry_pops,
+                    f"block {command} via ${entry:04X} corrupted the transfer")
+
+
 def test_character_read_rom_contract() -> None:
     slot = read_mem(SLOT_MEM)
     cont = read_mem(CONT_MEM)
@@ -312,6 +353,7 @@ TESTS = [
     test_vtw_direct_block_rom_contract,
     test_vtw_write_preflight_rom_contract,
     test_character_read_rom_contract,
+    test_public_block_read_write,
     test_vivado_sources_include_active_smartport_roms,
 ]
 

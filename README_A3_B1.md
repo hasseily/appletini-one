@@ -9,8 +9,9 @@ and one F1.4.0dev1 firmware package. B1 requires Golden B2.0.7.
 ## F1.4.0dev1 review candidate
 
 Vivado 2025.2 built the review image from clean commit
-`e7fc0784a64ba89f5e4cc4793a8986611193b0d2`, full run
-`20261203T172931Z-e7fc0784-full`, with a temporary 0.800 ns setup margin.
+`6735d49698cac58dbcbf9a646ac588fc5056b3fb`, full run
+`20261203T190321Z-6735d496-full`, with a temporary 0.800 ns setup margin.
+This build preserves a II or II+ key pressed before the machine probe.
 
 | Routed result at nominal constraints | Worst slack | Release minimum |
 | --- | ---: | ---: |
@@ -29,8 +30,8 @@ registers B1 validity when the handshake completes, qualifies the individual
 DMA ownership requests, and puts the physical output interlock on the final
 data-direction LUT. PHI0 still goes directly to that LUT. A second full route
 of the same source with 1.000 ns temporary margin passed at +0.056 ns.
-Both runs started in the same UTC second. The 0.800 ns margin and bitstream
-hash identify the selected run.
+Both clean builds reproduced the setup and hold slack of their respective
+routes from before the boot ROM correction.
 
 | Routed FPGA path | Delay | Limit |
 | --- | ---: | ---: |
@@ -47,11 +48,20 @@ bootloader. The stock F1.3.11 Golden installed this firmware in simulated
 A3 flash. The B1 validator accepted the new images and rejected the stock
 release images.
 
+The review folder includes the XSA used by Vitis. Reopening its matching
+routed checkpoint reproduced +0.480 ns setup slack. Regenerating the
+bitstream from that checkpoint reproduced every configuration byte in the
+XSA and in `FIRMWARE.BIN`. See `XSA_AUDIT.txt`. A separate check compared
+all 512 bytes of the factory C8 ROM in the routed FPGA and all 512 bytes
+of the ARM startup ROM in the packaged frontend against their respective
+assembly outputs. See `KEYBOARD_ROM.txt`.
+
 | Review file in `build/a3b1-f1.4.0dev1/review` | SHA-256 |
 | --- | --- |
-| `FIRMWARE.BIN` | `e5602d7a2f82292fa1c82abd3ffa53e4ddf553ea112e64a03ab3ac74c5639c3e` |
+| `FIRMWARE.BIN` | `06dbaafb0216477f233deccd5dd39c97dc91d5715d526a8de4a1a196d5192246` |
 | `BOOT.BIN` | `3c7034c0f0d166888a99f7fb028e01ee39457d270a7c023dd594bb63ec7108d9` |
-| `appletini_yarz_top.bit` | `5f19e9d379bed363f38d3ad1bc153b0d2ba6640ca32e825583b0868dbde86e68` |
+| `appletini_yarz_top.bit` | `a95a78783b544dda6dd3e7b93578e5ce35ef27da9bf14315075e5b95f45f8f88` |
+| `appletini_yarz_top.xsa` | `cc2706fd1d07dc0c56c06c61e5f4f25d32d992de6fbc6359890e749278cd7249` |
 
 Simulation covers first C7 replies, SmartPort discovery and GS grant
 pass-through on both revisions. The board procedures below cover driver

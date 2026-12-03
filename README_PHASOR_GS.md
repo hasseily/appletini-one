@@ -31,11 +31,10 @@ PHI0 cadence or slot configuration. **The detection failure remains open.**
 
 First collect `:machine` and `:irqdbg` from UART while the demo fails.
 The leading colon starts a command. Check for reported machine ID 4,
-slot-3 profile on, no identity fault, a live map, and ROM-mask bit `$10`
-for slot 4. The physical slot-3 setting requires an Appletini restart.
+a clear identity fault flag, a live map, and ROM-mask bit `$10` for slot 4.
 Also record whether startup passed through Appletini's C7 boot ROM or
 booted slot 6 directly: optional GS cards need the ROM's host report.
-Setting GS slot 4 to Your Card alone does not enable Appletini's profile.
+Set GS slot 7 to **Your Card** to run Appletini’s boot ROM.
 
 If those checks pass, capture `$C402` write/readback and the two `$C404`
 timer reads with `/M2SEL`, PHI0, address, R/W, and data. This separates
@@ -92,8 +91,8 @@ denying slot 2 cannot make Phasor fall back to slot 4. A live GS mapping
 change closes access and IRQ permission without erasing an enabled card's
 state or stopping its audio. Phasor uses neither `/INH` nor `/DMA`.
 
-On a IIgs, use the physical slot-3 profile and set the chosen logical slot
-to Your Card. Slot 2 displaces the internal modem service. Using slot 2
+On a IIgs, boot Appletini in logical slot 7 and set the chosen Phasor slot
+to **Your Card**. Slot 2 displaces the internal modem service. Using slot 2
 alone allows ROM 1 owners to leave slot 4 internal for native mouse support.
 Other host modes retain their existing bus policy.
 

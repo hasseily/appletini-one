@@ -13,6 +13,8 @@ module boot_menu_card (
     input  globals::AppleBus_read   ab_read,
     input  globals::SoftSwitchState sss,
     input  logic                    disk2_enabled,
+    input  logic                    smartport_handoff_enabled,
+    input  logic [7:0]              smartport_boot_opcode,
     input  logic                    apple_video_mode_valid,
     input  logic                    apple_video_mode_50hz,
     input  globals::AxiSimple_common as_common,
@@ -384,7 +386,12 @@ module boot_menu_card (
         if (!ab_read.res) begin
             ab_write_d.wr_data_en = 1'b0;
         end else if (ab_read.serve_en) begin
-            if (slot_rom_read_hit) begin
+            if (handoff_entry_read && handoff_smartport && smartport_handoff_enabled) begin
+                // The runtime card becomes visible at the next address sample.
+                // Supply its first opcode on the fetch that changes the owner.
+                ab_write_d.wr_data = smartport_boot_opcode;
+                ab_write_d.wr_data_en = 1'b1;
+            end else if (slot_rom_read_hit) begin
                 ab_write_d.wr_data = slot_rom_byte(
                     ab_read.addr[7:0],
                     slot_resolved ? resolved_slot : rom_addr_slot

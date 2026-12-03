@@ -9,6 +9,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     logic [7:0] write_data = 0;
     logic [2:0] connector;
     logic board_write = 0, board_b1, valid, park, parked;
+    logic accepted_b1;
     logic [31:0] command, status;
     wire dir_a, dir_d, main_oe, aux_oe, aux_enable, grant_out;
     wire irq_drive, dma_drive, inh_drive, b1_irq_drive, b1_dma_drive;
@@ -40,7 +41,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     Axi3_write_if hp1w(), sddw(), hp0w(), hp3w();
     apple_bus_board pads (
         .clk, .rstn(reset_n), .board_command_write(board_write), .board_command(command),
-        .board_id_valid(valid), .board_is_b1(board_b1), .board_park_request(park),
+        .board_id_valid(valid), .board_is_b1(board_b1), .board_b1_valid(accepted_b1), .board_park_request(park),
         .board_parked(parked), .board_status(status), .main_enable_pad(main_oe),
         .aux_enable_pad(aux_oe), .a3_aux_enable(aux_enable), .b1_dmao_enable(grant_out),
         .irq_drive_low(irq_drive), .dma_drive_low(dma_drive), .inh_drive_low(inh_drive),
@@ -63,7 +64,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         .apple_m2b0_pin(slot_pin35), .apple_iosel_n_pin(iosel_n), .apple_iostrb_n_pin(iostrb_n),
         .apple_devsel_n_pin(devsel_n), .apple_dma_in_pin(incoming_grant), .apple_inh_pin(inh),
         .apple_irq_pin(board_b1 ? u22 : v19), .apple_dma_pin(board_b1 ? v19 : u22),
-        .apple_rdy_pin(rdy), .apple_nmi_pin(nmi), .board_id_valid(valid), .board_is_b1(board_b1),
+        .apple_rdy_pin(rdy), .apple_nmi_pin(nmi), .board_id_valid(valid), .board_is_b1(board_b1), .board_b1_valid(accepted_b1),
         .board_park_request(park), .board_status(status), .board_parked(parked),
         .tini_aux_oe_pin(aux_enable), .b1_dmao_enable(grant_out),
         .apple_irq_drive_low(irq_drive), .apple_dma_drive_low(dma_drive),

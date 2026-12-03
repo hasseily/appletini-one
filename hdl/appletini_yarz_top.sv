@@ -752,6 +752,7 @@ module appletini_yarz_top (
     logic apple_reset_n_out;
     wire board_id_valid;
     wire board_is_b1;
+    wire board_b1_valid;
     wire board_park_request;
     wire board_parked;
     wire [31:0] board_status;
@@ -771,6 +772,7 @@ module appletini_yarz_top (
         .board_parked(board_parked),
         .board_id_valid(board_id_valid),
         .board_is_b1(board_is_b1),
+        .board_b1_valid(board_b1_valid),
         .board_park_request(board_park_request),
         .board_status(board_status),
         .a3_aux_enable(a3_aux_enable),
@@ -811,6 +813,7 @@ module appletini_yarz_top (
         .as_vtw_phasor_wstrb(as_vtw_phasor_wstrb),
         .board_id_valid(board_id_valid),
         .board_is_b1(board_is_b1),
+        .board_b1_valid(board_b1_valid),
         .board_park_request(board_park_request),
         .board_parked(board_parked),
         .board_status(board_status),

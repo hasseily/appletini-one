@@ -4,9 +4,48 @@ The comparison point is F1.3.11 at `d225b7512e7b1fdf7162a1d90a55e4ef2927ad9d`.
 That release shipped with Golden B2.0.6. The B1 drawings and
 `AppleTini ONE.NET` define the B1 connections. Karl's firmware note used
 F1.3.6 as its starting point. Both boards use one application bitstream
-and one F1.4.0dev1 firmware package. B1 requires Golden B2.0.7.
+and one F1.4.0dev2 firmware package. B1 requires Golden B2.0.7.
 
-## F1.4.0dev1 review candidate
+## F1.4.0dev2 review candidate
+
+The slot-7 boot ROM now answers qualified bus cycles while another card
+holds `/DMA` low. The ROM can read its owned C8 window and write the
+host report. The physical master arbiter still requires a legacy host
+report. The A3 and B1 pad tests cover slot-7 entry, host identification,
+SmartPort handoff, and idle Appletini master drivers under external DMA.
+
+Vivado 2025.2 built clean commit `e2796fb9c133db4bfa7425bfbfd7d670b605dc96`
+in full run `20261203T203227Z-e2796fb9-full` with a temporary 0.800 ns
+setup margin. At nominal constraints, setup slack was **+0.052 ns**, hold
+was **+0.044 ns** and pulse width was **+0.265 ns**. All three failing
+endpoint counts were zero. Route, bus-skew and constraint checks passed.
+The tightest path runs from the boot menu's machine ID bit 0 to DIR_D
+(V17) against its 10.000 ns limit. PHI0 to DIR_D took 7.465 ns against
+8.000 ns. The other full route used a 1.000 ns implementation margin
+and reached +0.004 ns setup. The normal release flow requires at least
++0.050 ns and rejected that route.
+
+| Review file in `build/a3b1-f1.4.0dev2/review` | SHA-256 |
+| --- | --- |
+| `FIRMWARE.BIN` | `7eb3d07bf638d22747678bce556f91c4961a8efa0f0eb80098b2aecc3a6a15fe` |
+| `BOOT.BIN` (Golden B2.0.7) | `e8662455c1b3a7841dcec5e1f842b4efec8cdc1deba3a6ad8256ea6bc93f3316` |
+| `appletini_yarz_top.bit` | `6eb40c8a07b99f90b4dec52e661a676a063fc6a61e95ac4b741fc3ed29eb6853` |
+| `appletini_yarz_top.xsa` | `d5c60b00acf2d25f2cfa81b95bf566f0d30ff6b323965bc3f7cf31751e15ccfd` |
+
+Regenerating the bitstream from the routed checkpoint reproduced all
+2,646,736 FPGA configuration bytes in the XSA and `FIRMWARE.BIN`.
+Both Vitis platform copies matched that XSA. The audit also matched
+the frontend and its CPU1 image. The B2.0.7 Golden from dev1 accepts
+dev2. The rebuilt Golden has the same FSBL; its bootloader differs
+only in the UART firmware label and the GNU build ID. The stock F1.3.11
+Golden installed dev2 on simulated A3 flash.
+
+The slot and IIgs safety regressions passed. The wider vTW suite
+reproduced the known USB joystick result of 29 triggers out of 30.
+Physical cold boots with TransWarp and measurements on A3 and B1 are
+pending. [External TransWarp bench procedure](#external-transwarp-cold-boot-on-a3-and-b1)
+
+## F1.4.0dev1 build baseline
 
 Vivado 2025.2 built the review image from clean commit
 `6735d49698cac58dbcbf9a646ac588fc5056b3fb`, full run
@@ -217,7 +256,7 @@ scripts\make_boot_bin.bat "$run\BOOT.BIN" $fsbl $golden
 python scripts/audit_firmware_release.py `
     --firmware "$run\FIRMWARE.BIN" --fsbl $fsbl --frontend $frontend `
     --bitstream $bit --xsa $xsa --candidate-dcp "$run\candidate.dcp" `
-    --run-manifest "$run\manifest.txt" --version F1.4.0dev1 --boot-version B2.0.7 `
+    --run-manifest "$run\manifest.txt" --version F1.4.0dev2 --boot-version B2.0.7 `
     --platform-xsa "$platform\hw\appletini_yarz_top.xsa" `
     --platform-xsa "$platform\export\appletini_platform\hw\appletini_yarz_top.xsa" `
     --core1-elf "$ws\frontend_core1\build\frontend_core1.elf" `
@@ -265,6 +304,17 @@ these points.
 | Data driver direction | R133 pin 1 or U133 pin 1, ball V17. |
 | Apple reset hold | R1534 pin 2, ball W20. See the physical /RESET at TP334 or J132 pin 31. |
 | Slot strobes | J132 pin 1 for /IOSEL and pin 20 for /IOSTRB. Probe U533 pin 11 and pin 18 for the corresponding FPGA inputs. |
+
+### External TransWarp cold boot on A3 and B1
+
+On a II, II+ or IIe, disable Appletini's virtual TransWarp and install
+the physical TransWarp with logical slot 7 reserved for Appletini.
+Cold boot once with Appletini in slot 3 and once in slot 7. Trigger on
+the first `$C705` read and capture PHI0, R/W, data and slot pin 22
+(`/DMA`). With TransWarp holding `/DMA` low, expect `$03` at `$C705`,
+`$A9` on entry at `$C700`, the `A:APPLETINI` prompt, the correct host
+ID and SmartPort boot. Check that DIR_A stays in receive. On B1 also
+check that T22 stays released and DMA OUT follows DMA IN.
 
 ### A3 bench procedure
 
@@ -341,7 +391,7 @@ leave the selected bank unchanged.
 
 ## Earlier A3/B1 validation
 
-For the F1.4.0dev1 slot and host tests see the [automatic slot validation record](README_IIGS_VALIDATION.md#a3b1-automatic-slot-selection).
+For the dev1 and dev2 slot and host tests see the [automatic slot validation record](README_IIGS_VALIDATION.md#a3b1-automatic-slot-selection).
 
 Vivado Simulator passed the RamWorks capacity, PSRAM handshake and
 ownership, and 11 IIgs bus benches. The physical NTSC/PAL reset timing

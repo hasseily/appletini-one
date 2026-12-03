@@ -317,7 +317,6 @@ typedef struct {
     uint8_t ramworks_enabled;
     uint8_t ramworks_16mb;          /* 255 banks in place of 127 */
     uint8_t sp_ramdisk_enabled;
-    uint8_t iigs_slot3_profile;     /* working config; latched at firmware startup */
     uint8_t settings_loaded;
     uint8_t session_only;
     uint8_t multiboot_ready;

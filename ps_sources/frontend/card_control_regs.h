@@ -319,7 +319,7 @@
 /* Bit 0 latches while the physical host is held in reset and clears only
  * on PL reset. ROM identity still controls physical machine safety. */
 #define CARD_CTRL_IIGS_PROFILE_REG           CARD_CTRL_REG_ADDR(0xB7U)
-#define CARD_CTRL_IIGS_PROFILE_SLOT3_BIT     (1U << 0)
+#define CARD_CTRL_IIGS_CONFIRMED_BIT     (1U << 0)
 #define CARD_CTRL_IIGS_PROFILE_ID_FAULT_BIT   (1U << 1)
 
 /* TURBO performance counters, cleared with busdbg clear: fabric clocks,

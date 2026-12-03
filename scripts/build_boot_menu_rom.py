@@ -11,12 +11,8 @@ RELOC_PATH = REPO_ROOT / "hdl" / "apple" / "boot_menu_slot7_reloc.mem"
 C8_MEM_PATH = REPO_ROOT / "hdl" / "apple" / "boot_menu_slot7_c8.mem"
 PATCH_HEADER_PATH = REPO_ROOT / "ps_sources" / "frontend" / "boot_menu_rom_patch.h"
 
-# Expansion ROM page at $C800-$C8FF. The boot_menu_card hardware only
-# decodes this single page as ROM; $CA00-$CA0F is a separate 16-byte
-# RAM register file the firmware uses for scratch (see
-# boot_menu_slot7.a65). Code/data emitted into $C800-$C8FF must stay
-# within this 256-byte block.
-C8_BYTES = 0x100
+# Owned C8/C9 ROM ends at the $CA00 scratch file.
+C8_BYTES = 0x200
 C8_BASE = 0xC800
 
 NTSC_DELAY_X = 0x1D
@@ -31,6 +27,10 @@ PAL_DELAY_BODY_CYCLES = 20264
 BRANCH_OPS = {"BCC", "BCS", "BEQ", "BMI", "BNE", "BPL", "BVC", "BVS"}
 
 OPCODES = {
+    ("BMI", "rel"): 0x30,
+    ("CPX", "imm"): 0xE0,
+    ("CMP", "abs"): 0xCD,
+    ("LDY", "absx"): 0xBC,
     ("AND", "imm"): 0x29,
     ("ASL", "imp"): 0x0A,
     ("BCC", "rel"): 0x90,
@@ -129,9 +129,11 @@ def eval_expr(expr: str, symbols: dict[str, int], pc: int) -> int:
     return int(eval(expr, {"__builtins__": {}}, {}))
 
 
-def parse_source() -> list[str]:
+def parse_source(source: str | None = None) -> list[str]:
     lines: list[str] = []
-    for raw in SRC_PATH.read_text().splitlines():
+    if source is None:
+        source = SRC_PATH.read_text(encoding="utf-8")
+    for raw in source.splitlines():
         line = strip_comment(raw)
         if line:
             lines.append(line)
@@ -176,6 +178,8 @@ def instruction_mode(op: str, operand: str,
         return "imp"
     if operand.startswith("#"):
         return "imm"
+    if operand.upper().endswith(",X"):
+        return "absx"
     if operand.upper().endswith(",Y"):
         return "absy"
     # Zero-page form picked when (a) op has a zp-mode opcode and (b) the
@@ -258,7 +262,7 @@ def emit_instruction(data: bytearray,
         data[pc] = addr & 0xFF
         return pc + 1
 
-    expr = operand[:-2] if mode == "absy" else operand
+    expr = operand[:-2] if mode in {"absx", "absy"} else operand
     addr = eval_expr(expr, symbols, pc)
     data[pc] = addr & 0xFF
     data[pc + 1] = (addr >> 8) & 0xFF
@@ -267,8 +271,8 @@ def emit_instruction(data: bytearray,
     return pc + 2
 
 
-def build() -> tuple[bytearray, bytearray, bytearray, dict[str, int]]:
-    lines = parse_source()
+def build(source: str | None = None) -> tuple[bytearray, bytearray, bytearray, dict[str, int]]:
+    lines = parse_source(source)
     symbols = collect_symbols(lines)
     memory = bytearray([0xEA] * 0x10000)
     reloc = bytearray([0x00] * 0x10000)
@@ -327,8 +331,8 @@ def build() -> tuple[bytearray, bytearray, bytearray, dict[str, int]]:
             f"{slot_max_pc - 0xC7FF} byte(s) past the $C7FE limit "
             f"($C7FF is the reserved $00 signature byte)"
         )
-    if c8_max_pc > 0xC900:
-        raise ValueError(f"expansion ROM page exceeds $C800-$C8FF by {c8_max_pc - 0xC900} bytes")
+    if c8_max_pc > (C8_BASE + C8_BYTES):
+        raise ValueError(f"expansion ROM page exceeds $C800-$C9FF by {c8_max_pc - (C8_BASE + C8_BYTES)} bytes")
 
     slot = memory[0xC700:0xC800]
     slot_reloc = reloc[0xC700:0xC800]
@@ -339,7 +343,7 @@ def build() -> tuple[bytearray, bytearray, bytearray, dict[str, int]]:
 
     c8 = memory[C8_BASE:C8_BASE + C8_BYTES]
     if len(c8) != C8_BYTES:
-        raise ValueError("expansion ROM must be 256 bytes")
+        raise ValueError("wrong expansion ROM size")
 
     return slot, slot_reloc, c8, symbols
 

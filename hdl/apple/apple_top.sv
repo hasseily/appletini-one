@@ -116,21 +116,27 @@ module apple_top(
     globals::AppleBus_read  physical_ab_read;
     globals::AppleBus_read  virtual_ab_read;
     globals::AppleBus_read  data_phase_ab_read;
-    globals::AppleBus_read  slot_data_phase_ab_read;
+    globals::AppleBus_read  slot_data_phase_ab_read, slot7_cycle_read;
     wire board_b1_valid = board_id_valid && board_is_b1;
     logic b1_slot_select_ok;
     logic [7:1] b1_expansion_claim;
     logic [7:0] virtual_data_phase_data;
     globals::AppleBus_read  onee_softswitch_ab_read;
     globals::AppleBus_read  softswitch_data_phase_ab_read;
-    globals::AppleBus_read  slot7_devsel_ab_read;
     globals::AppleBus_write ab_write;
     globals::AppleBus_write ab_write_arb;
     globals::AppleBus_write virtual_ab_write_arb;
     globals::AppleBus_write onee_motherboard_ab_write;
     globals::SoftSwitchState sss;
-    logic iigs_slot3_profile_q;
     logic native_gs_active, native_gs_observe;
+    logic [31:0] video_seed;
+    logic video_seed_write, video_state_valid;
+    always_ff @(posedge clk) begin
+        if (!native_gs_observe)
+            video_state_valid <= 1'b0;
+        else if (video_seed_write)
+            video_state_valid <= 1'b1;
+    end
     logic native_gs_phase_locked, native_gs_tick;
     logic [7:0] native_gs_c022, native_gs_c029, native_gs_c02b;
     logic [3:0] native_gs_border;
@@ -633,7 +639,7 @@ module apple_top(
     localparam logic [7:0] CARD_CTRL_REG_VTW_COPY_COMPLETED = 8'hB4;
     localparam logic [7:0] CARD_CTRL_REG_VTW_COPY_CAPS = 8'hB5;
     localparam logic [7:0] CARD_CTRL_REG_IIGS_LIVE_SLOTS = 8'hB6;
-    localparam logic [7:0] CARD_CTRL_REG_IIGS_SLOT3_PROFILE = 8'hB7;
+    localparam logic [7:0] CARD_CTRL_REG_IIGS_POLICY = 8'hB7;
     //   VTW_C0_RING_*   : last eight $C00x/$C01x soft-switch cycles with
     //                     latched data ({rw,addr[4:0],data[7:0]} x2/reg).
     localparam logic [7:0] CARD_CTRL_REG_VTW_C0_RING0    = 8'h6C;
@@ -759,7 +765,6 @@ module apple_top(
         .locked_machine_id             (boot_menu_machine_id),
         .machine_id_fault              (boot_menu_machine_id_fault),
         .iigs_slot_policy_fault        (boot_menu_iigs_policy_fault),
-        .iigs_slot3_profile            (iigs_slot3_profile_q),
         .iigs_external_slot_mask       (iigs_live_mask),
         .iigs_external_slot_mask_valid (iigs_live_mask_valid),
         .requested_machine_mode        (machine_mode_q),
@@ -796,20 +801,17 @@ module apple_top(
         machine_identity_fault_q <= rstn[2] && machine_identity_fault;
         iigs_ownership_q <= rstn[2] && iigs_ownership_active;
     end
-    assign iigs_ownership_active = (machine_identity_iigs || iigs_slot3_profile_q) &&
-        !onee_enable_effective && !machine_identity_fault_q;
-    assign native_gs_observe = iigs_slot3_profile_q && iigs_ownership_active;
-    assign native_gs_active = native_gs_observe && machine_identity_iigs;
-    assign iigs_legacy_bootstrap_slot7 = !iigs_slot3_profile_q &&
-        machine_identity_iigs && !iigs_live_mask_valid;
+    assign iigs_ownership_active = machine_identity_iigs &&
+        !physical_bus_isolate && !board_park_request && !machine_identity_fault_q;
+    assign native_gs_observe = iigs_ownership_active;
+    assign native_gs_active = native_gs_observe && video_state_valid;
+    assign iigs_legacy_bootstrap_slot7 = machine_identity_iigs && !iigs_live_mask_valid;
     // Faults stop the physical pins immediately. Internal card policy is
     // registered so a fault does not traverse every card and the arbiter
     // before reaching the direction pins. Keep the power-up RESET hold
     // independent of the fabric resets while both PS cores start.
     wire physical_bus_fault_isolate = physical_bus_isolate ||
-        boot_menu_machine_id_fault || boot_menu_iigs_policy_fault ||
-        (iigs_slot3_profile_q &&
-         (|{boot_menu_machine_id[3], boot_menu_machine_id[1:0]}));
+        boot_menu_machine_id_fault || boot_menu_iigs_policy_fault;
     wire physical_bus_output_isolate = physical_bus_fault_isolate ||
         !rstn[1] || !rstn[2] || !board_id_valid || board_park_request;
     assign board_parked = board_park_request &&
@@ -823,7 +825,7 @@ module apple_top(
     // A GS C02D write closes the affected bus windows. It does not
     // reset an enabled card or stop its private clocks and memory.
     wire iigs_virtual_cards_enabled = machine_identity_iigs &&
-        iigs_slot3_profile_q && iigs_live_mask_valid;
+        iigs_live_mask_valid;
     wire [7:0] card_host_enable_mask = iigs_virtual_cards_enabled ?
         8'hF6 : physical_slot_allowed_mask;
     wire card_slot1_bus_enable = card_slot1_enable &&
@@ -838,29 +840,16 @@ module apple_top(
         (onee_enable_effective || card_host_enable_mask[6]);
     wire card_slot7_bus_enable = onee_enable_effective ||
                                  card_host_enable_mask[7];
-    /* The default GS setup still uses physical slot 7. The explicit
-     * slot-3 setup qualifies virtual slots with /M2SEL and live ownership. */
-    /* iigs_ownership_q is the registered ownership flag. The card gates,
-     * the slot-7 guard and the pad select use it, so the identity and
-     * fault logic does not add LUTs to each card decode or to DIR_D.
-     * Pad isolation on a fault stays immediate. */
-    wire physical_slot7_devsel_required = iigs_ownership_q &&
-                                           !iigs_slot3_profile_q;
+    apple_slot7_cycle_guard slot7_cycle_guard (
+        .confirmed_gs(iigs_ownership_q),
+        .ab_read_in(slot_data_phase_ab_read), .ab_read_out(slot7_cycle_read)
+    );
+
     wire physical_slot7_io_read =
         physical_ab_read.cycle_valid && physical_ab_read.rw &&
         (physical_ab_read.addr[15:4] == 12'hC0F) &&
         !physical_ab_read.devsel_n;
-    wire iigs_slot7_io_allowed = !physical_slot7_devsel_required ||
-        physical_ab_read.addr[15:4] != 12'hC0F || !physical_ab_read.devsel_n;
-    /* Registered form of the live select
-     *   iigs_slot7_io_allowed && |(iigs_reply_slot & mask)
-     * which keeps DIR_D two LUT levels from its flops. The tag is set at
-     * serve_en, when addr, rw and devsel_n load; they hold until the next
-     * address load. late_slot already requires a qualified cycle, and
-     * cycle_valid and m2sel hold until that same load. The tag clears on
-     * the edge that presents the next address (sample_early_en), so it is
-     * low during addr_en, as the live !addr_en term was. It also clears
-     * at data_en, like the slot tag. Only RES stays live. */
+    // Latch the qualified read until the end of its data phase.
     logic iigs_reply_select_q;
     always_ff @(posedge clk) begin
         if (!(rstn[2] && iigs_ownership_active) || !physical_ab_read.res ||
@@ -869,16 +858,14 @@ module apple_top(
             iigs_reply_select_q <= 1'b0;
         else if (physical_ab_read.serve_en)
             iigs_reply_select_q <= physical_ab_read.rw &&
-                iigs_slot7_io_allowed &&
-                |(iigs_late_slot & (iigs_slot3_profile_q ? 8'hF6 : 8'h80));
+                |(iigs_late_slot & 8'hF6);
     end
     wire iigs_slave_select_ok = !iigs_ownership_q ||
         (iigs_reply_select_q && physical_ab_read.res);
     logic sampled_iosel_n, sampled_iostrb_n, sampled_devsel_n;
-    // The explicit GS slot-3 profile boots the logical slot 7 card. The
-    // pre-ID exception uses the existing live C02D and /M2SEL gates.
-    wire b1_slot3_bootstrap = iigs_slot3_profile_q &&
-                              iigs_rom_mask[7] && iigs_io_mask[7];
+    // A boot-menu C7 probe can be the first access after configuration.
+    // The boot card checks C8 ownership and requires entry before commands.
+    wire b1_bootstrap_slot7 = !machine_identity_reported || iigs_legacy_bootstrap_slot7;
     wire [7:1] b1_runtime_virtual_slots =
         (machine_identity_legacy || iigs_virtual_cards_enabled) ?
             card_host_enable_mask[7:1] &
@@ -886,7 +873,7 @@ module apple_top(
              {6'b0, card_feature_enable_mask_q[CARD_CTRL_FEATURE_SSC_ENABLE_BIT]}) : '0;
     logic [7:1] b1_virtual_slots = '0;
     always_ff @(posedge clk)
-        b1_virtual_slots <= b1_runtime_virtual_slots | {b1_slot3_bootstrap, 6'b0};
+        b1_virtual_slots <= b1_runtime_virtual_slots | {b1_bootstrap_slot7, 6'b0};
     wire b1_internal_cn = sss.sw_intcxrom ||
         (physical_sample_addr[10:8] == 3'd3 && !sss.sw_slotc3rom);
     apple_b1_slot_decode b1_slot_decode (
@@ -901,7 +888,6 @@ module apple_top(
         .devsel_n(sampled_devsel_n),
         .internal_cn(b1_internal_cn),
         .internal_c8(sss.sw_intcxrom || sss.c8_internal_rom),
-        .slot3_profile(iigs_slot3_profile_q),
         .virtual_slots(b1_virtual_slots),
         .expansion_claim(sss.io_select[7:1]),
         .slot_expansion_claim(b1_expansion_claim),
@@ -916,7 +902,7 @@ module apple_top(
     end
     // Pending device IRQs stay asserted across unrelated Apple accesses.
     wire physical_irq_allowed = machine_identity_legacy ||
-        (machine_identity_iigs && iigs_slot3_profile_q);
+        iigs_virtual_cards_enabled;
     apple_iigs_slot_access iigs_slot_access_i (
         .clk(clk),
         .resetn(rstn[2] && iigs_ownership_active),
@@ -1044,7 +1030,6 @@ module apple_top(
     wire slot7_overlay_devsel_visible =
         !onee_enable_effective && !machine_identity_reported &&
         !machine_identity_fault_q && !boot_menu_slot_valid &&
-        !iigs_slot3_profile_q &&
         !card_supersprite_enable;
     logic vtw_smartport_visible_q;
     logic supersprite_visible_q;
@@ -1164,6 +1149,7 @@ module apple_top(
         .resetn(rstn[1]),
         .enabled(native_gs_observe),
         .ab_read(physical_ab_read),
+        .video_seed_write(video_seed_write), .video_seed(video_seed),
         .c022(native_gs_c022),
         .c029(native_gs_c029),
         .c02b(native_gs_c02b),
@@ -1758,7 +1744,7 @@ module apple_top(
         .ssi_pan(phasor_pan_q[55:48]),
         .audio_control(phasor_audio_q),
         .audio_sample_tick(audio_sample_tick),
-        .iigs_data_tick(native_gs_active && physical_data_tick && phasor_enabled),
+        .iigs_data_tick(iigs_virtual_cards_enabled && physical_data_tick && phasor_enabled),
         .sss(sss),
         .ab_read(gate_slot_ab(slot_data_phase_ab_read, phasor_enabled,
                               phasor_location2 ? 8'h04 : 8'h10, iigs_bus_permissions)),
@@ -2029,7 +2015,7 @@ module apple_top(
     supersprite_card supersprite_card_i (
         .clk(clk),
         .rstn(rstn[2]),
-        .ab_read(gate_slot_ab(slot7_devsel_ab_read, supersprite_bus_visible, 8'h80, iigs_bus_permissions)),
+        .ab_read(gate_slot_ab(slot7_cycle_read, supersprite_bus_visible, 8'h80, iigs_bus_permissions)),
         .sss(sss),
         .slot_assign(3'h7),
         .vblank_tick(bm_vbl_cmd_pulse),
@@ -2146,9 +2132,9 @@ module apple_top(
     globals::AppleBus_read smartport_ab_read;
     globals::AppleBus_read smartport_late_ab_read;
     always_comb begin
-        smartport_late_ab_read = gate_slot_ab(slot7_devsel_ab_read,
+        smartport_late_ab_read = gate_slot_ab(slot7_cycle_read,
             vtw_smartport_visible_q || slot7_overlay_devsel_visible, 8'h80, iigs_bus_permissions);
-        smartport_ab_read = gate_slot_ab(slot7_devsel_ab_read,
+        smartport_ab_read = gate_slot_ab(slot7_cycle_read,
             vtw_smartport_visible || slot7_overlay_devsel_visible, 8'h80, iigs_bus_permissions);
         // SmartPort and overlay write bytes are consumed only at data_en.
         // Use the already captured virtual byte to avoid the live reply mux.
@@ -2265,16 +2251,22 @@ module apple_top(
 
     always_comb begin
         // The boot card owns its command session and normal C7/C8 decode.
-        boot_menu_ab_read = gate_slot_ab(slot7_devsel_ab_read,
+        boot_menu_ab_read = gate_slot_ab(slot7_cycle_read,
                                      !onee_enable_effective, 8'h80, iigs_bus_permissions);
         // No virtual phases reach this card, and every data consumer needs
         // data_en. Keep its byte on the physical bus as well.
+        if (!machine_identity_reported && !physical_ab_read.dma) begin
+            boot_menu_ab_read.serve_en = 1'b0;
+            boot_menu_ab_read.data_en = 1'b0;
+        end
         boot_menu_ab_read.data = physical_ab_read.data;
+        boot_menu_ab_read.res = physical_ab_read.res && !physical_bus_output_isolate;
     end
 
     boot_menu_card boot_menu_card_i (
         .clk(clk),
         .rstn(rstn[2]),
+        .end_physical_session(physical_bus_isolate || board_park_request),
         .ab_read(boot_menu_ab_read),
         .sss(slot_sss),
         .disk2_enabled(card_slot6_bus_enable),
@@ -2296,6 +2288,7 @@ module apple_top(
         .iigs_external_slot_mask_valid(
             boot_menu_iigs_external_slot_mask_valid),
         .iigs_policy_fault(boot_menu_iigs_policy_fault),
+        .video_seed_write(video_seed_write), .video_seed(video_seed),
         .aux_probe_pulse(bm_aux_probe_pulse),
         .aux_status(bm_aux_status),
         .aux_status_clear(bm_aux_status_clear)
@@ -2778,9 +2771,6 @@ module apple_top(
     localparam int APPLE_BUS_CLIENT_COUNT = 13;
     globals::AppleBus_write [APPLE_BUS_CLIENT_COUNT-1:0]
         policy_gated_client_writes;
-    globals::AppleBus_write supersprite_safe_ab_write;
-    globals::AppleBus_write smartport_safe_ab_write;
-    globals::AppleBus_write boot_menu_safe_ab_write;
     logic [APPLE_BUS_CLIENT_COUNT-1:0] client_write_enable;
 
     // Slot 1 is shared. Only the Uthernet data registers at C094-C097
@@ -2806,20 +2796,7 @@ module apple_top(
         return g;
     endfunction
 
-    apple_slot7_devsel_guard apple_slot7_devsel_guard_i (
-        .devsel_required       (physical_slot7_devsel_required),
-        // The guard reads no data. SmartPort and the boot card replace the
-        // byte, and SuperSprite reads it only at data_en.
-        .ab_read_in            (slot_data_phase_ab_read),
-        .physical_ab_read      (physical_ab_read),
-        .supersprite_write_in  (supersprite_ab_write),
-        .smartport_write_in    (smartport_ab_write),
-        .boot_menu_write_in    (boot_menu_ab_write),
-        .ab_read_out           (slot7_devsel_ab_read),
-        .supersprite_write_out (supersprite_safe_ab_write),
-        .smartport_write_out   (smartport_safe_ab_write),
-        .boot_menu_write_out   (boot_menu_safe_ab_write)
-    );
+
 
     /* Phase-strobe gating stops new card activity, but a card may still hold
      * an IRQ pending. Gate every output tuple with the same direct slot fact
@@ -2857,10 +2834,10 @@ module apple_top(
             gate_iigs_reply(slot5_ab_write, 8'h20, pct_mode && iigs_rom_mask[5], iigs_bus_permissions),
             gate_iigs_reply(uthernet_ab_write, iigs_uthernet_reply_slots, 1'b0, iigs_bus_permissions),
             gate_iigs_reply(ssc_ab_write, iigs_ssc_reply_slots, 1'b0, iigs_bus_permissions),
-            gate_iigs_reply(supersprite_safe_ab_write, 8'h80, iigs_rom_mask[7], iigs_bus_permissions),
+            gate_iigs_reply(supersprite_ab_write, 8'h80, iigs_rom_mask[7], iigs_bus_permissions),
             gate_iigs_reply(disk2_ab_write, 8'h40, 1'b0, iigs_bus_permissions),
-            gate_iigs_reply(smartport_safe_ab_write, 8'h80, 1'b0, iigs_bus_permissions),
-            gate_iigs_reply(boot_menu_safe_ab_write, 8'h80, 1'b0, iigs_bus_permissions),
+            gate_iigs_reply(smartport_ab_write, 8'h80, 1'b0, iigs_bus_permissions),
+            gate_iigs_reply(boot_menu_ab_write, 8'h80, 1'b0, iigs_bus_permissions),
             gate_iigs_reply(no_slot_clock_ab_write, no_slot_clock_slot_mask, 1'b0, iigs_bus_permissions)
         }),
         .gated_writes(policy_gated_client_writes)
@@ -2992,7 +2969,6 @@ module apple_top(
             sdd_cfg_consumer_ptr_q          <= 32'h0;
             sdd_cfg_reset_pulse             <= 1'b0;
             onee_request_q                  <= 1'b0;
-            iigs_slot3_profile_q            <= 1'b0;
             machine_mode_q                  <= 2'd0;
             machine_m2sel_active_high       <= 1'b0;
             aux_provide_en_q                <= 1'b0;
@@ -3234,14 +3210,6 @@ module apple_top(
                             as_common.wdata, as_common.wstrb);
                         onee_request_q <= tmp[0];
                     end
-                    CARD_CTRL_REG_IIGS_SLOT3_PROFILE: begin
-                        // Select the stricter bootstrap once before release.
-                        // This setting can never grant host-memory ownership.
-                        if (as_common.wstrb[0] && as_common.wdata[0] &&
-                            (!apple_reset_release || physical_bus_isolate ||
-                             !physical_ab_read.res))
-                            iigs_slot3_profile_q <= 1'b1;
-                    end
                     8'h60: begin
                         /* A PS command may restrict an unknown/legacy host,
                          * but cannot downgrade a latched GS or invert its
@@ -3440,11 +3408,11 @@ module apple_top(
                 8'h5A:   as_client_rdata_q <= sdd_stat_full_stall_cycles;
                 CARD_CTRL_REG_IIGS_LIVE_SLOTS: as_client_rdata_q <=
                     iigs_ownership_active ?
-                    {iigs_rom_mask & (iigs_slot3_profile_q ? 8'hF6 : 8'h80),
-                     iigs_io_mask & (iigs_slot3_profile_q ? 8'hF6 : 8'h80), 7'b0,
+                    {iigs_rom_mask & 8'hF6,
+                     iigs_io_mask & 8'hF6, 7'b0,
                      iigs_live_mask_valid, iigs_live_mask} : 32'd0;
-                CARD_CTRL_REG_IIGS_SLOT3_PROFILE: as_client_rdata_q <=
-                    {30'd0, machine_identity_fault, iigs_slot3_profile_q};
+                CARD_CTRL_REG_IIGS_POLICY: as_client_rdata_q <=
+                    {30'd0, machine_identity_fault, machine_identity_iigs};
                 CARD_CTRL_REG_ONEE: as_client_rdata_q <= {
                     8'hE1, 8'h00, 1'b1, 1'b0, ONEE_POWER_SENSE_PRESENT,
                     onee_inhibit_reason_status_q,

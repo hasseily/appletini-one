@@ -655,7 +655,9 @@ HELP(clock,
 /*  RAM                                                                     */
 /* ======================================================================== */
 HELP(ram,
-    "Memory the Appletini provides to the Apple IIe. Change it from BOOT mode before software runs.");
+    "Memory the Appletini provides to the Apple IIe. Change it from BOOT mode before software runs.",
+    "SmartPort uses logical slot 7. On a IIgs set slot 7 to Your Card.",
+    "For native video use slot 3 on ROM 0/1 or slots 1-6 on ROM 3.");
 
 HELP(ram_provide,
     "Appletini serves 64K auxiliary memory plus a RamWorks III compatible 8MB expansion.",
@@ -665,13 +667,6 @@ HELP(ram_provide,
     "With TransWarp acceleration on, 128K is built into the accelerator and the 8MB RamWorks",
     "is served from PSRAM at accelerator speed (a physical aux card disables both, as always).");
 
-HELP(ram_iigs_slot3,
-    "Enable only when Appletini is installed in physical slot 3 of an Apple IIgs.",
-    "Restart Appletini to apply. Set each reserved logical slot to Your Card in the IIgs Control Panel.",
-    "Leave those physical slots free of conflicting cards.",
-    "SmartPort stays in logical slot 7. Leave slot 4 internal on a ROM 1 IIgs to keep the native mouse.",
-    "Aux RAM, RamWorks, TransWarp, and AD8088 host-memory access stay blocked on the IIgs.");
-
 HELP(ram_16mb,
     "Gives the RamWorks expansion 255 banks (16MB) in place of 128 banks (8MB).",
     "Change this from BOOT mode, or at any time in ONE//e mode (then restart the Apple).",
@@ -680,8 +675,7 @@ HELP(ram_16mb,
 
 static const help_override_t ram_overrides[] = {
     OVERRIDE(0, ram_provide),
-    OVERRIDE(1, ram_iigs_slot3),
-    OVERRIDE(2, ram_16mb),
+    OVERRIDE(1, ram_16mb),
 };
 
 /* ======================================================================== */

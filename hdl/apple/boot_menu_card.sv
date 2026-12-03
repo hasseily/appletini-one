@@ -9,6 +9,7 @@
 module boot_menu_card (
     input  logic                    clk,
     input  logic                    rstn,
+    input  logic                    end_physical_session,
     input  globals::AppleBus_read   ab_read,
     input  globals::SoftSwitchState sss,
     input  logic                    disk2_enabled,
@@ -31,6 +32,8 @@ module boot_menu_card (
     output logic [7:0]              iigs_external_slot_mask,
     output logic                    iigs_external_slot_mask_valid,
     output logic                    iigs_policy_fault,
+    output logic [31:0]             video_seed,
+    output logic                    video_seed_write,
     // Aux-slot probe (boot ROM CMD $26 / report $30-$31). The pulse
     // makes apple_top drop aux_provide the same cycle, so the ROM's
     // write/read test sees the raw slot even on a warm reboot.
@@ -80,12 +83,12 @@ module boot_menu_card (
     logic [7:0] slot_rom [0:255];
     logic [7:0] slot_rom_reloc [0:255];
 
-    // Expansion ROM page at $C800-$C8FF (256 bytes). Sourced from a
+    // Expansion ROM at $C800-$C9FF (512 bytes). Sourced from a
     // second .mem built alongside the slot ROM, padded with NOPs.
-    // $C9xx, $CBxx-$CExx, and $CFxx are not decoded by us. $CFFF is the
+    // $CBxx-$CExx, and $CFxx are not decoded by us. $CFFF is the
     // standard expansion-ROM release signal across all cards; we leave
     // its bus path alone so other code can use it as intended.
-    localparam int unsigned C8_ROM_BYTES = 256;
+    localparam int unsigned C8_ROM_BYTES = 512;
     logic [7:0] slot_c8_rom [0:C8_ROM_BYTES-1];
 
     // Scratch register file at $CA00-$CA0F (16 bytes). Backed by FPGA
@@ -177,14 +180,18 @@ module boot_menu_card (
     logic [2:0] rom_addr_slot;
     logic [2:0] io_addr_slot;
     logic [3:0] slot_io_reg_idx;
-    logic [7:0] c8_rom_offset;
+    logic [8:0] c8_rom_offset;
     logic [3:0] c8_ram_offset;
     logic [7:0] apple_status_byte;
     logic       apple_cmd_write_hit;
     logic       boot_window_begin;
     logic       boot_command_write_hit;
     logic       report_write_hit;
-    logic       iigs_mask_data_write;
+    logic       report_payload;
+    logic [2:0] video_bytes_left_q;
+    logic [23:0] video_prefix_q;
+    wire boot_owns_c8 = !sss.sw_intcxrom && !sss.c8_internal_rom &&
+                        sss.io_select[7];
     logic       menu_request_write;
     logic       push_key;
     logic       pop_key;
@@ -247,8 +254,7 @@ module boot_menu_card (
                      as_common.wdata[4];
     assign c8_patch_write = as_client.awvalid &&
                             (as_common.awaddr == BM_REG_C8_PATCH) &&
-                            as_common.wstrb[0] &&
-                            as_common.wstrb[1];
+                            as_common.wstrb[0] && as_common.wstrb[1];
     assign push_key = slot_io_write_hit &&
                       (slot_io_reg_idx == APPLE_REG_KEY[3:0]) &&
                       boot_eligible_q &&
@@ -305,7 +311,7 @@ module boot_menu_card (
 
         // ROM page at $C800-$C8FF (read-only). Gated on ownership.
         slot_c8_rom_access = slot_c8_owner &&
-                             (ab_read.addr[10:8] == 3'b000);
+                             (ab_read.addr[10:9] == 2'b00);
 
         // RAM register file at $CA00-$CA0F. It must use this card's C8
         // claim just like ROM. Before slot_setup resolves the slot, the
@@ -333,25 +339,24 @@ module boot_menu_card (
                                ab_read.rw && slot_c8_ram_access;
         slot_c8_ram_write_hit = ab_read.data_en && !ab_read.rw && slot_c8_ram_access;
         slot_io_reg_idx = ab_read.addr[3:0];
-        c8_rom_offset = ab_read.addr[7:0];
+        c8_rom_offset = ab_read.addr[8:0];
         c8_ram_offset = ab_read.addr[3:0];
         apple_cmd_write_hit = slot_io_write_hit &&
                               (slot_io_reg_idx == APPLE_REG_CMD_STATUS[3:0]);
-        iigs_mask_data_write = apple_cmd_write_hit &&
-                               iigs_slot_mask_escape_q;
+        report_payload = iigs_slot_mask_escape_q || video_bytes_left_q != 0;
         boot_window_begin = apple_cmd_write_hit &&
-                            !iigs_slot_mask_escape_q &&
+                            !report_payload &&
                             (ab_read.data == CMD_WINDOW_BEGIN) &&
                             boot_entry_seen_q && !sss.sw_intcxrom &&
                             sss.io_select[slot_resolved ? resolved_slot : 3'h7];
         boot_command_write_hit = apple_cmd_write_hit &&
-                                 !iigs_slot_mask_escape_q &&
+                                 !report_payload &&
                                  (boot_slot_valid_q || boot_window_begin);
-        report_write_hit = apple_cmd_write_hit && report_session_q;
+        report_write_hit = apple_cmd_write_hit && report_session_q && boot_owns_c8;
         menu_request_write = boot_command_write_hit &&
                              (ab_read.data == CMD_MENU_REQUEST) &&
                              boot_eligible_q;
-        aux_probe_pulse = report_write_hit && !iigs_mask_data_write &&
+        aux_probe_pulse = report_write_hit && !report_payload &&
                           (ab_read.data == 8'h26);
 
         apple_status_byte = {
@@ -376,7 +381,9 @@ module boot_menu_card (
         ab_write_d.wr_rw = 1'b0;
         ab_write_d.wr_addr_rw_en = 1'b0;
 
-        if (ab_read.serve_en) begin
+        if (!ab_read.res) begin
+            ab_write_d.wr_data_en = 1'b0;
+        end else if (ab_read.serve_en) begin
             if (slot_rom_read_hit) begin
                 ab_write_d.wr_data = slot_rom_byte(
                     ab_read.addr[7:0],
@@ -475,6 +482,9 @@ module boot_menu_card (
             key_wr_ptr_q <= 3'd0;
             key_count_q <= 4'd0;
             key_seq_q <= 8'd0;
+            video_seed <= '0;
+            video_prefix_q <= '0;
+            video_seed_write <= 1'b0;
             machine_id_q <= 4'd0;
             machine_id_fault_q <= 1'b0;
             boot_entry_seen_q <= 1'b0;
@@ -482,6 +492,7 @@ module boot_menu_card (
             iigs_external_slot_mask_q <= 8'h00;
             iigs_external_slot_mask_valid_q <= 1'b0;
             iigs_slot_mask_escape_q <= 1'b0;
+            video_bytes_left_q <= 3'd0;
             iigs_slot_mask_fault_q <= 1'b0;
             aux_present_q <= 1'b0;
             aux_report_valid_q <= 1'b0;
@@ -492,6 +503,7 @@ module boot_menu_card (
                 slot_c8_ram[i] <= 8'h00;
             end
         end else begin
+            video_seed_write <= 1'b0;
             ab_write_q <= ab_write_d;
             apple_vblank_start_pulse <= 1'b0;
             axi_read_addr_q <= as_common.araddr;
@@ -502,9 +514,14 @@ module boot_menu_card (
             end
 
             if (c8_patch_write) begin
-                slot_c8_rom[as_common.wdata[15:8]] <= as_common.wdata[7:0];
+                slot_c8_rom[{as_common.wstrb[2] && as_common.wdata[16], as_common.wdata[15:8]}] <= as_common.wdata[7:0];
             end
 
+            if (end_physical_session) begin
+                iigs_external_slot_mask_valid_q <= 1'b0;
+                slot7_mode_q <= SLOT_MODE_BOOTMENU;
+                handoff_pending_q <= 1'b0;
+            end
             if (!ab_read.res) begin
                 // Warm Apple RESET (Ctrl-Reset) held. A real Disk II / SmartPort
                 // is NOT unplugged by RESET, so DO NOT revert the handoff here:
@@ -528,6 +545,7 @@ module boot_menu_card (
                 key_count_q <= 4'd0;
                 key_seq_q <= 8'd0;
                 iigs_slot_mask_escape_q <= 1'b0;
+                video_bytes_left_q <= 3'd0;
                 boot_entry_seen_q <= 1'b0;
                 report_session_q <= 1'b0;
             end else if (apple_reset_release) begin
@@ -566,6 +584,7 @@ module boot_menu_card (
                 boot_entry_seen_q <= 1'b0;
                 report_session_q <= 1'b0;
                 iigs_slot_mask_escape_q <= 1'b0;
+                video_bytes_left_q <= 3'd0;
             end else begin
                 // C0F0 also serves LINTXT and SuperSprite. Only a boot-ROM
                 // entry followed by its owned WINDOW_BEGIN starts reports.
@@ -576,6 +595,7 @@ module boot_menu_card (
                     boot_entry_seen_q <= 1'b0;
                     report_session_q <= 1'b1;
                     iigs_slot_mask_escape_q <= 1'b0;
+                    video_bytes_left_q <= 3'd0;
                 end
                 // Open-Apple (cold-boot) detection window. The //e reset handler
                 // reads $C061 (bit 7 = Open-Apple) just after reset; snoop it.
@@ -604,6 +624,7 @@ module boot_menu_card (
                     boot_entry_seen_q <= 1'b0;
                     report_session_q <= 1'b0;
                     iigs_slot_mask_escape_q <= 1'b0;
+                    video_bytes_left_q <= 3'd0;
                 end
 
                 if (window_active_q && !timeout_expired_q && !menu_request_write) begin
@@ -622,9 +643,22 @@ module boot_menu_card (
                  * with a different value. A legacy/GS conflict is a fault.
                  * $26 is the aux probe, never a machine ID. $27 makes the
                  * next command byte exclusively a raw GS slot mask. */
+                if (report_session_q && ab_read.serve_en && !boot_owns_c8) begin
+                    report_session_q <= 1'b0;
+                    video_bytes_left_q <= 3'd0;
+                    iigs_slot_mask_escape_q <= 1'b0;
+                end
                 if (report_write_hit) begin
-                    if (iigs_slot_mask_escape_q) begin
+                    if (video_bytes_left_q != 0) begin
+                        video_bytes_left_q <= video_bytes_left_q - 1'b1;
+                        video_prefix_q <= {video_prefix_q[15:0], ab_read.data};
+                        if (video_bytes_left_q == 1) begin
+                            video_seed <= {video_prefix_q, ab_read.data};
+                            video_seed_write <= 1'b1;
+                        end
+                    end else if (iigs_slot_mask_escape_q) begin
                         iigs_slot_mask_escape_q <= 1'b0;
+                        video_bytes_left_q <= 3'd0;
                         report_session_q <= 1'b0;
                         if ((machine_id_q == 4'd4) && ab_read.data[7] &&
                             !machine_id_fault_q && !iigs_slot_mask_fault_q) begin
@@ -649,6 +683,15 @@ module boot_menu_card (
                                 end
                                 if (ab_read.data != 8'h24)
                                     report_session_q <= 1'b0;
+                            end
+                            8'h20: report_session_q <= 1'b0;
+                            8'h28: begin
+                                if (machine_id_q == 4 && !iigs_policy_fault)
+                                    video_bytes_left_q <= 3'd4;
+                                else begin
+                                    machine_id_fault_q <= 1'b1;
+                                    report_session_q <= 1'b0;
+                                end
                             end
                             8'h26: begin end // Aux probe, handled above.
                             8'h27: begin
@@ -680,7 +723,7 @@ module boot_menu_card (
                 /* set wins over a same-cycle clear: a fresh report
                  * must never be lost to a stale consume */
                 if (report_write_hit &&
-                    !iigs_mask_data_write &&
+                    !report_payload &&
                     (ab_read.data == 8'h30 || ab_read.data == 8'h31)) begin
                     aux_present_q      <= ab_read.data[0];
                     aux_report_valid_q <= 1'b1;
@@ -710,6 +753,7 @@ module boot_menu_card (
                             boot_entry_seen_q <= 1'b0;
                             report_session_q <= 1'b0;
                             iigs_slot_mask_escape_q <= 1'b0;
+                            video_bytes_left_q <= 3'd0;
                         end
                         CMD_MENU_REQUEST: begin
                             if (boot_eligible_q) begin
@@ -730,6 +774,7 @@ module boot_menu_card (
                             boot_entry_seen_q <= 1'b0;
                             report_session_q <= 1'b0;
                             iigs_slot_mask_escape_q <= 1'b0;
+                            video_bytes_left_q <= 3'd0;
                         end
                         CMD_VBL_START: begin
                             if (boot_eligible_q) begin

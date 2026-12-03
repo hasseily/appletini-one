@@ -90,6 +90,8 @@ module apple_iigs_video_timing #(
     input  logic resetn,
     input  logic enabled,
     input  globals::AppleBus_read ab_read,
+    input  logic video_seed_write,
+    input  logic [31:0] video_seed,
     output logic [7:0] c022,
     output logic [7:0] c029,
     output logic [7:0] c02b,
@@ -103,7 +105,7 @@ module apple_iigs_video_timing #(
                   !ab_read.m2sel;
     wire horizontal_read = access && ab_read.rw && ab_read.addr == 16'hC02F;
     wire vertical_read = access && ab_read.rw && ab_read.addr == 16'hC02E;
-    wire standard_change = access && !ab_read.rw &&
+    wire standard_change = (video_seed_write && video_seed[12] != c02b[4]) || access && !ab_read.rw &&
         ab_read.addr == 16'hC02B && ab_read.data[4] != c02b[4];
     wire [8:0] line_max = c02b[4] ? 9'd311 : 9'd261;
     wire [8:0] vertical_wrap = c02b[4] ? 9'h0C8 : 9'h0FA;
@@ -205,6 +207,11 @@ module apple_iigs_video_timing #(
             c029   <= 8'h01;
             c02b   <= 8'h00;
             border <= 4'h0;
+        end else if (video_seed_write) begin
+            c022   <= video_seed[31:24];
+            c029   <= video_seed[23:16] & 8'hE1;
+            c02b   <= video_seed[15:8];
+            border <= video_seed[3:0];
         end else if (access && !ab_read.rw) begin
             case (ab_read.addr)
                 16'hC022: c022   <= ab_read.data;

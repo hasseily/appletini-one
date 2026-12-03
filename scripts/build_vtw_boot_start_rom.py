@@ -9,14 +9,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / "ps_sources/frontend/boot_menu_vtw_start_rom.h"
-BUILD = ROOT / "build/vtw_boot_start_rom"
 
-OLD = """          sta ALTZP_OFF
+OLD = """          lda AUX_RESULT
           sta BM_IO,y
           txa
-          bne mid_send
+          jmp mid_send
 """
-NEW = """          sta ALTZP_OFF
+NEW = """          lda AUX_RESULT
           sta BM_IO,y
           txa
           ; This path belongs only to a physical IIe/enhanced IIe. Report
@@ -46,11 +45,7 @@ def build():
     source = builder.SRC_PATH.read_text(encoding="utf-8")
     if source.count(OLD) != 1:
         raise ValueError("retained IIe report tail changed; audit the gate again")
-    BUILD.mkdir(parents=True, exist_ok=True)
-    patched = BUILD / "boot_menu_vtw_start.a65"
-    patched.write_text(source.replace(OLD, NEW), encoding="utf-8")
-    builder.SRC_PATH = patched
-    new_slot, new_reloc, c8, new_symbols = builder.build()
+    new_slot, new_reloc, c8, new_symbols = builder.build(source.replace(OLD, NEW))
     if new_slot != slot or new_reloc != reloc:
         raise ValueError("startup gate changed the retained C7 slot ROM")
     for name in ("VBL_MOUSECARD_SYNC", "WAIT_VBL_START", "MACHINE_ID_REPORT"):
@@ -86,7 +81,7 @@ def header_text():
         f"#define BOOT_MENU_VTW_C8_DELAY_X_OFFSET 0x{delay_x:02X}U",
         f"#define BOOT_MENU_VTW_C8_DELAY_Y_OFFSET 0x{delay_y:02X}U",
         "",
-        "static const uint8_t boot_menu_vtw_start_c8_rom[256] = {",
+        f"static const uint8_t boot_menu_vtw_start_c8_rom[{len(c8)}] = {{",
     ]
     for i in range(0, len(c8), 16):
         lines.append("    " + ", ".join(f"0x{b:02X}U" for b in c8[i:i + 16]) + ",")

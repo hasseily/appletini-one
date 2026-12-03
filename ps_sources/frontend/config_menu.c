@@ -4027,7 +4027,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
 
     /* Physical installation and the standalone latch belong to the working config. */
     if (strcmp(path, APPLETINI_CFG_PATH) == 0) {
-        APPEND_CFG("host.iigs.slot3=%s\n", config_menu_on_off(menu->iigs_slot3_profile));
+
         APPEND_CFG("onee.standalone.persisted=%s\n",
                    config_menu_on_off(menu->onee_persisted_enabled));
     }
@@ -4663,7 +4663,6 @@ static void config_menu_load_settings(config_menu_t *menu)
         return;
     }
 
-    menu->iigs_slot3_profile = 0U;
     /* Each file must opt in; a missing key never inherits TURBO permission. */
     menu->vtw_turbo_enabled = CONFIG_DEFAULT_VTW_TURBO_ENABLED;
     config_menu_slot2_reset(menu);
@@ -4689,9 +4688,7 @@ static void config_menu_load_settings(config_menu_t *menu)
             if (strcmp(key, "appletini.config.version") == 0) {
                 cfg_version = (uint32_t)strtoul(value, NULL, 10);
             }
-            if (strcmp(key, "host.iigs.slot3") == 0) {
-                menu->iigs_slot3_profile = config_menu_bool_text(value);
-            } else {
+            if (strcmp(key, "host.iigs.slot3") != 0) {
                 config_menu_parse_key_value(menu, key, value);
             }
         }
@@ -5801,7 +5798,7 @@ static uint32_t config_menu_tab_item_count(const config_menu_t *menu)
     case CONFIG_TAB_TRANSWARP:
         return CONFIG_TRANSWARP_ITEM_COUNT;
     case CONFIG_TAB_RAM:
-        return 3U;
+        return 2U;
     case CONFIG_TAB_PRINTING:
         return CONFIG_PRINTING_ITEM_COUNT;
     case CONFIG_TAB_ABOUT:
@@ -8131,12 +8128,6 @@ static void config_menu_activate_item(config_menu_t *menu)
         break;
 
     case CONFIG_TAB_RAM:
-        if (menu->item_focus == 1U) {
-            menu->iigs_slot3_profile = menu->iigs_slot3_profile ? 0U : 1U;
-            (void)config_menu_save_settings_to_path(menu, APPLETINI_CFG_PATH,
-                                                   "SAVED. RESTART APPLETINI TO APPLY");
-            break;
-        }
         if (boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS &&
             menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING) {
             config_menu_set_status(menu, 1U, "IIgs HOST RAM ACCESS IS OFF");
@@ -8145,7 +8136,7 @@ static void config_menu_activate_item(config_menu_t *menu)
         /* ONE//e has no boot menu: its engine is stopped while this menu
          * is open, so the size can change here. A program that already
          * found its memory size keeps that size until the Apple restarts. */
-        if (menu->item_focus == 2U &&
+        if (menu->item_focus == 1U &&
             menu->onee_mode_state == CONFIG_MENU_ONEE_MODE_RUNNING) {
             menu->ramworks_16mb = menu->ramworks_16mb ? 0U : 1U;
             config_menu_set_status(menu, 0U, menu->ramworks_16mb
@@ -8159,7 +8150,7 @@ static void config_menu_activate_item(config_menu_t *menu)
                 "RAM CAN ONLY CHANGE FROM BOOT MENU");
             break;
         }
-        if (menu->item_focus == 2U) {
+        if (menu->item_focus == 1U) {
             /* The size is safe to change only before software runs: a
              * program may already hold a bank number above 127. */
             menu->ramworks_16mb = menu->ramworks_16mb ? 0U : 1U;

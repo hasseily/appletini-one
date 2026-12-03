@@ -840,8 +840,6 @@ void config_menu_draw_ram(uint16_t *fb,
                             "Provide 64K aux + 8MB RamWorks");
     }
     hgr_draw_check_item(fb, x, y + row_h, w, (uint8_t)(menu->item_focus == 1U),
-                        menu->iigs_slot3_profile, "IIgs physical slot 3 (after restart)");
-    hgr_draw_check_item(fb, x, y + (2 * row_h), w, (uint8_t)(menu->item_focus == 2U),
                         menu->ramworks_16mb, "RamWorks 16MB in place of 8MB");
     if (menu->vtw_enabled != 0U && physical_iigs == 0U) {
         /* Informational only (not a focusable item): the accelerated

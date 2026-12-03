@@ -819,7 +819,7 @@ static uint8_t control_onee_isolated(void)
 static uint8_t control_iigs_virtual_slots_active(void)
 {
     return (boot_menu_service_iigs_slot_map() & CARD_CTRL_IIGS_SLOT_MAP_VALID_BIT) != 0U &&
-           (REG_READ(CARD_CTRL_IIGS_PROFILE_REG) & CARD_CTRL_IIGS_PROFILE_SLOT3_BIT) != 0U;
+           (REG_READ(CARD_CTRL_IIGS_PROFILE_REG) & CARD_CTRL_IIGS_CONFIRMED_BIT) != 0U;
 }
 
 static void card_control_sync_slot_mask_from_hw(void)
@@ -947,24 +947,6 @@ static void card_control_init(void)
     card_control_prepare_disk2_sound_samples();
     card_control_sync_apple_reset_seq();
     no_slot_clock_control_init();
-}
-
-static bool control_prepare_iigs_slot3(config_menu_t *menu)
-{
-    /* The working config has passed the cold-SD retry. Publish the
-     * physical slot-3 profile before releasing the Apple from reset. */
-    if (menu->settings_loaded != 0U && menu->iigs_slot3_profile != 0U) {
-        REG_WRITE(CARD_CTRL_IIGS_PROFILE_REG, CARD_CTRL_IIGS_PROFILE_SLOT3_BIT);
-        if (REG_READ(CARD_CTRL_IIGS_PROFILE_REG) != CARD_CTRL_IIGS_PROFILE_SLOT3_BIT) {
-            config_menu_set_status(menu, 1U, "IIgs SLOT 3 PROFILE REJECTED - APPLE HELD IN RESET");
-            uart_puts(UART0_BASE, "machine: IIgs physical slot 3 profile rejected; Apple held in RESET. "
-                                 "Check the FPGA image and restart Appletini.\r\n");
-            return false;
-        }
-        uart_puts(UART0_BASE, "machine: IIgs physical slot 3 profile latched\r\n");
-    }
-
-    return true;
 }
 
 static void card_control_mark_cpu0_ready(void)
@@ -5199,11 +5181,8 @@ int main(void)
         usb1_boot_settle_begin();
     }
     boot_debug_log_snapshot("pre apple release");
-    if (control_prepare_iigs_slot3(&config_menu)) {
-        /* Hold Apple RESET until the saved vTW boot gate is ready. */
-        vtw_service_prepare_boot_start();
-        card_control_mark_cpu0_ready();
-    }
+    vtw_service_prepare_boot_start();
+    card_control_mark_cpu0_ready();
     config_menu_start_boot_dhcp(&config_menu);
     XTime_GetTime(&boot_stage_started);
     card_control_publish_disk2_sound_samples();

@@ -396,7 +396,7 @@ def test_aux_probe_drops_provided_ram_and_rejects_floating_echo() -> None:
     apple_top = read(APPLE_TOP_SV)
     service_c = read(BOOT_MENU_SERVICE_C)
 
-    require("aux_probe_pulse = report_write_hit && !iigs_mask_data_write &&" in hdl
+    require("aux_probe_pulse = report_write_hit && !report_payload &&" in hdl
             and "(ab_read.data == 8'h26);" in hdl,
             "only an unescaped boot-report command may request an aux probe")
     require("if (bm_aux_probe_pulse) begin\n"
@@ -414,7 +414,7 @@ def test_aux_probe_drops_provided_ram_and_rejects_floating_echo() -> None:
     require("          lda #CMD_AUX_PROBE\n"
             "          ldy SLOT16\n"
             "          sta BM_IO,y\n"
-            "          sta ALTZP_ON" in probe,
+            "          lda $C016" in probe and probe.index("sta BM_IO,y") < probe.index("sta ALTZP_ON"),
             "aux probe must force-drop Appletini aux before enabling ALTZP")
     require("          lda #$AA\n"
             "          sta $00\n"
@@ -455,7 +455,7 @@ def test_boot_rom_pal_patch_is_firmware_applied_before_release() -> None:
             "            apple_video_mode_50hz,\n"
             "            apple_video_mode_valid\n"
             "        };" in hdl and
-            "slot_c8_rom[as_common.wdata[15:8]] <= as_common.wdata[7:0];" in hdl,
+            "slot_c8_rom[{as_common.wstrb[2] && as_common.wdata[16], as_common.wdata[15:8]}] <= as_common.wdata[7:0];" in hdl,
             "boot-menu PL must report {valid,50Hz} and accept firmware C8 byte patches")
 
     require("#define BOOT_MENU_C8_PATCH_DELAY_X_OFFSET" in patch_h and
@@ -560,9 +560,9 @@ def test_iiplus_vaporlock_path_is_patchable_and_fits() -> None:
     require(vapor_start >= 0 and machine_id_start > vapor_start,
             "boot ROM must keep the II+ vaporlock helper before machine-id reporting")
     vapor = rom[vapor_start:machine_id_start]
-    require("vbl_iiplus_sync:\n"
+    require("vbl_iiplus_sync:\n          cmp #$02\n          beq bounded_frame\n"
             "          jsr iiplus_vapor_edge\n"
-            "wait_vbl_iiplus:\n"
+            "wait_vbl_iiplus:\n          lda VBL_MODE\n          cmp #$02\n          beq bounded_frame\n"
             "          jsr iiplus_vapor_edge\n"
             "          jmp vbl_emit" in vapor,
             "initial II+ sync must throw away one vaporlock edge and emit on the next")
@@ -616,14 +616,14 @@ def test_iiplus_vaporlock_path_is_patchable_and_fits() -> None:
     require(0 <= x_count <= 0xFF and 0 <= y_count <= 0xFF,
             "II+ vaporlock delay counts must be single-byte patch values")
 
-    require(len(c8) == 256, "C8 expansion ROM image must remain exactly one page")
+    require(len(c8) == 512, "C8 expansion ROM image must remain exactly two pages")
     # Check the actual firmware overlay rather than reserving a fixed amount
     # of unused space in the retained ROM. Its builder rejects page overflow
     # and verifies that the C7 bytes and C8 call targets stay fixed.
     from build_vtw_boot_start_rom import build as build_vtw_start
 
     _, _, patched_c8, _ = build_vtw_start()
-    require(len(patched_c8) == 256, "firmware C8 overlay must fit one page")
+    require(len(patched_c8) == 512, "firmware C8 overlay must fit two pages")
 
 
 def test_boot_prompt_shows_appletini_name() -> None:

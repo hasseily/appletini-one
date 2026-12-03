@@ -54,8 +54,8 @@ def test_machine_policy_is_fail_closed() -> None:
             "only II/II+ and IIe with valid identity may use host bus masters")
     observe = function(source, "machine_observe_status")
     require("CARD_CTRL_IIGS_PROFILE_ID_FAULT_BIT" in observe and
-            "profile_conflict != 0U" in observe,
-            "PS must reject conflicts between the physical profile and ROM ID")
+            "BOOT_MENU_MACHINE_ID_FAULT" in observe,
+            "PS must reject a hardware identity fault")
     require("g_iigs_seen" in source and
             "machine: IIgs identity latched" in source,
             "an IIgs report must latch the strict policy")
@@ -211,32 +211,16 @@ def test_onee_bypass_requires_full_isolation() -> None:
             "ONE//e must publish one shared isolation decision")
 
 
-def test_profile_is_a_working_setting_applied_before_reset_release() -> None:
+def test_automatic_policy_before_reset_release() -> None:
     menu = read("config_menu.c")
     main = read("main.c")
-    load = function(menu, "config_menu_load_settings")
-    require('menu->iigs_slot3_profile = 0U;' in load and
-            'strcmp(key, "host.iigs.slot3") == 0' in load and
-            'menu->iigs_slot3_profile = config_menu_bool_text(value)' in load,
-            "each working config must opt in to physical slot 3")
-    parse_profile = function(menu, "config_menu_read_settings_from_path")
-    require("iigs_slot3_profile" not in parse_profile and
-            "host.iigs.slot3" not in function(menu, "config_menu_parse_key_value"),
-            "portable profiles cannot change the hardware installation setting")
-    save = function(menu, "config_menu_save_settings_to_path")
-    require('if (strcmp(path, APPLETINI_CFG_PATH) == 0) {\n'
-            '        APPEND_CFG("host.iigs.slot3=' in save,
-            "only the working settings file stores the physical slot profile")
-    startup = function(main, "main")
-    retry = startup.index("config_menu_retry_settings_if_needed(&config_menu)")
-    gate = function(main, "control_prepare_iigs_slot3")
-    ready = startup.index("if (control_prepare_iigs_slot3(&config_menu))")
-    release = startup.index("card_control_mark_cpu0_ready();")
-    require(retry < ready < release and
-            startup.count("card_control_mark_cpu0_ready();") == 1 and
-            main.count("REG_WRITE(CARD_CTRL_IIGS_PROFILE_REG") == 1 and
-            "menu->settings_loaded != 0U && menu->iigs_slot3_profile != 0U" in gate,
-            "the profile must only be written after saved settings load and before RESET release")
+    require("iigs_slot3_profile" not in menu and menu.count("host.iigs.slot3") == 1
+            and 'strcmp(key, "host.iigs.slot3") != 0' in menu,
+            "ignore the old saved key")
+    require("REG_WRITE(CARD_CTRL_IIGS_PROFILE_REG" not in main
+            and main.index("vtw_service_prepare_boot_start();") <
+                main.index("card_control_mark_cpu0_ready();"),
+            "prepare the ROM before releasing the CPU")
 
 
 def test_native_slot_policy() -> None:
@@ -273,13 +257,9 @@ static uint32_t g_card_slot_effective_mask;
 static uint32_t g_host_policy_snapshot = UINT32_MAX;
 static uint8_t g_clock_requested, g_ssc_requested, g_supersprite_requested;
 static uint8_t z80, ad8088, pct, clock_enabled, disk2_enabled, isolated;
-typedef struct {
-    uint8_t settings_loaded;
-    uint8_t iigs_slot3_profile;
-} config_menu_t;
 static uint32_t host_map, host_fault, host_profile, slot_enable_reg, feature_reg;
 static uint32_t reset_release;
-static unsigned profile_writes, boot_preparations, menu_warnings;
+static unsigned boot_preparations;
 static unsigned rtc_updates;
 static unsigned z80_changes, pct_changes;
 static int g_rtc;
@@ -300,10 +280,6 @@ static void REG_WRITE(uint32_t reg, uint32_t value)
 {
     switch (reg) {
     case CARD_CTRL_SLOT_ENABLE_REG: slot_enable_reg = value; return;
-    case CARD_CTRL_IIGS_PROFILE_REG:
-        assert(value == CARD_CTRL_IIGS_PROFILE_SLOT3_BIT);
-        ++profile_writes;
-        return;
     case RESET_RELEASE_REG: reset_release = value; return;
     case CARD_CTRL_FEATURE_ENABLE_REG: feature_reg = value; return;
     default: assert(false); return;
@@ -316,11 +292,6 @@ static void uart_puthex(uint32_t uart, uint32_t value) { (void)uart; (void)value
 static void machine_apply_mode(uint8_t mode) { g_machine_mode_applied = mode; }
 static void machine_refresh_aux_policy(void) {}
 static void machine_refresh_boot_rom_policy(void) {}
-static void config_menu_set_status(config_menu_t *menu, uint8_t warning, const char *text)
-{
-    assert(menu != NULL && warning && text != NULL);
-    ++menu_warnings;
-}
 static void vtw_service_prepare_boot_start(void) { ++boot_preparations; }
 static uint8_t vtw_service_session_active(void) { return 0U; }
 static uint8_t control_onee_isolated(void) { return isolated; }
@@ -346,16 +317,16 @@ static void vtw_service_set_disk2_config_enabled(uint8_t enable) { disk2_enabled
                  "boot_menu_service_slot_io_allowed", "boot_menu_service_slot_rom_allowed",
                  "boot_menu_service_iigs_slot_map"):
         code += function(boot, name)
-    for name in ("control_prepare_iigs_slot3", "card_control_mark_cpu0_ready",
+    for name in ("card_control_mark_cpu0_ready",
                  "control_iigs_virtual_slots_active", "card_control_apply_slot_policy",
                  "control_apply_slot5_service", "control_apply_disk2_policy",
                  "control_apply_clock_policy", "control_apply_supersprite_policy",
                  "control_apply_ssc_policy", "control_refresh_machine_policy"):
         code += function(main, name)
     startup = function(main, "main")
-    startup_gate = between(startup, "    if (control_prepare_iigs_slot3(&config_menu))",
+    startup_gate = between(startup, "    vtw_service_prepare_boot_start();",
                            "    config_menu_start_boot_dhcp(&config_menu);")
-    code += "\nstatic void startup_release(config_menu_t config_menu) {\n" + startup_gate + "}\n"
+    code += "\nstatic void startup_release(void) {\n" + startup_gate + "}\n"
     code += r"""
 static void apply(void)
 {
@@ -370,27 +341,8 @@ static void apply(void)
 
 int main(void)
 {
-    config_menu_t menu = {1U, 0U};
-    startup_release(menu);
-    assert(reset_release == RESET_RELEASE_CPU0_READY_BIT);
-    assert(!profile_writes && !menu_warnings && boot_preparations == 1U);
-
-    reset_release = 0U;
-    menu.iigs_slot3_profile = 1U;
-    startup_release(menu);
-    assert(!reset_release && profile_writes == 1U);
-    assert(menu_warnings == 1U && boot_preparations == 1U);
-
-    host_profile = UINT32_MAX;
-    startup_release(menu);
-    assert(!reset_release && profile_writes == 2U);
-    assert(menu_warnings == 2U && boot_preparations == 1U);
-
-    host_profile = CARD_CTRL_IIGS_PROFILE_SLOT3_BIT;
-    startup_release(menu);
-    assert(reset_release == RESET_RELEASE_CPU0_READY_BIT && profile_writes == 3U);
-    assert(menu_warnings == 2U && boot_preparations == 2U);
-    host_profile = 0U;
+    startup_release();
+    assert(reset_release == RESET_RELEASE_CPU0_READY_BIT && boot_preparations == 1U);
 
     const uint32_t requested = 0xF6U;
     const uint32_t features = CARD_CTRL_FEATURE_SUPERSPRITE_ENABLE_BIT |
@@ -410,7 +362,7 @@ int main(void)
     assert(clock_enabled && feature_reg == CARD_CTRL_FEATURE_SUPERSPRITE_ENABLE_BIT);
     rtc_updates = 0U;
 
-    host_profile = CARD_CTRL_IIGS_PROFILE_SLOT3_BIT;
+    host_profile = CARD_CTRL_IIGS_CONFIRMED_BIT;
     host_map = 0xF6F601F6U;
     apply();
     assert(slot_enable_reg == requested && g_card_slot_effective_mask == requested);
@@ -454,11 +406,13 @@ int main(void)
 
     host_fault = 0U;
     g_machine_mode_applied = CARD_MACHINE_MODE_UNKNOWN;
+    host_fault = BOOT_MENU_MACHINE_ID_FAULT;
     machine_observe_status(3U << 12);
     assert(g_machine_identity_fault && g_machine_mode_applied == CARD_MACHINE_MODE_UNKNOWN);
     assert(!boot_menu_service_host_bus_master_allowed());
 
     g_machine_identity_fault = 0U;
+    host_fault = 0U;
     g_machine_id_raw = 0U;
     machine_observe_status(4U << 12);
     assert(g_iigs_seen && g_machine_mode_applied == CARD_MACHINE_MODE_IIGS);
@@ -493,7 +447,7 @@ TESTS = [
     test_host_memory_writers_are_blocked,
     test_vtw_and_ad8088_recheck_policy_while_running,
     test_onee_bypass_requires_full_isolation,
-    test_profile_is_a_working_setting_applied_before_reset_release,
+    test_automatic_policy_before_reset_release,
     test_native_slot_policy,
 ]
 

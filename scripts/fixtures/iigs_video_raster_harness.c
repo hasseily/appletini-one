@@ -49,6 +49,10 @@ static void gs_raster_state(uint64_t rec);
 static void apply_video_settings_if_changed(void) {}
 static void shr_mode_switch_resync(void) {}
 static void apply_video_rom_if_changed(void) {}
+static void acr_slot_open(uint32_t slot) { assert(slot == 0); }
+static uint32_t ace_cpu_cycles(void) { return 0; }
+static uint32_t ace_frame_work_cycles(void) { return 0; }
+volatile uint32_t g_ace_render_cpu_cycles;
 uint8_t apple_fb_writer_slot(void) { return 0; }
 static void appletini_ntsc_set_framebuffer(uint32_t *unused)
 {
@@ -94,6 +98,7 @@ static void shr_update_post_wide(uint8_t want) { post_wide = want; }
 
 static void apply_record(uint64_t rec, uint64_t next1, uint64_t next2)
 {
+    const unsigned sample = 0; /* The host fixture has no ARM cycle counter. */
     /* EGRESS */
 }
 static uint64_t cycle_record(unsigned line, unsigned cycle)

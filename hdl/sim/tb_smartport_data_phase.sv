@@ -55,12 +55,8 @@ module tb_smartport_data_phase;
         .resp_rdata(resp_data), .floating_bus_data(floating_data),
         .ab_write(bus_write), .ab_read(virtual_bus), .data_phase_data(captured_data)
     );
-    apple_slot7_devsel_guard guard_i (
-        .devsel_required(gs_guard), .ab_read_in(selected_bus),
-        .physical_ab_read(physical_bus), .supersprite_write_in('0),
-        .smartport_write_in('0), .boot_menu_write_in('0),
-        .ab_read_out(guarded_bus), .supersprite_write_out(),
-        .smartport_write_out(), .boot_menu_write_out()
+    apple_slot7_cycle_guard guard_i (
+        .confirmed_gs(gs_guard), .ab_read_in(selected_bus), .ab_read_out(guarded_bus)
     );
     smartport_routing_baseline old_route (
         .ab_read(selected_bus), .physical_ab_read(physical_bus),

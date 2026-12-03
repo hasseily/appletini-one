@@ -19,14 +19,14 @@ module tb_apple_b1_bus;
     logic [15:0] address = 16'h0000;
     logic iosel_n = 1, iostrb_n = 1, devsel_n = 1, internal_cn = 0, internal_c8 = 0;
     logic [7:1] virtual_slots = '0, expansion_claim = '0;
-    logic slot3_profile = 0;
+
     wire [7:1] selected_claim;
     wire selected;
     apple_b1_slot_decode slots (
         .clk(clk), .board_b1(b1), .enabled(b1), .apple_reset_n(apple_reset_n),
         .sample_en(serve_en), .address(address), .iosel_n(iosel_n),
         .iostrb_n(iostrb_n), .devsel_n(devsel_n), .internal_cn(internal_cn),
-        .internal_c8(internal_c8), .slot3_profile(slot3_profile),
+        .internal_c8(internal_c8),
         .virtual_slots(virtual_slots), .expansion_claim(expansion_claim),
         .slot_expansion_claim(selected_claim), .selected(selected)
     );
@@ -116,6 +116,33 @@ module tb_apple_b1_bus;
         request = 0;
         step(2);
 
+        // A GS cannot master the physical bus, even with a pending request.
+        permitted = 0;
+        request = 1;
+        for (int level = 0; level < 2; level++) begin
+            grant = level[0];
+            dma_n = level[0];
+            step(6);
+            if (!pass_grant || drive_low || owned) $fatal(1, "GS priority chain");
+        end
+        request = 0;
+        for (int slot = 1; slot <= 7; slot++) begin
+            b1 = 0; step(); b1 = 1;
+            virtual_slots = 7'h40;
+            iosel_n = slot != 7;
+            access(16'hC705, 1);
+            iosel_n = 0;
+            access(16'hC000 + slot * 256, 1);
+            iosel_n = 1; devsel_n = 1;
+            virtual_slots = '1;
+            access(16'hC000 + slot * 256, 0);
+            access(16'hC080 + slot * 16, 0);
+            devsel_n = 0;
+            access(16'hC080 + slot * 16, 1);
+        end
+        b1 = 0; step(); b1 = 1;
+        virtual_slots = '0;
+        devsel_n = 1;
         access(16'hC600, 0); // Other card before Apple host identification.
         access(16'hCFFF, 0);
         iosel_n = 0;
@@ -154,7 +181,7 @@ module tb_apple_b1_bus;
         b1 = 0;
         step();
         b1 = 1;
-        slot3_profile = 1;
+
         virtual_slots = '0;
         access(16'hC700, 0);
         access(16'hCFFF, 0);

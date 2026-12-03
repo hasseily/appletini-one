@@ -123,13 +123,12 @@ def static_checks() -> None:
         "physical pad gate must cover INH replacement bytes and bus-master data",
     )
     require(
-        "(machine_identity_iigs && iigs_slot3_profile_q)" in top
+        "wire iigs_virtual_cards_enabled = machine_identity_iigs &&" in top
         and ".inh_allowed(machine_inh_allowed_wrapper_q && machine_inh_allowed)" in top
         and ".physical_bus_isolate(physical_bus_output_isolate)" in top
-        and "boot_menu_machine_id_fault || boot_menu_iigs_policy_fault ||" in top
-        and "(|{boot_menu_machine_id[3], boot_menu_machine_id[1:0]})" in top
+        and "boot_menu_machine_id_fault || boot_menu_iigs_policy_fault;" in top
         and "machine_identity_fault_q <= rstn[2] && machine_identity_fault;" in top
-        and "assign iigs_ownership_active = (machine_identity_iigs || iigs_slot3_profile_q)" in top
+        and "assign iigs_ownership_active = machine_identity_iigs" in top
         and "machine_inh_allowed = machine_identity_legacy;" in policy,
         "physical controls must use the direct ROM policy and immediate fault isolation",
     )
@@ -162,10 +161,9 @@ def static_checks() -> None:
     )
     require(
         rom.index("jsr machine_id_report") < rom.index("jsr show_prompt")
-        and "sec\n          jsr IDGS\n          bcc mid_gs" in rom
-        and "lda #CMD_MID_IIGS\n          jsr bm_cmd\n"
-        "          lda #CMD_IIGS_SLOT_MASK\n          jsr bm_cmd\n"
-        "          lda IIGS_SLOT_REG" in rom,
+        and "jsr IDGS" not in rom and "$FBB3" not in rom
+        and rom.index("lda #CMD_MID_IIGS") < rom.index("sta $C068") <
+            rom.index("lda #CMD_IIGS_SLOT_MASK") < rom.index("lda IIGS_SLOT_REG"),
         "boot ROM must identify before prompting and report GS before its raw slot mask",
     )
 

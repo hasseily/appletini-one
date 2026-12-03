@@ -111,7 +111,8 @@ module tb_slot2_data_phase;
         );
         boot_menu_card boot_i (
             .clk(clk), .rstn(resetn), .ab_read(boot_bus[view]), .sss(sss),
-            .disk2_enabled(1'b1), .apple_video_mode_valid(1'b1),
+            .end_physical_session(1'b0), .smartport_boot_opcode(8'hC9),
+            .smartport_handoff_enabled(1'b1), .disk2_enabled(1'b1), .apple_video_mode_valid(1'b1),
             .apple_video_mode_50hz(pal), .as_common(as_common),
             .as_client(boot_axi[view]), .ab_write(boot_write[view]),
             .smartport_active(), .disk2_active(), .boot_target_disk2(),

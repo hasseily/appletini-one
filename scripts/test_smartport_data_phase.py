@@ -31,6 +31,7 @@ def extract_adapter(text: str, name: str) -> str:
     input logic [7:0] virtual_data_phase_data,
     output globals::AppleBus_read smartport_ab_read
 );
+    wire globals::AppleBus_read slot7_cycle_read = slot7_devsel_ab_read;
     globals::AppleBus_read data_phase_ab_read;
     // In the top level the saved flag is equal to the live flag in every
     // clock but the addr_en clock. The bench changes the flag between cycles.

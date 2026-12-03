@@ -24,7 +24,7 @@ module apple_boot_report_trace #(parameter bit GS = 0);
     logic machine_gs_m2_qualify, aux_probe_pulse;
     logic [1:0] aux_status;
     logic [7:0] rom [0:255];
-    logic [7:0] c8rom [0:255];
+    logic [7:0] c8rom [0:511];
     wire output_kill = !resetn || onee_enable_effective ||
         boot_machine_id_fault || boot_iigs_policy_fault;
     wire ownership_allowed = machine_identity_legacy && !output_kill;
@@ -51,7 +51,7 @@ module apple_boot_report_trace #(parameter bit GS = 0);
         .locked_machine_id(boot_machine_id),
         .machine_id_fault(boot_machine_id_fault),
         .iigs_slot_policy_fault(boot_iigs_policy_fault),
-        .iigs_slot3_profile(1'b0),
+
         .iigs_external_slot_mask(boot_iigs_slot_mask),
         .iigs_external_slot_mask_valid(boot_iigs_slot_mask_valid),
         .requested_machine_mode(2'd2), .requested_m2sel_active_high(1'b1),
@@ -71,14 +71,11 @@ module apple_boot_report_trace #(parameter bit GS = 0);
         .machine_identity_legacy, .machine_identity_iigs,
         .machine_is_iiplus(), .physical_slot_allowed_mask
     );
-    apple_slot7_devsel_guard slot_guard_i (
-        .devsel_required(machine_gs_m2_qualify),
-        .ab_read_in(physical_ab_read), .physical_ab_read,
-        .supersprite_write_in('0), .smartport_write_in('0),
-        .boot_menu_write_in(boot_raw_write), .ab_read_out(guarded_read),
-        .supersprite_write_out(), .smartport_write_out(),
-        .boot_menu_write_out(guarded_write)
+    apple_slot7_cycle_guard slot_guard_i (
+        .confirmed_gs(machine_gs_m2_qualify),
+        .ab_read_in(physical_ab_read), .ab_read_out(guarded_read)
     );
+    assign guarded_write = boot_raw_write;
     always_comb begin
         boot_ab_read = guarded_read;
         boot_ab_write = guarded_write;

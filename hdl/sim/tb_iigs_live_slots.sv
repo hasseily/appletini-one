@@ -23,7 +23,7 @@ module tb_iigs_live_slots;
 
     soft_switch_manager switches (
         .clk, .rstn(resetn), .ramworks_en(1'b0), .ramworks_16mb(1'b0),
-        .iigs_profile(gs_qualified), .iigs_bootstrap_slot7(1'b0),
+        .iigs_profile(gs_qualified), .iigs_bootstrap_slot7(gs_qualified && !live_valid),
         .iigs_boot_mask(report_mask), .iigs_boot_mask_valid(report_valid),
         .ab_read(host), .sss, .iigs_live_mask(live_mask),
         .iigs_live_mask_valid(live_valid), .iigs_io_mask(io_mask),
@@ -36,7 +36,7 @@ module tb_iigs_live_slots;
     );
     apple_machine_safety_policy policy (
         .locked_machine_id(id), .machine_id_fault(id_fault),
-        .iigs_slot_policy_fault(map_fault), .iigs_slot3_profile(1'b1),
+        .iigs_slot_policy_fault(map_fault),
         .iigs_external_slot_mask(live_mask),
         .iigs_external_slot_mask_valid(live_valid), .requested_machine_mode(2'd2),
         .requested_m2sel_active_high(1'b1),
@@ -121,7 +121,7 @@ module tb_iigs_live_slots;
               $sformatf("read owner at %h", address));
         check(boot_host_reply.wr_data_en == drive,
               $sformatf("boot reply at %h", address));
-        check(slot5_host_reply.wr_data_en == owner[5] &&
+        check(slot5_host_reply.wr_data_en == (gs_qualified && owner[5]) &&
               slot5_host_reply.assert_irq == (id == 4'd4 && rom_mask[5]),
               "buffered slot reply and IRQ use independent permission");
         @(negedge clk);
@@ -174,29 +174,28 @@ module tb_iigs_live_slots;
         host.devsel_n_early = 1'b1;
         host.phi0_tick = 1'b1;
         slot5_reply = '0;
-        slot5_reply.wr_data_en = 1'b1;
-        slot5_reply.assert_irq = 1'b1;
         as_common = '0;
         as_if.awvalid = 1'b0;
         repeat (3) @(negedge clk);
         resetn = 1'b1;
         host.res = 1'b1;
-        read_cycle(16'hC705, 1'b0, 8'h00, 1'b0);
-        write_cycle(16'hC02D, 8'hBB);
-        check(live_valid && live_mask == 8'hB2 && io_mask == 8'hBA &&
-              rom_mask == 8'hB2 && allowed_slots == 0 && !inh_allowed,
-              "observed map qualifies bootstrap before optional cards");
-        read_cycle(16'hC705, 1'b1, 8'h00, 1'b0);
-        read_cycle(16'hC705, 1'b0, 8'h80, 1'b1);
-        read_cycle(16'hC700, 1'b0, 8'h80, 1'b1);
+        write_cycle(16'hC02D, 8'h00);
+        check(!live_valid && !inh_allowed, "unknown host ignored C02D");
+        read_cycle(16'hC705, 1'b0, 8'h00, 1'b1);
+        read_cycle(16'hC700, 1'b0, 8'h00, 1'b1);
         read_cycle(16'hCFFF, 1'b0, 8'h00, 1'b0);
         read_cycle(16'hC800, 1'b0, 8'h00, 1'b0);
-        read_cycle(16'hC701, 1'b0, 8'h80, 1'b1);
+        read_cycle(16'hC701, 1'b0, 8'h00, 1'b1);
         write_cycle(16'hCA00, 8'h70);
-        read_cycle(16'hCA00, 1'b0, 8'h80, 1'b1);
         write_cycle(16'hC0F0, 8'h01);
-        read_cycle(16'hC800, 1'b0, 8'h80, 1'b1);
         write_cycle(16'hC0F0, 8'h24);
+        repeat (4) @(negedge clk);
+        slot5_reply.wr_data_en = 1;
+        slot5_reply.assert_irq = 1;
+        check(gs_qualified && !live_valid && !inh_allowed, "GS bootstrap without map");
+        read_cycle(16'hC705, 1'b1, 8'h00, 1'b0);
+        read_cycle(16'hC800, 1'b0, 8'h80, 1'b1);
+        write_cycle(16'hC02D, 8'hBB);
         write_cycle(16'hC0F0, 8'h27);
         write_cycle(16'hC0F0, 8'h80);
         check(id == 4 && report_valid && !map_fault && !id_fault &&

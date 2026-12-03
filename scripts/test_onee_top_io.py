@@ -120,13 +120,13 @@ def static_contract_checks() -> None:
     mockingboard = instance_text(apple, "mockingboard mb1")
     applicard = instance_text(apple, "applicard_card applicard_card_i")
     slot7_guard = instance_text(
-        apple, "apple_slot7_devsel_guard apple_slot7_devsel_guard_i"
+        apple, "apple_slot7_cycle_guard slot7_cycle_guard"
     )
     require(".ab_read(gate_slot_ab(slot_data_phase_ab_read, phasor_enabled,"
             in mockingboard and ".serve_data(ab_read.data)" in mockingboard and
             ".ab_read(gate_slot_ab(slot_data_phase_ab_read, card_slot5_bus_enable, 8'h20, iigs_bus_permissions))"
             in applicard and
-            ".ab_read_in            (slot_data_phase_ab_read)" in slot7_guard,
+            ".ab_read_in(slot_data_phase_ab_read)" in slot7_guard,
             "data_en cards must take the captured data byte")
     physical_bus = instance_text(apple, "apple_bus_wrapper_i (")
     require("onee_virtual_res_n" not in physical_bus and

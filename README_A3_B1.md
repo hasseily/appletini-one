@@ -3,10 +3,62 @@
 The comparison point is F1.3.11 at `d225b7512e7b1fdf7162a1d90a55e4ef2927ad9d`.
 That release shipped with Golden B2.0.6. The B1 drawings and
 `AppleTini ONE.NET` define the B1 connections. Karl's firmware note used
-F1.3.6 as its starting point. The design targets one application bitstream
-and one F1.3.12dev1 firmware package. B1 requires Golden B2.0.7.
+F1.3.6 as its starting point. Both boards use one application bitstream
+and one F1.4.0dev1 firmware package. B1 requires Golden B2.0.7.
 
-## Build status
+## F1.4.0dev1 review candidate
+
+Vivado 2025.2 built the review image from clean commit
+`e7fc0784a64ba89f5e4cc4793a8986611193b0d2`, full run
+`20261203T172931Z-e7fc0784-full`, with a temporary 0.800 ns setup margin.
+
+| Routed result at nominal constraints | Worst slack | Release minimum |
+| --- | ---: | ---: |
+| Setup | +0.480 ns | +0.050 ns |
+| Hold | +0.045 ns | 0.000 ns |
+| Pulse width | +0.265 ns | 0.000 ns |
+
+The limiting path runs from the fabric reset register to the B1 T22
+`/DMA` command. It meets its 10.000 ns limit at 9.520 ns including clock
+insertion. All endpoint counts for failed setup, hold and pulse width are
+zero. The route and bus-skew checks passed. Vivado reported zero missing
+constraint objects and zero unconstrained internal endpoints.
+
+The first routes missed setup at the Apple control pads. The revised RTL
+registers B1 validity when the handshake completes, qualifies the individual
+DMA ownership requests, and puts the physical output interlock on the final
+data-direction LUT. PHI0 still goes directly to that LUT. A second full route
+of the same source with 1.000 ns temporary margin passed at +0.056 ns.
+Both runs started in the same UTC second. The 0.800 ns margin and bitstream
+hash identify the selected run.
+
+| Routed FPGA path | Delay | Limit |
+| --- | ---: | ---: |
+| PHI0 to DIR_D | 7.384 ns | 8.000 ns |
+| DMA IN to the T22 /DMA command | 8.425 ns | 10.000 ns |
+| DMA IN to DIR_A | 8.528 ns | 10.000 ns |
+| DMA IN to DIR_D | 8.964 ns | 10.000 ns |
+
+Vitis rebuilt the FSBL, Golden and both ARM applications from the selected
+XSA. The package audit matched the firmware's PL partition to the new
+bitstream, matched both platform XSA copies and verified the CPU1 image
+embedded in the frontend. Golden B2.0.7 contains only the FSBL and Golden
+bootloader. The stock F1.3.11 Golden installed this firmware in simulated
+A3 flash. The B1 validator accepted the new images and rejected the stock
+release images.
+
+| Review file in `build/a3b1-f1.4.0dev1/review` | SHA-256 |
+| --- | --- |
+| `FIRMWARE.BIN` | `e5602d7a2f82292fa1c82abd3ffa53e4ddf553ea112e64a03ab3ac74c5639c3e` |
+| `BOOT.BIN` | `3c7034c0f0d166888a99f7fb028e01ee39457d270a7c023dd594bb63ec7108d9` |
+| `appletini_yarz_top.bit` | `5f19e9d379bed363f38d3ad1bc153b0d2ba6640ca32e825583b0868dbde86e68` |
+
+Simulation covers first C7 replies, SmartPort discovery and GS grant
+pass-through on both revisions. The board procedures below cover driver
+turnaround, physical /DMA rise, power-up and native video placement.
+[Slot and CPU test results](README_IIGS_VALIDATION.md#a3b1-automatic-slot-selection)
+
+## F1.3.12dev1 build baseline
 
 Vivado 2025.2 exported the common A3/B1 application from clean commit
 `348ca2f5e4daa4c4c8145f6628f029213cb61b04` in full build
@@ -80,10 +132,12 @@ run without an Apple clock.
 The board ID controls the pad wiring and DMA arbitration. Host detection
 still controls Apple model permissions. Keep the existing
 [IIgs safety profile](README_IIGS_SAFETY.md) for a physical IIgs on either
-board. The default B1 slot-7 setup learns its physical slot from a
-qualified /IOSEL access. The B1 IIgs slot-3 setup retains the virtual
-$C7 bootstrap with C02D and /M2SEL qualification. An expansion-window
-response also requires /IOSTRB and an unambiguous owner.
+board. B1 learns its physical slot from a
+qualified /IOSEL access. Both boards can serve the slot-7 boot ROM
+before the host or connector is known. SmartPort stays in logical slot 7.
+On the GS set slot 7 to Your Card. Use slot 3 on ROM 0/1 or slots 1–6
+on ROM 3 for native video. Boot and storage use the same policy in all
+seven connectors. See the [slot tests and bench procedure](README_SLOT_DECODE_PLAN.md#verification-and-release).
 
 ## Installation and recovery
 
@@ -153,7 +207,7 @@ scripts\make_boot_bin.bat "$run\BOOT.BIN" $fsbl $golden
 python scripts/audit_firmware_release.py `
     --firmware "$run\FIRMWARE.BIN" --fsbl $fsbl --frontend $frontend `
     --bitstream $bit --xsa $xsa --candidate-dcp "$run\candidate.dcp" `
-    --run-manifest "$run\manifest.txt" --version F1.3.12dev1 --boot-version B2.0.7 `
+    --run-manifest "$run\manifest.txt" --version F1.4.0dev1 --boot-version B2.0.7 `
     --platform-xsa "$platform\hw\appletini_yarz_top.xsa" `
     --platform-xsa "$platform\export\appletini_platform\hw\appletini_yarz_top.xsa" `
     --core1-elf "$ws\frontend_core1\build\frontend_core1.elf" `
@@ -275,7 +329,9 @@ for raw PSRAM writes at the four line addresses above. Repeat with the
 8 MB compatibility option and confirm that out-of-range bank writes
 leave the selected bank unchanged.
 
-## Verification
+## Earlier A3/B1 validation
+
+For the F1.4.0dev1 slot and host tests see the [automatic slot validation record](README_IIGS_VALIDATION.md#a3b1-automatic-slot-selection).
 
 Vivado Simulator passed the RamWorks capacity, PSRAM handshake and
 ownership, and 11 IIgs bus benches. The physical NTSC/PAL reset timing

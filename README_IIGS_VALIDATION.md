@@ -1,6 +1,36 @@
 # Apple IIgs support validation
 
-The current F1.3.7dev16 package uses the user-selected single-Phasor PL in
+## A3/B1 automatic slot selection
+
+| Test | Result |
+| --- | --- |
+| `scripts/test_slot7_pads.py` | The production Apple bus wrapper and pad logic served the boot and runtime signatures in 28 cases (two revisions, seven connectors, legacy or GS). It checked missed and live GS slot maps, the first SmartPort and Disk II opcodes, warm-reset storage access, isolation and fresh identification after a GS card restart. |
+| GS memory and SmartPort at the pads | After a missed State write, replaying $C068 routed the first $4000 write to main or auxiliary RAM with pin 35 held low. Both board models delivered 512 bytes through SmartPort with pin 35 high, low and running at the colour-reference frequency. |
+| `scripts/run_slot7_p65c816.py ../multitini-one` | Multitini’s P65C816 core at `b345be549c3620d327a062eac6f73ae517251bfd` executed the embedded and PS-patched ROMs. The fixture supplied motherboard register values. It checked the eight switch writes independently, State and colour import, the raw slot map, an inconclusive counter probe and all eleven prompt bytes. The same CPU also booted through the full A3 and B1 pad models from connectors 3 and 7, starting with the FPGA and host switch settings out of sync. |
+| `scripts/test_native_slot3_boot.py` and `scripts/test_vtw_boot_start.py` | The enhanced IIe motherboard ROM reached $C700 from reset with and without auxiliary RAM. The tests exercised ProDOS and BASIC PR#3, both boot images, misleading monitor bytes, II+ keyboard handling, and ARM host permissions. |
+| `scripts/test_smartport_rom.py` | Executed both public entry points ($C70A and $C70D) for 512-byte reads and writes and checked the buffer, FIFO, returned status and stack. |
+| `scripts/test_iigs_phasor.py` and `scripts/test_iigs_video_renderer.py` | The elapsed VIA and AY clock tests and the native raster replay passed. |
+| AD8088 physical bus-master simulation | Completed 6,197 sessions on A3 and 6,196 on B1 with zero unintended motherboard writes. The GS safety benches kept this master off the GS bus. |
+
+During the CPU-to-pad boot, the motherboard fixture withheld `/M2SEL` for
+reads of `$C068` and `$C02D` and left a stale C7 address at the connector.
+Neither board drove those reads. Both imported the state from the later
+slow write and received the map through the boot command port.
+
+The CPU tests supply both values of AN3 at `$C046` bit 5, as specified
+by Apple's Hardware Reference. Multitini's motherboard model at the commit
+above returns `irq_pending[7:0]` there without connecting AN3 to bit 5.
+The ROM tests therefore check the choice of `$C05E` or `$C05F` for both
+values. Confirm the readback on ROM 0/1 and ROM 3 hardware.
+[Apple IIgs Hardware Reference, Table 4-7](https://downloads.reactivemicro.com/Apple%20II%20Items/Documentation/Manuals/IIgs/IIgs%20Hardware%20Reference.pdf#page=49)
+
+Physical slot placement, first-reply drive timing, $C068 visibility on the
+connector, the internal-slot restart case and native video remain bench checks.
+[Board acceptance procedure](README_SLOT_DECODE_PLAN.md#evidence-and-board-acceptance)
+
+## Earlier slot-3 builds
+
+The F1.3.7dev16 package used the user-selected single-Phasor PL in
 `build/gs-support-single-phasor-pl-m250`. Its +0.106 ns setup result clears
 the separate +0.050 ns package gate; hold is +0.033 ns and pulse width is
 +0.265 ns, with no failing endpoints. Its fresh matching ARM build and
@@ -228,6 +258,11 @@ not be described as complete GS video compatibility. A leading zero in
 Reference leaves that case undefined.
 
 ## ROM bootstrap trace
+
+The enhanced IIe monitor fixture reached $C700 from its cold reset vector
+with zero writes to $C02D, both with and without auxiliary RAM.
+Run `python scripts/test_native_slot3_boot.py` to repeat this CPU/MMU trace.
+
 
 Two separate GSSquared sessions ran the normal cold-start scan with slot 7
 external. The debugger traced writes to `$C02D` and stepped the first

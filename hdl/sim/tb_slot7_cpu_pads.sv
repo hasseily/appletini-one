@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 
 // Execute the GS boot through the production FPGA pins. This motherboard
-// fixture supplies one slow cycle per CPU step and the GS register values.
+// fixture advances PHI0 per CPU step and models the GS register values.
 module tb_slot7_cpu_pads;
     tb_slot7_pads #(.RUN_MATRIX(0)) host();
     logic cpu_reset = 0, step = 0;
@@ -19,7 +19,7 @@ module tb_slot7_cpu_pads;
         host.card.sss.sw_hires, !host.card.sss.sw_dhires
     };
     int cycles, prompt_writes;
-    bit motherboard_drives, fingerprint_seen;
+    bit motherboard_drives, fingerprint_seen, state_read_seen, state_write_seen, map_read_seen;
     assign host.data = motherboard_drives ? motherboard_data : 8'hzz;
 
     P65C816 cpu (
@@ -55,14 +55,17 @@ module tb_slot7_cpu_pads;
 
     task automatic cpu_cycle;
         logic [15:0] addr;
-        bit external_window, saw_reply;
+        bit external_window, fast_register_read, saw_reply;
         addr = address[15:0];
         external_window = (addr >= 'hC700 && addr < 'hD000) ||
                           (addr >= 'hC0F0 && addr < 'hC100);
-        host.phi0 = 0; host.address = addr; host.rw = read_cycle;
-        host.write_data = cpu_out; host.pin39 = 0;
+        // The FPI serves these bank-0 reads on the fast side. Leave a stale
+        // C7 address at the connector and deassert /M2SEL throughout.
+        fast_register_read = read_cycle && (addr == 'hC068 || addr == 'hC02D);
+        host.phi0 = 0; host.address = fast_register_read ? 16'hC705 : addr;
+        host.rw = read_cycle; host.write_data = cpu_out; host.pin39 = fast_register_read;
         motherboard_data = host_byte(addr);
-        motherboard_drives = read_cycle && !external_window;
+        motherboard_drives = read_cycle && !external_window && !fast_register_read;
         repeat (65) @(negedge host.clk);
         host.phi0 = 1; saw_reply = 0; cpu_in = motherboard_data;
         repeat (65) begin
@@ -81,6 +84,13 @@ module tb_slot7_cpu_pads;
             $fatal(1, "missing CPU read B1=%b addr=%h id=%h cycle=%0d",
                    host.board_b1,addr,host.card.boot_menu_machine_id,cycles);
         if (addr == 'hC705 && saw_reply && cpu_in == 'h03) fingerprint_seen = 1;
+        if (vda && fast_register_read && addr == 'hC068) state_read_seen = 1;
+        if (vda && fast_register_read && addr == 'hC02D) map_read_seen = 1;
+        if (vda && !read_cycle && addr == 'hC068) begin
+            if (!state_read_seen || cpu_out !== host_byte(addr))
+                $fatal(1, "GS State replay differs from the fast-side read");
+            state_write_seen = 1;
+        end
         if (!read_cycle && vda && !external_window && addr < 'hC000) begin
             memory[addr] = cpu_out;
             if (addr >= 'h07E7 && addr <= 'h07F1) prompt_writes++;
@@ -116,10 +126,11 @@ module tb_slot7_cpu_pads;
         memory['h1000] = 'hAD; memory['h1001] = 'h05; memory['h1002] = 'hC7;
         memory['h1003] = 'h4C; memory['h1004] = 0; memory['h1005] = 'hC7;
         cycles = 0; prompt_writes = 0; fingerprint_seen = 0;
+        state_read_seen = 0; state_write_seen = 0; map_read_seen = 0;
         step = 1; repeat (8) @(negedge host.clk); step = 0;
         cpu_reset = 1;
         while (cycles < 3000 && prompt_writes < 11) cpu_cycle();
-        if (prompt_writes != 11 || !fingerprint_seen ||
+        if (prompt_writes != 11 || !fingerprint_seen || !state_write_seen || !map_read_seen ||
             host.card.boot_menu_machine_id !== 4 || host.card.boot_menu_iigs_policy_fault ||
             !host.card.iigs_live_mask_valid || host.card.iigs_live_mask !== 'h80 ||
             !host.card.sss.sw_ramwrt || !host.card.native_gs_active ||

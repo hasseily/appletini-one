@@ -51,7 +51,7 @@ def integration_checks() -> None:
         ".rstn(phasor_enabled)",
         ".slot_assign(phasor_location2?3'd2:3'd4)",
         "phasor_location2?8'h04:8'h10,iigs_bus_permissions)",
-        ".iigs_data_tick(native_gs_active&&physical_data_tick&&phasor_enabled)",
+        ".iigs_data_tick(iigs_virtual_cards_enabled&&physical_data_tick&&phasor_enabled)",
     ):
         require(connection in phasor, f"single Phasor lacks {connection}")
     mouse = compact.split("mouse_cardmouse_card_i(", 1)[1].split(");", 1)[0]

@@ -31,7 +31,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     always #139.68 color_ref = !color_ref;
     wire slot_pin35 = color_clock ? color_ref : pin35;
     assign res_n = host_reset ? 1'b0 : 1'bz;
-    assign v19 = foreign_dma ? 1'b0 : 1'bz;
+    assign u22 = foreign_dma && !board_b1 ? 1'b0 : 1'bz;
+    assign v19 = foreign_dma && board_b1 ? 1'b0 : 1'bz;
     wire iosel_n = !(local_selects && address[15:8] == {5'b11000,connector});
     wire devsel_n = !(local_selects && address[15:4] == {9'h181,connector});
     wire iostrb_n = !(strobe && address[15:11] == 5'h19);
@@ -63,7 +64,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         .apple_7m_pin(1'b0), .apple_q3_pin(1'b0), .apple_m2sel_pin(pin39),
         .apple_m2b0_pin(slot_pin35), .apple_iosel_n_pin(iosel_n), .apple_iostrb_n_pin(iostrb_n),
         .apple_devsel_n_pin(devsel_n), .apple_dma_in_pin(incoming_grant), .apple_inh_pin(inh),
-        .apple_irq_pin(board_b1 ? u22 : v19), .apple_dma_pin(board_b1 ? v19 : u22),
+        .apple_irq_pin(v19), .apple_dma_pin(u22),
         .apple_rdy_pin(rdy), .apple_nmi_pin(nmi), .board_id_valid(valid), .board_is_b1(board_b1), .board_b1_valid(accepted_b1),
         .board_park_request(park), .board_status(status), .board_parked(parked),
         .tini_aux_oe_pin(aux_enable), .b1_dmao_enable(grant_out),
@@ -71,6 +72,13 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         .apple_inh_drive_low(inh_drive), .b1_irq_drive_low(b1_irq_drive),
         .b1_dma_drive_low(b1_dma_drive), .tini_addr_dir_pin(dir_a), .tini_data_dir_pin(dir_d)
     );
+    // Watch the card's own drivers even when another device holds the wire low.
+    always @(negedge clk) begin
+        if (valid && !park && foreign_dma &&
+            ({dir_a, dma_drive, inh_drive, b1_dma_n, b1_inh_n} !== 5'b00011 ||
+             (board_b1 && aux_oe !== 1'b1)))
+            $fatal(1, "Appletini took ownership during external DMA");
+    end
     task automatic cycle(input logic [15:0] a, input bit read_cycle,
                          input logic [7:0] value, input bit expect_drive);
         bit saw_drive;
@@ -126,15 +134,18 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         command = word_value; board_write = 1; @(negedge clk);
         board_write = 0; repeat (4) @(negedge clk);
     endtask
-    task automatic check_boot(input bit b1, input logic [2:0] slot, input bit gs);
+    task automatic check_boot(input bit b1, input logic [2:0] slot, input bit gs,
+                              input bit dma_held);
         reset_n = 0; host_reset = 0; color_clock = 0; pin35 = 0;
-        incoming_grant = 1; foreign_dma = 0; connector = slot; address = 0; phi0 = 0; pin39 = 0;
+        incoming_grant = !dma_held; foreign_dma = dma_held; connector = slot; address = 0; phi0 = 0; pin39 = 0;
         repeat (8) @(negedge clk);
         if (main_oe !== 1'bz || aux_oe !== 1'bz) $fatal(1, "identity-invalid pads");
         reset_n = 1;
         config_write(b1 ? 32'hB01D0004 : 32'hB01D0007);
         control_write(3, 3);
         repeat (8) cycle(0, 1, 0, 0);
+        if (card.physical_ab_read.dma !== !dma_held)
+            $fatal(1, "wrong /DMA sense at boot B1=%b", b1);
         write_byte('hC068, slot[0] ? 'h10 : 0);
         write_byte('hC02D, 0);
         write_byte('hC007, 0);
@@ -143,10 +154,18 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         pin39 = !gs;
         read_byte('hC705, 'h03); read_byte('hC703, 'h00);
         read_byte('hC701, 'h20); read_byte('hC707, 'h3C);
+        if (dma_held) begin
+            // A signature probe alone cannot authorize a host report.
+            write_byte('hC0F0, 1); write_byte('hC0F0, 'h22);
+            if (card.machine_identity_reported || card.machine_inh_allowed)
+                $fatal(1, "external DMA opened an unowned report session");
+        end
         read_byte('hC700, 'hA9); cycle('hCFFF, 1, 0, 0);
+        cycle('hC800, 1, 0, 0);
         read_byte('hC701, 'h20);
         write_byte('hCA00, 'h70); read_byte('hCA00, 'h70);
         write_byte('hC0F0, 1);
+        read_byte('hC800, 'hAD);
         if (gs) begin
             write_byte('hC0F0, 'h24);
             pin39 = 1; cycle('hC705, 1, 0, 0);
@@ -166,12 +185,17 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                     card.boot_menu_card_i.report_session_q,card.boot_menu_card_i.iigs_slot_mask_escape_q);
         end else write_byte('hC0F0, 'h22);
         write_byte('hC0F0, 2);
+        if (card.boot_menu_machine_id !== (gs ? 4'd4 : 4'd2) ||
+            (gs && card.machine_inh_allowed !== 1'b0))
+            $fatal(1, "incorrect host policy after slot-7 boot B1=%b GS=%b", b1, gs);
         read_byte('hC700, 'hC9);
         read_byte('hC701, 'h20); read_byte('hC703, 'h00);
         read_byte('hC705, 'h03); read_byte('hC707, 'h00);
         read_byte('hC70A, 'h4C); read_byte('hC70B, 'h23); read_byte('hC70C, 'hC7);
         read_byte('hC70D, 'h4C); read_byte('hC70E, 'h26); read_byte('hC70F, 'hC7);
         read_byte('hC7FF, 'h0A);
+        foreign_dma = 0;
+        incoming_grant = 1;
         if (b1 && slot == 7) begin
             local_selects = 0; cycle('hC705, 1, 0, 0); local_selects = 1;
         end
@@ -231,9 +255,11 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         for (int rev = 0; rev < 2; rev++)
             for (int slot = 1; slot <= 7; slot++)
                 for (int gs = 0; gs < 2; gs++) begin
-                    check_boot(rev[0],slot[2:0],gs[0]);
+                    check_boot(rev[0],slot[2:0],gs[0],0);
+                    if (slot == 3 || slot == 7)
+                        check_boot(rev[0],slot[2:0],gs[0],1);
                 end
-        $display("PASS physical slot-7 signatures, missed map, handoff and remap in 28 configurations");
+        $display("PASS physical slot-7 boot in 28 configurations plus 8 with external /DMA held");
         $finish;
     end
 endmodule

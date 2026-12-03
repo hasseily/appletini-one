@@ -105,6 +105,9 @@ module tb_slot7_cpu_pads;
     task automatic boot(input bit b1, input logic [2:0] slot);
         motherboard_drives = 0; cpu_reset = 0; host.reset_n = 0;
         host.connector = slot; host.phi0 = 0;
+        // Exercise the real ROM under a foreign master as well as native cycles.
+        host.foreign_dma = (slot == 3);
+        host.incoming_grant = !host.foreign_dma;
         host.common = '0; host.ctrl.awvalid = 0; host.sp.awvalid = 0;
         host.menu.awvalid = 0; host.dma.awvalid = 0; host.mouse.awvalid = 0;
         host.disk.awvalid = 0; host.appli.awvalid = 0; host.pct.awvalid = 0;

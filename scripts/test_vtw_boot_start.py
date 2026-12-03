@@ -49,6 +49,7 @@ class RomCpu:
         self.counter_runs = True
         self.mmio_writes = []
         self.columns80 = False
+        self.keyboard_latch = 0
         # Deliberately misleading monitor bytes on every host.
         self.ram[0xFBB3] = 0 if machine in (2, 3) else 6
         self.ram[0xFBC0] = 0xE0
@@ -70,6 +71,9 @@ class RomCpu:
         self.pc &= 0xFFFF
 
     def read(self, address):
+        if self.machine == 1 and 0xC010 <= address <= 0xC01F:
+            # On the II/II+ every address in this range strobes the keyboard.
+            self.keyboard_latch &= 0x7F
         if address == 0xC01F and self.machine in (2, 3, 4):
             return 0x80 if self.columns80 else 0
         if address in (0xC02E, 0xC02F) and self.counter_runs:
@@ -79,12 +83,12 @@ class RomCpu:
         if address == 0xC02D:
             return self.gs_mask
         if address == 0xC000:
-            return 0x9B if self.exit_kind == "escape" and self.frames else 0
+            return 0x9B if self.exit_kind == "escape" and self.frames else self.keyboard_latch
         if address == 0xC0F0:
             value = 0x10 if self.target == 2 else 0x08
-            if self.exit_kind == "menu":
+            if self.exit_kind in ("menu", "menu-key"):
                 value |= 0x40
-                if self.opened:
+                if self.opened and self.exit_kind == "menu":
                     value |= 0x20
             elif self.exit_kind == "timeout" and self.frames:
                 value |= 1
@@ -95,6 +99,8 @@ class RomCpu:
         return self.ram[address]
 
     def write(self, address, value):
+        if address == 0xC010:
+            self.keyboard_latch &= 0x7F
         if 0xC000 <= address <= 0xC0FF:
             self.mmio_writes.append((address, value))
         if address in (0xC00C, 0xC00D):
@@ -226,6 +232,29 @@ class RomCpu:
         raise AssertionError(f"ROM did not finish or hold at {self.pc:04X}")
 
 
+def check_iiplus_pending_key(page, expansion, labels, direct_menu):
+    key = 0xCB if direct_menu else 0xC1  # 'K' in the menu, 'A' at the prompt
+    cpu = RomCpu(page, expansion, labels, machine=1, armed=False,
+                 exit_kind="menu-key" if direct_menu else "key")
+    cpu.keyboard_latch = key
+    for frame in (5, 8):
+        for _ in range(2000):
+            if cpu.frames >= frame:
+                break
+            cpu.step()
+        assert cpu.frames == frame, "II/II+ boot did not reach the keyboard poll"
+        assert cpu.events[:2] == [1, 0x21]
+        assert cpu.opened and cpu.prompts == int(not direct_menu), "saved A did not open the menu"
+        assert cpu.ram[labels["SAVED_KEY"]] == 0 and not (cpu.keyboard_latch & 0x80)
+        acknowledgements = [value for addr, value in cpu.mmio_writes if addr == 0xC010]
+        menu_keys = [value for addr, value in cpu.mmio_writes if addr == 0xC0F1]
+        later = [] if frame == 5 else [0xCD]
+        assert acknowledgements == [key] + later, "pending or live key lost or acknowledged twice"
+        assert menu_keys == ([key] if direct_menu else []) + later, "incorrect menu key delivery"
+        if frame == 5:
+            cpu.keyboard_latch = 0xCD  # a fresh 'M' after the saved byte has been consumed
+
+
 def rom_tests():
     generator = module("startup_rom_builder", ROOT / "scripts/build_vtw_boot_start_rom.py")
     slot, _reloc, c8, symbols = generator.build()
@@ -255,6 +284,8 @@ def rom_tests():
     pl = module("slot_rom_builder", ROOT / "scripts/build_boot_menu_rom.py")
     for image in (pl.build(), generator.build()):
         page, _, expansion, labels = image
+        for direct_menu in (False, True):
+            check_iiplus_pending_key(page, expansion, labels, direct_menu)
         for bit in (0, 1):
             gs = RomCpu(page, expansion, labels, machine=4, armed=False)
             gs.columns80 = bool(bit)
@@ -280,6 +311,7 @@ def rom_tests():
             legacy = RomCpu(page, expansion, labels, machine=machine, armed=False)
             legacy.run()
             assert report in legacy.events and 0x24 not in legacy.events
+    print("PASS II/II+ pending prompt and menu keys, one-time delivery and live polling in both ROMs")
     print("PASS actual ROM bytes: 12 saved-IIe holds, accelerated exits and native cancellations; II+/GS bypass")
 
 

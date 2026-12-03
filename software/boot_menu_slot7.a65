@@ -525,9 +525,10 @@ direct_menu_sync:
 direct_menu_vbl:
           jmp vbl_mousecard_sync
 boot_key:
+          ; Leave N set from the key for the caller's BPL.
+          ldy #$00
           lda SAVED_KEY
           bpl live_key
-          ldy #$00
           sty SAVED_KEY
           rts
 live_key:

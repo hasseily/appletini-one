@@ -2158,7 +2158,9 @@ module apple_top(
         end
     end
 
+    wire [7:0] smartport_boot_opcode;
     smartport_card smartport_card_i (
+        .boot_entry_opcode(smartport_boot_opcode),
         .clk(clk),
         .rstn(rstn[2]),
         .ab_read(smartport_ab_read),
@@ -2251,8 +2253,9 @@ module apple_top(
 
     always_comb begin
         // The boot card owns its command session and normal C7/C8 decode.
+        // Include C6 so the selected Disk II can see its first handoff fetch.
         boot_menu_ab_read = gate_slot_ab(slot7_cycle_read,
-                                     !onee_enable_effective, 8'h80, iigs_bus_permissions);
+                                     !onee_enable_effective, 8'hC0, iigs_bus_permissions);
         // No virtual phases reach this card, and every data consumer needs
         // data_en. Keep its byte on the physical bus as well.
         if (!machine_identity_reported && !physical_ab_read.dma) begin
@@ -2267,6 +2270,8 @@ module apple_top(
         .clk(clk),
         .rstn(rstn[2]),
         .end_physical_session(physical_bus_isolate || board_park_request),
+        .smartport_boot_opcode(smartport_boot_opcode),
+        .smartport_handoff_enabled(card_slot7_bus_enable && !card_supersprite_enable),
         .ab_read(boot_menu_ab_read),
         .sss(slot_sss),
         .disk2_enabled(card_slot6_bus_enable),

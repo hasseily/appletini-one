@@ -65,6 +65,7 @@
 // AxiSimple mux returns zero, FIFOs hold their state.
 
 module smartport_card (
+    output wire [7:0]               boot_entry_opcode,
     input  logic                     clk,
     input  logic                     rstn,
     input  globals::AppleBus_read    ab_read,
@@ -117,6 +118,8 @@ module smartport_card (
     // ---- ROMs ----
     logic [7:0] slot_rom [0:255];
     logic [7:0] c8_rom   [0:2047];
+    assign boot_entry_opcode = slot_rom[0];
+
     initial begin
         $readmemh("smartport_a2retronet_style_c700.mem", slot_rom);
         $readmemh("smartport_a2retronet_style_c800.mem", c8_rom);

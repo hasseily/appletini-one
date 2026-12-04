@@ -24,7 +24,7 @@ module tb_vtw_pc_event_pipeline;
     logic [31:0]      dbg_trace_status;
 
     vtw_core_top dut (
-        .clk(clk),
+        .cpu_clock_source(clk), .clk(clk),
         .rstn(rstn),
         .enable(1'b0),
         .host_is_iiplus(1'b0),

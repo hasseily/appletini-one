@@ -24,17 +24,25 @@ The existing four-clock memory path remains in place for modes 0–2.
 A TURBO shadow-read miss issues RAM from the lookup stage, avoiding a
 second route stage. The shared fabric clock stays at about 133 MHz.
 
-`vtw_turbo_cache.sv` adds two independent caches:
+`vtw_turbo_cache.sv` adds three independent stores:
 
 - A 64-entry address table holds 32 read mappings and 32 write mappings
   for 256-byte pages. Page tags distinguish entries that share an index.
   Only shadow-backed pages outside `$C000–$CFFF` enter the table. A store
   can hit this table without a byte-cache hit.
-- A 128-byte distributed-RAM cache holds 32 aligned four-byte words.
+- A 256-byte distributed-RAM cache holds 64 aligned four-byte words.
   A shadow read fills all four bytes through a real 32-bit BRAM port.
   Its index folds high address bits into low bits to reduce collisions
   between code and buffers. Logical tags identify words; physical-page
   tags make byte-write snoops independent of address-table eviction.
+- A 512-byte direct store holds zero page and the stack (pages 0 and 1)
+  as 128 four-byte words in distributed RAM. The address itself selects
+  the word, so these pages never evict each other and no longer compete
+  with code and data for the word cache. Each word keeps the physical
+  page of its fill, so a write updates only the bank the word was read
+  from; this keeps main and auxiliary pages apart under ALTZP. The store
+  has valid bits and invalidation rules like the word cache's. Code in
+  these pages gets no prefetch.
 
 A cache hit takes two fabric clocks: lookup captures the byte or write
 mapping and its tag, then execute checks the tag and completes the CPU

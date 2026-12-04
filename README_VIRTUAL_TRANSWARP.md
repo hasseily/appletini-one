@@ -34,10 +34,9 @@ Accelerating presents a **fixed Enhanced //e on every host**, //e or II+.
   default is already a //e set. Functional coverage: `tb_vtw_video`.
 
 Components:
-- `third_party/p65c816/P65C816.sv` implements both CPU choices in one
-  processor. The W65C02 mode uses the shared registers, ALU and address
-  generator, with extra microinstructions for its opcodes and bus cycles.
-  `hdl/apple/w65c02_core.sv` supplies the original standalone test reference.
+- `hdl/apple/w65c02_core.sv` is the 65C02. `third_party/p65c816/P65C816.sv`
+  is the 65816, on a clock at half the fabric rate. The wrapper selects
+  one while both are in reset and holds the other in reset.
 - `globals.sv::translate_apple_addr` — the //e banking translator as a
   shared function over an explicit `TranslateState`: the vTW's private
   switch copy and the motherboard tracker use one source of truth.

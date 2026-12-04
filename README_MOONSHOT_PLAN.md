@@ -43,66 +43,40 @@ FPGA enforce the choice even if a profile requests 65C02. The profile
 retains that choice for the user's next non-IIgs session.
 B1 IIgs acceleration still depends on milestone 3.
 
-The two modes share one register file, ALU, address generator, sequencer
-and cache.
-Comparing the two opcode tables in this checkout gives 180 matching
-mnemonics. The other 76 bytes comprise 32 bit instructions and
-44 reserved W65C02 NOPs that execute 65816 instructions in the other mode.
-The compatibility sequences occupy unused rows of the existing 2,048-word
-microcode table. Simulation checks these rows against the original table
-and checks live 65816 fetches for a collision.
-For W65C02 mode, fix the banks and direct-page base at zero, the stack in
-page one and the registers at eight bits (the PC stays 16 bits). Decode
-all 256 bytes using the W65C02 table, including reserved NOP lengths.
-Use that same decode for TURBO operand folding and instruction lengths.
-For example, `$FB` is a one-byte NOP there and XCE on the 65816. Reuse
-the bit number in the opcode for RMB, SMB, BBR and BBS. Check decimal
-arithmetic timing, zero-page pointer wrap at `$FF`, dummy reads,
-read-modify-write cycles, the status byte pushed by BRK and IRQ, WAI
-and STP against the W65C02 bus behavior. An extra I/O read can change
-an Apple soft switch. [W65C02S data sheet](https://www.wdc65xx.com/wdc/documentation/w65c02s.pdf)
-and [W65C816S data sheet](https://www.wdc65xx.com/wdc/documentation/w65c816s.pdf).
+Each choice has its own core. The 65C02 is `hdl/apple/w65c02_core.sv` on
+the 133.33 MHz fabric clock. The 65816 is the Multitini 0.9.0 core in
+`third_party/p65c816`, the one Multitini qualified at 100.227 MHz on the
+XC7Z020-2. Here a clock buffer with an enable passes alternate fabric
+edges to it, so it runs at 66.67 MHz. The core held in reset drives
+nothing. Both use the same cache, shadow memory and bus controller.
 
-Use the existing W65C02 as a simulation reference. At native speed compare
-registers and bus cycles for every opcode against the W65C02 vectors. At
-TURBO compare results and visible I/O in order, including cached code that
-changes itself. Restart in both directions and check the reset vector,
-cached instructions and pending writes. Run the existing 65816 suites
-after each change. Before replacing the physical-host core, compare routed
-LUT, flip-flop and BRAM counts, setup slack and benchmark results with
-the 65816-only and current two-core designs.
-
-An initial check ran the current 65816 in emulation mode on 64 WDC
-vectors for each of the 178 matching opcode entries with populated files.
-Of 11,392 cases, 11,360 matched the final registers and RAM. The 32
-differences include decimal SBC and indexed accesses. This comparison
-normalized the two 65816 width bits and did not compare individual bus
-cycles. Use the full 65C02 bus vectors and directed WAI/STP tests for
-acceptance.
-
-For comparison, Vivado's hierarchical utilization report on the routed
-dev5 trial with −0.034 ns setup slack gives the following instance counts.
-The shared cache and bus controller sit outside both instances.
+A trial with one shared core for both instruction sets passed its
+instruction vectors but did not close timing on the whole card. Seven
+builds missed setup by 0.23 to 2.32 ns. Its microcode block RAM limited
+the paths on both sides of it. The two-core cost in LUTs is small:
 
 | CPU instance | LUTs | Flip-flops | 36 Kb block RAMs |
 |---|---:|---:|---:|
 | Separate W65C02 | 2,124 | 305 | 0 |
-| Separate 65816 | 1,293 | 366 | 3 |
+| Separate 65816, previous core | 1,293 | 366 | 3 |
+| Shared core as first merged, CPU-only synthesis | 1,459 | 389 | 3 |
 
-In a separate CPU-only synthesis on the XC7Z020-2, Vivado 2025.2 used
-1,220 LUTs, 365 flip-flops and three RAMB36s for the previous 65816.
-With both modes selectable it used 1,459 LUTs, 389 flip-flops and the
-same three RAMB36s. The 65C02 mode added 239 LUTs and 24 flip-flops.
-Whole-card placement, routing and hardware measurements are still pending.
+The first two rows come from a routed dev5 trial. The 0.9.0 core holds
+its microcode in LUTs with a registered output and uses no block RAM.
 
-The shared core passed all 2,540,000 WDC 65C02 instruction cases with
-operand folding off and on. The folded run consumed 800,000 cached
-operand reads. Both runs checked registers, memory and the bus trace
-with the project's existing indexed-STA correction. Directed pin tests
-covered reset, stalled decimal arithmetic, IRQ, NMI, WAI and STP.
-For the 65816, each run covered 5,120,000 cases in emulation and native
-mode. There were 5,119,956 exact matches and 44 documented WDC cases
-in each run.
+The whole-card build with both cores closed at +0.168 ns setup and
++0.031 ns hold with `APPLETINI_POSITIVE_SLACK_ONLY=1`. Paths inside the
+65816 clock had +3.349 ns of their 15 ns period. Fabric to CPU had
++0.278 ns and CPU to fabric +1.839 ns. Run
+`python scripts/test_vtw.py` for the 29 accelerator benches;
+`tb_vtw_cpu_select` restarts into each core in turn. The 65816 vector
+suite gave 5,119,956 exact matches and the 44 documented WDC cases out of
+5,120,000. The 65C02 keeps its own suites (`scripts/test_w65c02_*.py`).
+
+In XSim the hot 16-byte copy at `$9000` in TURBO takes 197 fabric clocks
+on the 65C02 and 988 on the 65816. The 65816 figure equals dev3. The
+dev4 and dev5 speed-ups below used ports of the previous core and are
+not in this design. Board tests are pending.
 
 ## Phase 1 implementation
 
@@ -161,6 +135,9 @@ threshold.
 
 ### Dev4 ONE//e TURBO performance
 
+This section records a past candidate. The current two-core design does
+not include these changes.
+
 Dev4 keeps the 66.67 MHz CPU clock. It retires internal cycles and qualified
 cache hits sooner. Its 256-byte bank-zero cache mixes high address bits into
 the set index so page-aligned code and data can stay cached together.
@@ -212,6 +189,9 @@ word selects. The full card also has paths between the CPU and the
 133.33 MHz fabric. The standalone results cover only the core.
 
 ### Dev5 ONE//e shared clock
+
+This section records a past candidate. The current two-core design does
+not include these changes.
 
 The 65816 and the bus controller use the same 133.33 MHz clock. A normal
 microcycle prepares the bus pins and execution controls on one edge and

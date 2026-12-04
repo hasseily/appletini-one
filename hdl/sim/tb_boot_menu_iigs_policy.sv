@@ -27,6 +27,7 @@ module tb_boot_menu_iigs_policy;
         if (aux_probe_pulse) aux_probe_count++;
 
     boot_menu_card dut (
+        .accelerator_owns_bus(1'b0),
         .clk(clk),
         .rstn(rstn),
         .ab_read(ab_read),

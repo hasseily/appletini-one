@@ -3,7 +3,7 @@
 // Execute the production slot ROM from reset on Multitini's IIgs CPU.
 // The fixture supplies motherboard registers and records actual CPU writes.
 module tb_slot7_p65c816;
-    logic clk = 0, reset_n = 0, counters_running;
+    logic clk = 0, reset_n = 0, counters_running, onboard_accelerator;
     always #5 clk = !clk;
     logic [7:0] memory [0:65535];
     wire [23:0] address;
@@ -47,6 +47,7 @@ module tb_slot7_p65c816;
             16'hC034: data_in = 8'hF5;
             16'hC02D: data_in = 8'hF6;
             16'hC0F0: data_in = 0;
+            16'hC0F2: data_in = {onboard_accelerator, 7'b0};
             default: ;
         endcase
     end
@@ -76,7 +77,8 @@ module tb_slot7_p65c816;
             end
         end
     end
-    task automatic boot(input bit overlay, input bit known, input logic [7:0] switches);
+    task automatic boot(input bit overlay, input bit known, input logic [7:0] switches,
+                        input bit accelerator = 0);
         reset_n = 0;
         repeat (8) @(negedge clk);
         $readmemh("boot_menu_slot7.mem", memory, 'hC700, 'hC7FF);
@@ -86,6 +88,7 @@ module tb_slot7_p65c816;
         foreach (PROMPT[i]) memory['h07E7 + i] = 0;
         ticks = 0; commands = 0; switch_writes = 0; state_replayed = 0;
         counters_running = known;
+        onboard_accelerator = accelerator;
         switch_bits = switches;
         initial_state = switches[0] ? 'h10 : 0;
         reset_n = 1;
@@ -94,8 +97,9 @@ module tb_slot7_p65c816;
             if (memory['h07E7] === 8'hC1) begin
                 foreach (PROMPT[i])
                     if (memory['h07E7 + i] !== PROMPT[i]) $fatal(1, "prompt byte %0d", i);
-                if (commands != (known ? 9 : 2) ||
-                    switch_writes != (known ? 8 : 0) || state_replayed != known)
+                if (commands != (accelerator ? 1 : known ? 9 : 2) ||
+                    switch_writes != ((known && !accelerator) ? 8 : 0) ||
+                    state_replayed != (known && !accelerator))
                     $fatal(1, "prompt before report completed");
                 return;
             end
@@ -109,6 +113,7 @@ module tb_slot7_p65c816;
             for (int bitnum = 0; bitnum < 8; bitnum++)
                 boot(image[0], 1, 8'h01 << bitnum);
             boot(image[0], 0, 0);
+            boot(image[0], 1, 'hFF, 1); // already-identified host, noisy counters
         end
         $display("PASS P65C816 executed both slot ROMs, GS replay, unknown CPU host and prompt");
         $finish;

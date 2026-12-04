@@ -2,7 +2,7 @@
 //////////////////////////////////////////////////////////////////////////////////
 // Virtual TransWarp core wrapper.
 //
-// Wraps the fabric W65C02 core with everything that makes it an Apple //e
+// Wraps the physical accelerator and ONE//e CPU with everything that makes it an Apple //e
 // CPU running at configurable speed under the physical TransWarp's bus
 // contract:
 //
@@ -38,6 +38,7 @@
 //////////////////////////////////////////////////////////////////////////////////
 
 module vtw_core_top (
+    input  logic                    cpu_clock_source,
     input  logic                    clk,
     input  logic                    rstn,
 
@@ -344,6 +345,7 @@ module vtw_core_top (
     logic        core_rwb;
     wire         turbo_execute;
     wire         turbo_complete;
+    wire         turbo_hit;
     wire         turbo_shadow_write;
     wire [7:0]   turbo_rdata;
     (* DONT_TOUCH = "TRUE" *) logic [7:0] turbo_rdata_q;
@@ -360,6 +362,7 @@ module vtw_core_top (
     logic        cycle_is_pc_q;
     logic        pf_valid_q;
     logic        pf_is_code_q;
+    logic        pf_expects_fusion_q;
     logic [15:0] pf_addr_q;
     (* DONT_TOUCH = "TRUE" *) logic [7:0] pf_rdata_q;
     logic        pf_tag0_hit, pf_tag1_hit;
@@ -368,7 +371,7 @@ module vtw_core_top (
     /* Fused fetch. With an opcode the core also gets the two code bytes
      * after it, when they are in the same cache word, and then does the
      * operand cycles in the opcode step. */
-    wire [1:0]   core_fused_bytes;
+    wire [1:0]   pf_operand_count;
     wire [15:0]  turbo_rahead;
     wire [1:0]   turbo_rahead_valid;
     logic [15:0] turbo_ahead_q;
@@ -410,26 +413,107 @@ module vtw_core_top (
      * ab_read.irq is the filtered LINE level (1 = released). */
     wire core_irq_n = ab_read.irq & ~irq_assert_in;
 
+    // Select the CPU while both cores are in reset. Only isolated ONE//e
+    // uses the 65816. A physical legacy host retains the 65C02.
+    logic legacy_cpu_q;
+    always_ff @(posedge clk) begin
+        if (!core_res_n)
+            legacy_cpu_q <= !virtual_motherboard;
+    end
+    wire legacy_res_n = core_res_n && legacy_cpu_q;
+    wire acc_res_n = core_res_n && !legacy_cpu_q;
+    wire [15:0] legacy_addr, legacy_pc, acc_pc;
+    wire [7:0] legacy_wdata, acc_wdata;
+    wire legacy_rw, legacy_sync, legacy_code;
+    wire [3:0] legacy_ticks;
+    wire [1:0] legacy_prefetch_count;
+    wire [23:0] acc_addr;
+    wire acc_rw, acc_vda, acc_vpa, acc_active;
+    wire [23:0] acc_pin_addr;
+    wire [15:0] acc_pin_pc;
+    wire [7:0] acc_pin_wdata;
+    wire acc_pin_rw, acc_pin_vda, acc_pin_vpa, acc_pin_active;
+    logic acc_request_valid;
+    wire request_ready = legacy_cpu_q || acc_request_valid;
+    wire core_valid = legacy_cpu_q || (acc_active && (acc_vpa || acc_vda));
+    wire core_bank_zero = legacy_cpu_q || acc_addr[23:16] == 8'h00;
+    wire core_legacy_access = core_valid && core_bank_zero;
+
+    assign core_addr = legacy_cpu_q ? legacy_addr : acc_addr[15:0];
+    assign core_rwb = legacy_cpu_q ? legacy_rw : acc_rw;
+    assign core_data_out = legacy_cpu_q ? legacy_wdata : acc_wdata;
+    assign core_sync = legacy_cpu_q ? legacy_sync : (acc_active && acc_vpa && acc_vda);
+    assign core_addr_is_pc = legacy_cpu_q ? legacy_code : (acc_active && acc_rw && acc_vpa);
+    assign core_cycle_ticks = legacy_cpu_q ? legacy_ticks : 4'd1;
+    assign pf_operand_count = legacy_cpu_q ? legacy_prefetch_count : 2'd0;
+    assign dbg_core_pc = legacy_cpu_q ? legacy_pc : acc_pc;
+
+    // A dedicated clock buffer passes alternate fabric edges. Both domains
+    // see the same retirement edge. STA times the crossings in both directions.
+    logic acc_phase = 1'b1;
+    always_ff @(posedge clk)
+        acc_phase <= !acc_phase;
+    wire acc_clk;
+    BUFGCE #(.SIM_DEVICE("7SERIES")) acc_clock_buffer (.I(cpu_clock_source), .CE(acc_phase), .O(acc_clk));
+    logic acc_return_pending;
+    logic [7:0] acc_return_byte;
+    wire acc_advance;
+
+    // Sample the CPU pins on the fabric edge between CPU clock edges.
+    // Hold that request until the bus controller retires it. A reset or
+    // retirement discards the old pins before another access can start.
+    logic [23:0] acc_addr_q;
+    logic [15:0] acc_pc_q;
+    logic [7:0] acc_wdata_q;
+    logic acc_rw_q, acc_vda_q, acc_vpa_q, acc_active_q;
+    always_ff @(posedge clk) begin
+        if (!acc_phase) begin
+            acc_addr_q <= acc_pin_addr;
+            acc_pc_q <= acc_pin_pc;
+            acc_wdata_q <= acc_pin_wdata;
+            {acc_rw_q, acc_vda_q, acc_vpa_q, acc_active_q} <=
+                {acc_pin_rw, acc_pin_vda, acc_pin_vpa, acc_pin_active};
+        end
+        if (!acc_res_n || core_en || acc_return_pending)
+            acc_request_valid <= 1'b0;
+        else if (!acc_phase)
+            acc_request_valid <= 1'b1;
+    end
+    assign acc_addr = acc_addr_q;
+    assign acc_pc = acc_pc_q;
+    assign acc_wdata = acc_wdata_q;
+    assign {acc_rw, acc_vda, acc_vpa, acc_active} =
+        {acc_rw_q, acc_vda_q, acc_vpa_q, acc_active_q};
+
+    P65C816 accelerator_cpu (
+        .CLK(acc_clk), .RST_N(acc_res_n), .CE(acc_advance), .RDY_IN(1'b1),
+        .NMI_N(ab_read.nmi), .IRQ_N(core_irq_n), .ABORT_N(1'b1),
+        .D_IN(acc_return_byte), .D_OUT(acc_pin_wdata), .A_OUT(acc_pin_addr), .WE(acc_pin_rw),
+        .VPA(acc_pin_vpa), .VDA(acc_pin_vda), .MLB(), .VPB(), .RDY_OUT(), .I_FLAG(),
+        .DEBUG_PC(acc_pin_pc), .BUS_ACTIVE(acc_pin_active)
+    );
+
     w65c02_core #(.DEBUG_STATE_LOAD(1'b0)) core_i (
         .clk(clk),
-        .reset_n(core_res_n),
+        .reset_n(legacy_res_n),
         .enable(core_en),
         .ready(1'b1),
         .turbo(turbo_execute),
         .ahead_valid(core_ahead_valid),
         .ahead_data(core_ahead_data),
-        .fused_bytes(core_fused_bytes),
-        .cycle_ticks(core_cycle_ticks),
-        .addr_is_pc(core_addr_is_pc),
+        .fused_bytes(),
+        .prefetch_operand_count(legacy_prefetch_count),
+        .cycle_ticks(legacy_ticks),
+        .addr_is_pc(legacy_code),
         .pc_move(core_pc_move),
         .irq_n(core_irq_n),
         .nmi_n(ab_read.nmi),
         .so_n(1'b1),
         .data_in(core_data_in),
-        .addr(core_addr),
-        .data_out(core_data_out),
-        .rwb(core_rwb),
-        .sync(core_sync),
+        .addr(legacy_addr),
+        .data_out(legacy_wdata),
+        .rwb(legacy_rw),
+        .sync(legacy_sync),
         .vpb_n(),
         .mlb_n(),
         .waiting(),
@@ -442,7 +526,7 @@ module vtw_core_top (
         .debug_x_in('0),
         .debug_y_in('0),
         .debug_p_in('0),
-        .debug_pc(dbg_core_pc),
+        .debug_pc(legacy_pc),
         .debug_s(),
         .debug_a(),
         .debug_x(),
@@ -810,7 +894,7 @@ module vtw_core_top (
     logic        dbg_trace_freeze_pending_q;
     logic [1:0]  dbg_trace_reason_pending_q;
     wire dbg_trace_selftest_event =
-        core_en && core_sync && (core_addr == 16'hC600) &&
+        core_en && core_sync && core_bank_zero && (core_addr == 16'hC600) &&
         vsss.sw_intcxrom;
 
     logic        fsm_req_valid;
@@ -1134,8 +1218,16 @@ module vtw_core_top (
     logic        rw_release_pending_q;
     logic        rw_hold_q;
 
-    wire [20:0] xl_line = xl_decoded[23:3];
-    wire [2:0]  xl_lane = xl_decoded[2:0];
+    // PSRAM bank 1 belongs to base auxiliary memory. RamWorks occupies
+    // banks 2..128 or 2..255 when enabled. Native RAM starts at physical
+    // bank 0, then uses free banks from the opposite end of the chips.
+    wire [7:0] native_psram_bank = 8'd1 - acc_addr[23:16];
+    wire native_bank_present = acc_addr[23:16] == 8'd1 || !ramworks_en ||
+        (!ramworks_16mb && native_psram_bank > 8'd128);
+    logic [23:0] native_addr_q;
+    logic cycle_native_q;
+    wire [20:0] xl_line = cycle_native_q ? native_addr_q[23:3] : xl_decoded[23:3];
+    wire [2:0]  xl_lane = cycle_native_q ? native_addr_q[2:0] : xl_decoded[2:0];
     wire        rwc_hit = rwc_valid_q && (rwc_line_q == xl_line);
 
     assign rw_req_valid = rw_req_valid_q && !rw_inflight_q;
@@ -1235,10 +1327,12 @@ module vtw_core_top (
          d2_write_timing_active) ?
                           SPEED_1MHZ : speed_mode;
 
-    wire pace_ok =
+    wire speed_ready =
         (eff_mode == SPEED_FULL || eff_mode == SPEED_TURBO) ? 1'b1 :
         (eff_mode == SPEED_DIVIDED) ? (pace_cnt_q >= pace_divider) :
                                       pace_tick_pending_q;
+    wire retire_phase = legacy_cpu_q || acc_phase;
+    wire pace_ok = speed_ready && retire_phase;
 
     /* Suppress bus side effects while the core is held or in reset: a
      * held core's cycles are served $FF instead of reaching the bus. */
@@ -1358,11 +1452,11 @@ module vtw_core_top (
         end
     end
     // Position of the next opcode in the window: 0 to 6.
-    wire [2:0]  pf_start = pf_first + {1'b0, core_fused_bytes};
+    wire [2:0]  pf_start = pf_first + {1'b0, pf_operand_count};
     wire [15:0] pf_addr_plus1 = pf_lookup_addr + 16'd1;
     wire [15:0] pf_addr_plus2 = pf_lookup_addr + 16'd2;
-    wire [15:0] pf_opcode_addr = (core_fused_bytes == 2'd2) ? pf_addr_plus2 :
-                                 (core_fused_bytes == 2'd1) ? pf_addr_plus1 :
+    wire [15:0] pf_opcode_addr = (pf_operand_count == 2'd2) ? pf_addr_plus2 :
+                                 (pf_operand_count == 2'd1) ? pf_addr_plus1 :
                                                               pf_lookup_addr;
     /* Read-ahead. A read miss has the shadow word in X_MEM_CAPTURE. In
      * that clock port A is free, so it reads the next word of the same
@@ -1399,12 +1493,24 @@ module vtw_core_top (
     // X_CAPTURE has no demand access to port A. Launch from the registered
     // prediction and qualify its response on the opcode acceptance edge.
     // A normal cache hit queues the same read for the next X_CAPTURE.
-    wire ira_guess = ira_armed_q && pf_valid_q && pf_addr_q[15:2] == ira_word_q;
-    wire ira_issue = (xstate_q == X_CAPTURE) && (ira_pending_q || ira_guess) &&
+    wire ira_guess = legacy_cpu_q && ira_armed_q && pf_valid_q &&
+                     pf_addr_q[15:2] == ira_word_q;
+    // The 65816 fetches each operand separately. Keep the continuation
+    // queued through operand fetches and serve it on the next free cycle.
+    wire ira_pending_ready = ira_pending_q && (legacy_cpu_q || !acc_vpa || acc_vda);
+    // An isolated cached store retires on a CPU edge. Its preceding fabric
+    // edge can read a continuation, with the CPU store winning on return.
+    wire ira_store_wait = !legacy_cpu_q && (xstate_q == X_TURBO_DONE) &&
+                          !cycle_rw_q && !retire_phase && turbo_hit;
+    wire ira_capture = request_ready && xstate_q == X_CAPTURE &&
+                       (legacy_cpu_q || core_rwb);
+    wire ira_issue = (ira_capture || ira_store_wait) && (ira_pending_ready || ira_guess) &&
                      !turbo_invalidate && !rw_hold_q && !pause;
     wire ira_accept = ira_issue && (ira_pending_q || (pf_accept && core_sync));
-    wire ira_normal_hit = (xstate_q == X_TURBO_DONE) && core_en && core_sync &&
-                          cycle_rw_q && cycle_addr_q[15:2] == ira_word_q;
+    wire ira_normal_hit = core_sync &&
+        (((xstate_q == X_TURBO_DONE) && core_en && cycle_rw_q &&
+          cycle_addr_q[15:2] == ira_word_q) ||
+         (!legacy_cpu_q && pf_accept && pf_addr_q[15:2] == ira_word_q));
 
     // An X_CAPTURE issue returns before any demand or dev35 fill can arrive.
     // A CPU store can use the cache write port on that edge. It takes priority.
@@ -1473,7 +1579,7 @@ module vtw_core_top (
      * state, not in X_TURBO_DONE. The full flush gave that: the access in
      * flight missed and took the shadow read. Now only that access takes
      * the miss path while the request is pending. */
-    wire turbo_hit = cycle_addr_q[15:12] != 4'hC && !rw_flush_pending_q &&
+    assign turbo_hit = cycle_addr_q[15:12] != 4'hC && !rw_flush_pending_q &&
         (cycle_rw_q ? (turbo_read_valid_q &&
                       turbo_read_tag_q == cycle_addr_q[15:TURBO_BYTE_INDEX_BITS]) :
                      (turbo_write_valid_q && turbo_write_fast_q &&
@@ -1492,7 +1598,7 @@ module vtw_core_top (
         !turbo_hit && cycle_rw_q && xl_shadow_valid &&
         core_res_n && !turbo_invalidate && !arm_rw_flush_req;
 
-    assign ssm_pulse       = core_active && (xstate_q == X_CAPTURE);
+    assign ssm_pulse       = core_active && request_ready && core_legacy_access && (xstate_q == X_CAPTURE);
     assign ssm_apply_pulse = core_active && (xstate_q == X_ROUTE);
     /* Reads from the fully floating motherboard-I/O region $C030-$C05F
      * execute their physical bus cycle for any speaker/video/annunciator
@@ -1564,7 +1670,7 @@ module vtw_core_top (
     // the state selects the address and the late issue terms only the enable.
     assign shadow_a_addr = floating_scan_issue
                          ? {2'b00, floating_scan_addr_q}
-                         : (xstate_q == X_CAPTURE) ? ira_phys
+                         : (xstate_q == X_CAPTURE || ira_store_wait) ? ira_phys
                          : (xstate_q == X_MEM_CAPTURE) ? {xl_shadow_phys[17:8], ra_off_q, 2'b00}
                          : shadow_write_addr;
     assign shadow_a_we   = (core_shadow_issue && xl_is_write) || turbo_shadow_write;
@@ -1682,7 +1788,7 @@ module vtw_core_top (
          ((xstate_q == X_VIDEO_WAIT) &&
           video_exposure_access(cycle_addr_q, cycle_rw_q)));
     assign video_barrier = video_sync_active || video_full_flush ||
-        (video_active_pending_q && (core_addr[15:12] == 4'hC));
+        (video_active_pending_q && core_legacy_access && (core_addr[15:12] == 4'hC));
 
     wire video_flush_valid, video_flush_bank;
     // ARM can freeze an in-flight access at a completed state. Admit that
@@ -1789,7 +1895,10 @@ module vtw_core_top (
     wire complete_status = (xstate_q == X_STATUS_DONE) && pace_ok &&
                            (!status_vbl_data_phase_q ||
                             status_vbl_sampled_q);
-    wire complete_dead   = (xstate_q == X_DEAD)        && pace_ok;
+    // MAX promises a four-clock guest cycle. A 65816 internal cycle skips
+    // both the address route and BRAM read stages, so enforce its cadence here.
+    wire complete_dead   = (xstate_q == X_DEAD) && pace_ok &&
+        (legacy_cpu_q || eff_mode != SPEED_FULL || pace_cnt_q >= 16'd3);
 
     /* The prefetched byte is good when its cache entry was valid, its tag
      * matches, and the core now reads the byte at that same address. A
@@ -1804,14 +1913,44 @@ module vtw_core_top (
     wire pf_tag_hit = pf_op_word1_q ? pf_tag1_hit : pf_tag0_hit;
     // 1 = PC moved by one byte, 3 = by one byte and fused operand bytes;
     // the lookup took the same operand count.
-    wire pf_pc_ok = pf_is_code_q ? (core_pc_move == 2'd1 || core_pc_move == 2'd3)
+    wire pf_pc_ok = pf_is_code_q ? (core_pc_move == (pf_expects_fusion_q ? 2'd3 : 2'd1))
                                  : (core_pc_move == 2'd0);
-    assign pf_complete = (xstate_q == X_CAPTURE) && pf_valid_q && pf_tag_hit &&
-                         core_addr_is_pc && pf_pc_ok &&
-                         pace_ok && core_active &&
+    wire acc_pf_match = acc_request_valid && acc_active_q && acc_rw_q && acc_vpa_q &&
+                        (acc_addr_q == {8'h00, pf_addr_q});
+    wire pf_slot_ready = (xstate_q == X_CAPTURE) && pf_valid_q && pf_tag_hit &&
+                         speed_ready && core_active && !turbo_invalidate && !arm_rw_flush_req;
+    wire acc_pf_ready = pf_slot_ready && acc_pf_match;
+    wire pf_ready = legacy_cpu_q ? (pf_slot_ready && legacy_code && pf_pc_ok) : acc_pf_ready;
+    wire pf_wait_phase = !legacy_cpu_q && (xstate_q == X_CAPTURE) && pf_valid_q &&
+                         (!acc_request_valid || !acc_phase) &&
                          !turbo_invalidate && !arm_rw_flush_req;
+    assign pf_complete = pf_ready && retire_phase;
     assign pf_accept = pf_complete && core_res_n && !pause && !rw_hold_q &&
                        d2_time_ready;
+
+    // The memory controller commits a normal response once, then the
+    // 65816 consumes the registered byte on its next clock. A program
+    // byte predicted on the preceding CPU edge can retire immediately
+    // when the fabric validates its address, bank and cache tags.
+    wire acc_can_resume = acc_res_n && !pause && !rw_hold_q;
+    assign acc_advance = acc_can_resume && (acc_return_pending || (acc_pf_ready && d2_time_ready));
+    always_ff @(posedge acc_clk) begin
+        if (!acc_res_n) begin
+            acc_return_pending <= 1'b0;
+        end else if (acc_return_pending) begin
+            if (acc_can_resume) begin
+                acc_return_pending <= 1'b0;
+                acc_return_byte <= pf_rdata_q;
+            end
+        end else if (core_en) begin
+            if (xstate_q == X_CAPTURE) begin
+                acc_return_byte <= pf_candidate[0];
+            end else begin
+                acc_return_pending <= 1'b1;
+                acc_return_byte <= core_data_in;
+            end
+        end
+    end
 
     assign core_en = core_res_n && !pause && !rw_hold_q &&
                      d2_time_ready &&
@@ -1901,7 +2040,9 @@ module vtw_core_top (
      * core_en, so the CPU0 flush below may safely take the cache. */
     wire rw_flush_unsafe =
         (core_res_n || video_mirror_pending) &&
-        ((xstate_q == X_CAPTURE) || (xstate_q == X_ROUTE) ||
+        // A registered 65816 reply has already committed. No next
+        // request exists until the CPU consumes it after the hold.
+        ((xstate_q == X_CAPTURE && (legacy_cpu_q || !acc_return_pending)) || (xstate_q == X_ROUTE) ||
          (xstate_q == X_VIDEO_WAIT) ||
          ((xstate_q == X_POST_STALL) && video_selected) ||
          (xstate_q == X_TURBO_DONE) ||
@@ -1981,9 +2122,12 @@ module vtw_core_top (
             turbo_write_valid_q <= 1'b0;
             turbo_write_fast_q  <= 1'b0;
             turbo_write_phys_q  <= '0;
+            cycle_native_q      <= 1'b0;
+            native_addr_q       <= '0;
             cycle_is_pc_q       <= 1'b0;
             pf_valid_q          <= 1'b0;
             pf_is_code_q        <= 1'b0;
+            pf_expects_fusion_q <= 1'b0;
             pf_addr_q           <= '0;
             pf_rdata_q          <= 8'hFF;
             pf_ahead_q          <= '0;
@@ -2213,7 +2357,7 @@ module vtw_core_top (
             // counter is current before the next cycle can complete.
             slow_update_valid_q <= core_en;
             if (core_en) begin
-                slow_update_hit_q      <= !turbo_complete && !pf_complete && sd_hit;
+                slow_update_hit_q      <= core_legacy_access && !turbo_complete && !pf_complete && sd_hit;
                 slow_update_duration_q <= slow_duration;
             end
             if (slow_update_valid_q && slow_update_hit_q) begin
@@ -2229,53 +2373,57 @@ module vtw_core_top (
 
             // Prefetch: look up every clock; the entry is valid only in
             // the clock after a completed cached read.
-            pf_addr_q       <= pf_opcode_addr;
-            // Compare each tag at lookup. The next opcode and its operands
-            // use the two saved hit bits directly on the CPU enable path.
-            pf_tag0_hit <= pf_read_valid && pf_base_addr[15:12] != 4'hC &&
-                           pf_read_tag == pf_base_addr[15:TURBO_BYTE_INDEX_BITS];
-            pf_tag1_hit <= pf_read1_valid && pf_next_addr[15:12] != 4'hC &&
-                           pf_read1_tag == pf_next_addr[15:TURBO_BYTE_INDEX_BITS];
-            unique case (core_fused_bytes)
-                2'd1: begin
-                    pf_rdata_q <= pf_candidate[1];
-                    pf_ahead_q <= {pf_candidate[3], pf_candidate[2]};
-                end
-                2'd2: begin
-                    pf_rdata_q <= pf_candidate[2];
-                    pf_ahead_q <= {pf_candidate[4], pf_candidate[3]};
-                end
-                default: begin
-                    pf_rdata_q <= pf_candidate[0];
-                    pf_ahead_q <= {pf_candidate[2], pf_candidate[1]};
-                end
-            endcase
-            pf_op_word1_q    <= pf_start >= 3'd4;
-            pf_ahead_word1_q <= {pf_start >= 3'd2, pf_start >= 3'd3};
-            pf_ahead_in_q    <= {pf_start <= 3'd5, 1'b1};
-            // A cached write commits on this edge, after the lookup read:
-            // no bytes ahead when the write is in one of the two words.
-            pf_ahead_valid_q <=
-                {2{cycle_rw_q || xstate_q != X_TURBO_DONE ||
-                   (cycle_addr_q[15:2] != pf_base_addr[15:2] &&
-                    cycle_addr_q[15:2] != pf_next_addr[15:2])}};
-            // A cached write commits on this same edge, after the lookup
-            // read. The entry is then good unless the write is to the
-            // byte that was looked up.
-            pf_is_code_q    <= pf_is_code;
-            // After a read miss the shadow read has just filled the whole
-            // 4-byte word, so the lookup in the completing clock sees it.
-            pf_valid_q      <= core_en && !turbo_invalidate && turbo_execute &&
-                               !video_sync_active && !video_full_flush &&
-                               ((xstate_q == X_TURBO_DONE &&
-                                 (cycle_rw_q || cycle_addr_q != pf_lookup_addr)) ||
-                                (xstate_q == X_MEM_DONE && cycle_rw_q &&
-                                 cycle_addr_q[15:12] != 4'hC) ||
-                                (xstate_q == X_CAPTURE));
+            if (!pf_wait_phase) begin
+                pf_addr_q       <= pf_opcode_addr;
+                // Compare each tag at lookup. The next opcode and its operands
+                // use the two saved hit bits directly on the CPU enable path.
+                pf_tag0_hit <= pf_read_valid && pf_base_addr[15:12] != 4'hC &&
+                               pf_read_tag == pf_base_addr[15:TURBO_BYTE_INDEX_BITS];
+                pf_tag1_hit <= pf_read1_valid && pf_next_addr[15:12] != 4'hC &&
+                               pf_read1_tag == pf_next_addr[15:TURBO_BYTE_INDEX_BITS];
+                unique case (pf_operand_count)
+                    2'd1: begin
+                        pf_rdata_q <= pf_candidate[1];
+                        pf_ahead_q <= {pf_candidate[3], pf_candidate[2]};
+                    end
+                    2'd2: begin
+                        pf_rdata_q <= pf_candidate[2];
+                        pf_ahead_q <= {pf_candidate[4], pf_candidate[3]};
+                    end
+                    default: begin
+                        pf_rdata_q <= pf_candidate[0];
+                        pf_ahead_q <= {pf_candidate[2], pf_candidate[1]};
+                    end
+                endcase
+                pf_op_word1_q    <= pf_start >= 3'd4;
+                pf_ahead_word1_q <= {pf_start >= 3'd2, pf_start >= 3'd3};
+                pf_ahead_in_q    <= {pf_start <= 3'd5, 1'b1};
+                // A cached write commits on this edge, after the lookup read:
+                // no bytes ahead when the write is in one of the two words.
+                pf_ahead_valid_q <=
+                    {2{cycle_rw_q || xstate_q != X_TURBO_DONE ||
+                       (cycle_addr_q[15:2] != pf_base_addr[15:2] &&
+                        cycle_addr_q[15:2] != pf_next_addr[15:2])}};
+                // A cached write commits on this same edge, after the lookup
+                // read. The entry is then good unless the write is to the
+                // byte that was looked up.
+                pf_is_code_q    <= pf_is_code;
+                pf_expects_fusion_q <= |pf_operand_count;
+                // After a read miss the shadow read has just filled the whole
+                // 4-byte word, so the lookup in the completing clock sees it.
+                pf_valid_q      <= core_en && !turbo_invalidate && turbo_execute &&
+                                   !video_sync_active && !video_full_flush &&
+                                   ((xstate_q == X_TURBO_DONE &&
+                                     (cycle_rw_q || cycle_addr_q != pf_lookup_addr)) ||
+                                    (xstate_q == X_MEM_DONE && cycle_rw_q &&
+                                     cycle_addr_q[15:12] != 4'hC) ||
+                                    (xstate_q == X_CAPTURE));
+            end
 
             unique case (xstate_q)
                 X_CAPTURE: begin
                     cycle_d2_native_q <= 1'b0;
+                    cycle_native_q <= 1'b0;
                     if (pf_accept) begin
                         // The core took the prefetched code byte. Stay
                         // here; the next byte is already being looked up.
@@ -2284,9 +2432,23 @@ module vtw_core_top (
                         cycle_is_pc_q <= 1'b1;
                         xstate_q      <= X_CAPTURE;
                     end
-                    else if (!core_res_n || !d2_time_ready || video_barrier) begin
+                    else if (!core_res_n || !d2_time_ready || video_barrier || !request_ready || pf_wait_phase) begin
                         // Core held/reset: idle here (cheap wait state).
                         xstate_q <= X_CAPTURE;
+                    end
+                    else if (!core_legacy_access) begin
+                        // Internal CPU cycles, WAI/STP, and unmapped banks
+                        // still get paced enables. None may touch Apple I/O.
+                        core_data_in_q <= 8'hFF;
+                        cycle_rw_q <= core_rwb;
+                        cycle_wdata_q <= core_data_out;
+                        if (core_valid && native_bank_present) begin
+                            native_addr_q <= {native_psram_bank, core_addr};
+                            cycle_native_q <= 1'b1;
+                            xstate_q <= X_RW_LOOKUP;
+                        end else begin
+                            xstate_q <= X_DEAD;
+                        end
                     end
                     else begin
                         cycle_is_pc_q           <= core_addr_is_pc;

@@ -8,6 +8,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from p65c816_sources import SOURCES as P65C816_SOURCES, xsim_glbl
+
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "build" / "onee_video_path_sim"
@@ -27,6 +29,7 @@ SOURCES = [
     "hdl/apple/apple_cycle_capture.sv",
     "hdl/apple/vtw_shadow.sv",
     "hdl/apple/vtw_bus_engine.sv",
+    *P65C816_SOURCES,
     "hdl/apple/w65c02_core.sv",
     "hdl/apple/vtw_turbo_cache.sv",
     "hdl/apple/vtw_video_coalescer.sv",
@@ -85,6 +88,7 @@ def run_bench(top: str, snapshot: str, marker: str) -> None:
     run(
         [
             vivado_tool("xelab"),
+            "work.glbl",
             top,
             "-s",
             snapshot,
@@ -116,7 +120,7 @@ def main() -> int:
     )
 
     run(
-        [vivado_tool("xvlog"), "--sv", *[str(ROOT / src) for src in SOURCES]],
+        [vivado_tool("xvlog"), "--sv", xsim_glbl(vivado_tool("xvlog")), *[str(ROOT / src) for src in SOURCES]],
         "xvlog.log",
     )
     run_bench(

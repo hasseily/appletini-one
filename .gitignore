@@ -120,6 +120,8 @@ dfx_runtime.txt
 /validation/release-prep-1.3.4/
 hdl/sim/*
 !hdl/sim/tb_*.sv
+!hdl/sim/p65c816_single_step.cpp
+!hdl/sim/p65c816_known_vectors.json
 !hdl/sim/xpm_fifo_sync_model.sv
 !hdl/sim/vtw_shadow_write_guard_cases.svh
 !hdl/sim/vtw_shadow_write_guard_oracle.svh

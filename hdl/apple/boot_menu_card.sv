@@ -10,6 +10,7 @@ module boot_menu_card (
     input  logic                    clk,
     input  logic                    rstn,
     input  logic                    end_physical_session,
+    input  logic                    accelerator_owns_bus,
     input  globals::AppleBus_read   ab_read,
     input  globals::SoftSwitchState sss,
     input  logic                    disk2_enabled,
@@ -400,6 +401,7 @@ module boot_menu_card (
             end else if (slot_io_read_hit) begin
                 case (slot_io_reg_idx)
                     APPLE_REG_CMD_STATUS[3:0]: ab_write_d.wr_data = apple_status_byte;
+                    4'h2: ab_write_d.wr_data = {accelerator_owns_bus, 7'b0};
                     default:                  ab_write_d.wr_data = 8'h00;
                 endcase
                 ab_write_d.wr_data_en = 1'b1;
@@ -600,7 +602,7 @@ module boot_menu_card (
                     boot_entry_seen_q <= 1'b1;
                 if (boot_window_begin) begin
                     boot_entry_seen_q <= 1'b0;
-                    report_session_q <= 1'b1;
+                    report_session_q <= !accelerator_owns_bus;
                     iigs_slot_mask_escape_q <= 1'b0;
                     video_bytes_left_q <= 3'd0;
                 end

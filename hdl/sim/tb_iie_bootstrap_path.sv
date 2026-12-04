@@ -86,6 +86,7 @@ module apple_boot_report_trace #(parameter bit GS = 0);
         end
     end
     boot_menu_card boot_i (
+        .accelerator_owns_bus(1'b0),
         .clk, .rstn(resetn), .ab_read(boot_ab_read), .sss,
         .disk2_enabled(1'b0), .apple_video_mode_valid(1'b1),
         .apple_video_mode_50hz(1'b0), .as_common, .as_client(as_if),

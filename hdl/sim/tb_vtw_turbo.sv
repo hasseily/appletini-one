@@ -3,7 +3,8 @@
 // Programs execute through the production CPU, shadow, wrapper and bus engine.
 // Results are CPU writes and real motherboard side effects, not cache tags.
 
-module tb_vtw_turbo;
+module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
+                      parameter bit ONEE_TURBO_TEST = 1'b0);
 
     timeunit 1ns;
     timeprecision 1ps;
@@ -42,6 +43,12 @@ module tb_vtw_turbo;
     assign apple_res_pin = res_drive_low ? 1'b0 : 1'bz;
 
     globals::AppleBus_read  ab_read;
+    globals::AppleBus_read cpu_read;
+    logic test_irq = 1'b0, test_nmi_n = 1'b1;
+    always_comb begin
+        cpu_read = ab_read;
+        if (NATIVE_BANK_TEST) cpu_read.nmi = test_nmi_n;
+    end
     globals::AppleBus_write ab_write;
     globals::AppleBus_write vtw_ab_write;
     logic tini_oe_pin;
@@ -155,6 +162,7 @@ module tb_vtw_turbo;
     logic [7:0] renderer_shadow [0:131071];
     bit check_video_banks = 0;
     logic ramworks_en = 1'b0;
+    logic ramworks_16mb = 1'b0;
     logic rw_req_valid, rw_req_rw, rw_req_ready = 1'b0;
     logic rw_resp_valid = 1'b0;
     logic [23:0] rw_req_addr;
@@ -202,14 +210,14 @@ module tb_vtw_turbo;
     end
 
     vtw_core_top dut (
-        .clk(clk), .rstn(rstn), .enable(enable),
-        .host_is_iiplus(host_is_iiplus), .virtual_motherboard(1'b0),
+        .cpu_clock_source(clk), .clk(clk), .rstn(rstn), .enable(enable),
+        .host_is_iiplus(host_is_iiplus), .virtual_motherboard(NATIVE_BANK_TEST || ONEE_TURBO_TEST),
         .core_run(core_run),
         .pause(pause),
         .assert_apple_res(1'b0),
         .speed_mode(speed_mode), .pace_divider(pace_divider),
         .ignore_c074(1'b0),
-        .irq_assert_in(1'b0),
+        .irq_assert_in(test_irq),
         .data_drive_in(vtw_ab_write.wr_data_en),
         .data_drive_value_in(vtw_ab_write.wr_data),
         .dbg_clear(1'b0), .iiplus_buttons_zero(1'b0),
@@ -225,7 +233,7 @@ module tb_vtw_turbo;
         .d2_native_cycle_active(disk2_native_cycle_active),
         .d2_time_ready(disk2_time_ready),
         .d2_write_timing_active(disk2_write_timing_active),
-        .ramworks_en(ramworks_en), .ramworks_16mb(1'b0), .video_vbl(1'b0),
+        .ramworks_en(ramworks_en), .ramworks_16mb(ramworks_16mb), .video_vbl(1'b0),
         .post_main_wide(post_main_wide),
         .video_record_enable(video_record_enable),
         .video_record_valid(video_record_valid),
@@ -240,7 +248,7 @@ module tb_vtw_turbo;
         .overlay_capture_limit(16'd0),
         .video_mode_50hz(1'b0), .video_line(9'd0),
         .video_cycle(7'd0),
-        .ab_read(ab_read), .ab_write(vtw_ab_write),
+        .ab_read(cpu_read), .ab_write(vtw_ab_write),
         .rw_req_valid(rw_req_valid), .rw_req_rw(rw_req_rw),
         .rw_req_addr(rw_req_addr), .rw_req_wline(rw_req_wline),
         .rw_req_ready(rw_req_ready), .rw_resp_valid(rw_resp_valid),
@@ -277,6 +285,14 @@ module tb_vtw_turbo;
     localparam logic [17:0] ROM_BASE = 18'h20000;
     integer code_pos;
     integer fabric_cycles = 0;
+    integer acc_steps = 0, acc_opcodes = 0;
+    always @(posedge dut.acc_clk) begin
+        if (dut.acc_res_n && dut.accelerator_cpu.EN) begin
+            acc_steps <= acc_steps + 1;
+            if (dut.acc_vpa && dut.acc_vda)
+                acc_opcodes <= acc_opcodes + 1;
+        end
+    end
     integer marker_count [0:15];
     logic [7:0] marker_value [0:15];
     integer marker_cycle [0:15];
@@ -445,7 +461,7 @@ module tb_vtw_turbo;
                 if (dut.eng_resp_valid)
                     physical_request_pending <= 1'b0;
             end
-            if (dut.core_en && !dut.core_rwb &&
+            if (dut.core_en && dut.core_legacy_access && !dut.core_rwb &&
                 dut.core_addr[15:4] == 12'hA10) begin
                 marker_count[dut.core_addr[3:0]] <=
                     marker_count[dut.core_addr[3:0]] + 1;
@@ -731,6 +747,7 @@ module tb_vtw_turbo;
                              output integer hot_clocks);
         integer started;
         integer warmed;
+        integer first_step, first_opcode, elapsed_clocks;
         begin_program(mode);
         for (int i = 0; i < 16; i++) begin
             sh_write({2'b00, source_address} + 18'(i), 8'(i * 7 + 3));
@@ -750,8 +767,16 @@ module tb_vtw_turbo;
         cold_clocks = marker_cycle[0] - started;
         wait_marker(0, 3);
         warmed = marker_cycle[0];
+        first_step = acc_steps;
+        first_opcode = acc_opcodes;
         wait_marker(0, 11);
-        hot_clocks = (marker_cycle[0] - warmed) / 8;
+        elapsed_clocks = marker_cycle[0] - warmed;
+        hot_clocks = elapsed_clocks / 8;
+        if (ONEE_TURBO_TEST)
+            $display("ONE//e 65816 copy addr=%04h mode=%0d guest_cycles=%0d opcodes=%0d fabric_clocks=%0d effective_MHz=%0.2f MIPS=%0.2f",
+                     source_address, mode, acc_steps - first_step, acc_opcodes - first_opcode,
+                     elapsed_clocks, (acc_steps - first_step) * 1000.0 / (7.5 * elapsed_clocks),
+                     (acc_opcodes - first_opcode) * 1000.0 / (7.5 * elapsed_clocks));
         freeze_core();
         for (int i = 0; i < 16; i++)
             sh_check(18'h0A000 + 18'(i), 8'(i * 7 + 3));
@@ -941,7 +966,7 @@ module tb_vtw_turbo;
 
     // Watch the actual shadow port and cache fill. A lookup may speculate on
     // an operand, but it can only install a word after an accepted opcode.
-    wire instruction_ahead_read = dut.xstate_q == dut.X_CAPTURE &&
+    wire instruction_ahead_read = (dut.xstate_q == dut.X_CAPTURE || dut.ira_store_wait) &&
                                   dut.shadow_a_en && !dut.shadow_a_we;
     // The cache stops a fill itself on a flush, a hold or a CPU store.
     wire instruction_ahead_fill = dut.turbo_cache_i.byte_fill &&
@@ -977,7 +1002,7 @@ module tb_vtw_turbo;
             if (instruction_ahead_read) begin
                 check(dut.shadow_a_addr[7:0] >= 8, "instruction read-ahead crossed a page end");
                 if (host_write && !modified && dut.shadow_a_addr[17:8] == 10'h090 &&
-                    dut.core_en && dut.core_sync) begin
+                    dut.ira_accept) begin
                     target = dut.shadow_a_addr;
                     @(negedge clk);
                     sh_en = 1'b1;
@@ -1056,7 +1081,7 @@ module tb_vtw_turbo;
                 collided = 1;
                 check(!instruction_ahead_fill, "CPU store lost the cache write port to a continued fill");
             end
-            issued = instruction_ahead_read && dut.shadow_a_addr == 18'h09008;
+            issued = instruction_ahead_read && dut.ira_accept && dut.shadow_a_addr == 18'h09008;
         end
         check(collided, "CPU store did not coincide with the instruction fill");
         check(marker_value[0] === 8'h5A, "self-modifying code saw an old instruction operand");
@@ -2045,6 +2070,185 @@ module tb_vtw_turbo;
     integer alt_max_cold, alt_max_hot, alt_turbo_cold, alt_turbo_hot;
     integer zp_cold, zp_hot;
     initial begin
+        if (NATIVE_BANK_TEST) begin
+            for (int config_id = 0; config_id < 3; config_id++) begin
+                begin_program(2'd3);
+                ramworks_en = config_id != 0;
+                ramworks_16mb = config_id == 2;
+                sh_write(18'h09000, 8'h19);
+                // Reset in emulation mode. Enter native mode with 16-bit A.
+                emit(8'h18); emit(8'hFB); immediate(8'hC2, 8'h20);
+                immediate(8'hA9, 8'hA5); emit(8'h5A);
+                absolute(8'h8F, 16'hC074); emit(8'h01); // STA long
+                absolute(8'hAF, 16'hC074); emit(8'h01); // LDA long
+                absolute(8'h8D, 16'hA100);
+                immediate(8'hE2, 8'h20);
+                immediate(8'hA9, 8'h42);
+                absolute(8'h8F, 16'h9000); emit(8'h02);
+                absolute(8'hAF, 16'h9000); emit(8'h02);
+                absolute(8'h8D, 16'hA102);
+                absolute(8'hAD, 16'h9000);
+                absolute(8'h8D, 16'hA103);
+                // $80 is the last extra CPU bank with 8 MiB RamWorks.
+                // Its neighbor and the top CPU bank must not write through
+                // to banks reserved for the expansion card.
+                for (int n = 0; n < 3; n++) begin
+                    byte bank;
+                    bank = n == 0 ? 8'h80 : n == 1 ? 8'h81 : 8'hFF;
+                    psram_model[{8'(1-bank), 16'h1260}] = 8'hCE;
+                    immediate(8'hA9, 8'h30 + n);
+                    absolute(8'h8F, 16'h1260); emit(bank);
+                    absolute(8'hAF, 16'h1260); emit(bank);
+                    absolute(8'h8D, 16'hA105 + n);
+                end
+                // JML to native bank 1, using the same address as the ROM.
+                absolute(8'h5C, 16'hF000); emit(8'h01);
+                psram_model[24'h00F000] = 8'hA9;
+                psram_model[24'h00F001] = 8'h81;
+                psram_model[24'h00F002] = 8'h8D;
+                psram_model[24'h00F003] = 8'h04;
+                psram_model[24'h00F004] = 8'hA1;
+                psram_model[24'h00F005] = 8'hDB; // STP
+                start_program();
+                wait_marker(4, 1);
+                check(dut.acc_res_n && !dut.legacy_res_n, "ONE//e did not select the 65816");
+                check(marker_value[0] === 8'hA5 && marker_value[1] === 8'h5A,
+                      "16-bit long store/load failed");
+                check(marker_value[2] === ((config_id == 2) ? 8'hFF : 8'h42),
+                      "second native bank or RamWorks reservation failed");
+                check(marker_value[3] === 8'h19 && marker_value[4] === 8'h81,
+                      "program or data bank aliased bank zero");
+                check(dut.c074_state == 0, "native bank wrote the Apple speed switch");
+                for (int n = 0; n < 3; n++) begin
+                    byte bank;
+                    bit present;
+                    bank = n == 0 ? 8'h80 : n == 1 ? 8'h81 : 8'hFF;
+                    present = config_id == 0 || (config_id == 1 && n == 0);
+                    check(marker_value[5+n] === (present ? 8'h30+n : 8'hFF),
+                          "native read crossed the RamWorks reservation");
+                    check(psram_model[{8'(1-bank), 16'h1260}] === (present ? 8'h30+n : 8'hCE),
+                          "native write corrupted reserved RamWorks memory");
+                end
+            end
+            // Same native long call at stock, divided, MAX and TURBO.
+            for (int mode = 0; mode < 4; mode++) begin
+                begin_program(2'(mode));
+                pace_divider = 16'd11;
+                emit(8'h18); emit(8'hFB);               // CLC / XCE
+                immediate(8'hC2, 8'h30);               // 16-bit A, X
+                immediate(8'hA2, 8'h02); emit(8'h3A);  // LDX #$3A02
+                emit(8'h9A);                            // TXS
+                absolute(8'h22, 16'h6000); emit(8'h01); // JSL $01:6000
+                absolute(8'h8D, 16'hA100);
+                emit(8'h38); emit(8'hFB);               // SEC / XCE
+                immediate(8'hA9, 8'h51);
+                absolute(8'h8D, 16'hA102);
+                emit(8'hDB);
+                psram_model[24'h006000] = 8'hA9;
+                psram_model[24'h006001] = 8'h16;
+                psram_model[24'h006002] = 8'h65;
+                psram_model[24'h006003] = 8'h6B;       // RTL
+                start_program();
+                wait_marker(2, 1);
+                check(marker_value[0] == 8'h16 && marker_value[1] == 8'h65 &&
+                      marker_value[2] == 8'h51 && dut.accelerator_cpu.EF,
+                      "native long call or return to emulation failed");
+            end
+            // Exercise the line-port handoff used by ARM storage transfers.
+            // The same byte offset in RamWorks and native bank one must
+            // stay separate across a flush, resize and restart.
+            begin_program(2'd3);
+            ramworks_en = 1;
+            ramworks_16mb = 0;
+            immediate(8'hA9, 8'hD7);
+            absolute(8'h8F, 16'h6900); emit(8'h01);
+            absolute(8'hAF, 16'h6900); emit(8'h01); // loop at $F006
+            absolute(8'h8D, 16'hA100);
+            absolute(8'h4C, 16'hF006);
+            start_program();
+            wait_marker(0, 1);
+            @(negedge clk);
+            arm_rw_flush_req = 1;
+            @(negedge clk);
+            arm_rw_flush_req = 0;
+            wait (arm_rw_flush_done);
+            check(arm_rw_hold_state && psram_model[24'h006900] === 8'hD7,
+                  "host handoff lost a dirty native line");
+            @(negedge clk);
+            psram_model[24'h066900] = 8'hB1;
+            ramworks_16mb = 1;
+            arm_rw_hold_release = 1;
+            @(negedge clk);
+            arm_rw_hold_release = 0;
+            wait_marker(0, marker_count[0] + 2);
+            check(marker_value[0] == 8'hD7 && psram_model[24'h066900] == 8'hB1,
+                  "native RAM and the host transfer aliased");
+            begin_program(2'd3);
+            ramworks_en = 1;
+            immediate(8'hA9, 8'hD8);
+            absolute(8'h8F, 16'h6901); emit(8'h01);
+            absolute(8'h8D, 16'hA100);
+            emit(8'h80); emit(8'hFE);
+            start_program();
+            wait_marker(0, 1);
+            check(dut.rwc_dirty_q, "restart fixture missed the dirty native line");
+            @(negedge clk);
+            core_run = 0;
+            while (!psram_model.exists(24'h006901) || psram_model[24'h006901] !== 8'hD8)
+                @(negedge clk);
+            check(psram_model[24'h066900] == 8'hB1, "restart wrote to RamWorks");
+
+            // WAI wakes on a virtual IRQ. A complete NMI pulse while the
+            // menu pauses the CPU must survive until the next guest cycle.
+            begin_program(2'd3);
+            emit(8'h58);                       // CLI
+            emit(8'hCB);                       // WAI for IRQ
+            immediate(8'hA9, 8'h41);
+            absolute(8'h8D, 16'hA100);
+            emit(8'hCB);                       // WAI for NMI
+            immediate(8'hA9, 8'h42);
+            absolute(8'h8D, 16'hA101);
+            emit(8'hDB);                       // STP until reset
+            sh_write(ROM_BASE + 18'h3FFE, 8'h80);
+            sh_write(ROM_BASE + 18'h3FFF, 8'hF1);
+            sh_write(ROM_BASE + 18'h3FFA, 8'h90);
+            sh_write(ROM_BASE + 18'h3FFB, 8'hF1);
+            code_pos = 'h180;
+            absolute(8'hEE, 16'hA102);         // INC / RTI
+            emit(8'h40);
+            code_pos = 'h190;
+            absolute(8'hEE, 16'hA103);
+            emit(8'h40);
+            start_program();
+            wait (dut.accelerator_cpu.WAIExec);
+            @(negedge clk);
+            test_irq = 1;
+            wait_marker(2, 1);
+            @(negedge clk);
+            test_irq = 0;
+            wait_marker(0, 1);
+            wait (dut.accelerator_cpu.WAIExec);
+            @(negedge clk);
+            pause = 1;
+            test_nmi_n = 0;
+            repeat (8) @(negedge clk);
+            test_nmi_n = 1;
+            repeat (8) @(negedge clk);
+            check(marker_count[3] == 0, "paused core serviced NMI");
+            pause = 0;
+            wait_marker(3, 1);
+            wait_marker(1, 1);
+            wait (dut.accelerator_cpu.STPExec);
+            repeat (50) begin
+                @(posedge clk);
+                check(!dut.core_valid && !dut.shadow_a_we,
+                      "stopped 65816 requested a bus cycle");
+            end
+            check(marker_value[0] == 8'h41 && marker_value[1] == 8'h42,
+                  "interrupt return did not resume the program");
+            $display("VTW NATIVE 65816 PASS");
+            $finish;
+        end
         benchmark(2'd0, 16'h9000, max_cold, max_hot);
         benchmark(2'd3, 16'h9000, turbo_cold, turbo_hot);
         check(turbo_cold < max_cold, "cold TURBO program was not faster than MAX");
@@ -2070,6 +2274,11 @@ module tb_vtw_turbo;
         instruction_ahead_stream(1'b1);
         instruction_ahead_data_seed();
         instruction_ahead_cpu_write();
+        if (ONEE_TURBO_TEST) begin
+            selfmod_program();
+            $display("ONE//e 65816 TURBO PASS");
+            $finish;
+        end
         bank_program();
         ramworks_program();
         selfmod_program();
@@ -2113,7 +2322,18 @@ module tb_vtw_turbo;
 `endif
 
     initial begin
-        #50ms;
-        $fatal(1, "VTW TURBO FAIL: global timeout");
+        if (NATIVE_BANK_TEST) #2ms;
+        else #50ms;
+        $fatal(1, "VTW TURBO FAIL: timeout PC=%h state=%d flush=%b hold=%b dirty=%b line=%h run=%b",
+               dut.dbg_core_pc, dut.xstate_q, arm_rw_flush_done, arm_rw_hold_state,
+               dut.rwc_dirty_q, dut.rwc_line_q, core_run);
     end
+endmodule
+
+module tb_vtw_native_65816;
+    tb_vtw_turbo #(.NATIVE_BANK_TEST(1'b1)) fixture();
+endmodule
+
+module tb_onee_65816_turbo;
+    tb_vtw_turbo #(.ONEE_TURBO_TEST(1'b1)) fixture();
 endmodule

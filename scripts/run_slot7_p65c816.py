@@ -1,10 +1,11 @@
-"""Run Appletini boot ROMs on the CPU from a supplied Multitini checkout."""
+"""Run Appletini boot ROMs on the vendored CPU or a Multitini reference."""
 
 import argparse
 from pathlib import Path
 import shutil
 
 from build_vtw_boot_start_rom import build
+from p65c816_sources import SOURCES
 from test_w65c02_core import run, vivado_tool
 from test_slot7_pads import pad_sources
 
@@ -14,14 +15,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("multitini", type=Path)
-    repo = parser.parse_args().multitini.resolve()
-    upstream = repo / "third_party/apple-iigs/upstream/rtl/65C816"
-    ports = repo / "hdl/core/apple_iigs/ports"
-    sources = [upstream / name for name in (
-        "P65C816_pkg.sv", "bit_adder.v", "adder4.v", "BCDAdder.v", "AddSubBCD.sv",
-        "AddrGen.sv", "ALU.sv")]
-    sources.extend(ports / name for name in ("mcode.sv", "P65C816.sv"))
+    parser.add_argument("multitini", type=Path, nargs="?", help="reference CPU for the ROM-only test")
+    repo = parser.parse_args().multitini
+    sources = [ROOT / path for path in SOURCES]
+    if repo:
+        upstream = repo.resolve() / "third_party/apple-iigs/upstream/rtl/65C816"
+        ports = repo.resolve() / "hdl/core/apple_iigs/ports"
+        sources = [(ports if path.name in ("mcode.sv", "P65C816.sv") else upstream)
+                   / path.name for path in sources]
     cpu_sources = sources + [ROOT / "hdl/sim/tb_slot7_p65c816.sv"]
     out = ROOT / "build/slot7_p65c816"
     out.mkdir(parents=True, exist_ok=True)

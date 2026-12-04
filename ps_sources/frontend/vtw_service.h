@@ -3,7 +3,7 @@
 
 /* Virtual TransWarp service (CPU0).
  *
- * Thin by design (README_VIRTUAL_TRANSWARP.md): the PL owns the 65C02 core,
+ * The PL owns the CPU,
  * shadow memory, and bus engine. This service sequences the session --
  * waiting for a positive legacy-host identification, taking the bus, loading
  * the fixed Enhanced //e ROM into the shadow, then releasing the core -- and
@@ -14,6 +14,7 @@
  * exactly like the real TransWarp's off-until-reset semantics. */
 
 #include <stdint.h>
+#include "vtw_cpu.h"
 
 void vtw_service_init(uint32_t uart_base);
 
@@ -56,6 +57,7 @@ void vtw_service_set_ignore_c074(uint8_t ignore);
 void vtw_service_set_disk2_accel_disabled(uint8_t disable);
 /* Fused fetch of the TURBO core, for tests. Not saved. */
 void vtw_service_set_fuse_disabled(uint8_t disable);
+void vtw_service_set_cpu(vtw_cpu_t cpu);
 uint8_t vtw_service_fuse_disabled(void);
 
 /* Apply the current effective Slot 6 service setting. */

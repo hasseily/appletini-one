@@ -21,12 +21,16 @@
 //  You should have received a copy of the GNU General Public License along
 //  with this program. If not, see <https://www.gnu.org/licenses/>.
 //============================================================================
-module AddrGen
+module AddrGen #(parameter bit PIPELINED = 0)
   (
    input               CLK,
    input               RST_N,
    input               EN,
+   input               prepare,
+   input [1:0]         index_ctrl,
+   input [7:0]         index_addr_ctrl,
    input [2:0]         LOAD_PC,
+   input [2:0]         bus_load_pc,
    input               PCDec,
    input               GotInterrupt,
    input [7:0]         ADDR_CTRL,
@@ -45,7 +49,12 @@ module AddrGen
    output logic [7:0]  AB,
    output logic [15:0] DX,
    output logic        AALCarry,
-   output logic        JumpNoOfl
+   output wire         index_carried,
+   output logic        JumpNoOfl,
+   input logic         fold_address,
+   input logic         fold_dbr,
+   input logic         fold_direct,
+   input logic [7:0]   operand_low
    );
 
   logic [7:0]          AAL;
@@ -114,72 +123,51 @@ module AddrGen
       begin
          if (EN == 1'b1)
          begin
-            PCOffset <= ({D_IN, DR});
-            PCr <= NextPC;
+            PCOffset <= fold_address ? {operand_low, D_IN} : {D_IN, DR};
+            PCr <= fold_address ? PCr + 16'd2 : NextPC;
          end
       end
    end
 
-   assign JumpNoOfl = ((~(PCr[8] ^ NewPCWithOffset[8]))) & ((~LOAD_PC[0])) & ((~LOAD_PC[1])) & LOAD_PC[2];
+   assign JumpNoOfl = ((~(PCr[8] ^ NewPCWithOffset[8]))) & (bus_load_pc == 3'b100);
 
    assign AALCtrl = ADDR_CTRL[7:5];
    assign AAHCtrl = ADDR_CTRL[4:2];
    assign ABSCtrl = ADDR_CTRL[1:0];
 
 
-   always @*
-   begin
-      case (IND_CTRL)
-         2'b00 :
-            if (AALCtrl[2] == 1'b0)
-               NewAAL = (({1'b0, AAL}) + ({1'b0, X[7:0]}));
-            else
-               NewAAL = (({1'b0, DL}) + ({1'b0, X[7:0]}));
-         2'b01 :
-            if (AALCtrl[2] == 1'b0)
-               NewAAL = (({1'b0, AAL}) + ({1'b0, Y[7:0]}));
-            else
-               NewAAL = (({1'b0, DL}) + ({1'b0, Y[7:0]}));
-         2'b10 :
-            NewAAL = {1'b0, X[7:0]};
-         2'b11 :
-            NewAAL = {1'b0, Y[7:0]};
-         default :
-            ;
-      endcase
+   wire [15:0] index_value = index_ctrl[0] ? Y : X;
+   wire [7:0] low_base = index_addr_ctrl[7] ? DL : AAL;
+   wire [7:0] high_base = index_addr_ctrl[4] ? DH : AAH;
+   wire [8:0] indexed_low = {1'b0, index_value[7:0]} +
+                            {1'b0, (index_ctrl[1] ? 8'd0 : low_base)};
+   wire [8:0] indexed_high = {1'b0, index_value[15:8]} +
+                             {1'b0, (index_ctrl[1] ? 8'd0 : high_base)};
+   wire carry_to_high = !index_ctrl[1] && index_addr_ctrl[4] &&
+                        !(e6502 && D[7:0] == 0) && indexed_low[8];
+   logic [8:0] high_sum;
+   logic low_carry;
 
-      case (IND_CTRL)
-         2'b00 :
-            if (AAHCtrl[2] == 1'b0)
-               NewAAH = (({1'b0, AAH}) + ({1'b0, X[15:8]}));
-            else if (e6502 == 1'b1 && D[7:0] == 8'h00)
-               // Emulation mode with DL=0: wrap at page boundary, no carry
-               NewAAH = (({1'b0, DH}) + ({1'b0, X[15:8]}));
-            else
-               NewAAH = (({1'b0, DH}) + ({1'b0, X[15:8]}) + ({8'b00000000, NewAAL[8]}));
-         2'b01 :
-            if (AAHCtrl[2] == 1'b0)
-               NewAAH = (({1'b0, AAH}) + ({1'b0, Y[15:8]}));
-            else if (e6502 == 1'b1 && D[7:0] == 8'h00)
-               // Emulation mode with DL=0: wrap at page boundary, no carry
-               NewAAH = (({1'b0, DH}) + ({1'b0, Y[15:8]}));
-            else
-               NewAAH = (({1'b0, DH}) + ({1'b0, Y[15:8]}) + ({8'b00000000, NewAAL[8]}));
-         2'b10 :
-            NewAAH = {1'b0, X[15:8]};
-         2'b11 :
-            NewAAH = {1'b0, Y[15:8]};
-         default :
-            ;
-      endcase
+   // Prepare both byte sums in parallel. The high address register uses
+   // SavedCarry for AAHCtrl=001, or the low sum's carry for indexed DH.
+   if (PIPELINED) begin : index_stage
+      always_ff @(posedge CLK) if (prepare) begin
+         NewAAL <= indexed_low;
+         high_sum <= indexed_high;
+         low_carry <= carry_to_high;
+      end
+   end else begin
+      assign NewAAL = indexed_low;
+      assign high_sum = indexed_high;
+      assign low_carry = carry_to_high;
    end
+   assign NewAAH = high_sum + {8'd0, low_carry};
+   assign NewAAHWithCarry = high_sum + {8'd0, SavedCarry};
 
    assign InnerDS = (ABSCtrl == 2'b11 & (AALCtrl[2] == 1'b1 | AAHCtrl[2] == 1'b1)) ?
                     (e6502 == 1'b1 ? {8'h01, S[7:0]} : S) : D;
 
-   assign NewDL = (({1'b0, InnerDS[7:0]}) + ({1'b0, D_IN}));
-   assign NewAAHWithCarry = (NewAAH + ({8'b00000000, SavedCarry}));
-
+   assign NewDL = {1'b0, InnerDS[7:0]} + {1'b0, D_IN};
 
    always @(posedge CLK or negedge RST_N)
       if (RST_N == 1'b0)
@@ -282,18 +270,31 @@ module AddrGen
                   ;
                2'b01 :
                   AB <= D_IN;
-               2'b10 :
-                  AB <= (D_IN + ({7'b0000000, NewAAHWithCarry[8]}));
                2'b11 :
                   if (AALCtrl[2] == 1'b0 & AAHCtrl[2] == 1'b0)
                      AB <= DBR;
+               // The microcode table never selects 10. Building a
+               // bank increment here extends the indexed-address carry
+               // chain through a second adder on every CPU clock.
                default :
                   ;
             endcase
+            if (fold_address) begin
+               if (fold_direct) begin
+                  // With aligned D the add of the operand has no carry.
+                  DL <= operand_low;
+                  DH <= D[15:8];
+                  AAHCarry <= 1'b0;
+               end else begin
+                  AAL <= operand_low;
+                  if (fold_dbr) AB <= DBR;
+               end
+            end
          end
       end
 
-   assign AALCarry = NewAAL[8];
+   assign AALCarry = indexed_low[8];
+   assign index_carried = SavedCarry;
    assign AA = {AAHCarry, AAH, AAL};
    assign DX = {DH, DL};
    assign PC = PCr;

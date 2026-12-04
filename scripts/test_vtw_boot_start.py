@@ -474,10 +474,14 @@ static void reach_load(void) {
 }
 static void single_boot(void) {
     for(unsigned target=1;target<=2;++target) for(unsigned timeout=0;timeout<=1;++timeout) {
-        fixture(target);report(3,timeout);reach_load();
+        fixture(target);
+        vtw_service_set_cpu(target==1 ? VTW_CPU_DEFAULT : VTW_CPU_65816);
+        report(3,timeout);reach_load();
+        vtw_service_set_cpu(target==1 ? VTW_CPU_65816 : VTW_CPU_65C02);
         vtw_service_poll();
         assert(g_state==VTW_ST_RUN&&!vtw_service_boot_start_pending());
         assert(reset_writes==1&&shadow_writes==16386&&core_writes==1);
+        assert(!!(first_core_ctrl & CARD_CTRL_VTW_CTRL_65C02_BIT)==(target==1));
         assert(begin_scan&&!slot7_hidden&&first_core_target==1&&boot_regs[4]==target);
         assert(trace_gate_cleared&&speed()==CARD_CTRL_VTW_SPEED_1MHZ);
         assert(g_boot_menu_speed_hold&&!g_boot_start_active&&!restore_before_echo);
@@ -493,6 +497,7 @@ static void single_boot(void) {
         assert(!boot_menu_service_initial_menu_active());
         assert(vtw_service_boot_handoff_pending()&&!vtw_service_boot_start_pending());
         vtw_service_poll();assert(!g_boot_menu_speed_hold&&speed()==CARD_CTRL_VTW_SPEED_FULL);
+        assert(!!(card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)] & CARD_CTRL_VTW_CTRL_65C02_BIT)==(target==1));
         assert(!vtw_service_boot_handoff_pending());
         assert(reset_writes==resets&&shadow_writes==rom&&core_writes==1);
     }

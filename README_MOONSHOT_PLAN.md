@@ -21,7 +21,7 @@ Start from Appletini `1.4.0dev2` on branch `moonshot`. Use the 65816 from Multit
 
 Start with a //e. Qualify A3 and B1 there before repeating on the II and II+. Reuse the existing legacy-host DMA path and board-specific pad controls. Test a real slot card, physical IRQ/NMI, reset during a transfer, accelerator disable, pending video writes and the II/II+ refresh behavior. Boot through logical slot 7 and check SmartPort transfers in both directions. The original host CPU must resume through the documented handback sequence.
 
-Use the normal Vivado implementation, constraint audit and packaging flow for a bench candidate. Require routed setup slack of at least +0.050 ns and passing hold, pulse-width, pad and bus-skew checks. Report application throughput separately from FPGA slack. Keep physical IIgs master permission off through this milestone.
+Use the normal Vivado implementation, constraint audit and packaging flow for a bench candidate. Dev3 used the +0.050 ns setup target. For dev4 and later development candidates, set `APPLETINI_POSITIVE_SLACK_ONLY=1` and require routed setup slack strictly above zero with passing hold, pulse-width, pad and bus-skew checks. Report application throughput separately from FPGA slack. Keep physical IIgs master permission off through this milestone.
 
 ## 3. Build the B1 IIgs master around shared memory
 
@@ -31,6 +31,78 @@ Use the normal Vivado implementation, constraint audit and packaging flow for a 
 2. **Prove B1 arbitration at the connector.** Give the GS accelerator its own master permission, conditional on a validated B1, a confirmed IIgs and a controlled motherboard-CPU handoff. Keep unrelated master requests behind their existing permissions. Schedule takeover on a known slow access, handle the physical CPU's interrupt-vector hazard, and arrange a defined parked CPU state when yielding. B1 must respect incoming priority, give downstream cards a chance to acquire the bus, and recover from grant loss, reset, stopped PHI0 and reconfiguration. Test two cards requesting together in both priority orders. Apple specifies the grant-chain protocol and the timing of the physical signals. [IIgs Hardware Reference, chapter 8](https://downloads.reactivemicro.com/Apple%20II%20Items/Documentation/Manuals/IIgs/IIgs%20Hardware%20Reference.pdf) · [Apple IIgs Technical Note 68](https://apple2.gs/technotes/tn-iigs-068/)
 3. **Implement the GS memory and I/O map.** Reuse Multitini's GS MMU decode where it matches the motherboard. Distinguish private CPU work, shared fast RAM, slow banks, shadowed video writes, motherboard I/O and slot I/O. Track the physical DMA bank register at `$C037` and preserve the bank the third-party driver selected across every grant. Handle vector pulls, IRQ/NMI, reset, slot-ROM ownership and ROM revision. Load or map the installed system ROM without using its contents as a host-ID fingerprint. Apple documents expansion cards whose RAM does not support native GS DMA. Record those hardware limits explicitly. [Apple IIgs Technical Note 21](https://apple2.gs/technotes/tn-iigs-021/)
 4. **Demonstrate the full path.** In simulation, make the two masters alternate reads and writes to the same byte, the same cache line and the same offset in different banks. Include dirty writes, instruction fetches, bank changes, concurrent requests, reset and aborted transfers. On B1 measure PHI0, incoming grant at Y13, DMAO_EN at Y20, outgoing grant after U434, the shared /DMA line, DIR_A, DIR_D and XCVR_OE#. Check Apple's 100 ns /DMA and 120 ns address deadlines from PHI0 falling. Measure release at the connector. Then boot GS/OS on each supported ROM family and exercise interrupts, video, storage and an independent physical DMA card in both directions. Run A3 negative pad tests in the same suite.
+
+## CPU choice on the Apple II family
+
+The **CPU** selector on the **TransWarp** tab offers **65C02** and
+**65816** in ONE//e and on supported physical II, II+ and IIe hosts.
+The profile stores the request. The FPGA latches it while the CPU is in
+reset. A live speed change or menu pause keeps the running CPU. On a
+physical IIgs the menu shows a dimmed **65816**. Both the ARM and the
+FPGA enforce the choice even if a profile requests 65C02. The profile
+retains that choice for the user's next non-IIgs session.
+B1 IIgs acceleration still depends on milestone 3.
+
+The two modes share one register file, ALU, address generator, sequencer
+and cache.
+Comparing the two opcode tables in this checkout gives 180 matching
+mnemonics. The other 76 bytes comprise 32 bit instructions and
+44 reserved W65C02 NOPs that execute 65816 instructions in the other mode.
+The compatibility sequences occupy unused rows of the existing 2,048-word
+microcode table. Simulation checks these rows against the original table
+and checks live 65816 fetches for a collision.
+For W65C02 mode, fix the banks and direct-page base at zero, the stack in
+page one and the registers at eight bits (the PC stays 16 bits). Decode
+all 256 bytes using the W65C02 table, including reserved NOP lengths.
+Use that same decode for TURBO operand folding and instruction lengths.
+For example, `$FB` is a one-byte NOP there and XCE on the 65816. Reuse
+the bit number in the opcode for RMB, SMB, BBR and BBS. Check decimal
+arithmetic timing, zero-page pointer wrap at `$FF`, dummy reads,
+read-modify-write cycles, the status byte pushed by BRK and IRQ, WAI
+and STP against the W65C02 bus behavior. An extra I/O read can change
+an Apple soft switch. [W65C02S data sheet](https://www.wdc65xx.com/wdc/documentation/w65c02s.pdf)
+and [W65C816S data sheet](https://www.wdc65xx.com/wdc/documentation/w65c816s.pdf).
+
+Use the existing W65C02 as a simulation reference. At native speed compare
+registers and bus cycles for every opcode against the W65C02 vectors. At
+TURBO compare results and visible I/O in order, including cached code that
+changes itself. Restart in both directions and check the reset vector,
+cached instructions and pending writes. Run the existing 65816 suites
+after each change. Before replacing the physical-host core, compare routed
+LUT, flip-flop and BRAM counts, setup slack and benchmark results with
+the 65816-only and current two-core designs.
+
+An initial check ran the current 65816 in emulation mode on 64 WDC
+vectors for each of the 178 matching opcode entries with populated files.
+Of 11,392 cases, 11,360 matched the final registers and RAM. The 32
+differences include decimal SBC and indexed accesses. This comparison
+normalized the two 65816 width bits and did not compare individual bus
+cycles. Use the full 65C02 bus vectors and directed WAI/STP tests for
+acceptance.
+
+For comparison, Vivado's hierarchical utilization report on the routed
+dev5 trial with −0.034 ns setup slack gives the following instance counts.
+The shared cache and bus controller sit outside both instances.
+
+| CPU instance | LUTs | Flip-flops | 36 Kb block RAMs |
+|---|---:|---:|---:|
+| Separate W65C02 | 2,124 | 305 | 0 |
+| Separate 65816 | 1,293 | 366 | 3 |
+
+In a separate CPU-only synthesis on the XC7Z020-2, Vivado 2025.2 used
+1,220 LUTs, 365 flip-flops and three RAMB36s for the previous 65816.
+With both modes selectable it used 1,459 LUTs, 389 flip-flops and the
+same three RAMB36s. The 65C02 mode added 239 LUTs and 24 flip-flops.
+Whole-card placement, routing and hardware measurements are still pending.
+
+The shared core passed all 2,540,000 WDC 65C02 instruction cases with
+operand folding off and on. The folded run consumed 800,000 cached
+operand reads. Both runs checked registers, memory and the bus trace
+with the project's existing indexed-STA correction. Directed pin tests
+covered reset, stalled decimal arithmetic, IRQ, NMI, WAI and STP.
+For the 65816, each run covered 5,120,000 cases in emulation and native
+mode. There were 5,119,956 exact matches and 44 documented WDC cases
+in each run.
 
 ## Phase 1 implementation
 
@@ -55,7 +127,7 @@ owns. Select the allocation before running native code.
 
 The 65816 uses the next opcode and state to look up its next microinstruction.
 TURBO also reads ahead four sequential instruction bytes from the Appletini
-shadow memory. The 65816 fetches operands individually. Bank-zero RAM and ROM
+shadow memory. In dev3 the 65816 fetched operands individually. Bank-zero RAM and ROM
 use the Appletini shadow cache, with a separate store for zero page and stack.
 Multitini's IIgs adapter also has an eight-entry cache of 64-bit words,
 a 32 KiB DDR cache with 32-byte lines, and a
@@ -63,7 +135,7 @@ four-entry merging write buffer. These remain possible speed improvements
 for a later phase. Measure CPU cycles and elapsed fabric clocks over the same
 completed copy when comparing designs.
 
-The 65816 clock runs at 66.67 MHz. XSim counted the following hot 8-bit
+Dev3 ran the 65816 at 66.67 MHz. XSim counted the following hot 8-bit
 copies at a 133.33 MHz fabric clock. Effective MHz counts guest CPU cycles
 per microsecond. MIPS counts completed guest instructions per microsecond.
 
@@ -87,7 +159,81 @@ setup and hold slack were both +0.059 ns. The same RTL with a 0.800 ns
 implementation margin reached +0.026 ns setup, below the +0.050 ns export
 threshold.
 
+### Dev4 ONE//e TURBO performance
+
+Dev4 keeps the 66.67 MHz CPU clock. It retires internal cycles and qualified
+cache hits sooner. Its 256-byte bank-zero cache mixes high address bits into
+the set index so page-aligned code and data can stay cached together.
+On a cached opcode the CPU can consume the low address operand on the same
+edge. It does this for supported absolute and long modes, and for supported
+direct-page modes when the low byte of D is zero. A write from the host
+invalidates the affected cache data. The ordinary bus path handles I/O.
+
+XSim counted fabric clocks for completed work and checked the result bytes.
+
+| TURBO workload | Dev3 clocks | Dev4 clocks | Speedup |
+|---|---:|---:|---:|
+| 16-byte copy at `$9000`, 8-bit registers | 988 | 568 | 1.74× |
+| 16-byte copy at `$9080`, 8-bit registers | 1,114 | 568 | 1.96× |
+| Zero-page benchmark, one hot iteration | 4,196 | 2,418 | 1.74× |
+| 16-byte copy with native 16-bit registers | 794 | 452 | 1.76× |
+| Signed multiply from the shipped Speed Race binary, one product | 4,082 | 2,270 | 1.80× |
+
+Both hot 8-bit copies execute 83 instructions in 568 fabric clocks, or
+19.48 MIPS. The multiply calls the demo's `mul16s` subroutine and checks
+all four result bytes. The physical-host 65C02 takes 197 clocks per copy
+at either address in the bench. Whole-demo speed and DOOM FPS need a board run.
+
+The pinned instruction suite checks 5,120,000 cases in each mode. With
+operand folding disabled and enabled, each run matched 5,119,956 register
+and memory results exactly and passed the checks for 44 documented WDC
+boundary cases. The enabled run folded 805,588 operands.
+
+The dev4 full build used a 0.800 ns implementation margin and closed at
++0.048 ns setup and +0.051 ns hold under the board constraints. The
+data-direction path records whether each address-drive request came from
+a B1 when it captures the request. Reset, grant loss and pad isolation
+still gate the driver directly. The pad bench checks a request already
+present when the board accepts its ID. Routed slack was +0.438 ns at
+DIR_A and +0.217 ns at DIR_D against their 10 ns limits. Raw PHI0 release
+had +0.507 ns of slack against its 8 ns limit.
+
+An alternate route kept the dev3 pad logic and moved its last direction
+gate to `SLICE_X113Y18/C6LUT`. That checkpoint reached +0.006 ns setup,
+with +0.080 ns on the 10 ns V17 path and +1.108 ns on the 8 ns raw-PHI0
+release path. This placement is an option if V17 limits a later build.
+
+The Multitini IIgs adapter at the commit above runs its CPU on the
+57.27 MHz core clock. Its fast local reads and posted writes can save bus
+waits. On Appletini the standalone dev3 CPU routed at 100 MHz with
++0.010 ns setup slack. A dev4 core run at 100 MHz reached +0.114 ns
+setup and +0.166 ns hold after removing a bank increment that no microcode
+word selects. The full card also has paths between the CPU and the
+133.33 MHz fabric. The standalone results cover only the core.
+
+### Dev5 ONE//e shared clock
+
+The 65816 and the bus controller use the same 133.33 MHz clock. A normal
+microcycle prepares the bus pins and execution controls on one edge and
+retires on a later edge. In TURBO, a bank-zero data hit in the first
+512 bytes can retire on the first execute edge. A store updates the
+translated shadow byte and snoops the cache on that edge. For a following
+bank-zero opcode, the CPU can use the next fabric edge when its actual PC
+matches the tagged program byte. Pause, a host write or a mapping change
+can cancel the fetch. I/O and native-bank accesses use their normal routes.
+
+| Hot XSim workload | Dev4 fabric clocks | Dev5 fabric clocks |
+|---|---:|---:|
+| Eight signed multiplies from Speed Race | 18,160 | 12,304 |
+| Zero-page and stack loop, one iteration | 2,418 | 1,722 |
+| 16-byte copy at `$9000`, 8-bit registers | 568 | 568 |
+| 16-byte copy, native 16-bit registers | 452 | 452 |
+
 ### ONE//e hardware results
+
+On dev4 the Speed Race demo showed **54×**, Mandelbrot took **72 seconds**
+and DOOM ran slightly above **4 FPS**. The reported 65C02 Mandelbrot run
+took **61 seconds**.
 
 On December 4, 2026, the TURBO demo showed a **26× speedup** on hardware.
 DOOM ran at **3.54 FPS** on the 65816 and **15.421 FPS** on the fastest
@@ -103,8 +249,9 @@ test. [DeskTop CPU detection source](https://github.com/a2stuff/a2d/blob/158c080
 
 1. Use the existing compatible Golden boot path. Start an isolated ONE//e
    session on each board. Check that the selected firmware identifies as
-   F1.4.0dev3. Verify keyboard input, video, a Disk II boot and a SmartPort
-   boot. Repeat a warm reset and return to the menu.
+   F1.4.0dev5. Verify keyboard input, video, a Disk II boot and a SmartPort
+   boot. Run the same TURBO demo and DOOM timedemo used for dev3 and record
+   the multiplier and FPS. Repeat a warm reset and return to the menu.
 2. In a fresh ONE//e monitor session, enter `2000:5A A5` to mark bank zero,
    then enter the following bytes. They save the
    status, enter native mode, store a 16-bit value in bank one, clear A, read

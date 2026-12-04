@@ -53,6 +53,7 @@ module ALU
   logic [15:0]         AddR;
   logic                AddCO;
   logic                AddVO;
+  logic                AddZO;
   logic [15:0]         Result16;
   logic [7:0]          Result8;
 
@@ -113,7 +114,9 @@ module ALU
 
   assign CR = (w16 == 1'b0) ? CR8 : CR16;
 
-  assign CIIn = CR | ~CTRL.secOp[0];
+  // Every arithmetic microinstruction uses the unshifted operand. Its
+  // carry input is P.C for ADC/SBC and one for compare.
+  assign CIIn = CI | ~CTRL.secOp[0];
   assign ADDIn = ~CTRL.secOp[2];
   assign BCDIn = BCD & CTRL.secOp[0];
 
@@ -128,7 +131,8 @@ module ALU
      .w16  (w16),
      .S    (AddR),
      .CO   (AddCO),
-     .VO   (AddVO)
+     .VO   (AddVO),
+     .ZO   (AddZO)
      );
 
   always_comb begin : xhdl0
@@ -240,7 +244,8 @@ module ALU
           default: ZO = w16 ? (IntR16 == 0) : (IntR8 == 0);
         endcase
       end
-      default: ZO = (AddR[7:0] == 0) && (!w16 || AddR[15:8] == 0);
+      3'b110: ZO = (L[7:0] == R[7:0]) && (!w16 || L[15:8] == R[15:8]);
+      default: ZO = AddZO;
     endcase
   end
 

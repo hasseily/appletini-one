@@ -31,7 +31,8 @@ module AddSubBCD
    input         w16,
    output [15:0] S,
    output        CO,
-   output        VO
+   output        VO,
+   output        ZO
    );
 
    // Both possible decimal corrections are local to a nibble. Computing
@@ -39,6 +40,7 @@ module AddSubBCD
    // 16-bit ADC/SBC. The original digit cell defines invalid BCD behavior.
    wire [3:0] carry_zero, carry_one;
    wire [3:0] overflow_zero, overflow_one, overflow;
+   wire [3:0] zero_digit;
    wire [4:0] carry;
    assign carry[0] = CI;
 
@@ -52,8 +54,10 @@ module AddSubBCD
                      .CO(carry_one[n]), .VO(overflow_one[n]));
       assign carry[n+1] = carry_zero[n] | (carry_one[n] & carry[n]);
       assign S[4*n +: 4] = carry[n] ? sum_one : sum_zero;
+      assign zero_digit[n] = carry[n] ? sum_one == 0 : sum_zero == 0;
       assign overflow[n] = carry[n] ? overflow_one[n] : overflow_zero[n];
    end
    assign VO = w16 ? overflow[3] : overflow[1];
    assign CO = w16 ? carry[4] : carry[2];
+   assign ZO = (&zero_digit[1:0]) && (!w16 || (&zero_digit[3:2]));
 endmodule

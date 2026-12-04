@@ -291,6 +291,7 @@ module tb_onee_joined_bus;
     logic [3:0] d2_cycle_ticks;
     logic       d2_native_cycle_active;
     logic       d2_time_ready;
+    logic d2_cache_time_ready;
     logic       d2_write_timing_active;
     logic       d2_spinning;
 
@@ -321,6 +322,7 @@ module tb_onee_joined_bus;
         .vtw_cycle_tick(d2_cycle_tick), .vtw_cycle_ticks(d2_cycle_ticks),
         .vtw_native_cycle_active(d2_native_cycle_active),
         .vtw_time_ready(d2_time_ready),
+        .vtw_cache_time_ready(d2_cache_time_ready),
         .vtw_write_timing_active(d2_write_timing_active),
         .sound_spinning(d2_spinning),
         .sound_qtrack(),
@@ -360,11 +362,11 @@ module tb_onee_joined_bus;
     logic [31:0] vtw_core_cycles;
 
     vtw_core_top core_i (
-        .cpu_clock_source(clk), .clk(clk),
+        .clk(clk),
         .rstn(resetn),
         .enable(vtw_enable),
         .host_is_iiplus(1'b0),
-        .virtual_motherboard(1'b1),
+        .virtual_motherboard(1'b1), .cpu_65c02(vtw_ctrl_q[10]),
         .core_run(core_run),
         .pause(vtw_ctrl_q[8]),
         .assert_apple_res(1'b0),
@@ -384,6 +386,7 @@ module tb_onee_joined_bus;
         .d2_cycle_ticks(d2_cycle_ticks),
         .d2_native_cycle_active(d2_native_cycle_active),
         .d2_time_ready(d2_time_ready),
+        .d2_cache_time_ready(!d2_fast_active || d2_cache_time_ready),
         .d2_write_timing_active(d2_write_timing_active),
         .ramworks_en(1'b0), .ramworks_16mb(1'b0),
         .video_vbl(1'b0),

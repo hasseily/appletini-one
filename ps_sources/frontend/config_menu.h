@@ -10,6 +10,7 @@
 #include "usb_hid_service.h"
 #include "onee_input_service.h"
 #include "slot2_gamepad_service.h"
+#include "vtw_cpu.h"
 #include "online_update_core.h"
 #include "../lib/multiboot.h"
 
@@ -143,6 +144,7 @@ typedef struct {
     void (*set_slot2_player_devices)(void *ctx, const uint8_t devices[4]);
     void (*set_slot5_processor)(void *ctx, uint8_t processor);
     void (*set_applicard_resource_max)(void *ctx, uint8_t maximum);
+    void (*set_vtw_cpu)(void *ctx, vtw_cpu_t cpu);
     void (*set_vtw_config)(void *ctx,
                            uint8_t enable,
                            uint8_t speed_mode,
@@ -277,6 +279,7 @@ typedef struct {
     uint8_t applicard_resource_max;  /* 0 = standard CPU share, 1 = maximum */
     uint8_t vtw_enabled;             /* virtual TransWarp accelerator */
     uint8_t vtw_speed_mode;          /* CARD_CTRL_VTW_SPEED_* */
+    vtw_cpu_t vtw_cpu;
     uint8_t vtw_turbo_enabled;       /* allow TURBO speed (default off) */
     uint8_t vtw_pace_divider;        /* divided mode: fabric clks per cycle */
     uint8_t vtw_ignore_c074;         /* ignore every $C074 speed-switch write */

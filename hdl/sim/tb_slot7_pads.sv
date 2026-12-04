@@ -74,6 +74,16 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     );
     // Watch the card's own drivers even when another device holds the wire low.
     always @(negedge clk) begin
+        if (card.physical_bus_output_isolate) begin
+            if (dir_d !== 1'b0 || card.apple_bus_wrapper_i.apple_inh_drive_low !== 1'b0)
+                $fatal(1, "isolated board enabled a pad during revision handoff");
+        end else if (!valid || accepted_b1 !== board_b1) begin
+            $fatal(1, "physical pads enabled before board revision settled");
+        end else if (card.apple_bus_wrapper_i.b1_drive_without_grant !==
+                     (accepted_b1 && card.apple_bus_wrapper_i.physical_addr_rw_en_q &&
+                      !(card.apple_bus_wrapper_i.res_clean && card.apple_bus_wrapper_i.b1_dma_owned))) begin
+            $fatal(1, "external pad grant guard disagrees with the accepted revision");
+        end
         if (valid && !park && foreign_dma &&
             ({dir_a, dma_drive, inh_drive, b1_dma_n, b1_inh_n} !== 5'b00011 ||
              (board_b1 && aux_oe !== 1'b1)))
@@ -188,6 +198,16 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         if (card.boot_menu_machine_id !== (gs ? 4'd4 : 4'd2) ||
             (gs && card.machine_inh_allowed !== 1'b0))
             $fatal(1, "incorrect host policy after slot-7 boot B1=%b GS=%b", b1, gs);
+        if (gs) begin
+            // A stale profile requests 65C02, RUN and takeover on a physical GS.
+            control_write('h70, 'h403);
+            repeat (4) @(negedge clk);
+            if (!card.vtw_ctrl_q[10] || card.vtw_core_top_i.cpu_65c02 !== 1'b0 ||
+                card.vtw_core_top_i.cpu_65c02_q !== 1'b0 ||
+                card.vtw_enable_eff !== 1'b0 || card.vtw_core_run_eff !== 1'b0)
+                $fatal(1, "physical GS accepted a CPU override or takeover B1=%b", b1);
+            control_write('h70, 0);
+        end
         read_byte('hC700, 'hC9);
         read_byte('hC701, 'h20); read_byte('hC703, 'h00);
         read_byte('hC705, 'h03); read_byte('hC707, 'h00);

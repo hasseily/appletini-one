@@ -1,0 +1,97 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "config_menu_internal.h"
+#include "card_control_regs.h"
+
+static uint8_t host, dimmed;
+static unsigned draws, saves, requests;
+static const char *cpu_label;
+static vtw_cpu_t g_requested_cpu, g_active_cpu;
+static uint8_t g_boot_menu_speed_hold, g_ignore_c074, g_disable_fuse;
+static uint8_t g_disable_disk2_accel, g_onee_pause_requested;
+static uint8_t boot_menu_service_machine_mode(void) { return host; }
+static unsigned vtw_eff_mode(void) { return 0; }
+static unsigned vtw_eff_divider(void) { return 0; }
+
+/* Capture the two real CPU row drawing paths and ignore unrelated rows. */
+static void capture_row(const char *label, const char *value, uint8_t disabled)
+{
+    if (strcmp(label, "CPU") == 0) {
+        draws++;
+        cpu_label = value;
+        dimmed = disabled;
+    }
+}
+#define hgr_draw_value_item(f,x,y,w,s,l,v) capture_row((l),(v),0)
+#define hgr_draw_value_item_dimmed(f,x,y,w,s,l,v) capture_row((l),(v),1)
+#define hgr_draw_check_item(...) ((void)0)
+#define hgr_draw_check_item_dimmed(...) ((void)0)
+#define cmui_caption(...) ((void)0)
+#define config_menu_phasor_slot_enabled(m,s) 0
+#define config_menu_vtw_speed_label(m) "1 MHz"
+
+void config_menu_save_settings(config_menu_t *menu) { (void)menu; saves++; }
+void config_menu_set_status(config_menu_t *menu, uint8_t warning, const char *text)
+{
+    (void)warning;
+    snprintf(menu->status, sizeof(menu->status), "%s", text);
+}
+#include "cpu_under_test.inc"
+
+static void request_cpu(void *ctx, vtw_cpu_t cpu)
+{
+    (void)ctx;
+    requests++;
+    vtw_service_set_cpu(cpu);
+}
+
+static void check_row(config_menu_t *menu, const char *want, uint8_t locked)
+{
+    draws = 0;
+    config_menu_draw_transwarp(NULL, menu, 0, 0, 640);
+    assert(draws == 1 && strcmp(cpu_label, want) == 0 && dimmed == locked);
+}
+
+int main(void)
+{
+    config_menu_t menu = {0};
+    menu.platform.set_vtw_cpu = request_cpu;
+    menu.item_focus = CONFIG_TRANSWARP_ITEM_CPU;
+    for (unsigned i = 0; i < 3; i++) {
+        const uint8_t hosts[] = {CARD_MACHINE_MODE_UNKNOWN, CARD_MACHINE_MODE_IIPLUS,
+                                 CARD_MACHINE_MODE_IIE};
+        host = hosts[i];
+        menu.vtw_cpu = VTW_CPU_DEFAULT;
+        g_active_cpu = VTW_CPU_65C02;
+        check_row(&menu, "65C02", 0);
+        config_menu_vtw_cycle_cpu(&menu);
+        check_row(&menu, "65816", 0);
+        assert(menu.vtw_cpu == VTW_CPU_65816 && g_requested_cpu == VTW_CPU_65816);
+        assert(strstr(menu.status, "restart") && g_active_cpu == VTW_CPU_65C02);
+        assert(vtw_ctrl_value(1,1,0) & CARD_CTRL_VTW_CTRL_65C02_BIT);
+        config_menu_vtw_cycle_cpu(&menu);
+        check_row(&menu, "65C02", 0);
+    }
+    unsigned previous_saves = saves, previous_requests = requests;
+    host = CARD_MACHINE_MODE_IIGS;
+    check_row(&menu, "65816", 1);
+    config_menu_vtw_cycle_cpu(&menu);
+    assert(saves == previous_saves && requests == previous_requests);
+    assert(menu.vtw_cpu == VTW_CPU_65C02 && g_requested_cpu == VTW_CPU_65C02);
+    assert((vtw_ctrl_value(1,1,0) & CARD_CTRL_VTW_CTRL_65C02_BIT) == 0);
+    check_row(&menu, "65816", 1);
+    host = CARD_MACHINE_MODE_IIE;
+    check_row(&menu, "65C02", 0);
+    host = CARD_MACHINE_MODE_IIGS; /* last physical identification */
+    menu.onee_mode_state = CONFIG_MENU_ONEE_MODE_RUNNING;
+    menu.vtw_cpu = VTW_CPU_DEFAULT;
+    g_active_cpu = VTW_CPU_65816;
+    check_row(&menu, "65816", 0);
+    config_menu_vtw_cycle_cpu(&menu);
+    check_row(&menu, "65C02", 0);
+    assert(g_requested_cpu == VTW_CPU_65C02 && g_active_cpu == VTW_CPU_65816);
+    assert((vtw_onee_ctrl_value(1,0) & CARD_CTRL_VTW_CTRL_65C02_BIT) == 0);
+    puts("PASS TransWarp CPU rendering, IIgs lock, profile intent and pending restart");
+    return 0;
+}

@@ -27,6 +27,11 @@ module vtw_turbo_cache #(
     output logic [7:0]  write_tag,
     output logic        write_fast,
     output logic [7:0]  rdata,
+    input  logic [8:0]  low_addr,
+    output logic [7:0]  low_data,
+    output logic        low_read_hit,
+    output logic        low_write_hit,
+    output logic [9:0]  low_write_page,
     // The two bytes after rdata, when they are in the same cache word:
     // rahead[7:0] at addr + 1, rahead[15:8] at addr + 2.
     output logic [15:0] rahead,
@@ -61,6 +66,7 @@ module vtw_turbo_cache #(
     // Every CPU shadow write snoops the read cache, including slow writes.
     // Updating only when read and write mappings agree handles RAMRD !=
     // RAMWRT without returning bytes from the wrong physical bank.
+    input  logic        snoop_select,
     input  logic        snoop_write,
     input  logic [15:0] snoop_addr,
     input  logic [17:0] snoop_phys,
@@ -96,7 +102,11 @@ module vtw_turbo_cache #(
     wire [LOW_INDEX_BITS-1:0] low_snoop_index = snoop_addr[8:2];
     wire low_snoop_hit = snoop_low && low_valid_q[low_snoop_index] &&
         low_phys_mem[low_snoop_index] == snoop_phys[17:8];
-    wire low_fill = byte_fill && !snoop_write && fill_low;
+    wire low_fill = byte_fill && !snoop_select && fill_low;
+`ifndef SYNTHESIS
+    always @(posedge clk) if (rstn && snoop_write)
+        assert (snoop_select) else $fatal(1, "CPU cache store has no selected port");
+`endif
     logic [MAP_COUNT-1:0] map_valid_q;
     wire block = hold;
     logic [WORD_COUNT-1:0] word_valid_q;
@@ -107,7 +117,7 @@ module vtw_turbo_cache #(
     function automatic logic [WORD_INDEX_BITS-1:0] word_set(input logic [15:0] a);
         word_set = a[BYTE_INDEX_BITS-1:2] ^
                    WORD_INDEX_BITS'(a[15:BYTE_INDEX_BITS]) ^
-                   (WORD_INDEX_BITS'(a >> (BYTE_INDEX_BITS + WORD_INDEX_BITS)) << 1);
+                   (WORD_INDEX_BITS'(a >> (BYTE_INDEX_BITS + WORD_INDEX_BITS)) << 3);
     endfunction
     function automatic logic [MAP_INDEX_BITS-1:0] page_set(input logic [7:0] page);
         page_set = MAP_INDEX_BITS'(page) ^
@@ -115,6 +125,21 @@ module vtw_turbo_cache #(
     endfunction
 
     wire [MAP_INDEX_BITS:0] map_index = {rw, page_set(addr[15:8])};
+    wire [1:0] low_write_valid;
+    wire [9:0] low_write_phys [0:1];
+    // Both write-map entries have fixed set addresses. Check each tag
+    // in parallel so only a two-way select follows the CPU page bit.
+    for (genvar page = 0; page < 2; page++) begin : low_write_map
+        localparam logic [MAP_INDEX_BITS:0] SET = {1'b0, page_set(8'(page))};
+        wire [18:0] entry = map_mem[SET];
+        assign low_write_valid[page] = map_valid_q[SET] && entry[10] && entry[18:11] == 8'(page);
+        assign low_write_phys[page] = entry[9:0];
+    end
+    wire [31:0] low_cpu_word;
+    assign low_data = low_cpu_word[8*low_addr[1:0] +: 8];
+    assign low_read_hit = low_valid_q[low_addr[8:2]];
+    assign low_write_hit = low_write_valid[low_addr[8]];
+    assign low_write_page = low_write_phys[low_addr[8]];
     wire [WORD_INDEX_BITS-1:0] word_index = word_set(addr);
     wire [TAG_BITS+9:0] word_tag = word_tag_mem[word_index];
     wire [18:0] map_entry = map_mem[map_index];
@@ -170,7 +195,7 @@ module vtw_turbo_cache #(
         if (map_fill && !block)
             map_mem[fill_map_index] <= {map_addr[15:8], map_fast_write, map_phys[17:8]};
         if (!block) begin
-            if (byte_fill && !snoop_write && !fill_low)
+            if (byte_fill && !snoop_select && !fill_low)
                 word_tag_mem[fill_index] <= {byte_addr[15:BYTE_INDEX_BITS], byte_phys[17:8]};
             if (low_fill)
                 low_phys_mem[low_fill_index] <= byte_phys[17:8];
@@ -180,15 +205,15 @@ module vtw_turbo_cache #(
     // Give each lane one inferred LUT-RAM write port. Separate arrays and
     // an explicit address mux prevent fill/snoop from becoming two ports
     // on a shared word array and falling back to registers.
-    wire data_fill = byte_fill && !snoop_write && !fill_low;
+    wire data_fill = byte_fill && !snoop_select && !fill_low;
     wire [LOW_INDEX_BITS-1:0] low_write_index =
-        snoop_write ? low_snoop_index : low_fill_index;
-    wire [WORD_INDEX_BITS-1:0] data_write_index = snoop_write ? snoop_index : fill_index;
+        snoop_select ? low_snoop_index : low_fill_index;
+    wire [WORD_INDEX_BITS-1:0] data_write_index = snoop_select ? snoop_index : fill_index;
     for (genvar lane = 0; lane < 4; lane++) begin : data_lane
         (* ram_style = "distributed" *) logic [7:0] byte_mem [0:WORD_COUNT-1];
         wire lane_write = !block &&
             (data_fill || (snoop_write && snoop_hit && snoop_addr[1:0] == 2'(lane)));
-        wire [7:0] lane_wdata = snoop_write ? snoop_data : word_data[8*lane +: 8];
+        wire [7:0] lane_wdata = snoop_select ? snoop_data : word_data[8*lane +: 8];
         assign read_word[8*lane +: 8] = byte_mem[word_index];
         assign read2_word[8*lane +: 8] = byte_mem[word2_index];
         assign read3_word[8*lane +: 8] = byte_mem[word3_index];
@@ -201,6 +226,7 @@ module vtw_turbo_cache #(
         wire low_lane_write = !block &&
             (low_fill || (snoop_write && low_snoop_hit && snoop_addr[1:0] == 2'(lane)));
         assign low_word[8*lane +: 8] = low_mem[low_index];
+        assign low_cpu_word[8*lane +: 8] = low_mem[low_addr[8:2]];
         always_ff @(posedge clk) begin
             if (low_lane_write)
                 low_mem[low_write_index] <= lane_wdata;
@@ -225,7 +251,7 @@ module vtw_turbo_cache #(
         else if (!block) begin
             if (map_fill)
                 map_valid_q[fill_map_index] <= 1'b1;
-            if (byte_fill && !snoop_write && !fill_low)
+            if (byte_fill && !snoop_select && !fill_low)
                 word_valid_q[fill_index] <= 1'b1;
             if (low_fill)
                 low_valid_q[low_fill_index] <= 1'b1;

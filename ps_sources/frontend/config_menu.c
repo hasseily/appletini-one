@@ -3537,6 +3537,9 @@ static void config_menu_apply_runtime_internal(config_menu_t *menu,
                                                   menu->applicard_resource_max);
     }
     config_menu_coerce_vtw_speed(menu);
+    if (menu->platform.set_vtw_cpu != NULL) {
+        menu->platform.set_vtw_cpu(menu->platform.ctx, menu->vtw_cpu);
+    }
     if (menu->platform.set_vtw_turbo_enabled != NULL) {
         menu->platform.set_vtw_turbo_enabled(menu->platform.ctx,
                                              menu->vtw_turbo_enabled);
@@ -3831,6 +3834,9 @@ static void config_menu_parse_key_value(config_menu_t *menu, const char *key, co
         menu->applicard_resource_max = config_menu_bool_text(value);
     } else if (strcmp(key, "vtw.enabled") == 0) {
         menu->vtw_enabled = config_menu_bool_text(value);
+    } else if (strcmp(key, "vtw.cpu") == 0) {
+        menu->vtw_cpu = config_menu_str_ieq(value, "65C02") ? VTW_CPU_65C02 :
+                        strcmp(value, "65816") == 0 ? VTW_CPU_65816 : VTW_CPU_DEFAULT;
     } else if (strcmp(key, "vtw.c074.ignore") == 0) {
         menu->vtw_ignore_c074 = config_menu_bool_text(value);
     } else if (strcmp(key, "vtw.disk2.acceleration.disabled") == 0) {
@@ -4094,6 +4100,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                "slot5.processor=%s\n"
                "applicard.resource.max=%s\n"
                "vtw.enabled=%s\n"
+               "vtw.cpu=%s\n"
                "vtw.c074.ignore=%s\n"
                "vtw.disk2.acceleration.disabled=%s\n"
                "vtw.turbo.enabled=%s\n"
@@ -4111,6 +4118,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                    "AD8088" : "Z80",
                config_menu_on_off(menu->applicard_resource_max),
                config_menu_on_off(menu->vtw_enabled),
+               vtw_cpu_name(menu->vtw_cpu),
                config_menu_on_off(menu->vtw_ignore_c074),
                config_menu_on_off(menu->vtw_disable_disk2_accel),
                config_menu_on_off(menu->vtw_turbo_enabled),
@@ -4663,6 +4671,7 @@ static void config_menu_load_settings(config_menu_t *menu)
         return;
     }
 
+    menu->vtw_cpu = VTW_CPU_DEFAULT;
     /* Each file must opt in; a missing key never inherits TURBO permission. */
     menu->vtw_turbo_enabled = CONFIG_DEFAULT_VTW_TURBO_ENABLED;
     config_menu_slot2_reset(menu);
@@ -4958,6 +4967,7 @@ static void config_menu_reset_settings_only(config_menu_t *menu)
     menu->slot5_processor = CONFIG_DEFAULT_SLOT5_PROCESSOR;
     menu->applicard_resource_max = 0U;
     menu->vtw_enabled = CONFIG_DEFAULT_VTW_ENABLED;
+    menu->vtw_cpu = VTW_CPU_DEFAULT;
     menu->vtw_speed_mode = CONFIG_DEFAULT_VTW_SPEED_MODE;
     menu->vtw_turbo_enabled = CONFIG_DEFAULT_VTW_TURBO_ENABLED;
     menu->vtw_pace_divider = CONFIG_DEFAULT_VTW_PACE_DIVIDER;
@@ -5037,6 +5047,7 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
         config_menu_reset_settings_only(menu);
     }
 
+    menu->vtw_cpu = VTW_CPU_DEFAULT;
     /* Each file must opt in; a missing key never inherits TURBO permission. */
     menu->vtw_turbo_enabled = CONFIG_DEFAULT_VTW_TURBO_ENABLED;
     config_menu_slot2_reset(menu);
@@ -5327,6 +5338,25 @@ const char *config_menu_vtw_speed_label(const config_menu_t *menu)
         return "?";
     }
     return k_vtw_speed_presets[config_menu_vtw_preset_index(menu)].label;
+}
+
+static void config_menu_vtw_cycle_cpu(config_menu_t *menu)
+{
+    uint8_t onee = menu->onee_mode_state == CONFIG_MENU_ONEE_MODE_RUNNING;
+    uint8_t iigs = boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS;
+    if (iigs && !onee) {
+        config_menu_set_status(menu, 0U, "IIgs CPU is fixed to 65816");
+        return;
+    }
+    menu->vtw_cpu = vtw_cpu_effective(menu->vtw_cpu, onee, iigs) == VTW_CPU_65C02
+                        ? VTW_CPU_65816 : VTW_CPU_65C02;
+    if (menu->platform.set_vtw_cpu != NULL) {
+        menu->platform.set_vtw_cpu(menu->platform.ctx, menu->vtw_cpu);
+    }
+    config_menu_save_settings(menu);
+    config_menu_set_status(menu, 0U, menu->vtw_cpu == VTW_CPU_65C02
+                               ? "65C02 selected for next restart"
+                               : "65816 selected for next restart");
 }
 
 static void config_menu_vtw_cycle_speed(config_menu_t *menu, int8_t delta)
@@ -6470,6 +6500,11 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
     if (menu->tab == CONFIG_TAB_TRANSWARP &&
         menu->item_focus == CONFIG_TRANSWARP_ITEM_SPEED) {
         config_menu_vtw_cycle_speed(menu, delta);
+        return 1U;
+    }
+    if (menu->tab == CONFIG_TAB_TRANSWARP &&
+        menu->item_focus == CONFIG_TRANSWARP_ITEM_CPU) {
+        config_menu_vtw_cycle_cpu(menu);
         return 1U;
     }
     if (menu->tab == CONFIG_TAB_TRANSWARP &&
@@ -8197,6 +8232,8 @@ static void config_menu_activate_item(config_menu_t *menu)
                 menu->vtw_enabled ? 0U : 1U);
         } else if (menu->item_focus == CONFIG_TRANSWARP_ITEM_SPEED) {
             config_menu_vtw_cycle_speed(menu, 1);
+        } else if (menu->item_focus == CONFIG_TRANSWARP_ITEM_CPU) {
+            config_menu_vtw_cycle_cpu(menu);
         } else if (menu->item_focus == CONFIG_TRANSWARP_ITEM_TURBO) {
             config_menu_vtw_set_turbo_enabled(menu,
                 menu->vtw_turbo_enabled ? 0U : 1U);
@@ -8374,6 +8411,7 @@ void config_menu_init(config_menu_t *menu)
     menu->slot5_processor = CONFIG_DEFAULT_SLOT5_PROCESSOR;
     menu->applicard_resource_max = 0U;
     menu->vtw_enabled = CONFIG_DEFAULT_VTW_ENABLED;
+    menu->vtw_cpu = VTW_CPU_DEFAULT;
     menu->vtw_speed_mode = CONFIG_DEFAULT_VTW_SPEED_MODE;
     menu->vtw_turbo_enabled = CONFIG_DEFAULT_VTW_TURBO_ENABLED;
     menu->vtw_pace_divider = CONFIG_DEFAULT_VTW_PACE_DIVIDER;

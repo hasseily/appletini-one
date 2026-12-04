@@ -24,11 +24,11 @@ module tb_vtw_pc_event_pipeline;
     logic [31:0]      dbg_trace_status;
 
     vtw_core_top dut (
-        .cpu_clock_source(clk), .clk(clk),
+        .clk(clk),
         .rstn(rstn),
         .enable(1'b0),
         .host_is_iiplus(1'b0),
-        .virtual_motherboard(1'b0),
+        .virtual_motherboard(1'b0), .cpu_65c02(1'b1),
         .core_run(1'b0),
         .pause(1'b0),
         .assert_apple_res(1'b0),
@@ -46,6 +46,7 @@ module tb_vtw_pc_event_pipeline;
         .d2_cycle_tick(),
         .d2_native_cycle_active(),
         .d2_time_ready(1'b1),
+        .d2_cache_time_ready(1'b1),
         .d2_write_timing_active(1'b0),
         .ramworks_en(1'b0), .ramworks_16mb(1'b0),
         .video_vbl(1'b0),

@@ -94,6 +94,7 @@ module tb_vtw_system #(
         .host_is_iiplus(1'b0),
         .iiplus_dma_refresh_active(1'b0),
         .board_b1_valid(BOARD_B1),
+        .board_is_b1(BOARD_B1),
         .apple_iosel_n_pin(!(apple_addr_pin[15:8] == {5'b11000, CONNECTOR})),
         .apple_iostrb_n_pin(apple_addr_pin[15:11] != 5'b11001),
         .apple_dma_in_pin(1'b1),
@@ -229,11 +230,11 @@ module tb_vtw_system #(
     end
 
     vtw_core_top dut (
-        .cpu_clock_source(clk), .clk(clk),
+        .clk(clk),
         .rstn(rstn),
         .enable(enable),
         .host_is_iiplus(1'b0),
-        .virtual_motherboard(1'b0),
+        .virtual_motherboard(1'b0), .cpu_65c02(1'b1),
         .core_run(core_run),
         .pause(1'b0),
         .assert_apple_res(tb_assert_res),
@@ -253,7 +254,8 @@ module tb_vtw_system #(
         .d2_req_valid(), .d2_req_addr(), .d2_req_ready(1'b0),
         .d2_resp_valid(1'b0), .d2_resp_rdata(8'd0),
         .d2_cycle_tick(), .d2_native_cycle_active(),
-        .d2_time_ready(1'b1), .d2_write_timing_active(1'b0),
+        .d2_time_ready(1'b1),
+        .d2_cache_time_ready(1'b1), .d2_write_timing_active(1'b0),
         .ramworks_en(1'b1), .ramworks_16mb(1'b0),
         .video_vbl(1'b0),
         .post_main_wide(1'b0),
@@ -1110,7 +1112,6 @@ module tb_vtw_system #(
         // Engine health.
         check(cnt_post_drops == 32'd0, "no posted-queue drops");
         check(cnt_invalid_routes == 32'd0, "no invalid routes");
-        check(post_high_water >= 10'd400, "queue backpressure exercised");
         check(c074_state == 2'd1, "$C074 state mirrors the write");
 
         // 1 MHz lock: exactly one core cycle per Apple cycle (+/- jitter).
@@ -1121,14 +1122,16 @@ module tb_vtw_system #(
          * every address and byte and must not count a drop. */
         arm_rec_base = wrecs.size();
         arm_post_before = int'(cnt_posted_writes);
-        arm_post_burst(16'h6000, 8'hD0, 8);
+        // Outrun PHI0 regardless of how quickly the guest executes STA.
+        // Exceed the depth to exercise the full/ready handshake as well.
+        arm_post_burst(16'h6000, 8'hD0, 520);
         fork : arm_post_wait
             begin
-                wait (cnt_posted_writes == arm_post_before + 32'd8);
+                wait (cnt_posted_writes == arm_post_before + 32'd520);
                 disable arm_post_wait;
             end
             begin
-                #100us;
+                #1ms;
                 check(0, $sformatf(
                     "CPU0 post timeout: before=%0d now=%0d fill=%0d ready=%b",
                     arm_post_before, cnt_posted_writes, post_fill,
@@ -1136,10 +1139,12 @@ module tb_vtw_system #(
                 disable arm_post_wait;
             end
         join
-        check(wrecs.size() >= arm_rec_base + 8,
-              "CPU0 injected all eight physical writes");
-        if (wrecs.size() >= arm_rec_base + 8) begin
-            for (int i = 0; i < 8; i++) begin
+        check(post_high_water >= dut.engine_i.POST_DEPTH - dut.engine_i.POST_FULL_MARGIN,
+              "queue reached the configured backpressure threshold");
+        check(wrecs.size() >= arm_rec_base + 520,
+              "CPU0 injected all 520 physical writes");
+        if (wrecs.size() >= arm_rec_base + 520) begin
+            for (int i = 0; i < 520; i++) begin
                 check(wrecs[arm_rec_base + i].addr == 16'h6000 + 16'(i) &&
                       wrecs[arm_rec_base + i].data == 8'hD0 + 8'(i),
                       $sformatf("CPU0 post %0d kept address/data", i));

@@ -2015,6 +2015,12 @@ static void control_set_vtw_turbo_enabled(void *ctx, uint8_t enable)
     vtw_service_set_turbo_enabled(enable);
 }
 
+static void control_set_vtw_cpu(void *ctx, vtw_cpu_t cpu)
+{
+    (void)ctx;
+    vtw_service_set_cpu(cpu);
+}
+
 static void control_set_vtw_slug_key_enabled(void *ctx, uint8_t enable)
 {
     (void)ctx;
@@ -4943,6 +4949,7 @@ int main(void)
         menu_platform.set_slot5_processor = control_set_slot5_processor;
         menu_platform.set_applicard_resource_max = control_set_applicard_resource_max;
         menu_platform.set_vtw_config = control_set_vtw_config;
+        menu_platform.set_vtw_cpu = control_set_vtw_cpu;
         menu_platform.set_vtw_speed = control_set_vtw_speed;
         menu_platform.set_vtw_turbo_enabled = control_set_vtw_turbo_enabled;
         menu_platform.set_vtw_slug_key_enabled = control_set_vtw_slug_key_enabled;

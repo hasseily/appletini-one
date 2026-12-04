@@ -252,7 +252,6 @@ module appletini_yarz_top (
 
     // Clocks and Resets from PS
     wire        fclk_clk0;              // PL Clock 0 (133 MHz)
-    wire        onee_cpu_source;
     wire        fclk_clk1;              // IDELAY reference clock (~200 MHz from clk_wiz_1 clk_out2)
     wire        clk_pixel_148mhz;
     wire        pixel_clock_locked;
@@ -648,7 +647,6 @@ module appletini_yarz_top (
 
         // Fabric Clocks
         .FCLK_CLK0           (fclk_clk0),
-        .ONEE_CPU_SOURCE     (onee_cpu_source),
         .FCLK_CLK1           (fclk_clk1),
         .clk_pixel_148mhz (clk_pixel_148mhz),
         .pixel_clock_locked(pixel_clock_locked),
@@ -808,7 +806,6 @@ module appletini_yarz_top (
     wire       eth_d_oe;
 
     apple_top apple_top_i (
-        .onee_cpu_source(onee_cpu_source),
         .clk(fclk_clk0),
         .rstn(peripheral_133M_aresetn[3:0]),
         .as_common(as_common),

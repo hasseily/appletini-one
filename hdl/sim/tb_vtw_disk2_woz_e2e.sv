@@ -148,6 +148,7 @@ module tb_vtw_disk2_woz_e2e;
     logic [3:0] disk2_cycle_ticks;
     logic disk2_native_cycle_active;
     logic disk2_time_ready;
+    logic disk2_cache_time_ready;
     logic disk2_write_timing_active;
 
     disk2_card card_i (
@@ -166,6 +167,7 @@ module tb_vtw_disk2_woz_e2e;
         .vtw_cycle_tick(disk2_cycle_tick), .vtw_cycle_ticks(disk2_cycle_ticks),
         .vtw_native_cycle_active(disk2_native_cycle_active),
         .vtw_time_ready(disk2_time_ready),
+        .vtw_cache_time_ready(disk2_cache_time_ready),
         .vtw_write_timing_active(disk2_write_timing_active),
         .sound_spinning(disk2_motor_active), .sound_qtrack(), .sound_event(),
         .sound_seek_start_qtrack(), .sound_seek_distance()
@@ -183,8 +185,8 @@ module tb_vtw_disk2_woz_e2e;
     logic [31:0] cnt_bus_cycles;
 
     vtw_core_top core_i (
-        .cpu_clock_source(clk), .clk(clk), .rstn(rstn), .enable(enable),
-        .host_is_iiplus(1'b0), .virtual_motherboard(1'b0),
+        .clk(clk), .rstn(rstn), .enable(enable),
+        .host_is_iiplus(1'b0), .virtual_motherboard(1'b0), .cpu_65c02(1'b1),
         .core_run(core_run),
         .pause(1'b0),
         .assert_apple_res(1'b0), .speed_mode(speed_mode),
@@ -202,6 +204,7 @@ module tb_vtw_disk2_woz_e2e;
         .d2_cycle_tick(disk2_cycle_tick), .d2_cycle_ticks(disk2_cycle_ticks),
         .d2_native_cycle_active(disk2_native_cycle_active),
         .d2_time_ready(disk2_time_ready),
+        .d2_cache_time_ready(disk2_cache_time_ready),
         .d2_write_timing_active(disk2_write_timing_active),
         .ramworks_en(1'b0), .ramworks_16mb(1'b0), .video_vbl(1'b0),
         .post_main_wide(1'b0), .overlay_capture_armed(1'b0),

@@ -5,6 +5,13 @@ The 1 MHz through 33 MHz presets retain their cycle-exact execution path.
 See [README_TURBO.md](README_TURBO.md) for the cache design, compatibility
 rules, tests, and firmware build instructions.
 
+The **CPU** row in the **TransWarp** tab selects **65C02** or **65816** on
+the II, II+, IIe and in ONE//e. The profile stores the choice in `vtw.cpu`.
+It takes effect at the next accelerator start or ONE//e cold restart.
+Profiles without a CPU setting use 65C02 on a physical Apple and 65816 in
+ONE//e. A physical IIgs always shows **65816** with the selector dimmed.
+Acceleration and slot DMA on the IIgs remain disabled on A3 and B1.
+
 ## Fixed Enhanced-//e acceleration
 
 Accelerating presents a **fixed Enhanced //e on every host**, //e or II+.
@@ -27,10 +34,10 @@ Accelerating presents a **fixed Enhanced //e on every host**, //e or II+.
   default is already a //e set. Functional coverage: `tb_vtw_video`.
 
 Components:
-- `hdl/apple/w65c02_core.sv` — cycle-exact W65C02S core (2.54 M
-  SingleStepTests vectors, Klaus Dormann functional/extended/decimal/
-  interrupt suites, 266 directed checks; routed standalone at 133 MHz,
-  WNS +0.631 ns).
+- `third_party/p65c816/P65C816.sv` implements both CPU choices in one
+  processor. The W65C02 mode uses the shared registers, ALU and address
+  generator, with extra microinstructions for its opcodes and bus cycles.
+  `hdl/apple/w65c02_core.sv` supplies the original standalone test reference.
 - `globals.sv::translate_apple_addr` — the //e banking translator as a
   shared function over an explicit `TranslateState`: the vTW's private
   switch copy and the motherboard tracker use one source of truth.

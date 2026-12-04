@@ -111,8 +111,8 @@ module tb_vtw_usb_joystick;
     end
 
     vtw_core_top dut (
-        .cpu_clock_source(clk), .clk(clk), .rstn(rstn), .enable(enable),
-        .host_is_iiplus(host_is_iiplus), .virtual_motherboard(virtual_motherboard),
+        .clk(clk), .rstn(rstn), .enable(enable),
+        .host_is_iiplus(host_is_iiplus), .virtual_motherboard(virtual_motherboard), .cpu_65c02(!virtual_motherboard),
         .core_run(core_run),
         .pause(pause),
         .assert_apple_res(1'b0),
@@ -135,6 +135,7 @@ module tb_vtw_usb_joystick;
         .d2_cycle_tick(disk2_cycle_tick),
         .d2_native_cycle_active(disk2_native_cycle_active),
         .d2_time_ready(disk2_time_ready),
+        .d2_cache_time_ready(disk2_time_ready),
         .d2_write_timing_active(disk2_write_timing_active),
         .ramworks_en(1'b1), .ramworks_16mb(1'b0),
         .video_vbl(1'b0),
@@ -192,6 +193,8 @@ module tb_vtw_usb_joystick;
     logic [7:0] marker_value[0:31];
     integer physical_reads[0:255], physical_writes[0:255];
     integer native_ticks = 0, triggers = 0;
+    integer posted_bank_writes = 0;
+    bit bank_write_saw_queue = 0;
     integer expire_tick[0:3];
     integer timer_checks = 0;
     integer last_native_completion = -1;
@@ -199,6 +202,8 @@ module tb_vtw_usb_joystick;
         if (!rstn) begin
             native_ticks = 0;
             triggers = 0;
+            posted_bank_writes = 0;
+            bank_write_saw_queue = 0;
             last_native_completion = -1;
             for (int i = 0; i < 32; i++) begin
                 marker_count[i] = 0;
@@ -210,6 +215,10 @@ module tb_vtw_usb_joystick;
             end
             for (int i = 0; i < 4; i++) expire_tick[i] = 0;
         end else begin
+            if (dut.xstate_q == dut.X_ROUTE && dut.cycle_addr_q == 16'hC073 && !dut.cycle_rw_q) begin
+                if (!dut.video_post_idle) bank_write_saw_queue = 1;
+                if (dut.sw_post_accept) posted_bank_writes++;
+            end
             if (ab_read.data_en && ab_read.cycle_valid) native_ticks++;
             if (!dut.usb_joystick_enabled)
                 for (int i = 0; i < 4; i++) expire_tick[i] = native_ticks;
@@ -391,6 +400,36 @@ module tb_vtw_usb_joystick;
         $display("VTW USB TRIGGER ALIASES PASS");
     endtask
 
+    task automatic bank_write_then_paddle(input bit slow_paddles, input bit usb_present);
+        begin_program(2'd3);
+        usb_joystick_active = usb_present;
+        sd_region_en[8] = slow_paddles;
+        sd_duration = 16'd512;
+        immediate(8'hA9, 0);
+        // Keep RAM reads on main while building up posted writes.
+        repeat (12) absolute(8'h8D, 16'hC002);
+        immediate(8'hA9, 5);
+        absolute(8'h8D, 16'hC073);
+        save_read(16'hC064, 0);
+        halt_loop(); start_program(); wait_marker(0);
+        check(bank_write_saw_queue, "C073 ordering test started with an empty queue");
+        check(marker_value[0] === (usb_present ? 8'h80 : 8'h35),
+              $sformatf("paddle after STA C073: slow=%b USB=%b got=%02h",
+                        slow_paddles, usb_present, marker_value[0]));
+        // A physical paddle read can get ahead of a posted bank write
+        // when USB emulation is off. Check delivery after the queue drains.
+        if (!usb_present) begin
+            wait (dut.video_post_idle);
+            @(negedge clk);
+        end
+        check(physical_writes[8'h73] == 1 && dut.vsss.sw_ramworks_bank == 5,
+              $sformatf("STA C073 physical writes=%0d bank=%0d", physical_writes[8'h73],
+                        dut.vsss.sw_ramworks_bank));
+        check(triggers == int'(usb_present) && posted_bank_writes == int'(!usb_present),
+              "STA C073 chose the wrong write path or paddle reload count");
+        $display("VTW USB BANK WRITE ORDER PASS: slow=%b USB=%b", slow_paddles, usb_present);
+    endtask
+
     task automatic paddle_alias_case;
         begin_program(2'd3);
         usb_joystick_paddles = 32'h00FF00FF;
@@ -541,6 +580,9 @@ module tb_vtw_usb_joystick;
             check(measured[i] >= measured[0]-1 && measured[i] <= measured[0]+1,
                   "paddle software count depends on selected CPU speed");
         alias_case();
+        bank_write_then_paddle(0, 1);
+        bank_write_then_paddle(1, 1);
+        bank_write_then_paddle(0, 0);
         paddle_alias_case();
         pause_and_snapshot_case();
         disconnect_pending_case(0);

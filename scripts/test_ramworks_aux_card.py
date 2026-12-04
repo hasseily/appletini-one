@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
@@ -51,7 +52,9 @@ def test_ramworks_bank_select_reaches_16mb() -> None:
     # A fixed-width copy lost 80STORE when the bank register grew.
     require("TranslateState turbo_mapping;" in vtw_core and
             "wire [18:0] turbo_mapping" not in vtw_core and
-            "(turbo_mapping != turbo_mapping_q)" in vtw_core,
+            "TranslateState turbo_mapping_q;" in vtw_core and
+            "turbo_mapping_changed_q <= turbo_mapping != turbo_mapping_q;" in vtw_core and
+            re.search(r"\bwire turbo_remap\s*=[^;]*\bturbo_mapping_changed_q\b", vtw_core) is not None,
             "the TURBO cache must compare the complete translation state")
     require("ramworks_16mb_q <= as_common.wdata[1];" in apple_top and
             apple_top.count(".ramworks_16mb(ramworks_16mb_q),") == 2,

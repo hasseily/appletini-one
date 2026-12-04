@@ -250,6 +250,10 @@ and keep their RamWorks and TransWarp speed effects. An axis value selects
 `4 + 11 * value` native Apple cycles, matching ONE//e. Timers continue while
 the CPU is paused, and each trigger takes a fresh snapshot of the axes.
 
+With USB paddles active, TURBO waits for a RamWorks bank write at `$C073`
+to reach the Apple bus before continuing. An immediate paddle read then
+sees the new timer. With USB paddles disconnected, TURBO can queue the write.
+
 Actual USB paddle measurement runs at native speed, including TURBO and
 presets with the optional **Slow Paddles/joystick** setting disabled. Exact
 `$C070` or a paddle read opens this measurement window; incidental bank or

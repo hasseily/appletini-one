@@ -39,6 +39,7 @@ module disk2_card (
     input  logic [3:0]               vtw_cycle_ticks,
     input  logic                     vtw_native_cycle_active,
     output logic                     vtw_time_ready,
+    output logic                     vtw_cache_time_ready,
     output logic                     vtw_write_timing_active,
 
     output logic                     sound_spinning,
@@ -390,23 +391,24 @@ module disk2_card (
     wire vtw_tick_available = (vtw_ticks_pending_q != 5'd0) || vtw_cycle_tick;
     wire vtw_replay_tick = vtw_virtual_time && vtw_tick_available &&
                            vtw_sequencer_ready;
-    // Keep the live session bypass at the final gate. Repeating it inside
-    // both readiness terms adds logic from ONE//e ownership to TURBO writes.
-    // Native cycles still require media readiness; only virtual cycles need
-    // the position and WOZ sequencer guards. Local replay stays unchanged.
+    // Resolve media and replay readiness in parallel with the bus-mode
+    // decision. An active native cycle may skip only the virtual sequencer.
+    wire vtw_tick_ready = vtw_ticks_pending_q == 0 &&
+                          !(vtw_cycle_tick && vtw_tick_count > 1);
+    wire vtw_loaded_line = vtw_media_snapshot_valid && vtw_drive_loaded_q && stream_line_hit_q;
+    wire vtw_virtual_position_ready = vtw_stream_pos_match_q &&
+        (!track_woz_q || (!woz_weak_refill_pending_q && woz_weak_refill_stage_q == 0 &&
+                          vtw_woz_cell_due_valid_q && (!vtw_woz_cell_due_q || woz_cached_ready_q)));
+    (* keep = "true" *) wire vtw_virtual_ready = vtw_tick_ready &&
+        (vtw_write_timing_active || !vtw_drive_spinning_q ||
+         (vtw_media_snapshot_valid && !vtw_media_wait_q) ||
+         (vtw_loaded_line && vtw_virtual_position_ready));
+    (* keep = "true" *) wire vtw_native_ready = vtw_tick_ready && vtw_loaded_line;
+    // A cached CPU access cannot be a native Disk II bus cycle. The
+    // caller gates this result with its registered slot policy and ownership.
+    assign vtw_cache_time_ready = !enabled || !ab_read.res || vtw_virtual_ready;
     assign vtw_time_ready = !vtw_active || !enabled || !ab_read.res ||
-        (vtw_ticks_pending_q == 5'd0 &&
-         !(vtw_cycle_tick && vtw_tick_count > 4'd1) &&
-         (vtw_write_timing_active || !vtw_drive_spinning_q ||
-          (vtw_media_snapshot_valid &&
-           (!vtw_media_wait_q ||
-            (vtw_drive_loaded_q && stream_line_hit_q &&
-             (vtw_native_cycle_active ||
-              (vtw_stream_pos_match_q &&
-               (!track_woz_q ||
-                (!woz_weak_refill_pending_q && woz_weak_refill_stage_q == 2'd0 &&
-                 vtw_woz_cell_due_valid_q &&
-                 (!vtw_woz_cell_due_q || woz_cached_ready_q))))))))));
+                            vtw_virtual_ready || (vtw_native_cycle_active && vtw_native_ready);
 
     always_ff @(posedge clk) begin
         if (!rstn || !enabled || !ab_read.res || !vtw_active)

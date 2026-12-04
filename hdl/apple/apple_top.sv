@@ -1,5 +1,4 @@
 module apple_top(
-    input wire onee_cpu_source,
     input clk,
     // 4-bit reset bus from proc_sys_reset_0 (C_NUM_PERP_ARESETN=8). Each bit
     // is functionally identical (same source, same deassert cycle) but the
@@ -1070,7 +1069,7 @@ module apple_top(
     logic vtw_d2_cycle_tick;
     logic [3:0] vtw_d2_cycle_ticks;
     logic vtw_d2_native_cycle_active;
-    logic vtw_d2_time_ready;
+    logic vtw_d2_time_ready, vtw_d2_cache_time_ready;
     logic vtw_d2_write_timing_active;
     logic disk2_sound_spinning;
     logic [7:0] disk2_sound_qtrack;
@@ -1553,6 +1552,7 @@ module apple_top(
         .apple_nmi_pin(apple_nmi_pin),
         .tini_5v_pin(1'b0),
         .board_b1_valid(board_b1_valid),
+        .board_is_b1(board_is_b1),
         .apple_iosel_n_pin(apple_iosel_n_pin),
         .apple_iostrb_n_pin(apple_iostrb_n_pin),
         .apple_dma_in_pin(apple_dma_in_pin),
@@ -2070,6 +2070,7 @@ module apple_top(
         .vtw_cycle_ticks(vtw_d2_cycle_ticks),
         .vtw_native_cycle_active(vtw_d2_native_cycle_active),
         .vtw_time_ready(vtw_d2_time_ready),
+        .vtw_cache_time_ready(vtw_d2_cache_time_ready),
         .vtw_write_timing_active(vtw_d2_write_timing_active),
         .sound_spinning(disk2_sound_spinning),
         .sound_qtrack(disk2_sound_qtrack),
@@ -2637,12 +2638,13 @@ module apple_top(
     );
 
     vtw_core_top vtw_core_top_i (
-        .cpu_clock_source(onee_cpu_source),
         .clk(clk),
         .rstn(rstn[1]),
         .enable(vtw_enable_eff),
         .host_is_iiplus(vtw_host_is_iiplus_eff),
         .virtual_motherboard(onee_enable_effective),
+        .cpu_65c02(vtw_ctrl_q[10] && (onee_enable_effective ||
+                    (vtw_machine_ok_q && !machine_identity_iigs && !machine_identity_fault))),
         .core_run(vtw_ctrl_q[1]),
         .pause(vtw_ctrl_q[8]),
         .assert_apple_res(vtw_ctrl_q[4]),
@@ -2671,6 +2673,7 @@ module apple_top(
         .d2_cycle_ticks(vtw_d2_cycle_ticks),
         .d2_native_cycle_active(vtw_d2_native_cycle_active),
         .d2_time_ready(vtw_d2_time_ready),
+        .d2_cache_time_ready(!vtw_bus_owned || !vtw_disk2_policy_q || vtw_d2_cache_time_ready),
         .d2_write_timing_active(vtw_d2_write_timing_active),
         .ramworks_en(ramworks_en_q),
         .ramworks_16mb(ramworks_16mb_q),

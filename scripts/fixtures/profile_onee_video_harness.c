@@ -172,6 +172,7 @@ int main(void)
     menu.platform.restore_onee_mode_intent = restore_mode;
     menu.onee_persisted_enabled = 1;
     menu.onee_video_50hz = 1;
+    menu.vtw_cpu = VTW_CPU_65C02;
     CHECK(config_menu_save_profile_settings(&menu, "0:/profiles/PAL"), "save PAL profile");
     pal = file_for("0:/profiles/PAL/appletini_cfg.txt", 0);
     CHECK(strstr(pal->bytes, "onee.video.standard=PAL\n"), "PAL serialized into profile");
@@ -179,9 +180,12 @@ int main(void)
           "profile omits global enable latch");
     memcpy(saved_pal, pal->bytes, pal->length + 1);
     menu.onee_video_50hz = 0;
+    menu.vtw_cpu = VTW_CPU_65816;
     CHECK(config_menu_save_profile_settings(&menu, "0:/profiles/NTSC"), "save NTSC profile");
     ntsc = file_for("0:/profiles/NTSC/appletini_cfg.txt", 0);
     CHECK(strstr(ntsc->bytes, "onee.video.standard=NTSC\n"), "NTSC serialized into profile");
+    CHECK(strstr(pal->bytes, "vtw.cpu=65C02\n") &&
+          strstr(ntsc->bytes, "vtw.cpu=65816\n"), "save both CPU selections");
     saved_pal_writes = pal->writes;
     saved_ntsc_writes = ntsc->writes;
     puts("PASS PAL/NTSC profile serialization excludes global enable");
@@ -189,11 +193,13 @@ int main(void)
     menu.onee_persisted_enabled = 0;
     active = 0;
     verify_load(&menu, "0:/profiles/PAL", 1);
+    CHECK(menu.vtw_cpu == VTW_CPU_65C02, "load 65C02 profile");
     CHECK(active == 0 && strcmp(config_menu_onee_video_standard_text(&menu), "PAL (pending reset)") == 0,
           "PAL desired does not immediately switch active NTSC");
     menu.onee_persisted_enabled = 1;
     active = 1;
     verify_load(&menu, "0:/profiles/NTSC", 0);
+    CHECK(menu.vtw_cpu == VTW_CPU_65816, "load 65816 profile");
     CHECK(active == 1 && strcmp(config_menu_onee_video_standard_text(&menu), "NTSC (pending reset)") == 0,
           "NTSC desired does not immediately switch active PAL");
     verify_load(&menu, "0:/profiles/PAL", 1);
@@ -204,6 +210,7 @@ int main(void)
     raw_profile("0:/profiles/legacy", "appletini.config.version=117\nram.enabled=ON\n");
     menu.onee_video_50hz = 1;
     verify_load(&menu, "0:/profiles/legacy", 0);
+    CHECK(menu.vtw_cpu == VTW_CPU_DEFAULT, "missing CPU key uses the host default");
     CHECK(config_menu_save_profile_settings(&menu, "0:/profiles/legacy"), "legacy profile can be resaved");
     CHECK(strstr(file_for("0:/profiles/legacy/appletini_cfg.txt", 0)->bytes,
                  "onee.video.standard=NTSC\n"), "legacy resave records explicit default");

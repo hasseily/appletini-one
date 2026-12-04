@@ -1,0 +1,47 @@
+"""Exercise the TransWarp CPU row and the physical/standalone control words."""
+from pathlib import Path
+import re
+import subprocess
+
+from test_onee_input_service import find_native_c_compiler
+from test_usb_gamepad_input import extract_function
+
+ROOT = Path(__file__).resolve().parents[1]
+FRONT = ROOT / "ps_sources/frontend"
+OUT = ROOT / "build/transwarp_cpu_selector"
+
+
+def main():
+    compiler = find_native_c_compiler()
+    if compiler is None:
+        raise RuntimeError("A native C compiler is required")
+    OUT.mkdir(parents=True, exist_ok=True)
+    functions = []
+    for file, names in [
+        ("config_menu_device_tabs.c", ["config_menu_draw_transwarp"]),
+        ("config_menu.c", ["config_menu_vtw_cycle_cpu"]),
+        ("vtw_service.c", ["vtw_service_set_cpu", "vtw_ctrl_value", "vtw_onee_ctrl_value"]),
+    ]:
+        source = (FRONT / file).read_text(encoding="utf-8")
+        for name in names:
+            functions.append(extract_function(source, name)[1])
+    source = (FRONT / "config_menu.c").read_text(encoding="utf-8")
+    for handler in ("config_menu_adjust_focused_value", "config_menu_activate_item"):
+        body = extract_function(source, handler)[1]
+        if not re.search(r"menu->item_focus == CONFIG_TRANSWARP_ITEM_CPU\)\s*\{\s*"
+                         r"config_menu_vtw_cycle_cpu\(menu\);", body):
+            raise RuntimeError(f"CPU row has no input handler in {handler}")
+    (OUT / "cpu_under_test.inc").write_text("\n".join(functions), encoding="utf-8")
+    (OUT / "ff.h").write_text(
+        "#pragma once\ntypedef unsigned UINT; typedef unsigned char BYTE; "
+        "typedef int FRESULT; typedef struct {int unused;} FIL, DIR, FILINFO;\n")
+    (OUT / "xiicps.h").write_text("#pragma once\ntypedef struct {int unused;} XIicPs;\n")
+    executable = OUT / "cpu_selector.exe"
+    subprocess.run([compiler, "-std=c11", "-Werror=implicit-function-declaration",
+                    "-I", FRONT, "-I", OUT, ROOT / "scripts/fixtures/transwarp_cpu_selector.c",
+                    "-o", executable], check=True)
+    subprocess.run([executable], check=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -110,6 +110,7 @@ module tb_slot2_data_phase;
             .dbg_vbl_pending(), .dbg_irq_pending()
         );
         boot_menu_card boot_i (
+            .accelerator_owns_bus(1'b0),
             .clk(clk), .rstn(resetn), .ab_read(boot_bus[view]), .sss(sss),
             .end_physical_session(1'b0), .smartport_boot_opcode(8'hC9),
             .smartport_handoff_enabled(1'b1), .disk2_enabled(1'b1), .apple_video_mode_valid(1'b1),

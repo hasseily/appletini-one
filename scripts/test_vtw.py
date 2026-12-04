@@ -17,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from p65c816_sources import SOURCES as P65C816_SOURCES, xsim_glbl
+
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "build" / "vtw_sim"
@@ -34,6 +36,7 @@ SOURCES = [
     "hdl/apple/vtw_shadow.sv",
     "hdl/apple/vtw_shadow_host_port.sv",
     "hdl/apple/vtw_bus_engine.sv",
+    *P65C816_SOURCES,
     "hdl/apple/w65c02_core.sv",
     "hdl/apple/vtw_turbo_cache.sv",
     "hdl/apple/vtw_video_coalescer.sv",
@@ -82,6 +85,8 @@ MEM_FILES = [
 ]
 
 BENCHES = [
+    ("tb_onee_65816_turbo", "ONE//e 65816 TURBO PASS"),
+    ("tb_vtw_native_65816", "VTW NATIVE 65816 PASS"),
     ("tb_apple_bus_addr_enable", "APPLE BUS ADDR ENABLE PASS"),
     ("tb_phi0_edge_lockout", "PHI0 EDGE LOCKOUT PASS"),
     ("tb_apple_video_standard_detect", "APPLE VIDEO STANDARD DETECT PASS"),
@@ -313,7 +318,7 @@ def static_checks() -> None:
             "core_ab.data        = cycle_wdata_q;" in core_top and
             "core_ab.serve_en    = ssm_apply_pulse;" in core_top and
             "core_ab.data_en     = ssm_apply_pulse;" in core_top and
-            "assign ssm_pulse       = core_active && (xstate_q == X_CAPTURE);"
+            "assign ssm_pulse       = core_active && request_ready && core_legacy_access && (xstate_q == X_CAPTURE);"
             in core_top and
             "assign ssm_apply_pulse = core_active && (xstate_q == X_ROUTE);"
             in core_top and
@@ -372,7 +377,8 @@ def static_checks() -> None:
             in core_top and
             "d2_cycle_tick_q <= d2_cycle_tick_accept;" in core_top and
             "d2_cycle_ticks <= core_cycle_ticks;" in core_top and
-            ".cycle_ticks(core_cycle_ticks)" in core_top and
+            ".cycle_ticks(legacy_ticks)" in core_top and
+            "assign core_cycle_ticks = legacy_cpu_q ? legacy_ticks : 4'd1;" in core_top and
             "assign d2_cycle_tick =\n        core_en" not in core_top,
             "vTW must stage each accepted normal Disk II tick and guest-cycle "
             "count together without changing private or native selection")
@@ -764,7 +770,7 @@ def static_checks() -> None:
             "ctrl bit 5 must be reserved for II+ button synthesis")
     require("CARD_CTRL_VTW_CTRL_IIPLUS_BTNS_BIT;" in service,
             "vtw_service must set the II+ button-synthesis bit for II/II+ hosts")
-    require(".sync(core_sync)" in core and
+    require(".sync(legacy_sync)" in core and "acc_vpa && acc_vda" in core and
             "eng_bad_c000_pulse" in core and
             "dbg_trace_selftest_event" in core,
             "vTW must preserve an instruction trail through RESET and freeze "
@@ -844,13 +850,13 @@ def main() -> int:
         static_checks()
         print("PASS static integration checks")
         run(
-            [vivado_tool("xvlog"), "--sv"]
+            [vivado_tool("xvlog"), "--sv", xsim_glbl(vivado_tool("xvlog"))]
             + [str(ROOT / src) for src in SOURCES],
             OUT_DIR / "xvlog.log",
         )
         for bench, _pass in BENCHES:
             run(
-                [vivado_tool("xelab"), bench, "-s", f"{bench}_snap",
+                [vivado_tool("xelab"), bench, "work.glbl", "-s", f"{bench}_snap",
                  "--timescale", "1ns/1ps", "-L", "unisims_ver"],
                 OUT_DIR / f"xelab_{bench}.log",
             )

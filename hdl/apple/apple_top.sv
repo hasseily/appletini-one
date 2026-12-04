@@ -1,4 +1,5 @@
 module apple_top(
+    input wire onee_cpu_source,
     input clk,
     // 4-bit reset bus from proc_sys_reset_0 (C_NUM_PERP_ARESETN=8). Each bit
     // is functionally identical (same source, same deassert cycle) but the
@@ -2263,6 +2264,7 @@ module apple_top(
     end
 
     boot_menu_card boot_menu_card_i (
+        .accelerator_owns_bus(vtw_bus_owned && !onee_enable_effective),
         .clk(clk),
         .rstn(rstn[2]),
         .end_physical_session(physical_bus_isolate || board_park_request),
@@ -2630,10 +2632,12 @@ module apple_top(
         .ps_rdata         (vtw_joystick_ps_rdata),
         .joystick_active  (vtw_usb_joystick_active),
         .joystick_buttons (vtw_usb_joystick_buttons),
-        .joystick_paddles (vtw_usb_joystick_paddles)
+        .joystick_paddles (),
+        .committed_paddles(vtw_usb_joystick_paddles)
     );
 
     vtw_core_top vtw_core_top_i (
+        .cpu_clock_source(onee_cpu_source),
         .clk(clk),
         .rstn(rstn[1]),
         .enable(vtw_enable_eff),

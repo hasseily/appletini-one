@@ -148,7 +148,7 @@ module tb_vtw_disk2_speed_matrix;
     end
 
     vtw_core_top dut (
-        .clk(clk), .rstn(rstn), .enable(enable),
+        .cpu_clock_source(clk), .clk(clk), .rstn(rstn), .enable(enable),
         .host_is_iiplus(1'b0), .virtual_motherboard(1'b0),
         .core_run(core_run),
         .pause(1'b0),

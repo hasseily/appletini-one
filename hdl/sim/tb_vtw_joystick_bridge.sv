@@ -14,6 +14,7 @@ module tb_vtw_joystick_bridge;
     wire joystick_active;
     wire [2:0] joystick_buttons;
     wire [31:0] joystick_paddles;
+    wire [31:0] committed_paddles;
     integer checks = 0;
 
     vtw_joystick_bridge dut (.*);
@@ -26,6 +27,8 @@ module tb_vtw_joystick_bridge;
                 joystick_paddles !== paddles)
                 $fatal(1, "%s: got active=%b buttons=%b paddles=%h", label,
                        joystick_active, joystick_buttons, joystick_paddles);
+            if (active && committed_paddles !== paddles)
+                $fatal(1, "%s: timer sees %h, expected %h", label, committed_paddles, paddles);
             checks = checks + 1;
         end
     endtask

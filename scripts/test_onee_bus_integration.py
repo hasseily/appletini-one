@@ -8,6 +8,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from p65c816_sources import SOURCES as P65C816_SOURCES, xsim_glbl
+
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "build" / "onee_joined_bus_sim"
@@ -259,6 +261,7 @@ def main() -> int:
         "hdl/apple/apple_bus_write_arbiter.sv",
         "hdl/apple/vtw_shadow.sv",
         "hdl/apple/vtw_bus_engine.sv",
+        *P65C816_SOURCES,
         "hdl/apple/w65c02_core.sv",
         "hdl/apple/vtw_turbo_cache.sv",
         "hdl/apple/vtw_video_coalescer.sv",
@@ -271,12 +274,13 @@ def main() -> int:
         "hdl/sim/tb_onee_joined_bus.sv",
     ]
     run(
-        [vivado_tool("xvlog"), "--sv", *[str(ROOT / path) for path in sources]],
+        [vivado_tool("xvlog"), "--sv", xsim_glbl(vivado_tool("xvlog")), *[str(ROOT / path) for path in sources]],
         "xvlog.log",
     )
     run(
         [
             vivado_tool("xelab"),
+            "work.glbl",
             "tb_onee_joined_bus",
             "-s",
             "tb_onee_joined_bus_snap",

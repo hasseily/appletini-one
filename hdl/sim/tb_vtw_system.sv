@@ -229,7 +229,7 @@ module tb_vtw_system #(
     end
 
     vtw_core_top dut (
-        .clk(clk),
+        .cpu_clock_source(clk), .clk(clk),
         .rstn(rstn),
         .enable(enable),
         .host_is_iiplus(1'b0),
@@ -876,6 +876,8 @@ module tb_vtw_system #(
         fork : dma_wait
             begin
                 wait (apple_dma_pin === 1'b0);
+                $display("Legacy slot takeover B1=%b, PHI0 fall to /DMA low %.2f ns",
+                         BOARD_B1, $realtime - last_fall);
                 disable dma_wait;
             end
             begin

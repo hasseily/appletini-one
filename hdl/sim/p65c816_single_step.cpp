@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <vector>
 
 static uint32_t read32(FILE *file) {
@@ -30,23 +29,16 @@ static std::vector<uint32_t> read_ram(FILE *f,std::vector<uint8_t>&ram,bool load
     return addresses;
 }
 int main(int argc,char **argv) {
-    const bool fold_address=argc==3 && std::strcmp(argv[2],"--fold-address")==0;
-    if(argc!=2 && !fold_address)return 2;
+    if(argc!=2)return 2;
     FILE *f=std::fopen(argv[1],"rb");if(!f)return 2;
     VerilatedContext context;
     VP65C816 cpu(&context);auto *r=cpu.rootp;
     cpu.CE=1;cpu.RDY_IN=1;cpu.IRQ_N=1;cpu.NMI_N=1;cpu.ABORT_N=1;
-    cpu.AHEAD_VALID=0;cpu.AHEAD_DATA=0;cpu.PREPARE=0;
-    unsigned folded=0,expected_folds=0;
     std::vector<uint8_t> ram(1<<24,0);std::vector<uint32_t> touched;
     unsigned count=read32(f),expected_boundaries=read32(f),failures=0,passed=0,known_boundaries=0,groups[512]={0},fields[10]={0},ram_failures=0;
     for(unsigned test=0;test<count;test++) {
         uint32_t opcode=read32(f),index=read32(f),boundary_kind=read32(f);
         State initial=read_state(f),expected=read_state(f);
-        const unsigned low=opcode&15;
-        const bool direct=low==1 || low==5 || low==6 || low==7 || (opcode&31)==0x12;
-        if(fold_address && (low==13 || low==15 || (opcode&31)==25 ||
-                            (direct && (initial.d&255)==0)))expected_folds++;
         for(auto address:touched)ram[address]=0;touched.clear();
         auto initial_ram=read_ram(f,ram,true),expected_ram=read_ram(f,ram,false);
         unsigned expected_cycles=read32(f);
@@ -60,12 +52,12 @@ int main(int argc,char **argv) {
         for(unsigned i=0;i<initial_ram.size();i+=2)touched.push_back(initial_ram[i]);
         cpu.CLK=0;cpu.RST_N=0;cpu.eval();cpu.CLK=1;cpu.eval();cpu.CLK=0;cpu.eval();
         cpu.RST_N=1;
-        r->P65C816__DOT__A=initial.a;r->P65C816__DOT__X=initial.x;r->P65C816__DOT__Y=initial.y;
+        r->P65C816__DOT__a_store=initial.a;r->P65C816__DOT__x_store=initial.x;r->P65C816__DOT__y_store=initial.y;
         // The input suite permits arbitrary S high bytes when E=1, but a
         // running 65816 has the hard-wired emulation stack page $01.
         const uint16_t stack=initial.e ? 0x100|(initial.s&255) : initial.s;
         r->P65C816__DOT__SP=stack;r->P65C816__DOT__SPW=stack;
-        r->P65C816__DOT__P=initial.p|(initial.e<<8);r->P65C816__DOT__oldXF=(initial.p>>4)&1;
+        r->P65C816__DOT__p_store=initial.p|(initial.e<<8);r->P65C816__DOT__oldXF=(initial.p>>4)&1;
         r->P65C816__DOT__PBR=initial.pbr;r->P65C816__DOT__DBR=initial.dbr;r->P65C816__DOT__D=initial.d;
         r->P65C816__DOT__AddrGen__DOT__PCr=initial.pc;
         r->P65C816__DOT__GotInterrupt=0;r->P65C816__DOT__IsResetInterrupt=0;
@@ -73,27 +65,11 @@ int main(int argc,char **argv) {
         bool completed=false;
         const bool move=opcode==0x44 || opcode==0x54;
         for(unsigned cycle=0;cycle<(move?expected_cycles:64);cycle++) {
-            const auto address=cpu.A_OUT;
-            cpu.D_IN=ram[address];
-            cpu.AHEAD_VALID=fold_address && cpu.VDA && cpu.VPA;
-            cpu.AHEAD_DATA=ram[(address&0xff0000U)|((address+1)&0xffffU)];
-            // Each retiring edge arms the default fetch controls. Exercise
-            // this next-edge path for qualified bank-zero opcode fetches.
-            if (!fold_address || !cpu.BANK0_OPCODE) {
-                cpu.PREPARE=1;
-                cpu.CE=0;
-                cpu.eval();
-                cpu.CLK=1;cpu.eval();cpu.CLK=0;cpu.eval();
-            }
-            cpu.PREPARE=0;
-            cpu.CE=1;
+            cpu.D_IN=ram[cpu.A_OUT];
+            cpu.DIN_USE_L0=(cycle+test)&1;
+            cpu.DIN_L0=cpu.DIN_USE_L0 ? cpu.D_IN : cpu.D_IN ^ 0xff;
+            cpu.DIN_OTHER=cpu.DIN_USE_L0 ? cpu.D_IN ^ 0xff : cpu.D_IN;
             cpu.eval();
-            if (cpu.BANK0_PC_READ && (!cpu.WE || cpu.A_OUT != cpu.DEBUG_PC)) {
-                std::fprintf(stderr, "Bank-zero PC read disagrees with address bus at %06x\n",
-                             static_cast<unsigned>(cpu.A_OUT));
-                return 1;
-            }
-            if(cpu.FOLD_ADDRESS && r->P65C816__DOT__EN)folded++;
             if(!cpu.WE && (cpu.VDA || cpu.VPA)) {
                 ram[cpu.A_OUT]=cpu.D_OUT;touched.push_back(cpu.A_OUT);
                 if(boundary_kind){writes.push_back(cpu.A_OUT);writes.push_back(cpu.D_OUT);}
@@ -153,9 +129,5 @@ int main(int argc,char **argv) {
     for(unsigned group=0;group<512;group++)if(groups[group])std::printf("Failures opcode=%02x mode=%s count=%u\n",group&255,group&256?"emulation":"native",groups[group]);
     for(unsigned field=0;field<10;field++)if(fields[field])std::printf("Field failure[%u]=%u\n",field,fields[field]);
     if(ram_failures)std::printf("RAM mismatches=%u\n",ram_failures);
-    if(fold_address){
-        std::printf("Folded address operands: %u (expected %u)\n",folded,expected_folds);
-        if(folded!=expected_folds)failures++;
-    }
     std::fflush(stdout);std::fclose(f);return failures?1:0;
 }

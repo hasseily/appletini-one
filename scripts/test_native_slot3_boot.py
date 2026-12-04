@@ -54,11 +54,12 @@ class AppleMemory:
     """
 
     def __init__(self, rom, slot, c8, physical_aux=False, provided=False,
-                 virtual_aux=False):
+                 virtual_aux=False, accelerator_owns_bus=False):
         self.rom, self.slot, self.c8 = rom, slot, bytearray(c8)
         self.ram, self.aux = bytearray(65536), bytearray(65536)
         self.physical_aux, self.provided = physical_aux, provided
         self.virtual_aux = virtual_aux
+        self.accelerator_owns_bus = accelerator_owns_bus
         self.intcx = self.slot3_external = self.altzp = self.store80 = self.page2 = False
         self.intc8 = False
         self.boot_mapping = False
@@ -76,6 +77,8 @@ class AppleMemory:
             return [self[a] for a in range(*address.indices(65536))]
         address &= 65535
         if 0xC000 <= address < 0xC100:
+            if address == 0xC0F2:
+                return 0x80 if self.accelerator_owns_bus else 0
             if address in (0xC000, 0xC010):
                 return 0
             status = {0xC015: self.intcx, 0xC016: self.altzp,
@@ -183,6 +186,14 @@ def cold_probe(cpu, memory):
     assert memory.slot3_external == (not memory.aux_available)
 
 
+def enter_machine_report(cpu, symbols, hook=None):
+    # boot_continue sends CMD_WINDOW_BEGIN first. bm_cmd also loads Y
+    # from SLOT16 for the card's indexed ownership-status read.
+    cpu.a = symbols["CMD_WINDOW_BEGIN"]
+    call(cpu, symbols["BM_CMD"])
+    call(cpu, symbols["MACHINE_ID_REPORT"], hook)
+
+
 def boot_report(cpu, memory, symbols, selector, old=False):
     memory.boot_mapping = True
     memory.ram[0xCA00] = 0x70  # Actual boot ROM's SLOT16 scratch register.
@@ -203,7 +214,7 @@ def boot_report(cpu, memory, symbols, selector, old=False):
                 memory.c8[symbols["NATIVE_SLOT3_CONTROL"] + 1 - 0xC800] = int(selector)
                 memory.c8[gate + 1 - 0xC800] = 0
 
-    call(cpu, symbols["MACHINE_ID_REPORT"], acknowledgement)
+    enter_machine_report(cpu, symbols, acknowledgement)
     memory.boot_mapping = False
     memory.intc8 = False
     if not old:
@@ -301,7 +312,7 @@ def main():
 
     # vTW's private aux RAM already exists before its ROM cold probe. The native
     # selector stays zero; its own cold ROM and PR#3 path still choose 80 columns.
-    virtual = AppleMemory(rom, slot, c8, virtual_aux=True)
+    virtual = AppleMemory(rom, slot, c8, virtual_aux=True, accelerator_owns_bus=True)
     cpu = MPU(memory=virtual)
     cold_probe(cpu, virtual)
     assert virtual.slot3_external is False
@@ -310,8 +321,8 @@ def main():
     virtual.ram[0xCA00] = 0x70
     virtual.c8[symbols["VTW_BOOT_GATE_CONTROL"] + 1 - 0xC800] = 0
     virtual.c8[symbols["NATIVE_SLOT3_CONTROL"] + 1 - 0xC800] = 0
-    call(cpu, symbols["MACHINE_ID_REPORT"])
-    assert virtual.events == [0x26, 0x31, 0x22]  # The probe sees private vTW RAM.
+    enter_machine_report(cpu, symbols)
+    assert virtual.events == [symbols["CMD_WINDOW_BEGIN"]]  # Keep the physical host report.
     assert virtual.c00a_writes == native_c3_writes
     virtual.boot_mapping = virtual.intc8 = False
     assert prodos_slot_scan(cpu, virtual, prodos) == 0x8E

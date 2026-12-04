@@ -403,6 +403,13 @@ machine_id_report:
           lda #$00
           sta VBL_MODE
           sta SAVED_KEY
+          ; bm_cmd left Y at the slot I/O offset. Only our own bus master
+          ; sets bit 7. Its cold scan runs an enhanced IIe ROM after the
+          ; motherboard CPU has already reported the physical host.
+          lda BM_IO+2,y
+          bpl mid_detect
+          rts
+mid_detect:
           sec
           .byte $C2,$01
           bcc mid_counter

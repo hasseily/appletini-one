@@ -111,7 +111,7 @@ module tb_vtw_usb_joystick;
     end
 
     vtw_core_top dut (
-        .clk(clk), .rstn(rstn), .enable(enable),
+        .cpu_clock_source(clk), .clk(clk), .rstn(rstn), .enable(enable),
         .host_is_iiplus(host_is_iiplus), .virtual_motherboard(virtual_motherboard),
         .core_run(core_run),
         .pause(pause),
@@ -372,7 +372,8 @@ module tb_vtw_usb_joystick;
         halt_loop(); start_program(); wait_marker(0);
         check(triggers == 30 && dut.usb_paddle_active_q == 4'hF &&
               !dut.usb_paddle_poll_q && dut.eff_mode == 2'd3,
-              "incidental trigger aliases started USB slowdown or lost a trigger");
+              $sformatf("C07x aliases: triggers=%0d/30 active=%h/F poll=%b/0 speed=%0d/3",
+                        triggers, dut.usb_paddle_active_q, dut.usb_paddle_poll_q, dut.eff_mode));
         for (int i = 1; i < 16; i++)
             check(physical_reads[8'h70+i] == 1 && physical_writes[8'h70+i] == 1,
                   "C07x alias lost its physical transaction");

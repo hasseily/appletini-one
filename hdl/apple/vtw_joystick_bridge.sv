@@ -19,7 +19,8 @@ module vtw_joystick_bridge (
     output logic [31:0] ps_rdata,
     output wire         joystick_active,
     output wire [2:0]   joystick_buttons,
-    output wire [31:0]  joystick_paddles
+    output wire [31:0]  joystick_paddles,
+    output wire [31:0]  committed_paddles
 );
     localparam logic [7:0] REG_PADDLES = 8'hAB;
     localparam logic [7:0] REG_CONTROL = 8'hAC;
@@ -34,6 +35,9 @@ module vtw_joystick_bridge (
     assign joystick_active = bridge_enabled && present_q;
     assign joystick_buttons = joystick_active ? buttons_q : 3'b000;
     assign joystick_paddles = joystick_active ? paddles_q : NEUTRAL_PADDLES;
+    // The timer already gates every reload with joystick_active. Feed
+    // its width calculation straight from the registered axis values.
+    assign committed_paddles = paddles_q;
 
     always_comb begin
         ps_rdata = 32'd0;

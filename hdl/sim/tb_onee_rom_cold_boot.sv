@@ -199,7 +199,7 @@ module tb_onee_rom_cold_boot #(
     logic [31:0] bus_cycles;
 
     vtw_core_top core_i (
-        .clk(clk),
+        .cpu_clock_source(clk), .clk(clk),
         .rstn(resetn),
         .enable(vtw_enable),
         .host_is_iiplus(1'b0),
@@ -496,7 +496,9 @@ module tb_onee_rom_cold_boot #(
                     disable wait_for_warm_vector;
                 end
                 begin
-                    #4ms;
+                    // The real ROM runs its delay loop before consulting
+                    // $03F2. Give it the same budget as the cold ROM scan.
+                    #12ms;
                     $fatal(1,
                            "ONEE ROM BOOT FAIL: valid warm signature did not take stale $0400 vector PC=%04X",
                            dbg_core_pc);
@@ -534,7 +536,7 @@ module tb_onee_rom_cold_boot #(
     end
 
     initial begin
-        #35ms;
+        #39ms;
         $fatal(1, "ONEE ROM BOOT FAIL: timeout");
     end
 

@@ -68,7 +68,10 @@ module w65c02_core #(
     output logic [7:0]  debug_a,
     output logic [7:0]  debug_x,
     output logic [7:0]  debug_y,
-    output logic [7:0]  debug_p
+    output logic [7:0]  debug_p,
+    // Predicted operand count for a cache lookup. pc_move confirms fusion
+    // after interrupts have had their opportunity to take the bus.
+    output wire  [1:0]  prefetch_operand_count
 );
     localparam int P_C = 0;
     localparam int P_Z = 1;
@@ -1150,14 +1153,16 @@ module w65c02_core #(
     // form needs no adder; it leaves out $CFFE and $CFFF, where no code of
     // untimed memory is.
     wire fuse_pc_ok = pc_q[15:12] != 4'hC && pc_q[15:1] != 15'h5FFF;
-    wire fuse_env = state_q == ST_FETCH && turbo_requested && !fetch_interrupt &&
+    wire fuse_env = state_q == ST_FETCH && turbo_requested &&
                     fuse_pc_ok && ahead_valid[0];
     // A taken branch reads the page of the next PC twice. The indexed dummy
     // read is at the target or at PC+2: take the short way only when the
     // two are not I/O. No decimal immediate: it has its extra cycle.
-    wire fuse_go = fuse_env && fuse.valid &&
+    wire fuse_candidate = fuse_env && fuse.valid &&
         (!fuse.two || ahead_valid[1]) &&
         (!(fuse.absx || fuse.absy) || ahead1[7:4] != 4'hC);
+    assign prefetch_operand_count = !fuse_candidate ? 2'd0 : fuse.two ? 2'd2 : 2'd1;
+    wire fuse_go = fuse_candidate && !fetch_interrupt;
     assign fused_bytes = !fuse_go ? 2'd0 : fuse.two ? 2'd2 : 2'd1;
 
     // The work of ST_OPERAND (and ST_ABS_HI) with the bytes read ahead.

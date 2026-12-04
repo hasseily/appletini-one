@@ -67,6 +67,7 @@ module tb_iigs_live_slots;
         .host_reply(slot5_host_reply)
     );
     boot_menu_card boot (
+        .accelerator_owns_bus(1'b0),
         .clk, .rstn(resetn), .ab_read(boot_bus), .sss,
         .disk2_enabled(1'b0), .apple_video_mode_valid(1'b1),
         .apple_video_mode_50hz(1'b0), .as_common, .as_client(as_if),

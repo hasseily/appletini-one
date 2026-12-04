@@ -24,20 +24,22 @@
 import P65C816_pkg::*;
 
 // Multitini port, 2026-10-14: reproduced by scripts/port_apple_iigs_core.py.
-// Synchronous block-ROM lookup retains the original one-edge microcode
+// Registered LUT decode retains the original one-edge microcode
 // timing; only its small default-word selector has asynchronous reset.
-module mcode
+module mcode #(parameter FETCH_LANES=0)
   (
    input       CLK,
    input       RST_N,
    input       EN,
-   input       W65C02,
+   input FETCH=0, FORCE_BRK=0, USE_L0=0,
+   input [7:0] OP_L0=0, OP_OTHER=0,
    input [7:0] IR,
    input [3:0] STATE,
-   output MCode_r   M,
-   output logic [1:0] low_address_source
+   output logic [3:0] BANK_MODE,
+   output logic [9:0] LOW_MODE,
+   output MCode_r   M
    );
-localparam logic [52:0] MICROCODE [0:2047] = '{
+(* rom_style="distributed" *) logic [52:0] M_TAB[0:2047] = '{
 // 00 BRK
 {3'b111, 4'b0000, 2'b00, 3'b000, 2'b00, 2'b00, 8'b00000000, 3'b001, 3'b000, 3'b000, 2'b00, 6'b000000, 5'b00000, 2'b00, 3'b000, 2'b00}, // ['PC++']
 {3'b000, 4'b1100, 2'b00, 3'b000, 2'b00, 2'b00, 8'b00000000, 3'b000, 3'b011, 3'b000, 2'b00, 6'b000000, 5'b00000, 2'b00, 3'b100, 2'b10}, // ['PBR->[00:SP--]']
@@ -2343,138 +2345,6 @@ localparam logic [52:0] MICROCODE [0:2047] = '{
 {3'bXXX, 4'bXXXX, 2'bXX, 3'bXXX, 2'bXX, 2'bXX, 8'bXXXXXXXX, 3'bXXX, 3'bXXX, 3'bXXX, 2'bXX, 6'bXXXXXX, 5'bXXXXX, 2'bXX, 3'bXXX, 2'bXX},
 {3'bXXX, 4'bXXXX, 2'bXX, 3'bXXX, 2'bXX, 2'bXX, 8'bXXXXXXXX, 3'bXXX, 3'bXXX, 3'bXXX, 2'bXX, 6'bXXXXXX, 5'bXXXXX, 2'bXX, 3'bXXX, 2'bXX}};
 
-   // Each of these 65816 implied instructions has just one word. Its
-   // unused slots hold the 65C02-only sequences in the same block RAM.
-   function automatic logic [7:0] compat_page(input w65_group_t group);
-      case (group)
-         W65_IMM:        return 8'h18;
-         W65_ZP:         return 8'h38;
-         W65_ZPX:        return 8'h58;
-         W65_ABS:        return 8'h78;
-         W65_BIT_WRITE:  return 8'h88;
-         W65_BIT_BRANCH: return 8'hA8;
-         W65_JSR:        return 8'hC8;
-         W65_RTI:        return 8'h98;
-         W65_JMP_IND:    return 8'h8A;
-         W65_DECIMAL:    return 8'h2A;
-         default:        return 8'h00;
-      endcase
-   endfunction
-
-   function automatic MicroInst_r compat_word(input w65_group_t group, input int step);
-      MicroInst_r word;
-      word = '0;
-      word.va = 2'b01;
-      word.loadPC = 3'b001;
-      case (group)
-         W65_JSR: begin
-            case (step)
-               1: ; // fetch low target byte into DR
-               2,3,4: begin
-                  word.va = 2'b10;
-                  word.addrBus = 4'b1100;
-                  word.loadPC = 0;
-                  if (step != 2) begin
-                     word.outBus = 3'b010;
-                     word.byteSel = step == 3 ? 2'b10 : 2'b01;
-                     word.loadSP = 3'b011;
-                  end
-               end
-               5: begin word.loadPC = 3'b010; word.stateCtrl = 3'b010; end
-               default: ;
-            endcase
-            return word;
-         end
-         W65_RTI: begin
-            word.loadPC = 0;
-            if (step != 1) begin word.va = 2'b10; word.addrBus = 4'b1100; end
-            if (step >= 2 && step <= 4) word.loadSP = 3'b001;
-            if (step == 3) word.loadP = 3'b011;
-            if (step == 5) begin word.loadPC = 3'b010; word.stateCtrl = 3'b010; end
-            return word;
-         end
-         W65_JMP_IND: begin
-            word = MICROCODE[8'h6C * 8 + (step < 5 ? step - 1 : 3)];
-            if (step == 4) begin word.loadPC = 0; word.stateCtrl = 0; end
-            return word;
-         end
-         W65_DECIMAL: begin
-            word.loadPC = 0;
-            word.va = 2'b10;
-            word.stateCtrl = 3'b010;
-            return word;
-         end
-         default: ;
-      endcase
-      if (step == 1) begin
-         if (group == W65_IMM)
-            word.stateCtrl = 3'b010;
-         else if (group != W65_ABS)
-            word.addrCtrl = 8'hB4; // operand to direct-page address
-      end else if (group == W65_ABS) begin
-         // Read the high instruction byte twice. Increment on the last read.
-         word.loadPC = step == 3 ? 3'b001 : 3'b000;
-         word.stateCtrl = step == 3 ? 3'b010 : 3'b000;
-      end else if (group == W65_BIT_BRANCH && step >= 4) begin
-         // The bit test decides at step four. A taken branch then uses the
-         // usual signed PC adder and its page-cross condition.
-         if (step == 5) begin
-            word.loadPC = 3'b100;
-            word.stateCtrl = 3'b011;
-         end else if (step == 6) begin
-            word.loadPC = 3'b000;
-            word.stateCtrl = 3'b010;
-            word.va = 2'b10;
-         end
-      end else begin
-         word.loadPC = 0;
-         word.va = 2'b10;
-         word.addrBus = 4'b0011; // bank zero, direct page
-         case (group)
-            W65_ZP: word.stateCtrl = 3'b010;
-            W65_ZPX: begin
-               if (step == 2) word.addrCtrl = 8'h90; // DL + X to DL
-               else word.stateCtrl = 3'b010;
-            end
-            W65_BIT_WRITE, W65_BIT_BRANCH: begin
-               if (step == 2) begin
-                  word.loadT = 2'b01;
-                  word.byteSel = 2'b01;
-               end
-               if (group == W65_BIT_WRITE && step == 4) begin
-                  word.stateCtrl = 3'b010;
-                  word.outBus = 3'b111;
-               end
-            end
-            default: ;
-         endcase
-      end
-      return word;
-   endfunction
-
-   function automatic int compat_length(input w65_group_t group);
-      case (group)
-         W65_IMM: return 1;
-         W65_ZP: return 2;
-         W65_ZPX, W65_ABS: return 3;
-         W65_BIT_WRITE: return 4;
-         W65_BIT_BRANCH: return 6;
-         W65_JSR, W65_RTI, W65_JMP_IND: return 5;
-         W65_DECIMAL: return 1;
-         default: return 0;
-      endcase
-   endfunction
-   typedef logic [52:0] control_table_t [0:2047];
-   function automatic control_table_t build_table();
-      control_table_t result;
-      result = MICROCODE;
-      for (int g = int'(W65_IMM); g <= int'(W65_DECIMAL); ++g)
-         for (int s = 1; s <= compat_length(w65_group_t'(g)); ++s)
-            result[int'(compat_page(w65_group_t'(g))) * 8 + s] = compat_word(w65_group_t'(g),s);
-      return result;
-   endfunction
-   localparam control_table_t TABLE = build_table();
-   (* rom_style="block" *) logic [52:0] M_TAB [0:2047] = TABLE;
    localparam logic [7:0] ALU_TAB[0:16] = '{
       {3'b100, 3'b100, 1'b0, 1'b0},
       {3'b100, 3'b100, 1'b0, 1'b1},
@@ -2500,84 +2370,46 @@ localparam logic [52:0] MICROCODE [0:2047] = '{
 
    assign ALUFlags = ALU_TAB[MI.ALUCtrl];
 
+
    localparam logic [52:0] DEFAULT_WORD={3'b000, 4'b0000, 2'b00, 3'b000, 2'b00, 2'b00, 8'b00000000, 3'b001, 3'b000, 3'b000, 2'b00, 6'b000000, 5'b00000, 2'b00, 3'b000, 2'b11};
-
-`ifndef SYNTHESIS
-   initial begin : check_bank_load_controls
-      MicroInst_r entry;
-      entry = DEFAULT_WORD;
-      if (entry.addrCtrl[1:0] === 2'b10)
-         $fatal(1, "Unsupported address-bank load in the default microinstruction");
-      foreach (M_TAB[i]) begin
-         entry = M_TAB[i];
-         if (entry.addrCtrl[1:0] === 2'b10)
-            $fatal(1, "Unsupported address-bank load at microcode word %0d", i);
-      end
-   end
-   initial begin : check_folded_address_fetch
-      logic [7:0] control;
-      for (int op = 0; op < 256; op++) begin
-         if (folds_address_byte(op[7:0])) begin
-            control = starts_in_dbr(op[7:0]) ? 8'h43 : 8'h40;
-            if (M_TAB[op * 8] !== {3'b000,4'b0000,2'b00,3'b000,2'b00,2'b00,control,
-                                  3'b001,3'b000,3'b000,2'b00,6'b000000,5'b00000,2'b00,3'b000,2'b01})
-               $fatal(1, "Unexpected folded address fetch for opcode %02x", op);
-         end
-         if (folds_direct_page(op[7:0]) &&
-             M_TAB[op * 8] !== {3'b101,4'b0000,2'b00,3'b000,2'b00,2'b00,8'hB4,
-                                3'b001,3'b000,3'b000,2'b00,6'b000000,5'b00000,2'b00,3'b000,2'b01})
-            $fatal(1, "Unexpected direct-page operand fetch for opcode %02x", op);
-      end
-   end
-   // The binary operations in ALU consume R directly. Shifts, rotates,
-   // increments and decrements all select the unary result in this table.
-   initial begin : check_alu_table
-      ALUCtrl_r ctrl;
-      foreach (ALU_TAB[i]) begin
-         ctrl = ALU_TAB[i];
-         if (ctrl.secOp != 3'b100 && ctrl.fstOp != 3'b100)
-            $fatal(1, "Unsupported paired ALU operations at index %0d", i);
-      end
-   end
-`endif
-
-
-   // Register the low-page index selector as the microcycle starts. The
-   // small lookup runs in parallel with the block RAM and uses its table.
-   (* rom_style="distributed" *) logic [1:0] low_sources [0:2047];
-   initial begin : decode_low_sources
-      MicroInst_r word;
-      for (int i = 0; i < 2048; i++) begin
-         word = TABLE[i];
-         low_sources[i] = {word.addrBus[3], word.addrBus[1:0] == 2'b11};
-      end
-   end
    logic [52:0] rom_word;
    logic use_default;
    wire [3:0] state_minus_one=STATE-4'd1;
-   wire [10:0] native_index = {IR, state_minus_one[2:0]};
-   wire [3:0] group_index = STATE == 9 ? W65_DECIMAL : w65_group(IR);
-   wire use_compat_word = W65C02 && group_index >= W65_IMM;
-   wire [10:0] rom_index = use_compat_word ? {compat_page(w65_group_t'(group_index)),STATE[2:0]} : native_index;
-`ifndef SYNTHESIS
-   // The original table uses four-state don't-care bits. XSim checks
-   // them here. The runtime index check also works in two-state models.
-`ifndef VERILATOR
-   initial begin : check_compat_storage
-      for (int g = int'(W65_IMM); g <= int'(W65_DECIMAL); ++g)
-         for (int s = 1; s <= compat_length(w65_group_t'(g)); ++s)
-            if (MICROCODE[int'(compat_page(w65_group_t'(g))) * 8 + s] !== {53{1'bx}})
-               $fatal(1, "65C02 group %0d step %0d overlaps a 65816 operation",g,s);
+   // Address sources for A[5:0], predecoded at the same clock edge as M.
+   // The two stack modes always use zero increment in the pinned ROM. The
+   // only emulation stack operation with a different low byte is PLD.
+   function automatic logic [9:0] low_mode(input MicroInst_r op, input [7:0] opcode);
+      case (op.addrBus)
+         4'h0: low_mode=10'b1;
+         4'h1,4'h2,4'h5,4'h6: low_mode=10'd2 << op.addrInc;
+         4'h3,4'h7: low_mode=10'd16 << op.addrInc;
+         4'h8: low_mode=10'd128;
+         4'hc: low_mode=10'd128;
+         4'hf: low_mode=10'd512;
+         default: low_mode=0;
+      endcase
+   endfunction
+   function automatic logic [3:0] bank_mode(input MicroInst_r op);
+      return {op.addrBus==7,op.addrBus==5,op.addrBus==1,op.addrBus==0 || op.addrBus==2};
+   endfunction
+   always @(posedge CLK or negedge RST_N) begin
+      if (!RST_N) BANK_MODE<=1;
+      else if(EN) BANK_MODE <= STATE==0 || (FETCH_LANES && FETCH) ? 4'd1 : bank_mode(M_TAB[{IR,state_minus_one[2:0]}]);
    end
-`endif
-   always @(posedge CLK) if (RST_N && EN && !W65C02 && STATE != 0)
-      for (int g = int'(W65_IMM); g <= int'(W65_DECIMAL); ++g)
-         if (IR == compat_page(w65_group_t'(g)))
-            assert (STATE == 1) else $fatal(1, "65816 accessed a repurposed control word");
-`endif
-   always @(posedge CLK) if (EN) begin
-      rom_word <= M_TAB[rom_index];
-      low_address_source <= low_sources[rom_index];
+   always @(posedge CLK or negedge RST_N) begin
+      if (!RST_N) LOW_MODE <= 10'd1;
+      else if (EN) LOW_MODE <= STATE==0 || (FETCH_LANES && FETCH) ? 10'd1 : low_mode(M_TAB[{IR,state_minus_one[2:0]}],IR);
+   end
+   if (FETCH_LANES) begin
+      always @(posedge CLK) if (EN) begin
+         if (FETCH)
+            rom_word <= FORCE_BRK ? M_TAB[0] :
+                        USE_L0 ? M_TAB[{OP_L0,3'b000}] : M_TAB[{OP_OTHER,3'b000}];
+         else
+            rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
+      end
+   end else begin
+      always @(posedge CLK) if (EN) rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
    end
    always @(posedge CLK or negedge RST_N) begin
       if (!RST_N) use_default <= 1'b1;
@@ -2586,9 +2418,5 @@ localparam logic [52:0] MICROCODE [0:2047] = '{
    assign MI=use_default ? DEFAULT_WORD : rom_word;
 
    assign M = {ALUFlags, MI.stateCtrl, MI.addrBus, MI.addrInc, MI.muxCtrl, MI.addrCtrl, MI.loadPC, MI.loadSP, MI.regAXY, MI.loadP, MI.loadT, MI.loadDKB, MI.busCtrl, MI.byteSel, MI.outBus, MI.va};
-`ifndef SYNTHESIS
-   always @(posedge CLK) if (RST_N && use_default && EN)
-      assert (M == FETCH_MC) else $fatal(1, "Fetch controls differ from the microcode");
-`endif
 
 endmodule

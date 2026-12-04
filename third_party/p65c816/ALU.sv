@@ -23,7 +23,8 @@
 //============================================================================
 import P65C816_pkg::*;
 
-module ALU
+// Multitini port, 2026-10-14: reproduced by scripts/port_apple_iigs_core.py.
+module ALU #(parameter CPU_CONTROL_TABLE=0, FETCH_WRITEBACK=0)
   (
    input [15:0]        L,
    input [15:0]        R,
@@ -46,14 +47,14 @@ module ALU
   logic                CR8;
   logic                CR16;
   logic                CR;
+  logic                ZR;
   logic                CIIn;
   logic                ADDIn;
   logic                BCDIn;
 
   logic [15:0]         AddR;
   logic                AddCO;
-  logic                AddVO;
-  logic                AddZO;
+  logic                AddVO, AddZO;
   logic [15:0]         Result16;
   logic [7:0]          Result8;
 
@@ -114,9 +115,7 @@ module ALU
 
   assign CR = (w16 == 1'b0) ? CR8 : CR16;
 
-  // Every arithmetic microinstruction uses the unshifted operand. Its
-  // carry input is P.C for ADC/SBC and one for compare.
-  assign CIIn = CI | ~CTRL.secOp[0];
+  assign CIIn = CR | ~CTRL.secOp[0];
   assign ADDIn = ~CTRL.secOp[2];
   assign BCDIn = BCD & CTRL.secOp[0];
 
@@ -124,36 +123,41 @@ module ALU
   AddSubBCD AddSub
     (
      .A    (L),
-     .B    (R),
+     .B    (FETCH_WRITEBACK ? 16'd1 : R),
      .CI   (CIIn),
      .ADD  (ADDIn),
      .BCD  (BCDIn),
      .w16  (w16),
      .S    (AddR),
      .CO   (AddCO),
-     .VO   (AddVO),
-     .ZO   (AddZO)
+     .ZO   (AddZO),
+     .VO   (AddVO)
      );
 
   always_comb begin : xhdl0
+    logic [7:0]     temp8;
+    logic [15:0]    temp16;
+    ZR = 1'b0;
+    temp8 = 8'h00;
+    temp16 = 16'h0000;
     case (CTRL.secOp)
       3'b000 :
         begin
           CO = CR;
-          Result8 = L[7:0] | R[7:0];
-          Result16 = L | R;
+          Result8 = L[7:0] | IntR8;
+          Result16 = L | IntR16;
         end
       3'b001 :
         begin
           CO = CR;
-          Result8 = L[7:0] & R[7:0];
-          Result16 = L & R;
+          Result8 = L[7:0] & IntR8;
+          Result16 = L & IntR16;
         end
       3'b010 :
         begin
           CO = CR;
-          Result8 = L[7:0] ^ R[7:0];
-          Result16 = L ^ R;
+          Result8 = L[7:0] ^ IntR8;
+          Result16 = L ^ IntR16;
         end
       3'b011, 3'b110, 3'b111 :
         begin
@@ -172,15 +176,19 @@ module ALU
           CO = CR;
           if (CTRL.fc == 1'b0)
             begin
-              Result8 = R[7:0] & ((~L[7:0]));
-              Result16 = R & ((~L));
+              Result8 = IntR8 & ((~L[7:0]));
+              Result16 = IntR16 & ((~L));
             end
           else
             begin
-              Result8 = R[7:0] | L[7:0];
-              Result16 = R | L;
+              Result8 = IntR8 | L[7:0];
+              Result16 = IntR16 | L;
             end
 
+          temp8 = IntR8 & L[7:0];
+          temp16 = IntR16 & L;
+          if ((temp8 == 8'h00 & w16 == 1'b0) | (temp16 == 16'h0000 & w16 == 1'b1))
+            ZR = 1'b1;
         end
       default :
         begin
@@ -204,13 +212,13 @@ module ALU
           begin
             if (w16 == 1'b0)
               begin
-                VO = R[6];
-                SO = R[7];
+                VO = IntR8[6];
+                SO = IntR8[7];
               end
             else
               begin
-                VO = R[14];
-                SO = R[15];
+                VO = IntR16[14];
+                SO = IntR16[15];
               end
           end
       3'b011 :
@@ -227,26 +235,34 @@ module ALU
     endcase
   end
 
-  // ALU_TAB uses an unmodified R for the binary operations. Test the
-  // operands in parallel with the result. INC/DEC can determine Z before
-  // the carry propagates through the result word.
-  wire r_zero_after_inc = (&R[7:0]) && (!w16 || (&R[15:8]));
-  wire r_zero_after_dec = (R[7:0] == 8'd1) && (!w16 || R[15:8] == 8'd0);
+  // Generate flags beside the result mux. The fixed ALU control table uses
+  // an unmodified R for all arithmetic and logic instructions. Only the
+  // pass-through operation selects the shifter or incrementer.
+  wire zero8 = (R[7:0] == 8'h00);
+  wire upper_zero = (R[15:8] == 8'h00);
+  logic unary_zero;
   always_comb begin
+    case (CTRL.fstOp)
+      3'b000, 3'b001: unary_zero =
+          ((w16 ? R[14:0] : {8'h00,R[6:0]}) == 15'b0) && (!CTRL.fstOp[0] || !CI);
+      3'b010, 3'b011: unary_zero =
+          ((w16 ? R[15:1] : {8'h00,R[7:1]}) == 15'b0) && (!CTRL.fstOp[0] || !CI);
+      3'b100: unary_zero = zero8 && (!w16 || upper_zero);
+      3'b101: unary_zero = upper_zero && (!w16 || zero8);
+      3'b110: unary_zero = R[7:0] == 8'h01 && (!w16 || upper_zero);
+      3'b111: unary_zero = (&R[7:0]) && (!w16 || (&R[15:8]));
+    endcase
     case (CTRL.secOp)
       3'b000: ZO = ((L[7:0] | R[7:0]) == 0) && (!w16 || ((L[15:8] | R[15:8]) == 0));
       3'b001, 3'b101: ZO = ((L[7:0] & R[7:0]) == 0) && (!w16 || ((L[15:8] & R[15:8]) == 0));
-      3'b010: ZO = (L[7:0] == R[7:0]) && (!w16 || L[15:8] == R[15:8]);
-      3'b100: begin
-        case (CTRL.fstOp)
-          3'b110: ZO = r_zero_after_dec;
-          3'b111: ZO = r_zero_after_inc;
-          default: ZO = w16 ? (IntR16 == 0) : (IntR8 == 0);
-        endcase
-      end
-      3'b110: ZO = (L[7:0] == R[7:0]) && (!w16 || L[15:8] == R[15:8]);
+      3'b010: ZO = (L[7:0] == R[7:0]) && (!w16 || (L[15:8] == R[15:8]));
+      3'b100: ZO = unary_zero;
       default: ZO = AddZO;
     endcase
+    // Standalone ALU callers can combine an arbitrary first and second
+    // operation. CPU microcode only transforms R for the pass operation.
+    if (!CPU_CONTROL_TABLE && CTRL.fstOp!=3'b100 && CTRL.secOp!=3'b100)
+      ZO = CTRL.secOp==3'b101 ? ZR : (w16 ? Result16==0 : Result8==0);
   end
 
   assign RES = (w16 == 1'b0) ? {8'h00, Result8} :

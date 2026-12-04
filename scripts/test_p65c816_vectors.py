@@ -55,7 +55,6 @@ def main():
     parser.add_argument("--vectors", type=Path, default=ROOT / "build/moonshot-vectors")
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build/p65c816-step")
     parser.add_argument("--opcodes", nargs="+", type=lambda s: int(s, 16), default=range(256))
-    parser.add_argument("--fold-address", action="store_true", help="Offer each opcode its first operand from the program bank")
     args = parser.parse_args()
     vectors = args.vectors.resolve()
     tree = subprocess.check_output(["git", "-C", str(vectors), "ls-tree", "-r", PIN, "v1"], text=True)
@@ -67,7 +66,7 @@ def main():
     if policy["commit"] != PIN or len(policy["vectors"]) != 44:
         raise ValueError("Unexpected Multitini boundary policy")
     subprocess.run(["verilator", "--cc", "--exe", "--build", "--assert", "-j", "4", "-Wno-fatal",
-                    "--public-flat-rw", "--top-module", "P65C816", "-GPIPELINED=1", "--Mdir", str(model),
+                    "--public-flat-rw", "--top-module", "P65C816", "--Mdir", str(model),
                     "-CFLAGS", "-std=c++20", *(str(ROOT / s) for s in SOURCES),
                     str(ROOT / "hdl/sim/p65c816_single_step.cpp")], check=True)
 
@@ -86,10 +85,7 @@ def main():
                     raise ValueError(f"Vector file differs from {PIN}: {path}")
                 boundaries = {b["index"]: b for b in policy["vectors"] if b["file"] == path.name}
                 count = pack_vectors(path, data, packed, boundaries)
-                arguments = [str(model / "VP65C816"), str(packed)]
-                if args.fold_address:
-                    arguments.append("--fold-address")
-                result = subprocess.run(arguments, text=True,
+                result = subprocess.run([str(model / "VP65C816"), str(packed)], text=True,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 log.write(path.name + "\n" + result.stdout)
                 log.flush()

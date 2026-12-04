@@ -1,4 +1,5 @@
 module apple_top(
+    input wire onee_cpu_source,
     input clk,
     // 4-bit reset bus from proc_sys_reset_0 (C_NUM_PERP_ARESETN=8). Each bit
     // is functionally identical (same source, same deassert cycle) but the
@@ -2643,6 +2644,7 @@ module apple_top(
         .enable(vtw_enable_eff),
         .host_is_iiplus(vtw_host_is_iiplus_eff),
         .virtual_motherboard(onee_enable_effective),
+        .cpu_clock_source(onee_cpu_source),
         .cpu_65c02(vtw_ctrl_q[10] && (onee_enable_effective ||
                     (vtw_machine_ok_q && !machine_identity_iigs && !machine_identity_fault))),
         .core_run(vtw_ctrl_q[1]),

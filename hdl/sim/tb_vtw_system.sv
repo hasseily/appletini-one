@@ -230,7 +230,7 @@ module tb_vtw_system #(
     end
 
     vtw_core_top dut (
-        .clk(clk),
+        .cpu_clock_source(clk), .clk(clk),
         .rstn(rstn),
         .enable(enable),
         .host_is_iiplus(1'b0),

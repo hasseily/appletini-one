@@ -199,7 +199,7 @@ module tb_onee_rom_cold_boot #(
     logic [31:0] bus_cycles;
 
     vtw_core_top core_i (
-        .clk(clk),
+        .cpu_clock_source(clk), .clk(clk),
         .rstn(resetn),
         .enable(vtw_enable),
         .host_is_iiplus(1'b0),

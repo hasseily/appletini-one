@@ -121,6 +121,7 @@ dfx_runtime.txt
 hdl/sim/*
 !hdl/sim/tb_*.sv
 !hdl/sim/p65c816_single_step.cpp
+!hdl/sim/p65c816_w65_step.cpp
 !hdl/sim/p65c816_known_vectors.json
 !hdl/sim/xpm_fifo_sync_model.sv
 !hdl/sim/vtw_shadow_write_guard_cases.svh

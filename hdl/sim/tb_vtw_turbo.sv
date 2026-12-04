@@ -4,7 +4,8 @@
 // Results are CPU writes and real motherboard side effects, not cache tags.
 
 module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
-                      parameter bit ONEE_TURBO_TEST = 1'b0);
+                      parameter bit ONEE_TURBO_TEST = 1'b0,
+                      parameter bit CPU_SELECT_TEST = 1'b0);
 
     timeunit 1ns;
     timeprecision 1ps;
@@ -17,6 +18,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
 
     logic rstn = 1'b0;
     logic host_is_iiplus = 1'b0;
+    logic request_65c02 = !(NATIVE_BANK_TEST || ONEE_TURBO_TEST);
 
     // ---- Apple bus pins and motherboard pulls ----
     wire [7:0]  apple_data_pin;
@@ -210,8 +212,9 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     end
 
     vtw_core_top dut (
-        .cpu_clock_source(clk), .clk(clk), .rstn(rstn), .enable(enable),
-        .host_is_iiplus(host_is_iiplus), .virtual_motherboard(NATIVE_BANK_TEST || ONEE_TURBO_TEST),
+        .clk(clk), .rstn(rstn), .enable(enable),
+        .host_is_iiplus(host_is_iiplus), .virtual_motherboard(NATIVE_BANK_TEST || ONEE_TURBO_TEST || CPU_SELECT_TEST),
+        .cpu_65c02(request_65c02),
         .core_run(core_run),
         .pause(pause),
         .assert_apple_res(1'b0),
@@ -232,6 +235,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         .d2_cycle_tick(disk2_cycle_tick),
         .d2_native_cycle_active(disk2_native_cycle_active),
         .d2_time_ready(disk2_time_ready),
+        .d2_cache_time_ready(disk2_time_ready),
         .d2_write_timing_active(disk2_write_timing_active),
         .ramworks_en(ramworks_en), .ramworks_16mb(ramworks_16mb), .video_vbl(1'b0),
         .post_main_wide(post_main_wide),
@@ -286,10 +290,58 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     integer code_pos;
     integer fabric_cycles = 0;
     integer acc_steps = 0, acc_opcodes = 0;
-    always @(posedge dut.acc_clk) begin
-        if (dut.acc_res_n && dut.accelerator_cpu.EN) begin
-            acc_steps <= acc_steps + 1;
-            if (dut.acc_vpa && dut.acc_vda)
+    integer early_opcodes = 0;
+    integer low_reads = 0, low_stores = 0;
+    always @(posedge clk) begin
+        if (dut.acc_low_ready && dut.accelerator_cpu.EN) begin
+            check(dut.acc_pin_addr[23:9] == 0 && dut.acc_pin_vda && !dut.acc_pin_vpa &&
+                  dut.acc_pin_addr == dut.acc_addr_q && !dut.turbo_invalidate,
+                  "low-page completion escaped its data cycle");
+            if (dut.acc_pin_rw) begin
+                check(dut.acc_return_byte === dut.turbo_rdata,
+                      "direct low-page byte disagrees with the tagged demand port");
+                low_reads++;
+            end else begin
+                check(dut.acc_low_store && dut.shadow_a_we && dut.shadow_a_en &&
+                      !dut.floating_scan_issue && dut.shadow_a_addr == dut.turbo_write_phys &&
+                      dut.shadow_wdata == dut.acc_pin_wdata,
+                      "direct low-page store disagrees with the translated write");
+                low_stores++;
+            end
+        end
+        if (dut.acc_low_store && !dut.accelerator_cpu.EN)
+            $fatal(1, "low-page store repeated while the CPU was held");
+    end
+    always @(posedge clk) if (dut.acc_phase || dut.acc_early_fetch) begin
+        if (dut.acc_early_fetch) begin
+            check(dut.accelerator_cpu.EN && dut.acc_pin_vda && dut.acc_pin_vpa &&
+                  dut.acc_pin_rw && dut.acc_return_byte === dut.pf_rdata_q &&
+                  dut.pf_accept, "early opcode disagrees with the cache or CPU");
+            early_opcodes++;
+        end
+        if (dut.core_res_n && dut.acc_capture_demand &&
+            dut.turbo_cache_i.addr !== dut.acc_addr_q[15:0])
+            $fatal(1, "Shared demand port missed 65816 address %06h", dut.acc_addr_q);
+        if (dut.core_res_n && dut.pf_accept &&
+            (!dut.acc_pin_rw || !dut.acc_pin_vpa || dut.acc_pin_addr !== {8'h00, dut.pf_addr_q}))
+            $fatal(1, "65816 prefetch did not match the live program bus");
+        if (dut.core_res_n &&
+            dut.acc_direct_cache !== (dut.acc_cache_sampled_q && dut.turbo_complete))
+            $fatal(1, "65816 and the memory controller disagree on cache retirement");
+        if (dut.core_res_n && dut.core_en && dut.acc_fold_address &&
+            !(dut.accelerator_cpu.EN && (dut.acc_direct_cache || dut.pf_accept)))
+            $fatal(1, "65816 counted a folded operand without retiring its opcode");
+        if (dut.core_res_n && dut.accelerator_cpu.EN) begin
+            if (dut.acc_direct_cache && dut.cycle_rw_q &&
+                dut.acc_return_byte !== dut.turbo_rdata_q)
+                $fatal(1, "65816 consumed a stale cache byte at %04h", dut.cycle_addr_q);
+            if (dut.acc_fold_address &&
+                (!(dut.pf_accept || dut.acc_direct_cache) || !dut.acc_pin_vpa ||
+                 !dut.acc_pin_vda || dut.acc_pin_addr[23:16] != 0 ||
+                 (dut.acc_pin_pc + 16'd1) >> 12 == 4'hC))
+                $fatal(1, "65816 folded an unqualified program read at %06h", dut.acc_pin_addr);
+            acc_steps <= acc_steps + (dut.acc_fold_address ? 2 : 1);
+            if (dut.acc_pin_vpa && dut.acc_pin_vda)
                 acc_opcodes <= acc_opcodes + 1;
         end
     end
@@ -368,6 +420,14 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
             arm_responses <= 0;
             checked_display_cycles <= 0;
         end else begin
+            if (dut.shadow_a_we)
+                check(dut.shadow_a_en, "CPU snoop on a disabled shadow write");
+            if (dut.xstate_q == dut.X_TURBO_DONE)
+                check(dut.turbo_complete === (dut.turbo_hit && dut.pace_ok &&
+                      dut.core_active && !dut.turbo_invalidate && !arm_rw_flush_req),
+                      "cached retirement disagreed with the programmed pace");
+            if (dut.pf_complete || (dut.acc_direct_cache && dut.acc_advance))
+                check(dut.speed_ready, "a direct CPU response bypassed the programmed pace");
             check(video_no_mirror ||
                   (video_record_valid && video_record_ready) ===
                   (dut.video_coalescer_i.write_valid &&
@@ -874,6 +934,25 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         wait_marker(0, n + 3);
         check(marker_value[0] == 8'hE7, "ARM write left stale cached RAM");
 
+        // A cancelled copy still presents write intent for one clock.
+        // Its data must never reach RAM or invalidate a valid cache word.
+        freeze_cached_read(16'h9000);
+        @(negedge clk);
+        sh_addr = 18'h09000;
+        sh_wdata = 8'hCA;
+        sh_en = 1'b0;
+        sh_we = 1'b1;
+        #1ps;
+        check(dut.turbo_invalidate && !dut.turbo_ext_write &&
+              !dut.turbo_ext_plain && !dut.turbo_flush_all,
+              "cancelled copy must stall cache use without evicting data");
+        @(negedge clk);
+        sh_we = 1'b0;
+        pause = 1'b0;
+        n = marker_count[0];
+        wait_marker(0, n + 1);
+        check(marker_value[0] == 8'hE7, "cancelled copy changed the next read");
+
         // The SmartPort flush/hold handshake must still freeze a TURBO
         // session while the host changes shadow memory through port B.
         freeze_cached_read(16'h9000);
@@ -899,6 +978,19 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         arm_rw_hold_release = 1'b0;
         wait_marker(0, n + 3);
         check(marker_value[0] == 8'h5B, "DMA hold release reused stale RAM");
+
+        freeze_cached_read(16'h9000);
+        @(negedge clk);
+        pace_divider = 16'd63;
+        speed_mode = 2'd1;
+        n = marker_count[0];
+        @(negedge clk);
+        pause = 1'b0;
+        wait_marker(0, n + 1);
+        core_before = marker_cycle[0];
+        wait_marker(0, n + 2);
+        check(marker_value[0] == 8'h5B && marker_cycle[0] - core_before >= 64,
+              "switch to divided speed did not reissue and pace a parked read");
 
         // Switch the configured mode while code and data are hot.
         for (int mode_index = 0; mode_index < 4; mode_index++) begin
@@ -1158,6 +1250,211 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         sh_check(18'h19000, 8'h66);
         sh_check(18'h00020, 8'h33);
         sh_check(18'h10020, 8'h5C);
+    endtask
+
+    task automatic prefetch_across_block;
+        begin_program(2'd3);
+        sh_write(18'h09028, 8'hB6);
+        absolute(8'h4C, 16'hF03E);     // Warm the word that a 6-bit increment wraps to.
+        code_pos = 'h3E;
+        emit(8'hEA);
+        absolute(8'hAD, 16'h9028);     // Opcode at $F03F, address bytes in the next block.
+        absolute(8'h8D, 16'hA100);
+        absolute(8'h4C, 16'hF000);
+        start_program();
+        for (int n = 1; n <= 6; n++) begin
+            wait_marker(0, n);
+            check(marker_value[0] == 8'hB6, "boundary prefetch used a wrapped opcode or operand");
+        end
+        freeze_core();
+    endtask
+
+    task automatic native_word_copy;
+        integer iteration, loop_pc, warmed;
+        begin_program(2'd3);
+        for (int i = 0; i < 16; i++) begin
+            sh_write(18'h09000 + 18'(i), 8'(7*i+3));
+            sh_write(18'h0A000 + 18'(i), 8'h00);
+        end
+        emit(8'h18); emit(8'hFB);       // CLC / XCE: leave emulation
+        immediate(8'hC2, 8'h30);        // 16-bit A, X, Y
+        iteration = code_pos;
+        absolute(8'hA2, 16'h0000);      // LDX #0
+        loop_pc = code_pos;
+        absolute(8'hBD, 16'h9000);      // copy one word
+        absolute(8'h9D, 16'hA000);
+        emit(8'hE8); emit(8'hE8);
+        absolute(8'hE0, 16'h0010);      // CPX #16
+        immediate(8'hD0, 8'(loop_pc - code_pos - 2));
+        immediate(8'hE2, 8'h20);        // byte-wide completion marker
+        absolute(8'hEE, 16'hA100);
+        immediate(8'hC2, 8'h20);
+        absolute(8'h4C, 16'hF000 + 16'(iteration));
+        start_program();
+        wait_marker(0, 3);
+        warmed = marker_cycle[0];
+        wait_marker(0, 11);
+        freeze_core();
+        for (int i = 0; i < 16; i++)
+            sh_check(18'h0A000 + 18'(i), 8'(7*i+3));
+        $display("ONE//e 65816 native word copy: %0d fabric clocks/copy",
+                 (marker_cycle[0] - warmed) / 8);
+    endtask
+
+    task automatic selfmod_address_operand;
+        integer patched_folds;
+        begin_program(2'd3);
+        absolute(8'h4C, 16'h6000);
+        load_main_code(16'h6000, '{8'hAD,8'h00,8'h90,  // LDA $9000, later $9001
+                                   8'h8D,8'h00,8'hA1,  // write completion marker
+                                   8'hA9,8'h01,
+                                   8'h8D,8'h01,8'h60,  // replace the low address byte
+                                   8'h4C,8'h00,8'h60});
+        sh_write(18'h09000, 8'h11);
+        sh_write(18'h09001, 8'h22);
+        start_program();
+        wait_marker(0, 1);
+        check(marker_value[0] == 8'h11, "first absolute read had the wrong operand");
+        patched_folds = 0;
+        while (marker_count[0] < 6) begin
+            @(posedge clk);
+            if (dut.accelerator_cpu.EN && dut.acc_fold_address &&
+                dut.acc_pin_addr == 24'h006000) begin
+                check(dut.accelerator_cpu.AHEAD_DATA == 8'h01, "folded a stale low address byte");
+                patched_folds++;
+            end
+        end
+        freeze_core();
+        check(patched_folds > 0 && marker_value[0] == 8'h22,
+              "failed to execute a patched, folded absolute operand");
+    endtask
+
+    // Cancel a hot low-page read first during lookup, then on its accepting
+    // edge. Repeat on the last stack byte with ALTZP selected.
+    task automatic low_page_collision(input bit stack_page, input bit at_accept);
+        logic [15:0] address;
+        logic [17:0] physical;
+        integer waited;
+        address = stack_page ? 16'h01FF : 16'h0000;
+        physical = {1'b0, stack_page, address};
+        begin_program(2'd3);
+        sh_write({2'b00,address}, 8'h19);
+        sh_write({2'b01,address}, 8'h2A);
+        if (stack_page) begin
+            // Reset runs on the main stack before the first opcode.
+            immediate(8'hA9, 8'h19);
+            absolute(8'h8D, address);
+            absolute(8'h8D, 16'hC009);
+        end
+        absolute(8'h4C,16'h6000);
+        load_main_code(16'h6000, '{8'hAD,address[7:0],address[15:8],
+                                   8'h8D,8'h00,8'hA1,8'h4C,8'h00,8'h60});
+        start_program();
+        wait_marker(0,3);
+        check(marker_value[0] == (stack_page ? 8'h2A : 8'h19), "wrong initial low-page bank");
+        waited = 0;
+        do begin
+            @(negedge clk);
+            waited++;
+        end while (waited < 4096 &&
+            !(dut.acc_phase == at_accept && dut.acc_pin_addr == {8'd0,address} &&
+              dut.acc_pin_rw && dut.acc_pin_vda && !dut.acc_pin_vpa &&
+              (at_accept ? dut.acc_low_ready : dut.acc_low_read_hit)));
+        check(waited < 4096, "missed hot low-page access");
+        sh_en = 1;
+        sh_we = 1;
+        sh_addr = physical;
+        sh_wdata = 8'hB7;
+        @(posedge clk);
+        check(!dut.acc_low_store && !dut.accelerator_cpu.EN, "host write failed to cancel low-page access");
+        @(negedge clk);
+        sh_en = 0;
+        sh_we = 0;
+        wait_marker(0, marker_count[0] + 1);
+        check(marker_value[0] == 8'hB7, "low-page read returned the byte before the host write");
+        freeze_core();
+        sh_check({1'b0, !stack_page, address}, stack_page ? 8'h19 : 8'h2A);
+    endtask
+
+    task automatic cancel_next_edge_opcode;
+        integer waited;
+        begin_program(2'd3);
+        sh_write(18'h00020, 8'h3C);
+        absolute(8'h4C,16'h6000);
+        load_main_code(16'h6000, '{8'hA5,8'h20,        // LDA $20
+                                   8'h49,8'h3C,        // EOR #$3C
+                                   8'h8D,8'h00,8'hA1,8'h4C,8'h00,8'h60});
+        start_program();
+        wait_marker(0,3);
+        for (int cancel = 0; cancel < 2; cancel++) begin
+            waited = 0;
+            do begin
+                @(negedge clk);
+                waited++;
+            end while (waited < 4096 && !(dut.acc_early_fetch && dut.acc_pin_pc == 16'h6002));
+            check(waited < 4096, "next-edge opcode never qualified");
+            if (cancel == 0) begin
+                pause = 1;
+                repeat (5) begin
+                    @(posedge clk);
+                    check(!dut.accelerator_cpu.EN && dut.acc_pin_pc == 16'h6002,
+                          "next-edge opcode advanced through pause");
+                end
+                @(negedge clk);
+                pause = 0;
+            end else begin
+                sh_en = 1;
+                sh_we = 1;
+                sh_addr = 18'h06002;
+                sh_wdata = 8'h09; // ORA #$3C
+                @(posedge clk);
+                check(!dut.accelerator_cpu.EN, "next-edge opcode survived host invalidation");
+                @(negedge clk);
+                sh_en = 0;
+                sh_we = 0;
+            end
+            wait_marker(0,marker_count[0] + 1);
+            check(marker_value[0] == (cancel == 0 ? 8'h00 : 8'h3C),
+                  "next-edge opcode resumed with stale bytes");
+        end
+        freeze_core();
+    endtask
+
+    task automatic host_patches_address_operand;
+        integer waited;
+        begin_program(2'd3);
+        absolute(8'h4C, 16'h6000);
+        load_main_code(16'h6000, '{8'hEA,8'hEA,8'hAD,8'h00,8'h90, // LDA $9000
+                                   8'h8D,8'h00,8'hA1,8'h4C,8'h00,8'h60});
+        sh_write(18'h09000, 8'h11);
+        sh_write(18'h09001, 8'h22);
+        start_program();
+        wait_marker(0, 3);
+        check(marker_value[0] == 8'h11, "initial operand read failed");
+        // Change just the low address byte on the fabric edge between
+        // CPU clocks, while the opcode already has a cached operand.
+        waited = 0;
+        do begin
+            @(negedge clk);
+            waited++;
+        end while (waited < 4096 &&
+            !(!dut.acc_phase && dut.acc_pin_addr == 24'h006002 &&
+              dut.core_ahead_valid[0] &&
+              ((dut.xstate_q == dut.X_CAPTURE && dut.pf_valid_q && dut.pf_addr_q == 16'h6002) ||
+               (dut.xstate_q == dut.X_TURBO_DONE && dut.acc_cache_sampled_q &&
+                dut.cycle_addr_q == 16'h6002))));
+        check(waited < 4096, "missed the middle-edge opcode lookup");
+        sh_en = 1'b1;
+        sh_we = 1'b1;
+        sh_addr = 18'h06003;
+        sh_wdata = 8'h01;
+        @(negedge clk);
+        sh_en = 1'b0;
+        sh_we = 1'b0;
+        check(!dut.acc_operand_valid_q, "cancelled lookup retained its operand");
+        wait_marker(0, marker_count[0] + 1);
+        check(marker_value[0] == 8'h22, "CPU used the old operand after the host write");
+        freeze_core();
     endtask
 
     task automatic selfmod_program;
@@ -2070,6 +2367,29 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     integer alt_max_cold, alt_max_hot, alt_turbo_cold, alt_turbo_hot;
     integer zp_cold, zp_hot;
     initial begin
+        if (CPU_SELECT_TEST) begin
+            begin_program(2'd3);
+            emit(8'h38); emit(8'hFB); // SEC/XCE enters emulation on 65816
+            emit(8'h18); emit(8'hFB); // CLC/XCE returns E in carry; 65C02 keeps C clear
+            immediate(8'hA9, 0); immediate(8'h69, 0);
+            absolute(8'h8D, 16'hA100);
+            absolute(8'h4C, 16'hF000);
+            start_program();
+            for (int pass = 0; pass < 3; pass++) begin
+                int target;
+                target = marker_count[0] + 2;
+                wait_marker(0, target);
+                check(marker_value[0] == 8'(pass == 1), "wrong CPU after reset");
+                request_65c02 = !request_65c02;
+                wait_marker(0, target + 2);
+                check(marker_value[0] == 8'(pass == 1), "live edit changed CPU");
+                @(negedge clk); core_run = 0;
+                repeat (16) @(negedge clk);
+                core_run = 1;
+            end
+            $display("VTW CPU SELECT PASS");
+            $finish;
+        end
         if (NATIVE_BANK_TEST) begin
             for (int config_id = 0; config_id < 3; config_id++) begin
                 begin_program(2'd3);
@@ -2111,7 +2431,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
                 psram_model[24'h00F005] = 8'hDB; // STP
                 start_program();
                 wait_marker(4, 1);
-                check(dut.acc_res_n && !dut.legacy_res_n, "ONE//e did not select the 65816");
+                check(dut.core_res_n && !dut.cpu_65c02_q, "ONE//e did not select the 65816");
                 check(marker_value[0] === 8'hA5 && marker_value[1] === 8'h5A,
                       "16-bit long store/load failed");
                 check(marker_value[2] === ((config_id == 2) ? 8'hFF : 8'h42),
@@ -2269,20 +2589,32 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         $display("VTW TURBO SPEED zero page: TURBO cold/hot=%0d/%0d clocks",
                  zp_cold, zp_hot);
         coherency_program();
+        prefetch_across_block();
         hold_on_read_ahead_fill();
         instruction_ahead_stream(1'b0);
         instruction_ahead_stream(1'b1);
         instruction_ahead_data_seed();
         instruction_ahead_cpu_write();
+        bank_program();
+        ramworks_program();
+        intcxrom_program();
         if (ONEE_TURBO_TEST) begin
+            for (int page = 0; page < 2; page++)
+                for (int phase = 0; phase < 2; phase++)
+                    low_page_collision(1'(page), 1'(phase));
+            cancel_next_edge_opcode();
             selfmod_program();
+            selfmod_address_operand();
+            host_patches_address_operand();
+            native_word_copy();
+            check(turbo_hot <= 580 && alt_turbo_hot <= 580,
+                  "65816 hot copy regressed toward the dev3 response latency");
+            check(zp_hot <= 1900 && low_reads > 0 && low_stores > 0 && early_opcodes > 0,
+                  "65816 direct-page, stack or next-edge opcode path regressed");
             $display("ONE//e 65816 TURBO PASS");
             $finish;
         end
-        bank_program();
-        ramworks_program();
         selfmod_program();
-        intcxrom_program();
         physical_program();
         for (int kind = 0; kind < 9; kind++)
             direct_video_admission(kind);
@@ -2332,6 +2664,10 @@ endmodule
 
 module tb_vtw_native_65816;
     tb_vtw_turbo #(.NATIVE_BANK_TEST(1'b1)) fixture();
+endmodule
+
+module tb_vtw_cpu_select;
+    tb_vtw_turbo #(.CPU_SELECT_TEST(1'b1)) fixture();
 endmodule
 
 module tb_onee_65816_turbo;

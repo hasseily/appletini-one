@@ -63,6 +63,8 @@ typedef enum {
 
 static uint32_t g_uart_base;
 static uint8_t g_intent_enabled;
+static vtw_cpu_t g_requested_cpu;
+static vtw_cpu_t g_active_cpu;
 static uint8_t g_speed_mode = CARD_CTRL_VTW_SPEED_FULL;
 static uint8_t g_pace_divider = 37U;   /* ~3.6 MHz-equivalent preset */
 /* TURBO requires an explicit opt-in in the TransWarp tab (default off). */
@@ -172,6 +174,10 @@ static uint32_t vtw_ctrl_value(uint8_t enable, uint8_t core_run,
 {
     uint32_t v = 0U;
 
+    if (g_active_cpu == VTW_CPU_65C02 &&
+        boot_menu_service_machine_mode() != CARD_MACHINE_MODE_IIGS) {
+        v |= CARD_CTRL_VTW_CTRL_65C02_BIT;
+    }
     if (enable != 0U) {
         v |= CARD_CTRL_VTW_CTRL_ENABLE_BIT;
     }
@@ -211,6 +217,9 @@ static uint32_t vtw_onee_ctrl_value(uint8_t core_run, uint8_t apple_res)
     uint32_t v = CARD_CTRL_VTW_CTRL_ENABLE_BIT |
                  CARD_CTRL_VTW_CTRL_DISABLE_D2_ACCEL_BIT;
 
+    if (g_active_cpu == VTW_CPU_65C02) {
+        v |= CARD_CTRL_VTW_CTRL_65C02_BIT;
+    }
     if (core_run != 0U) {
         v |= CARD_CTRL_VTW_CTRL_CORE_RUN_BIT;
     }
@@ -563,6 +572,13 @@ void vtw_service_set_disk2_accel_disabled(uint8_t disable)
     vtw_apply_ctrl_options_live();
 }
 
+void vtw_service_set_cpu(vtw_cpu_t cpu)
+{
+    /* A profile change can arrive while a CPU owns the bus. The restart
+     * paths consume this request only while they hold the core in reset. */
+    g_requested_cpu = cpu;
+}
+
 void vtw_service_set_fuse_disabled(uint8_t disable)
 {
     g_disable_fuse = (disable != 0U) ? 1U : 0U;
@@ -855,6 +871,7 @@ uint8_t vtw_service_onee_start(uint8_t disk2_enabled)
      * physical-host startup hold. */
     boot_menu_service_release_vtw_boot_gate();
     vtw_service_set_disk2_config_enabled(disk2_enabled);
+    g_active_cpu = vtw_cpu_effective(g_requested_cpu, 1U, 0U);
 
     /* Only this confirmed-isolation branch asserts the virtual reset. The
      * physical wrapper is already cut off, while ab_write_arb still carries
@@ -955,6 +972,7 @@ uint8_t vtw_service_onee_paused(void)
 
 uint8_t vtw_service_onee_cold_reboot(void)
 {
+    vtw_cpu_t previous_cpu = g_active_cpu;
     if (g_onee_cold_reboot_active != 0U) {
         return 1U;
     }
@@ -966,10 +984,12 @@ uint8_t vtw_service_onee_cold_reboot(void)
     /* Assert virtual RES# before touching the warm vector. Keeping CORE_RUN
      * set makes this the same live ONE//e session to the supervisor; the
      * reset input still holds the 65C02 and every virtual slot card. */
+    g_active_cpu = vtw_cpu_effective(g_requested_cpu, 1U, 0U);
     g_onee_cold_reboot_active = 1U;
     if (vtw_apply_ctrl_live() != VTW_CTRL_LIVE_APPLIED ||
         vtw_onee_isolation_confirmed() == 0U ||
         vtw_shadow_force_cold_start(1U) == 0U) {
+        g_active_cpu = previous_cpu;
         g_onee_cold_reboot_active = 0U;
         (void)vtw_apply_ctrl_live();
         return 0U;
@@ -1111,6 +1131,8 @@ void vtw_service_poll(void)
             }
             break;
         }
+        g_active_cpu = vtw_cpu_effective(g_requested_cpu, 0U,
+            boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS);
         REG_WRITE(CARD_CTRL_VTW_CTRL_REG, vtw_ctrl_value(1U, 0U, 0U));
         g_take_polls = 0U;
         if (g_boot_start_active != 0U) {

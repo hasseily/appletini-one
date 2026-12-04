@@ -102,8 +102,8 @@ module tb_vtw_video;
     logic [7:0]  rb;
 
     vtw_core_top dut (
-        .cpu_clock_source(clk), .clk(clk), .rstn(rstn), .enable(enable),
-        .host_is_iiplus(1'b0), .virtual_motherboard(1'b0),
+        .clk(clk), .rstn(rstn), .enable(enable),
+        .host_is_iiplus(1'b0), .virtual_motherboard(1'b0), .cpu_65c02(1'b1),
         .core_run(core_run),
         .pause(1'b0),
         .assert_apple_res(1'b0),
@@ -123,7 +123,8 @@ module tb_vtw_video;
         .d2_req_valid(), .d2_req_addr(), .d2_req_ready(1'b0),
         .d2_resp_valid(1'b0), .d2_resp_rdata(8'd0),
         .d2_cycle_tick(), .d2_native_cycle_active(),
-        .d2_time_ready(1'b1), .d2_write_timing_active(1'b0),
+        .d2_time_ready(1'b1),
+        .d2_cache_time_ready(1'b1), .d2_write_timing_active(1'b0),
         .ramworks_en(1'b0), .ramworks_16mb(1'b0),
         .video_vbl(video_vbl),
         .post_main_wide(1'b0),

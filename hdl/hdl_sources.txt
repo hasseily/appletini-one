@@ -32,7 +32,6 @@ apple/vtw_joystick_bridge.sv
 apple/onee_warm_reset_ctrl.sv
 apple/onee_speaker_audio.sv
 apple/apple_bus_write_arbiter.sv
-apple/w65c02_core.sv
 ../third_party/p65c816/P65C816_pkg.sv
 ../third_party/p65c816/bit_adder.v
 ../third_party/p65c816/adder4.v

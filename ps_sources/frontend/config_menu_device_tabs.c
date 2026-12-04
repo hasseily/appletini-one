@@ -731,11 +731,21 @@ void config_menu_draw_transwarp(uint16_t *fb,
                             menu->vtw_enabled,
                             "Accelerate the Apple II");
     }
-    hgr_draw_value_item(fb, x, y + row_h, w,
+    hgr_draw_value_item(fb, x, y + row_h, option_w,
                         (uint8_t)(menu->item_focus ==
                                   CONFIG_TRANSWARP_ITEM_SPEED),
                         "Speed:",
                         config_menu_vtw_speed_label(menu));
+    if (machine_blocks != 0U && onee_running == 0U) {
+        hgr_draw_value_item_dimmed(fb, option_x2, y + row_h, option_w2,
+                                   menu->item_focus == CONFIG_TRANSWARP_ITEM_CPU,
+                                   "CPU", "65816");
+    } else {
+        hgr_draw_value_item(fb, option_x2, y + row_h, option_w2,
+                            menu->item_focus == CONFIG_TRANSWARP_ITEM_CPU, "CPU",
+                            vtw_cpu_name(vtw_cpu_effective(menu->vtw_cpu, onee_running,
+                                                          machine_blocks)));
+    }
     hgr_draw_check_item(fb, x, y + (2 * row_h), option_w,
                         (uint8_t)(menu->item_focus ==
                                   CONFIG_TRANSWARP_ITEM_TURBO),

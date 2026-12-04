@@ -703,10 +703,3 @@ set_property CFGBVS VCCO [current_design]
 ################################################################################
 # End of Constraints
 ################################################################################
-
-# ONE//e 65816. The BUFGCE passes one full high pulse in every two fabric
-# periods. Time all fabric/CPU crossings against their common source.
-# On 7-series the netlist maps BUFGCE.I to BUFGCTRL.I0.
-create_generated_clock -name onee_cpu_clk -edges {1 2 5} \
-    -source [get_pins -quiet {apple_top_i/vtw_core_top_i/acc_clock_buffer/I apple_top_i/vtw_core_top_i/acc_clock_buffer/I0}] \
-    [get_pins apple_top_i/vtw_core_top_i/acc_clock_buffer/O]

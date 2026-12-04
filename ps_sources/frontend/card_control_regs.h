@@ -410,6 +410,7 @@
 /* TURBO: do not do the operand cycles in the opcode step (fused fetch).
  * A test switch, set from the UART; zero is the normal fast state. */
 #define CARD_CTRL_VTW_CTRL_NO_FUSE_BIT     (1UL << 9)
+#define CARD_CTRL_VTW_CTRL_65C02_BIT       (1UL << 10)
 /* 16-bit pace divider at [31:16] (50 kHz slug mode needs divider 2667). */
 #define CARD_CTRL_VTW_CTRL_DIVIDER_SHIFT   16U
 #define CARD_CTRL_VTW_CTRL_DIVIDER_MASK    0xFFFFUL

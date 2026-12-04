@@ -37,7 +37,6 @@ SOURCES = [
     "hdl/apple/vtw_shadow_host_port.sv",
     "hdl/apple/vtw_bus_engine.sv",
     *P65C816_SOURCES,
-    "hdl/apple/w65c02_core.sv",
     "hdl/apple/vtw_turbo_cache.sv",
     "hdl/apple/vtw_video_coalescer.sv",
     "hdl/apple/vtw_video_policy.sv",
@@ -85,6 +84,7 @@ MEM_FILES = [
 ]
 
 BENCHES = [
+    ("tb_vtw_cpu_select", "VTW CPU SELECT PASS"),
     ("tb_onee_65816_turbo", "ONE//e 65816 TURBO PASS"),
     ("tb_vtw_native_65816", "VTW NATIVE 65816 PASS"),
     ("tb_apple_bus_addr_enable", "APPLE BUS ADDR ENABLE PASS"),
@@ -377,8 +377,7 @@ def static_checks() -> None:
             in core_top and
             "d2_cycle_tick_q <= d2_cycle_tick_accept;" in core_top and
             "d2_cycle_ticks <= core_cycle_ticks;" in core_top and
-            ".cycle_ticks(legacy_ticks)" in core_top and
-            "assign core_cycle_ticks = legacy_cpu_q ? legacy_ticks : 4'd1;" in core_top and
+            "assign core_cycle_ticks = acc_fold_address ? 4'd2 : 4'd1;" in core_top and
             "assign d2_cycle_tick =\n        core_en" not in core_top,
             "vTW must stage each accepted normal Disk II tick and guest-cycle "
             "count together without changing private or native selection")
@@ -476,7 +475,9 @@ def static_checks() -> None:
             "vtw_ctrl_value(1U, 0U, 1U)" in service and
             "VTW_RES_HOLD_MS" in service,
             "vtw_service must sequence the takeover machine reset before the copy")
-    for src in ("apple/w65c02_core.sv", "apple/vtw_shadow.sv",
+    require("apple/w65c02_core.sv" not in sources and ".W65C02(cpu_65c02_q)" in core_top,
+            "both CPU selections must use the shared processor in production")
+    for src in ("third_party/p65c816/P65C816.sv", "apple/vtw_shadow.sv",
                 "apple/vtw_bus_engine.sv", "apple/vtw_core_top.sv"):
         require(src in sources, f"hdl_sources.txt must list {src}")
 
@@ -758,7 +759,7 @@ def static_checks() -> None:
             "instead of carrying it into the next cycle")
     core = read("hdl/apple/vtw_core_top.sv")
     require("core_irq_n = ab_read.irq & ~irq_assert_in" in core and
-            ".irq_n(core_irq_n)" in core,
+            ".IRQ_N(core_irq_n)" in core,
             "vTW core must merge the internal IRQ assert with the pin sample")
     require("xl_btn_rd" in core and
             "iiplus_buttons_zero" in core,
@@ -770,7 +771,7 @@ def static_checks() -> None:
             "ctrl bit 5 must be reserved for II+ button synthesis")
     require("CARD_CTRL_VTW_CTRL_IIPLUS_BTNS_BIT;" in service,
             "vtw_service must set the II+ button-synthesis bit for II/II+ hosts")
-    require(".sync(legacy_sync)" in core and "acc_vpa && acc_vda" in core and
+    require("assign core_sync = acc_early_fetch || (acc_active && acc_vpa && acc_vda);" in core and
             "eng_bad_c000_pulse" in core and
             "dbg_trace_selftest_event" in core,
             "vTW must preserve an instruction trail through RESET and freeze "

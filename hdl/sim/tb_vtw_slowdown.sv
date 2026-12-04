@@ -109,8 +109,8 @@ module tb_vtw_slowdown;
     end
 
     vtw_core_top dut (
-        .cpu_clock_source(clk), .clk(clk), .rstn(rstn), .enable(enable),
-        .host_is_iiplus(1'b0), .virtual_motherboard(1'b0),
+        .clk(clk), .rstn(rstn), .enable(enable),
+        .host_is_iiplus(1'b0), .virtual_motherboard(1'b0), .cpu_65c02(1'b1),
         .core_run(core_run),
         .pause(1'b0),
         .assert_apple_res(1'b0),
@@ -133,6 +133,7 @@ module tb_vtw_slowdown;
         .d2_cycle_tick(disk2_cycle_tick),
         .d2_native_cycle_active(disk2_native_cycle_active),
         .d2_time_ready(disk2_time_ready),
+        .d2_cache_time_ready(disk2_time_ready),
         .d2_write_timing_active(disk2_write_timing_active),
         .ramworks_en(1'b0), .ramworks_16mb(1'b0),
         .video_vbl(1'b0),

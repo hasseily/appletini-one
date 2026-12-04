@@ -25,6 +25,43 @@
 `define _P65C816_PKG
 
 package P65C816_pkg;
+  typedef enum logic [3:0] {
+    W65_COMMON, W65_NOP1, W65_IMM, W65_ZP, W65_ZPX, W65_ABS,
+    W65_BIT_WRITE, W65_BIT_BRANCH, W65_JSR, W65_RTI, W65_JMP_IND, W65_DECIMAL
+  } w65_group_t;
+
+  function automatic w65_group_t w65_group(input logic [7:0] op);
+    case (op[3:0])
+      4'h7: return W65_BIT_WRITE;
+      4'hF: return W65_BIT_BRANCH;
+      4'h3: return W65_NOP1;
+      4'hB: return (op == 8'hCB || op == 8'hDB) ? W65_COMMON : W65_NOP1;
+      default: case (op)
+        8'h20: return W65_JSR;
+        8'h40: return W65_RTI;
+        8'h6C: return W65_JMP_IND;
+        8'h02,8'h22,8'h42,8'h62,8'h82,8'hC2,8'hE2: return W65_IMM;
+        8'h44: return W65_ZP;
+        8'h54,8'hD4,8'hF4: return W65_ZPX;
+        8'h5C,8'hDC,8'hFC: return W65_ABS;
+        default: return W65_COMMON;
+      endcase
+    endcase
+  endfunction
+  // These absolute and long addressing modes all fetch the low address
+  // byte in state one. mcode checks the complete control word below.
+  function automatic logic folds_address_byte(input logic [7:0] opcode);
+    return opcode[3:0] == 4'hD || opcode[3:0] == 4'hF || opcode[4:0] == 5'h19;
+  endfunction
+
+  function automatic logic starts_in_dbr(input logic [7:0] opcode);
+    return opcode[4:0] == 5'h1D || opcode[4:0] == 5'h19;
+  endfunction
+
+  function automatic logic folds_direct_page(input logic [7:0] opcode);
+    return opcode[3:0] == 4'h1 || opcode[3:0] == 4'h5 ||
+           opcode[3:0] == 4'h6 || opcode[3:0] == 4'h7 || opcode[4:0] == 5'h12;
+  endfunction
   typedef struct packed {
     logic [2:0]  stateCtrl;
     logic [3:0]  addrBus;
@@ -69,6 +106,9 @@ package P65C816_pkg;
     logic [2:0]  OUT_BUS;
     logic [1:0]  VA;
   } MCode_r;
+
+  localparam MCode_r FETCH_MC = '{ALU_CTRL:{3'b100,3'b100,2'b00},
+                                  LOAD_PC:3'b001, VA:2'b11, default:'0};
 
 endpackage // P65C816_pkg
 `endif //  `ifndef _P65C816_PKG

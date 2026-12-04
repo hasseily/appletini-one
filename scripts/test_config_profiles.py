@@ -432,10 +432,12 @@ def test_modern_config_menu_ui_contract() -> None:
             "                \"Appletini\",\n"
             "                APPLETINI_FIRMWARE_IMAGE_VERSION_FULL,\n"
             "                usb_owned);" in source and
+            "const char *footer_status = menu->status;" in source and
+            "uint8_t footer_warning = menu->status_warning;" in source and
             "cmui_footer(fb,\n"
             "                &footer,\n"
-            "                menu->status,\n"
-            "                menu->status_warning,\n"
+            "                footer_status,\n"
+            "                footer_warning,\n"
             "                usb_owned," in source and
             "cmui_nav_item(fb, &row" in source and
             "if (menu->tab != CONFIG_TAB_ABOUT) {\n"
@@ -548,9 +550,9 @@ def test_transwarp_slot_slowdown_rows() -> None:
     help_source = read(CONFIG_MENU_HELP_C)
 
     items = {
-        "ENABLE": 0, "SPEED": 1, "TURBO": 2, "SLUG": 3,
-        "IGNORE_C074": 4, "DISABLE_D2": 5, "FLOATBUS": 6,
-        "PADDLE": 7, "SLOT_FIRST": 8,
+        "ENABLE": 0, "SPEED": 1, "CPU": 2, "TURBO": 3, "SLUG": 4,
+        "IGNORE_C074": 5, "DISABLE_D2": 6, "FLOATBUS": 7,
+        "PADDLE": 8, "SLOT_FIRST": 9,
     }
     for item, index in items.items():
         require(re.search(rf"#define CONFIG_TRANSWARP_ITEM_{item}\s+{index}U\b",
@@ -621,7 +623,7 @@ def test_transwarp_slot_slowdown_rows() -> None:
     require("vtw_slowdown_slot_cursor" not in header + source + device_tabs,
             "TransWarp slowdown UI must not retain the hidden slot selector")
     help_topics = {
-        "SPEED": "speed", "TURBO": "turbo", "SLUG": "slug",
+        "SPEED": "speed", "CPU": "cpu", "TURBO": "turbo", "SLUG": "slug",
         "IGNORE_C074": "ignore_c074", "DISABLE_D2": "disable_disk2_accel",
         "FLOATBUS": "slowdown_floatbus", "PADDLE": "slowdown_paddle",
         "WINDOW": "slowdown_window",
@@ -647,7 +649,7 @@ def test_transwarp_slot_slowdown_rows() -> None:
     speed_help = re.search(r"HELP\(transwarp_speed,\s*(.*?)\);", help_source, re.DOTALL)
     require(speed_help is not None and "TURBO" not in speed_help.group(1),
             "Speed help must omit the TURBO text now shown under its checkbox")
-    require("The slot with the virtual Phasor slows to 1 MHz." in
+    require("The slot with the virtual Phasor slows to 1 MHz, unless the slowdown window is 0." in
             help_source,
             "TransWarp slot help must explain the automatic virtual Phasor slowdown")
     require('"Slow Floating bus ($C019,$C030-$C05F)"' in device_tabs and
@@ -674,7 +676,7 @@ def test_transwarp_slowdown_cycle_presets() -> None:
     require(match is not None,
             "TransWarp slowdown presets must remain a 16-bit table")
     values = [int(value) for value in re.findall(r"(\d+)U", match.group("body"))]
-    require(values == [32, 64, 128, 256, 512, 1024, 2048, 4096, 8192,
+    require(values == [0, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192,
                        16384, 32768, 65535],
             "TransWarp slowdown presets must end with the 65535-cycle maximum")
     require("idx = (idx + count + (uint32_t)(delta < 0 ? -1 : 1)) % count;" in source,

@@ -29,7 +29,7 @@ BENCHES = [
 def write_time_ready_bench() -> Path:
     """Compare the production predicate with the original two-guard logic."""
     source = (vtw.ROOT / "hdl/apple/disk2_card.sv").read_text(encoding="utf-8")
-    match = re.search(r"\bassign vtw_time_ready\s*=.*?;", source, re.DOTALL)
+    match = re.search(r"\bwire vtw_tick_ready\s*=.*?\bassign vtw_time_ready\s*=.*?;", source, re.DOTALL)
     if match is None:
         raise RuntimeError("Disk II time-ready assignment not found")
     path = vtw.OUT_DIR / "tb_disk2_time_ready.sv"

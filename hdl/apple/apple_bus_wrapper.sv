@@ -68,6 +68,7 @@ module apple_bus_wrapper #(
      * Every such session automatically refreshes the translated /DMA hold. */
     input  logic                  iiplus_dma_refresh_active,
     input  logic                  board_b1_valid,
+    input  logic                  board_is_b1,
     input  logic                  apple_iosel_n_pin,
     input  logic                  apple_iostrb_n_pin,
     input  logic                  apple_dma_in_pin,
@@ -390,14 +391,17 @@ module apple_bus_wrapper #(
     logic       physical_data_en_q;
     logic [7:0] physical_data_q = 8'h00;
     logic       physical_addr_rw_en_q;
+    logic       b1_addr_rw_en_q;
     logic       physical_rw_q;
     logic       physical_ownership_dependent_q;
     logic       physical_select_allowed_q;
     wire physical_bus_master_now = ab_write.assert_dma ||
                                    ab_write.wr_addr_rw_en ||
                                    ab_write.wr_dma_data_en;
-    wire b1_drive_without_grant = board_b1 && physical_addr_rw_en_q &&
-                                  !(res_clean && b1_dma_owned);
+    // The board captures the revision one clock before it accepts the ID.
+    // Qualify the address request on its capture edge. The isolate gate
+    // holds the pads off through acceptance; reset and grant loss stay live.
+    wire b1_drive_without_grant = b1_addr_rw_en_q && !(res_clean && b1_dma_owned);
     always_ff @(posedge clk) begin
         /* The cleared enable masks this byte during reset, so the data flops
          * need no reset input or extra control set. */
@@ -405,12 +409,14 @@ module apple_bus_wrapper #(
         if (!rstn) begin
             physical_data_en_q    <= 1'b0;
             physical_addr_rw_en_q <= 1'b0;
+            b1_addr_rw_en_q       <= 1'b0;
             physical_rw_q         <= 1'b1;
             physical_ownership_dependent_q <= 1'b0;
             physical_select_allowed_q <= 1'b0;
         end else begin
             physical_data_en_q    <= ab_write.wr_data_en;
             physical_addr_rw_en_q <= ab_write.wr_addr_rw_en;
+            b1_addr_rw_en_q       <= EXTERNAL_BOARD_PADS && board_is_b1 && ab_write.wr_addr_rw_en;
             physical_rw_q         <= ab_write.wr_rw;
             physical_ownership_dependent_q <= ab_write.assert_inh ||
                                               physical_bus_master_now;

@@ -20,12 +20,41 @@ in `mcode.sv` checks the microcode control combinations this relies on.
 The CPU decodes the interrupt program-address qualifier in state 1 directly.
 A second assertion checks it against the original last-cycle condition.
 
+In ONE//e TURBO, the wrapper can offer the first operand together with
+its opcode from a validated bank-zero instruction cache entry. For selected
+absolute or long instructions the core loads the low address byte on the
+opcode edge. For selected direct-page instructions it can also load the
+direct-page address when D is page-aligned. The normal microcode executes
+the rest of the instruction, including its interrupt boundary. The
+microcode table assertion checks the complete control word for every
+opcode eligible for this shortcut.
+
+The Appletini ONE//e wrapper selects `PIPELINED=1`. The core presents the
+address and write data during prepare, then captures the decoded control
+word and ALU operands. It updates architectural state when the controller
+asserts CE. The default fetch controls allow a validated bank-zero opcode
+to follow a data hit on the next fabric clock. The slot ROM harnesses use
+the single-step core as their Apple bus model.
+
 The instruction harness and its list of 44 documented WDC boundary cases
 in `hdl/sim/p65c816_*` come from the same Multitini commit. On Linux or WSL,
 run `python3 scripts/test_p65c816_vectors.py --vectors <65816 test repo>`
 with Verilator, a C++ compiler, and Git. The runner reads the published blobs
 at commit `c5f9c8b32c7d9a207340df6960571bbda252c8fa` and reports exact
 matches and documented boundary cases separately.
+Pass `--fold-address` to offer the cached operand in the instruction tests.
+The harness checks the expected number of folded operands as well as final
+registers and memory.
+
+Appletini's accelerator latches the `W65C02` input in reset. In 65C02 mode
+the same sequencer uses spare words in the existing microcode ROM for the
+WDC bit instructions, reserved NOPs and bus-cycle differences. The CPU
+shares its registers, ALU and address generator between the two modes.
+Run `python3 scripts/test_p65c816_w65_vectors.py --vectors <65x02 test repo>`
+to check registers, RAM and bus cycles with cached operands enabled and
+disabled. The runner uses the original Appletini fixture's dummy-read
+correction for STA abs,X and STA abs,Y. Directed tests drive reset, RDY,
+IRQ and NMI, including waking WAI on the very edge that accepts an NMI.
 
 The original core is the `P65C816` VHDL implementation in
 `rtl/CPU/` of SNES_MiSTer (`P65C816.vhd`, `AddrGen.vhd`, `ALU.vhd`,

@@ -536,7 +536,6 @@ set_property -dict [ list \
     CONFIG.ASSOCIATED_BUSIF {M_AXI_GP0_0:S_AXI_HP3_0:S_AXI_HP2_0:S_AXI_HP1_0:S_AXI_HP0_0} \
     CONFIG.ASSOCIATED_RESET {peripheral_133M_aresetn:pixel_clock_resetn} \
 ] $FCLK_CLK0
-set ONEE_CPU_SOURCE [ create_bd_port -dir O -type clk ONEE_CPU_SOURCE ]
 set FCLK_CLK1 [ create_bd_port -dir O -type clk FCLK_CLK1 ]
 
 set IRQ [ create_bd_port -dir I -from 15 -to 0 IRQ ]
@@ -613,10 +612,7 @@ set clk_wiz_1 [ create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz:6.0 clk_wiz_
     CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {133.33300} \
     CONFIG.CLKOUT2_REQUESTED_OUT_FREQ {199.9950} \
     CONFIG.CLKOUT2_USED {true} \
-    CONFIG.CLKOUT3_USED {true} \
-    CONFIG.CLKOUT3_REQUESTED_OUT_FREQ {133.33300} \
-    CONFIG.CLKOUT3_DRIVES {No_buffer} \
-    CONFIG.NUM_OUT_CLKS {3} \
+    CONFIG.NUM_OUT_CLKS {2} \
     CONFIG.PRIM_SOURCE {No_buffer} \
     CONFIG.RESET_PORT {resetn} \
     CONFIG.RESET_TYPE {ACTIVE_LOW} \
@@ -653,7 +649,6 @@ connect_bd_intf_net -intf_net M_AXI_GP0_0_1 [get_bd_intf_ports M_AXI_GP0_0] [get
   [get_bd_pins processing_system7_0/S_AXI_HP3_ACLK]
   # Feed the CPU gate directly from the MMCM. Cascading it after the main
   # fabric BUFG added nearly 2 ns of measured CPU-to-fabric clock skew.
-  connect_bd_net [get_bd_pins clk_wiz_1/clk_out3] [get_bd_ports ONEE_CPU_SOURCE]
   connect_bd_net -net clk_wiz_1_clk_out2  [get_bd_pins clk_wiz_1/clk_out2] \
   [get_bd_ports FCLK_CLK1]
   connect_bd_net -net clk_wiz_1_locked  [get_bd_pins clk_wiz_1/locked] \

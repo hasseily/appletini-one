@@ -26,10 +26,11 @@ import P65C816_pkg::*;
 // Multitini port, 2026-10-14: reproduced by scripts/port_apple_iigs_core.py.
 // Independent SingleStep and directed tests qualify WAI IRQ polarity,
 // instruction-final emulation stack page and same-cycle index-width changes.
-module P65C816
+module P65C816 #(parameter bit PIPELINED = 0)
   (
    input         CLK/*verilator public_flat*/,
    input         RST_N,
+   input logic   W65C02 = 1'b0,
    input         CE,
 
    input         RDY_IN,
@@ -47,7 +48,15 @@ module P65C816
    output logic  VPB/*verilator public_flat*/,
    output logic  I_FLAG, // P[2] (interrupt disable)
    output [15:0] DEBUG_PC,
-   output        BUS_ACTIVE
+   output        BUS_ACTIVE,
+   input logic   AHEAD_VALID = 1'b0,
+   input logic [7:0] AHEAD_DATA = 8'd0,
+   output        FOLD_ADDRESS,
+   output        BANK0_PC_READ,
+   output        BANK0_OPCODE,
+   output [8:0]  LOW_LOOKUP_ADDR,
+   input logic   PREPARE = 1'b0,
+   output logic  DATA_ONLY
    );
 
   logic [15:0]   A/*verilator public_flat*/;
@@ -69,7 +78,9 @@ module P65C816
   logic [15:0]   SB;
   logic [15:0]   DB;
   logic          EN/*verilator public_flat*/;
-  MCode_r          MC;
+  MCode_r        MC, bus_mc;
+  logic [15:0]   bus_sb, reg_operand, db_base;
+  logic          bus_w16, memory_lo, memory_hi;
   logic [7:0]    IR/*verilator public_flat*/;
   logic [7:0]    NextIR;
   logic [3:0]    STATE;
@@ -133,6 +144,7 @@ module P65C816
   logic [16:0]   AA;
   logic [7:0]    AB;
   logic          AALCarry;
+  wire           index_carried;
   logic [15:0]   DX;
 
   logic          DBG_DAT_WRr;
@@ -177,57 +189,96 @@ module P65C816
    assign DLNoZero = (D[7:0] == 8'h00) ? 1'b0 :
                      1'b1;
 
+   wire w65_nmi = NMI_SYNC || (!NMI_N && OLD_NMI_N);
+   wire w65_irq_request = w65_nmi || (!IRQ_N && !P[2]);
+   wire w65_irq_fetch = W65C02 && STATE == 0 && !IsResetInterrupt && w65_irq_request;
+   wire w65_wake_vector = W65C02 && WAIExec && RDY_IN && CE && w65_irq_request;
+   wire hardware_interrupt = GotInterrupt || w65_irq_fetch;
    assign NextIR = ((STATE != 4'b0000)) ? IR :
-                   (GotInterrupt == 1'b1) ? 8'h00 :
+                   hardware_interrupt ? 8'h00 :
                    D_IN;
 
+   // Consume the cache-proven first operand with its opcode. These
+   // instructions have another microcycle before the interrupt boundary.
+   wire fold_direct = folds_direct_page(D_IN) && D[7:0] == 0;
+   // x7 and xF encode bit operations on the 65C02; their first operand
+   // uses the compatibility microcode. Other eligible operand reads share
+   // the 65816 sequence and may take the same program-cache shortcut.
+   assign FOLD_ADDRESS = AHEAD_VALID && STATE == 0 && !hardware_interrupt &&
+                         (!W65C02 || D_IN[2:0] != 3'b111) &&
+                         (folds_address_byte(D_IN) || fold_direct);
 
+
+   logic [3:0] unfolded_next, step_next;
    always_comb
-      case (MC.STATE_CTRL)
+      case (bus_mc.STATE_CTRL)
          3'b000 :
-            NextState = STATE + 4'd1;
+            unfolded_next = STATE + 4'd1;
          3'b001 :
             if (AALCarry == 1'b0 & (XF == 1'b1 | EF == 1'b1))
-               NextState = STATE + 4'd2;
+               unfolded_next = STATE + 4'd2;
             else
-               NextState = STATE + 4'd1;
+               unfolded_next = STATE + 4'd1;
          3'b010 :
             if (IsBranchCycle1 == 1'b1 & JumpTaken == 1'b1)
-               NextState = 4'b0010;
+               unfolded_next = 4'b0010;
             else
-               NextState = 4'b0000;
+               unfolded_next = 4'b0000;
          3'b011 :
             if (JumpNoOverflow == 1'b1 | EF == 1'b0)
-               NextState = 4'b0000;
+               unfolded_next = 4'b0000;
             else
-               NextState = STATE + 4'd1;
+               unfolded_next = STATE + 4'd1;
          3'b100 :
-            if ((MC.LOAD_AXY[1] == 1'b0 & MF == 1'b0 & EF == 1'b0) | (MC.LOAD_AXY[1] == 1'b1 & XF == 1'b0 & EF == 1'b0))
-               NextState = STATE + 4'd1;
+            if ((bus_mc.LOAD_AXY[1] == 1'b0 & MF == 1'b0 & EF == 1'b0) | (bus_mc.LOAD_AXY[1] == 1'b1 & XF == 1'b0 & EF == 1'b0))
+               unfolded_next = STATE + 4'd1;
             else
-               NextState = 4'b0000;
+               unfolded_next = 4'b0000;
          3'b101 :
             if (DLNoZero == 1'b1)
-               NextState = STATE + 4'd1;
+               unfolded_next = STATE + 4'd1;
             else
-               NextState = STATE + 4'd2;
+               unfolded_next = STATE + 4'd2;
          3'b110 :
-            if ((MC.LOAD_AXY[1] == 1'b0 & MF == 1'b0 & EF == 1'b0) | (MC.LOAD_AXY[1] == 1'b1 & XF == 1'b0 & EF == 1'b0))
-               NextState = STATE + 4'd1;
+            if ((bus_mc.LOAD_AXY[1] == 1'b0 & MF == 1'b0 & EF == 1'b0) | (bus_mc.LOAD_AXY[1] == 1'b1 & XF == 1'b0 & EF == 1'b0))
+               unfolded_next = STATE + 4'd1;
             else
-               NextState = STATE + 4'd2;
+               unfolded_next = STATE + 4'd2;
          3'b111 :
             if (EF == 1'b0)
-               NextState = STATE + 4'd1;
+               unfolded_next = STATE + 4'd1;
             else
-               NextState = STATE + 4'd2;
+               unfolded_next = STATE + 4'd2;
          default :
             ;
       endcase
 
-   assign LAST_CYCLE = (NextState == 4'b0000) ? 1'b1 :
-                       1'b0;
-
+   // Width, branch direction and indexed carry are known at prepare.
+   // Folded fetches always lead to a non-final state.
+   wire bit_branch = W65C02 && IR[3:0] == 4'hF;
+   wire skip_bit_branch = bit_branch && STATE == 4 && T[IR[6:4]] != IR[7];
+   wire indexed_shift = IR[7] == 0 && IR[4:0] == 5'h1E;
+   wire skip_index_fix = W65C02 && indexed_shift && STATE == 2 && !AALCarry;
+   wire w65_decimal = W65C02 && P[3] && (IR[7:5] == 3'b011 || IR[7:5] == 3'b111) &&
+                      bus_mc.LOAD_AXY == 3'b101 && (bus_mc.ALU_CTRL.secOp == 3'b011 ||
+                      bus_mc.ALU_CTRL.secOp == 3'b111) && unfolded_next == 0;
+   wire sleep_dummy = W65C02 && STATE == 1 && (IR == 8'hCB || IR == 8'hDB);
+   wire [3:0] prepared_next = sleep_dummy ? 4'd0 : w65_decimal ? 4'd9 :
+                              skip_bit_branch ? 4'd0 : skip_index_fix ? 4'd4 : unfolded_next;
+   wire single_nop = W65C02 && STATE == 0 && !hardware_interrupt && w65_group(D_IN) == W65_NOP1;
+   logic prepared_last;
+   if (PIPELINED) begin : sequencer_stage
+      always_ff @(posedge CLK) begin
+         step_next <= PREPARE ? prepared_next : 4'd1;
+         prepared_last <= PREPARE && prepared_next == 0;
+      end
+   end else begin
+      assign step_next = prepared_next;
+      assign prepared_last = prepared_next == 0;
+   end
+   assign LAST_CYCLE = single_nop || prepared_last;
+   assign NextState = w65_wake_vector ? 4'd1 : single_nop ? 4'd0 :
+                      FOLD_ADDRESS ? (fold_direct ? 4'd3 : 4'd2) : step_next;
 
    always @(posedge CLK or negedge RST_N)
       if (RST_N == 1'b0)
@@ -256,7 +307,7 @@ module P65C816
             //$display("CYCLE_START: EN=%d STATE=%d NextState=%d PC=%02x:%04x ADDR_BUS=%06x D_IN=%02x", EN, STATE, NextState, PBR, {PC[15:8], PC[7:0]}, ADDR_BUS, D_IN);
          end
 
-         if (EN == 1'b1)
+         if (EN || w65_wake_vector)
          begin
             if (IR == 8'h28 && STATE == 3) begin
               // $display("STATE_UPDATE: EN=1, assigning STATE<=%d (currently %d)", NextState, STATE);
@@ -288,36 +339,67 @@ module P65C816
       end
 
 
-   mcode MCode(.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(NextIR), .STATE(NextState), .M(MC));
+   wire [1:0] low_address_source;
+   mcode MCode(.CLK(CLK), .RST_N(RST_N), .EN(EN || w65_wake_vector), .W65C02(W65C02), .IR(NextIR), .STATE(NextState),
+               .M(bus_mc), .low_address_source(low_address_source));
 
 
-   AddrGen AddrGen(.CLK(CLK), .RST_N(RST_N), .EN(EN), .LOAD_PC(MC.LOAD_PC), .PCDec(CO), .GotInterrupt(GotInterrupt), .ADDR_CTRL(MC.ADDR_CTRL), .IND_CTRL(MC.IND_CTRL), .D_IN(D_IN), .X(X), .Y(Y), .D(D), .S(SP), .T(T), .DR(DR), .DBR(DBR), .e6502(EF), .PC(PC), .AA(AA), .AB(AB), .DX(DX), .AALCarry(AALCarry), .JumpNoOfl(JumpNoOverflow));
+   AddrGen #(.PIPELINED(PIPELINED)) AddrGen(.prepare(PREPARE), .index_ctrl(bus_mc.IND_CTRL),
+                   .index_addr_ctrl(bus_mc.ADDR_CTRL), .CLK(CLK), .RST_N(RST_N), .EN(EN), .LOAD_PC(MC.LOAD_PC), .bus_load_pc(bus_mc.LOAD_PC), .PCDec(|A), .GotInterrupt(hardware_interrupt), .ADDR_CTRL(MC.ADDR_CTRL), .IND_CTRL(MC.IND_CTRL), .D_IN(D_IN), .X(X), .Y(Y), .D(D), .S(SP), .T(T), .DR(DR), .DBR(DBR), .e6502(EF), .PC(PC), .AA(AA), .AB(AB), .DX(DX), .AALCarry(AALCarry), .JumpNoOfl(JumpNoOverflow),
+                   .index_carried(index_carried), .fold_address(FOLD_ADDRESS), .fold_dbr(starts_in_dbr(D_IN)),
+                   .fold_direct(fold_direct), .operand_low(AHEAD_DATA));
 
-   assign w16 = (MC.ALU_CTRL.w16 == 1'b1) ? 1'b1 :
+   assign bus_w16 = (bus_mc.ALU_CTRL.w16 == 1'b1) ? 1'b1 :
                 (IR == 8'hEB | IR == 8'hAB) ? 1'b0 :
                 ((IR == 8'h44 | IR == 8'h54) & STATE == 4'b0101) ? 1'b1 :
-                ((MC.LOAD_AXY[1] == 1'b0) & MF == 1'b0 & EF == 1'b0) ? 1'b1 :
-                ((MC.LOAD_AXY[1] == 1'b1) & XF == 1'b0 & EF == 1'b0) ? 1'b1 :
+                ((bus_mc.LOAD_AXY[1] == 1'b0) & MF == 1'b0 & EF == 1'b0) ? 1'b1 :
+                ((bus_mc.LOAD_AXY[1] == 1'b1) & XF == 1'b0 & EF == 1'b0) ? 1'b1 :
                 1'b0;
 
-   assign SB = (MC.BUS_CTRL[5:3] == 3'b000) ? A :
-               (MC.BUS_CTRL[5:3] == 3'b001) ? X :
-               (MC.BUS_CTRL[5:3] == 3'b010) ? Y :
-               (MC.BUS_CTRL[5:3] == 3'b011) ? D :
-               (MC.BUS_CTRL[5:3] == 3'b100) ? T :
-               (MC.BUS_CTRL[5:3] == 3'b101) ? (EF ? {8'h01, SP[7:0]} : SP) :
-               (MC.BUS_CTRL[5:3] == 3'b110) ? {8'h00, PBR} :
-               (MC.BUS_CTRL[5:3] == 3'b111) ? {8'h00, DBR} :
+   assign bus_sb = (bus_mc.BUS_CTRL[5:3] == 3'b000) ? A :
+               (bus_mc.BUS_CTRL[5:3] == 3'b001) ? X :
+               (bus_mc.BUS_CTRL[5:3] == 3'b010) ? Y :
+               (bus_mc.BUS_CTRL[5:3] == 3'b011) ? D :
+               (bus_mc.BUS_CTRL[5:3] == 3'b100) ? T :
+               (bus_mc.BUS_CTRL[5:3] == 3'b101) ? (EF ? {8'h01, SP[7:0]} : SP) :
+               (bus_mc.BUS_CTRL[5:3] == 3'b110) ? {8'h00, PBR} :
+               (bus_mc.BUS_CTRL[5:3] == 3'b111) ? {8'h00, DBR} :
                16'h0000;
 
-   assign DB = (MC.BUS_CTRL[2:0] == 3'b000) ? {8'h00, D_IN} :
-               (MC.BUS_CTRL[2:0] == 3'b001) ? {D_IN, DR} :
-               (MC.BUS_CTRL[2:0] == 3'b010) ? SB :
-               (MC.BUS_CTRL[2:0] == 3'b011) ? D :
-               (MC.BUS_CTRL[2:0] == 3'b100) ? T :
-               (MC.BUS_CTRL[2:0] == 3'b101) ? 16'h0001 :
-               16'h0000;
+   always_comb begin
+      case (bus_mc.BUS_CTRL[2:0])
+         3'b001: reg_operand = {8'h00, DR};
+         3'b010: reg_operand = bus_sb;
+         3'b011: reg_operand = D;
+         3'b100: reg_operand = T;
+         3'b101: reg_operand = 16'd1;
+         default: reg_operand = 16'd0;
+      endcase
+   end
 
+   // The pins present the current bus transaction during prepare. Execute
+   // uses its registered control word and operands once the reply is ready.
+   if (PIPELINED) begin : execute_stage
+      // At retirement the common bank-zero opcode fetch can follow on the
+      // next edge. Other microcycles prepare their decoded word as usual.
+      always_ff @(posedge CLK)
+         MC <= PREPARE ? bus_mc : FETCH_MC;
+      always_ff @(posedge CLK) if (PREPARE) begin
+         SB <= bus_sb;
+         db_base <= reg_operand;
+         memory_lo <= bus_mc.BUS_CTRL[2:0] == 3'b000;
+         memory_hi <= bus_mc.BUS_CTRL[2:0] == 3'b001;
+         w16 <= bus_w16;
+      end
+   end else begin
+      assign MC = bus_mc;
+      assign SB = bus_sb;
+      assign db_base = reg_operand;
+      assign memory_lo = bus_mc.BUS_CTRL[2:0] == 3'b000;
+      assign memory_hi = bus_mc.BUS_CTRL[2:0] == 3'b001;
+      assign w16 = bus_w16;
+   end
+   assign DB = db_base | {({8{memory_hi}} & D_IN), ({8{memory_lo}} & D_IN)};
 
    ALU ALU(.CTRL(MC.ALU_CTRL), .L(SB), .R(DB), .w16(w16), .BCD(P[3]), .CI(P[0]), .VI(P[6]), .SI(P[7]), .CO(CO), .VO(VO), .SO(SO), .ZO(ZO), .RES(AluR), .IntR(AluIntR));
 
@@ -326,10 +408,38 @@ module P65C816
    assign EF = P[8];
 
 
+   wire bus_xce = IR == 8'hFB && (P[0] || EF) && bus_mc.LOAD_P == 3'b101;
+   wire load_a = bus_mc.LOAD_AXY == 3'b101 && !bus_xce;
+   wire wide_a = IR == 8'hEB || (bus_mc.BYTE_SEL[1] && ((!MF && !EF) || bus_w16));
+   wire [1:0] select_a = {load_a && wide_a,
+                          load_a && (wide_a || (bus_mc.BYTE_SEL[0] && (MF || EF)))};
+   logic [1:0] write_a;
+   wire decimal_operand = W65C02 && P[3] && write_a[0] &&
+                          (MC.ALU_CTRL.secOp == 3'b011 || MC.ALU_CTRL.secOp == 3'b111);
+   wire decimal_commit = W65C02 && STATE == 9;
+   // The W65C02 corrects an invalid low BCD digit across the byte. The
+   // 65816 corrects each digit independently. Only an extra borrow differs.
+   wire extra_sbc_borrow = IR[7] && ({1'b0,A[3:0]} + 5'd9 + {4'd0,P[0]}) < {1'b0,DB[3:0]};
+   wire [7:0] decimal_byte = {T[7:4] - {3'd0,T[10]}, T[3:0]};
+   if (PIPELINED) begin : accumulator_enable
+      always_ff @(posedge CLK)
+         write_a <= PREPARE ? select_a : 2'b00;
+   end else begin
+      assign write_a = select_a;
+   end
+   always_ff @(posedge CLK or negedge RST_N) begin
+      if (!RST_N)
+         A <= 16'd0;
+      else begin
+         if (EN && write_a[0] && !decimal_operand) A[7:0] <= IR == 8'hEB ? A[15:8] : AluR[7:0];
+         if (EN && write_a[1]) A[15:8] <= IR == 8'hEB ? A[7:0] : AluR[15:8];
+         if (EN && decimal_commit) A[7:0] <= decimal_byte;
+      end
+   end
+
    always @(posedge CLK or negedge RST_N)
       if (RST_N == 1'b0)
       begin
-         A <= {16{1'b0}};
          X <= {16{1'b0}};
          Y <= {16{1'b0}};
          SP <= 16'h0100;
@@ -341,7 +451,7 @@ module P65C816
          // P[0]=carry, P[8]=emulation BEFORE the swap. After XCE: new_E=old_C, new_C=old_E.
          // Force when: entering emulation (P[0]=1), OR leaving emulation (P[8]=1, SP was
          // constrained to 0x01xx). Only skip when both=0 (native with C=0, stays native).
-         if (IR == 8'hFB & (P[0] == 1'b1 | P[8] == 1'b1) & MC.LOAD_P == 3'b101)
+         if (EN && IR == 8'hFB & (P[0] == 1'b1 | P[8] == 1'b1) & MC.LOAD_P == 3'b101)
          begin
             X[15:8] <= 8'h00;
             Y[15:8] <= 8'h00;
@@ -362,21 +472,6 @@ module P65C816
                   X[7:0] <= AluR[7:0];
                   X[15:8] <= 8'h00;
                end
-            end
-            if (MC.LOAD_AXY == 3'b101)
-            begin
-               if (IR == 8'hEB)
-               begin
-                  A[15:8] <= A[7:0];
-                  A[7:0] <= A[15:8];
-               end
-               else if ((MC.BYTE_SEL[1] == 1'b1 & MF == 1'b0 & EF == 1'b0) | (MC.BYTE_SEL[1] == 1'b1 & w16 == 1'b1))
-               begin
-                  A[15:8] <= AluR[15:8];
-                  A[7:0] <= AluR[7:0];
-               end
-               else if (MC.BYTE_SEL[0] == 1'b1 & (MF == 1'b1 | EF == 1'b1))
-                  A[7:0] <= AluR[7:0];
             end
             if (MC.LOAD_AXY == 3'b111)
             begin
@@ -401,7 +496,9 @@ module P65C816
                Y[15:8] <= 8'h00;
             end
 
-            case (MC.LOAD_SP)
+            if (W65C02 && IsResetInterrupt && STATE == 0)
+               SP <= 16'h01FF;
+            else case (MC.LOAD_SP)
                3'b000 :
                   ;
                3'b001 :
@@ -462,7 +559,7 @@ module P65C816
          P <= 9'b100110100;
       else
       begin
-         if (EN == 1'b1)
+         if (EN && !decimal_operand)
             case (MC.LOAD_P)
                3'b000 :
                   P <= P;
@@ -506,7 +603,7 @@ module P65C816
                   begin
                      P[7:6] <= D_IN[7:6];
                      P[5] <= D_IN[5] | EF;
-                     P[4] <= D_IN[4] | EF;
+                     P[4] <= !W65C02 && (D_IN[4] | EF);
                      P[3:0] <= D_IN[3:0];
                   end
                3'b100 :
@@ -547,6 +644,10 @@ module P65C816
                   ;
             endcase
 
+            if (EN && W65C02 && IsResetInterrupt && STATE == 0) P[4] <= 1'b0;
+            if (EN && decimal_commit) begin
+               {P[7],P[6],P[1],P[0]} <= {decimal_byte[7], T[9], decimal_byte == 0, T[8]};
+            end
             // Debug: Track I flag (P[2]) changes (only on the cycle where P actually changes)
             if (MC.LOAD_P == 3'b010) begin
                // SEI or CLD (sets I=1, D=0)
@@ -577,9 +678,13 @@ module P65C816
       begin
          if (EN == 1'b1)
          begin
-            DR <= D_IN;
+            if (!(W65C02 && ((IR == 8'h20 && STATE >= 2 && STATE <= 4) ||
+                             (IR == 8'h6C && STATE == 4))))
+               DR <= FOLD_ADDRESS ? AHEAD_DATA : D_IN;
 
-            case (MC.LOAD_T)
+            if (decimal_operand)
+               T <= {5'd0,extra_sbc_borrow,VO,CO,AluR[7:0]};
+            else case (MC.LOAD_T)
                2'b01 :
                   if (MC.BYTE_SEL[1] == 1'b1)
                      T[15:8] <= D_IN;
@@ -615,15 +720,18 @@ module P65C816
          end
       end
 
-   assign D_OUT = (MC.OUT_BUS == 3'b001) ? {P[7], P[6], (P[5] | EF), ( EF ? ~GotInterrupt : P[4] ), P[3:0]} :
-                  (MC.OUT_BUS == 3'b010 & MC.BYTE_SEL[1] == 1'b1) ? PC[15:8] :
-                  (MC.OUT_BUS == 3'b010 & MC.BYTE_SEL[1] == 1'b0) ? PC[7:0] :
-                  (MC.OUT_BUS == 3'b011 & MC.BYTE_SEL[1] == 1'b1) ? AA[15:8] :
-                  (MC.OUT_BUS == 3'b011 & MC.BYTE_SEL[1] == 1'b0) ? AA[7:0] :
-                  (MC.OUT_BUS == 3'b100) ? PBR :
-                  (MC.OUT_BUS == 3'b101 & MC.BYTE_SEL[1] == 1'b1) ? SB[15:8] :
-                  (MC.OUT_BUS == 3'b101 & MC.BYTE_SEL[1] == 1'b0) ? SB[7:0] :
-                  (MC.OUT_BUS == 3'b110) ? DR :
+   wire [7:0] bit_mask = 8'b1 << IR[6:4];
+   wire bit_write = W65C02 && IR[3:0] == 4'h7 && bus_mc.OUT_BUS == 3'b111;
+   assign D_OUT = bit_write ? (IR[7] ? T[7:0] | bit_mask : T[7:0] & ~bit_mask) :
+                  (bus_mc.OUT_BUS == 3'b001) ? {P[7], P[6], (P[5] | EF), ( EF ? ~GotInterrupt : P[4] ), P[3:0]} :
+                  (bus_mc.OUT_BUS == 3'b010 & bus_mc.BYTE_SEL[1] == 1'b1) ? PC[15:8] :
+                  (bus_mc.OUT_BUS == 3'b010 & bus_mc.BYTE_SEL[1] == 1'b0) ? PC[7:0] :
+                  (bus_mc.OUT_BUS == 3'b011 & bus_mc.BYTE_SEL[1] == 1'b1) ? AA[15:8] :
+                  (bus_mc.OUT_BUS == 3'b011 & bus_mc.BYTE_SEL[1] == 1'b0) ? AA[7:0] :
+                  (bus_mc.OUT_BUS == 3'b100) ? PBR :
+                  (bus_mc.OUT_BUS == 3'b101 & bus_mc.BYTE_SEL[1] == 1'b1) ? bus_sb[15:8] :
+                  (bus_mc.OUT_BUS == 3'b101 & bus_mc.BYTE_SEL[1] == 1'b0) ? bus_sb[7:0] :
+                  (bus_mc.OUT_BUS == 3'b110) ? DR :
                   8'h00;
 
 
@@ -631,7 +739,7 @@ module P65C816
    // Do not gate writes on reset/interrupt state here; microcode controls sequencing.
    always @* begin
       WE = 1'b1;
-      if (MC.OUT_BUS != 3'b000)
+      if (bus_mc.OUT_BUS != 3'b000 && !(W65C02 && IsResetInterrupt))
          WE = 1'b0;
    end
 
@@ -745,9 +853,11 @@ module P65C816
          // Appletini can stall a CPU cycle over a physical slot access.
          // Sample NMI at fabric speed so a pulse during that wait survives.
          OLD_NMI_N <= NMI_N;
-         if (!IsResetInterrupt && !NMI_N && OLD_NMI_N)
+         if (W65C02 && ((w65_irq_fetch && EN) || w65_wake_vector))
+            NMI_SYNC <= 1'b0;
+         else if (!IsResetInterrupt && !NMI_N && OLD_NMI_N)
             NMI_SYNC <= 1'b1;
-         else if (LAST_CYCLE && EN)
+         else if (!W65C02 && LAST_CYCLE && EN)
             NMI_SYNC <= 1'b0;
 
          if (RDY_IN && CE && !IsResetInterrupt)
@@ -775,7 +885,18 @@ module P65C816
             NMI_ACTIVE <= NMI_SYNC;
             IRQ_ACTIVE <= (~IRQ_N);
 
-            if (LAST_CYCLE == 1'b1 & EN == 1'b1)
+            if (W65C02) begin
+               if ((w65_irq_fetch && EN) || w65_wake_vector) begin
+                  GotInterrupt <= 1'b1;
+                  IsNMIInterrupt <= w65_nmi;
+                  IsIRQInterrupt <= !w65_nmi;
+               end else if (LAST_CYCLE && EN) begin
+                  GotInterrupt <= 1'b0;
+                  IsResetInterrupt <= 1'b0;
+                  IsNMIInterrupt <= 1'b0;
+                  IsIRQInterrupt <= 1'b0;
+               end
+            end else if (LAST_CYCLE == 1'b1 & EN == 1'b1)
             begin
                if (GotInterrupt == 1'b0)
                begin
@@ -809,7 +930,7 @@ module P65C816
 
    assign IsBRKInterrupt = (IR == 8'h00) ? 1'b1 :
                            1'b0;
-   assign IsCOPInterrupt = (IR == 8'h02) ? 1'b1 :
+   assign IsCOPInterrupt = (!W65C02 && IR == 8'h02) ? 1'b1 :
                            1'b0;
    assign IsABORTInterrupt = 1'b0;
 
@@ -835,7 +956,9 @@ module P65C816
 
          if (RDY_IN == 1'b1 & CE == 1'b1)
          begin
-            if ((NMI_SYNC == 1'b1 | IRQ_N == 1'b0 | ABORT_N == 1'b0) & WAIExec == 1'b1)
+            // A 65C02 can accept the falling NMI edge on this clock.
+            // Clear WAI on the very edge that starts its vector sequence.
+            if (WAIExec && ((W65C02 ? w65_nmi : NMI_SYNC) || !IRQ_N || !ABORT_N))
                WAIExec <= 1'b0;
          end
       end
@@ -855,9 +978,9 @@ module P65C816
       // For RTL (6B) emulation stack read sequencing
       logic [8:0]      rtl_base9;
       logic [8:0]      rtl_addr9;
-      ADDR_INC = { 14'b0, MC.ADDR_INC[1:0] };
+      ADDR_INC = { 14'b0, bus_mc.ADDR_INC[1:0] };
       sp_inc9 = 9'((SP + ADDR_INC) & 16'h01FF);
-      case (MC.ADDR_BUS)
+      case (bus_mc.ADDR_BUS)
          4'b0000 :
             ADDR_BUS = {PBR, PC};
          4'b0001 :
@@ -883,7 +1006,7 @@ module P65C816
          4'b0110 :
             ADDR_BUS = {8'h00, ((AA[15:0]) + ADDR_INC)};
          4'b0011, 4'b0111 :
-            if (EF == 1'b0 || MC.ADDR_BUS[2] == 1'b0 || D[7:0] != 8'h00)
+            if (EF == 1'b0 || bus_mc.ADDR_BUS[2] == 1'b0 || D[7:0] != 8'h00)
                ADDR_BUS = {8'h00, (DX + ADDR_INC)};
             else
                // Emulation mode with DL=0: force page wrapping
@@ -901,7 +1024,7 @@ module P65C816
                // Heuristic per 65C816 emulation stack behavior:
                // - Writes: special-case behavior
                // - Reads: use full 16-bit SP (allows 0x0200 etc.)
-               if (MC.OUT_BUS == 3'b000) begin
+               if (bus_mc.OUT_BUS == 3'b000) begin
                   // Reads: for PLD, special handling; otherwise force stack page to 0x01xx in emulation
                   if (IR == 8'h2B) begin
                       // PLD reads: first read uses SP+inc; second read uses prev addr + 1
@@ -942,14 +1065,14 @@ module P65C816
                // low byte to 0x00FF only when SP low is 0xFF at that write cycle; else 0x01xx.
                begin
                   // Special-case JSR long (22) PC-byte pushes: if the pair started at SP low FF, both bytes go to page 0; else page 1
-                  if (IR == 8'h22 && MC.OUT_BUS == 3'b010) begin
+                  if (IR == 8'h22 && bus_mc.OUT_BUS == 3'b010) begin
                      // First PC-byte push decides wrap (SP low==FF) and latches JSRL_WrapFF; second uses latched value
                      logic useWrap;
                      useWrap = (JSRL_WrapFF | (SP[7:0] == 8'hFF));
                      ADDR_BUS = {8'h00, (useWrap ? 8'h00 : 8'h01), SP[7:0]};
-                  end else if (MC.OUT_BUS == 3'b100) begin
+                  end else if (bus_mc.OUT_BUS == 3'b100) begin
                      ADDR_BUS = {8'h00, 8'h01, SP[7:0]};
-                  end else if (MC.BYTE_SEL[1] == 1'b1) begin
+                  end else if (bus_mc.BYTE_SEL[1] == 1'b1) begin
                      // High byte
                      ADDR_BUS = {8'h00, 8'h01, SP[7:0]};
                   end else begin
@@ -973,17 +1096,17 @@ module P65C816
             begin
                ADDR_BUS[23:4] = {8'h00, 11'b11111111111, EF};
                if (IsResetInterrupt == 1'b1)
-                  ADDR_BUS[3:0] = {3'b110, MC.ADDR_INC[0]};
+                  ADDR_BUS[3:0] = {3'b110, bus_mc.ADDR_INC[0]};
                else if (IsABORTInterrupt == 1'b1)
-                  ADDR_BUS[3:0] = {3'b100, MC.ADDR_INC[0]};
+                  ADDR_BUS[3:0] = {3'b100, bus_mc.ADDR_INC[0]};
                else if (IsNMIInterrupt == 1'b1)
-                  ADDR_BUS[3:0] = {3'b101, MC.ADDR_INC[0]};
+                  ADDR_BUS[3:0] = {3'b101, bus_mc.ADDR_INC[0]};
                else if (IsIRQInterrupt == 1'b1)
-                  ADDR_BUS[3:0] = {3'b111, MC.ADDR_INC[0]};
+                  ADDR_BUS[3:0] = {3'b111, bus_mc.ADDR_INC[0]};
                else if (IsCOPInterrupt == 1'b1)
-                  ADDR_BUS[3:0] = {3'b010, MC.ADDR_INC[0]};
+                  ADDR_BUS[3:0] = {3'b010, bus_mc.ADDR_INC[0]};
                else
-                  ADDR_BUS[3:0] = {EF, 2'b11, MC.ADDR_INC[0]};
+                  ADDR_BUS[3:0] = {EF, 2'b11, bus_mc.ADDR_INC[0]};
             end
          default :
             ADDR_BUS = 24'h000000;
@@ -992,7 +1115,7 @@ module P65C816
       // Final emulation-mode overrides for known stack-push opcodes
       if (EF == 1'b1) begin
          // BRK/COP: all push cycles go to page 0x01xx
-         if ((IR == 8'h00 || IR == 8'h02) && MC.OUT_BUS != 3'b000 && MC.ADDR_BUS != 4'b1111)
+         if ((IR == 8'h00 || IR == 8'h02) && bus_mc.OUT_BUS != 3'b000 && bus_mc.ADDR_BUS != 4'b1111)
             ADDR_BUS = {8'h00, {8'h01, SP[7:0]} + ADDR_INC};
          // PHD handled above in 4'b1000 branch with wrap-aware low byte behavior
          // PER and PEI handled above in 4'b0101 branch with proper byte-order handling
@@ -1000,9 +1123,49 @@ module P65C816
    end
    /* verilator lint_on LATCH */
 
-   assign A_OUT = ADDR_BUS;
+   logic [15:0] previous_address;
+   always_ff @(posedge CLK) if (EN)
+      previous_address <= A_OUT[15:0];
+   wire repeat_branch_read = bit_branch && STATE == 6;
+   wire cross_read = (IR == 8'h80 || IR[4:0] == 5'h10) && STATE == 3;
+   wire indexed_dummy = bus_mc.VA == 0 && bus_mc.ADDR_CTRL == 8'h04;
+   wire zp_dummy = bus_mc.VA == 0 && bus_mc.ADDR_CTRL == 8'h90;
+   wire stack_dummy = bus_mc.VA == 0 && bus_mc.LOAD_SP == 3'b001 && STATE == 2;
+   logic [15:0] w65_address;
+   always_comb begin
+      w65_address = ADDR_BUS[15:0];
+      if (STATE == 9)
+         w65_address = IR == 8'h69 ? 16'h007F : IR == 8'hE9 ? 16'h0000 : previous_address;
+      else if (IR == 8'h6C && STATE == 4)
+         w65_address = {AA[15:8],AA[7:0] + 8'd1};
+      else if (repeat_branch_read || (bus_mc.VA == 0 && bus_mc.LOAD_T == 2'b10))
+         w65_address = previous_address;
+      else if (cross_read)
+         w65_address = {previous_address[15:8], PC[7:0]};
+      else if (zp_dummy)
+         w65_address = {8'd0, DX[7:0]};
+      else if (indexed_dummy && (!(IR == 8'h99 || IR == 8'h9D) || index_carried))
+         w65_address = IR == 8'h7C ? PC - 16'd2 : PC - 16'd1;
+      else if (stack_dummy)
+         w65_address = {8'h01, SP[7:0]};
+      else if (IR == 8'h60 && STATE == 5)
+         w65_address = PC;
+      else if (bus_mc.ADDR_BUS == 4'b0011)
+         w65_address = {8'd0,ADDR_BUS[7:0]};
+   end
+   assign A_OUT = W65C02 ? {8'd0,w65_address} : ADDR_BUS;
+   // Start the low-page RAM lookup alongside the full bus address. The
+   // controller compares all nine index bits and the bank before use.
+   // Incremented addresses and special stack wraps can take the demand path.
+   assign LOW_LOOKUP_ADDR = low_address_source[1] ? {EF | SP[8], SP[7:0]} :
+                            low_address_source[0] ? DX[8:0] : AA[8:0];
    assign DEBUG_PC = PC;
+   // This address-mux selection drives {PBR, PC}. A read also
+   // excludes the emulation-mode stack write override above.
+   assign BANK0_PC_READ = bus_mc.ADDR_BUS == 4'b0000 && bus_mc.OUT_BUS == 3'b000 && PBR == 0 &&
+                          (!W65C02 || bus_mc.VA[0]);
    assign BUS_ACTIVE = ~(WAIExec | STPExec);
+   assign BANK0_OPCODE = STATE == 0 && !hardware_interrupt && PBR == 0 && BUS_ACTIVE;
 
    logic twoCls;
 
@@ -1015,39 +1178,58 @@ module P65C816
       else
          rmw = 1'b0;
 
-      if (MC.ADDR_BUS == 4'b1111)
+      if (bus_mc.ADDR_BUS == 4'b1111)
          VPB = 1'b0;
       else
          VPB = 1'b1;
 
       I_FLAG = P[2];
 
-      if ((MC.ADDR_BUS == 4'b0001 | MC.ADDR_BUS == 4'b0011 | MC.ADDR_BUS == 4'b0111) & rmw == 1'b1)
+      if ((bus_mc.ADDR_BUS == 4'b0001 | bus_mc.ADDR_BUS == 4'b0011 | bus_mc.ADDR_BUS == 4'b0111) & rmw == 1'b1)
          MLB = 1'b0;
       else
          MLB = 1'b1;
 
       // In state 1 neither increment can wrap. Only these three
       // microcode controls can end the instruction on this clock.
-      twoCls = STATE == 4'd1 && MC.VA == 2'b00 &&
-               ((MC.STATE_CTRL == 3'b010 && !(IsBranchCycle1 && JumpTaken)) ||
-                (MC.STATE_CTRL == 3'b011 && (JumpNoOverflow || !EF)) ||
-                (MC.STATE_CTRL == 3'b100 && (EF || (MC.LOAD_AXY[1] ? XF : MF))));
+      twoCls = STATE == 4'd1 && bus_mc.VA == 2'b00 &&
+               ((bus_mc.STATE_CTRL == 3'b010 && !(IsBranchCycle1 && JumpTaken)) ||
+                (bus_mc.STATE_CTRL == 3'b011 && (JumpNoOverflow || !EF)) ||
+                (bus_mc.STATE_CTRL == 3'b100 && (EF || (bus_mc.LOAD_AXY[1] ? XF : MF))));
 
       if ((IsBRKInterrupt == 1'b1 | IsCOPInterrupt == 1'b1) & STATE == 1 & GotInterrupt == 1'b0)
          softInt = 1'b1;
       else
          softInt = 1'b0;
 
-      VDA = MC.VA[1];
-      VPA = MC.VA[0] | (twoCls & ((IRQ_ACTIVE & (~P[2])) | NMI_ACTIVE)) | softInt;
+      VDA = bus_mc.VA[1];
+      VPA = bus_mc.VA[0] | (twoCls & ((IRQ_ACTIVE & (~P[2])) | NMI_ACTIVE)) | softInt;
+      // twoCls requires VA=00, so its branch and IRQ logic has no bearing
+      // on a data-only cycle. Keep it out of the memory input selector.
+      DATA_ONLY = bus_mc.VA == 2'b10 && !softInt;
+      if (W65C02) begin
+         // Every stock 65C02 cycle drives a read or a write. Keep SYNC
+         // confined to opcode fetches. WAI/STP idle is gated by BUS_ACTIVE.
+         VPA = bus_mc.VA[0] && !(IsResetInterrupt && STATE == 0);
+         VDA = !VPA || STATE == 0;
+         DATA_ONLY = !VPA;
+         MLB = !((rmw && (bus_mc.LOAD_T == 2'b10 || !WE)) ||
+                 (IR[3:0] == 4'h7 && (STATE == 3 || STATE == 4)));
+      end
    end
 
    assign RDY_OUT = EN;
 
 `ifndef SYNTHESIS
+   always @(posedge CLK) if (RST_N)
+      assert (DATA_ONLY === (VDA && !VPA)) else $fatal(1, "Data cycle disagrees with VDA/VPA");
+   // Only the block-move loop decrements PC. It subtracts one from A
+   // and repeats while the original 16-bit count was nonzero.
+   always @(posedge CLK) if (RST_N && EN && MC.LOAD_PC == 3'b111)
+      assert ((IR == 8'h44 || IR == 8'h54) && CO == (|A))
+         else $fatal(1, "Block-move repeat disagrees with the ALU carry");
    always @(posedge CLK)
-      if (RST_N && EN)
+      if (RST_N && EN && !W65C02)
          assert (twoCls == (LAST_CYCLE && STATE == 4'd1 && MC.VA == 2'b00))
             else $fatal(1, "two-cycle interrupt bus status disagrees with the microcode");
 `endif

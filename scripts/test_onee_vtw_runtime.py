@@ -6,6 +6,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from test_onee_input_service import find_native_c_compiler
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -173,8 +174,9 @@ def test_standalone_applies_effective_disk2_without_changing_options() -> None:
             runtime_start,
             "ONE//e start must refresh slot policy and pass effective Slot 6")
     require("control_onee_isolated()" in slot_policy and
-            "effective = g_card_slot_enable_mask;" in slot_policy and
-            "((uint16_t)onee_isolated << 15)" in machine_policy,
+            "uint32_t capable = g_card_slot_enable_mask;" in slot_policy and
+            "if (onee_isolated != 0U) {\n        effective = capable;" in slot_policy and
+            "((uint32_t)onee_isolated << 15)" in machine_policy,
             "ONE//e isolation changes must restore or remove its requested slots")
     require("CARD_CTRL_ONEE_STATUS_EFFECTIVE_BIT" in isolation and
             "CARD_CTRL_ONEE_STATUS_ISOLATED_BIT" in isolation and
@@ -489,24 +491,6 @@ TESTS = [
     test_live_speed_controls_share_one_verified_writer,
     test_onee_menu_pause_preserves_the_live_machine,
 ]
-
-
-def find_native_c_compiler() -> Path | None:
-    for name in ("gcc", "cc", "clang"):
-        found = shutil.which(name)
-        if found:
-            return Path(found)
-    xilinx = Path("C:/Xilinx")
-    if xilinx.exists():
-        matches = sorted(
-            xilinx.glob(
-                "*/tps/mingw/*/win64.o/nt/bin/x86_64-w64-mingw32-gcc.exe"
-            ),
-            reverse=True,
-        )
-        if matches:
-            return matches[0]
-    return None
 
 
 def menu_speed_replay_harness() -> str:
@@ -828,6 +812,10 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
             }
         }
 
+        uint8_t smartport_service_has_pending(void) { return 0U; }
+        void smartport_service_poll(void) {}
+        void apple_fb_load_get(apple_fb_load_t *load) { *load = (apple_fb_load_t){0}; }
+
         void disk2_service_set_enabled(uint8_t enabled)
         {
             disk2_enabled = enabled;
@@ -923,6 +911,8 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
             fake_time = 0U;
             g_uart_base = 0U;
             g_intent_enabled = 0U;
+            g_requested_cpu = VTW_CPU_DEFAULT;
+            g_active_cpu = VTW_CPU_DEFAULT;
             g_speed_mode = CARD_CTRL_VTW_SPEED_FULL;
             g_pace_divider = 37U;
             g_turbo_enabled = 0U;
@@ -1745,6 +1735,43 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
             return 1;
         }
 
+        static int test_onee_cpu_on_restart(void)
+        {
+            reset_fixture();
+            set_onee_isolated();
+            vtw_service_set_cpu(VTW_CPU_65C02);
+            if (!check(vtw_service_onee_start(0U) &&
+                       (first_core_run_ctrl & CARD_CTRL_VTW_CTRL_65C02_BIT),
+                       "first released cycle must use the saved CPU")) return 0;
+            uint32_t before = write_count;
+            vtw_service_set_cpu(VTW_CPU_65816);
+            if (!check(write_count == before &&
+                       vtw_service_onee_set_paused(1U) &&
+                       (ctrl_value() & CARD_CTRL_VTW_CTRL_65C02_BIT),
+                       "menu pause applied the pending CPU")) return 0;
+            ctrl_write_sticks = 0U;
+            if (!check(!vtw_service_onee_cold_reboot() &&
+                       g_active_cpu == VTW_CPU_65C02 &&
+                       g_requested_cpu == VTW_CPU_65816,
+                       "failed reset changed the active or pending CPU")) return 0;
+            ctrl_write_sticks = 1U;
+            before = write_count;
+            if (!check(vtw_service_onee_cold_reboot() &&
+                       writes[before].address == CARD_CTRL_VTW_CTRL_REG &&
+                       (writes[before].value & (CARD_CTRL_VTW_CTRL_APPLE_RES_BIT |
+                                                CARD_CTRL_VTW_CTRL_65C02_BIT)) ==
+                                                CARD_CTRL_VTW_CTRL_APPLE_RES_BIT,
+                       "CPU must switch under virtual reset")) return 0;
+            /* A second edit during the hold belongs to the following restart. */
+            vtw_service_set_cpu(VTW_CPU_65C02);
+            fake_time += (XTime)VTW_ONEE_COLD_REBOOT_HOLD_MS * (COUNTS_PER_SECOND / 1000U);
+            vtw_service_poll();
+            return check(g_onee_running && !g_onee_cold_reboot_active &&
+                         (ctrl_value() & (CARD_CTRL_VTW_CTRL_65C02_BIT |
+                                          CARD_CTRL_VTW_CTRL_APPLE_RES_BIT)) == 0U,
+                         "reset release changed the selected CPU");
+        }
+
         int main(void)
         {
             if (!test_host_live_controls() ||
@@ -1757,7 +1784,7 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
                 !test_host_startup_speed_actions_preserve_phase() ||
                 !test_onee_configured_and_live_speed_boundaries() ||
                 !test_disk2_effective_state_applies_directly() ||
-                !test_onee_ordered_cold_reboot()) {
+                !test_onee_ordered_cold_reboot() || !test_onee_cpu_on_restart()) {
                 return 1;
             }
             puts("ONEE VTW LIVE CONTROL NATIVE PASS");

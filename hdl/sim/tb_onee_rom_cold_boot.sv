@@ -199,11 +199,11 @@ module tb_onee_rom_cold_boot #(
     logic [31:0] bus_cycles;
 
     vtw_core_top core_i (
-        .cpu_clock_source(clk), .clk(clk),
+        .clk(clk),
         .rstn(resetn),
         .enable(vtw_enable),
         .host_is_iiplus(1'b0),
-        .virtual_motherboard(1'b1),
+        .virtual_motherboard(1'b1), .cpu_65c02(1'b0),
         .core_run(core_run),
         .pause(1'b0),
         .assert_apple_res(private_reset_assert),
@@ -222,6 +222,7 @@ module tb_onee_rom_cold_boot #(
         .d2_cycle_tick(),
         .d2_native_cycle_active(),
         .d2_time_ready(1'b1),
+        .d2_cache_time_ready(1'b1),
         .d2_write_timing_active(1'b0),
         .ramworks_en(1'b0), .ramworks_16mb(1'b0),
         .video_vbl(video_vblank),

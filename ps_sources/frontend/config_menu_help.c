@@ -568,6 +568,10 @@ HELP(transwarp,
     "preset can be changed at any time, even mid-session. Boot settings can bind USB keys",
     "for live speed control: 1 MHz toggle, speed up/down, and the 0.05 MHz slug toggle.");
 
+HELP(transwarp_cpu,
+    "Select 65C02 or 65816. Restart TransWarp or cold reboot ONE//e to apply.",
+    "On the Apple IIgs this setting is fixed to 65816.");
+
 HELP(transwarp_speed,
     "33 MHz runs the normal core at a fixed speed. 3.6 MHz matches the real TransWarp.",
     "1 MHz cycle-exact locks every core cycle to the Apple bus clock and passes cycle-counting",
@@ -599,13 +603,13 @@ HELP(transwarp_slug,
     "Disarming this while slugged immediately restores the configured speed. The setting persists.");
 
 HELP(transwarp_slowdown_floatbus,
-    "Slows the 65C02 to 1 MHz after floating-bus/video I/O in $C030-$C05F or VBL status $C019.",
+    "Slows the CPU to 1 MHz after floating-bus/video I/O in $C030-$C05F or VBL status $C019.",
     "This covers the speaker, undriven motherboard I/O, graphics switches and annunciators.",
     "Use it for correct speaker pitch and software that cycle-counts against the video scanner.",
     "Floating-bus read data is always emulated; this option controls only the slowdown window.");
 
 HELP(transwarp_slowdown_paddle,
-    "Slows down the 65C02 to 1 MHz for a short window after getting paddle or joystick input.",
+    "Slows the CPU to 1 MHz for a short window after getting paddle or joystick input.",
     "The slowdown window is the same as the other slowdown regions.");
 
 HELP(transwarp_slowdown_slots,
@@ -626,6 +630,7 @@ HELP(transwarp_slowdown_window,
 
 static const help_override_t transwarp_overrides[] = {
     OVERRIDE(CONFIG_TRANSWARP_ITEM_SPEED, transwarp_speed),
+    OVERRIDE(CONFIG_TRANSWARP_ITEM_CPU, transwarp_cpu),
     OVERRIDE(CONFIG_TRANSWARP_ITEM_TURBO, transwarp_turbo),
     OVERRIDE(CONFIG_TRANSWARP_ITEM_SLUG, transwarp_slug),
     OVERRIDE(CONFIG_TRANSWARP_ITEM_IGNORE_C074, transwarp_ignore_c074),

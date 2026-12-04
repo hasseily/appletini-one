@@ -106,6 +106,7 @@ module tb_applicard_bus_master #(
         .host_is_iiplus(1'b0),
         .iiplus_dma_refresh_active(1'b0),
         .board_b1_valid(BOARD_B1),
+        .board_is_b1(BOARD_B1),
         .apple_iosel_n_pin(1'b1),
         .apple_iostrb_n_pin(1'b1),
         .apple_dma_in_pin(1'b1),

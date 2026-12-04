@@ -453,11 +453,10 @@ whole recovery cycles. The B1 model adds an artificial 120 ns rise delay
 to check that DMA OUT waits for the physical /DMA sense path. The full
 TransWarp pin-level session also passed through both board models.
 
-The vTW USB joystick bench stops at its incidental $C07x trigger check.
-This checkout and F1.3.11 both count 29 of the 30 expected triggers.
-In both runs all four paddles were active, USB polling was off and the
-CPU stayed at the selected TURBO speed. All four paddle speed calibration
-cases passed before that check.
+In the A3/B1 validation run and F1.3.11, the physical vTW USB joystick
+bench counted 29 of 30 paddle reloads. TURBO queued the RamWorks write
+to `$C073` and missed its reload when the write reached the Apple bus.
+All four paddle speed calibration cases passed in those runs.
 
 The Disk II suite passed its seven timing benches, including physical
 bus access, WOZ read/write and the TURBO speed matrix. All 20 standard

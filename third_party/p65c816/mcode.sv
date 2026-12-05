@@ -39,6 +39,9 @@ module mcode #(parameter FETCH_LANES=0)
    input [3:0] STATE,
    output logic [3:0] BANK_MODE,
    output logic [9:0] LOW_MODE,
+   // The next cycle's address is this cycle's plus one (AHEAD_NEXT), or the
+   // plain stack address (AHEAD_STACK). Registered with LOW_MODE.
+   output logic AHEAD_NEXT, AHEAD_STACK,
    output MCode_r   M
    );
 (* rom_style="distributed" *) logic [52:0] M_TAB[0:2047] = '{
@@ -2440,6 +2443,22 @@ module mcode #(parameter FETCH_LANES=0)
       if (!RST_N) LOW_MODE <= 10'd1;
       else if (EN) LOW_MODE <= (FETCH_LANES && FETCH) ? (fold_fetch ? (USE_L0 ? fold_low_l0 : fold_low_other) : 10'd1) :
                                STATE==0 ? 10'd1 : low_mode(M_TAB[{IR,state_minus_one[2:0]}],IR);
+   end
+   // Tell the address stage one cycle early what kind of address follows.
+   // A fetch never follows with either kind: its next cycle reads PC.
+   wire MicroInst_r next_word = M_TAB[{IR,state_minus_one[2:0]}];
+   wire steps_address = MI.addrBus==4'h1 || MI.addrBus==4'h2 || MI.addrBus==4'h3 ||
+       MI.addrBus==4'h5 || MI.addrBus==4'h6 || MI.addrBus==4'h7;
+   wire quiet_fetch = (FETCH_LANES && FETCH) || STATE==0;
+   always @(posedge CLK or negedge RST_N) begin
+      if (!RST_N) begin
+         AHEAD_NEXT <= 1'b0;
+         AHEAD_STACK <= 1'b0;
+      end else if (EN) begin
+         AHEAD_NEXT <= !quiet_fetch && steps_address && !MI.addrInc[1] &&
+             next_word.addrBus==MI.addrBus && next_word.addrInc==MI.addrInc+2'd1;
+         AHEAD_STACK <= !quiet_fetch && next_word.addrBus==4'hc;
+      end
    end
    if (FETCH_LANES) begin
       always @(posedge CLK) if (EN) begin

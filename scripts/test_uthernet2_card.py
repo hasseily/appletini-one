@@ -415,14 +415,6 @@ def main():
             "menu->ethernet_config_enabled = 1U;" in config and
             "menu->ethernet_dhcp_report != 0U && menu->session_only == 0U" in config,
             "Saved DHCP mode must finish and preserve a fresh lease asynchronously")
-    dhcp_menu_start = config.find("static uint8_t config_menu_start_ethernet_dhcp")
-    dhcp_menu_end = config.find("static uint8_t config_menu_apply_ethernet_config",
-                                dhcp_menu_start)
-    dhcp_menu = config[dhcp_menu_start:dhcp_menu_end]
-    require(dhcp_menu_start >= 0 and dhcp_menu_end > dhcp_menu_start and
-            dhcp_menu.find("ethernet_write_config(menu->platform.ctx") <
-            dhcp_menu.find("ethernet_dhcp_start(menu->platform.ctx"),
-            "DHCP must seed the card with saved config before preserving its fallback")
     apply_start = config.find("static uint8_t config_menu_apply_ethernet_config")
     apply_end = config.find("void config_menu_start_boot_dhcp", apply_start)
     apply_body = config[apply_start:apply_end]

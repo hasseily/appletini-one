@@ -398,6 +398,7 @@ void config_menu_apply_runtime(config_menu_t *menu);
 uint8_t config_menu_effective_video_color_mode(const config_menu_t *menu);
 void config_menu_apply_startup_assets(config_menu_t *menu);
 void config_menu_start_boot_dhcp(config_menu_t *menu);
+uint8_t config_menu_start_ethernet_dhcp(config_menu_t *menu, uint8_t report);
 void config_menu_poll_onee_mode(config_menu_t *menu);
 void config_menu_poll_ethernet(config_menu_t *menu);
 void config_menu_retry_settings_if_needed(config_menu_t *menu);

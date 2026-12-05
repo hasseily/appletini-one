@@ -300,6 +300,9 @@ int main(int argc,char **argv)
     }
     step(0,1);assert(!starts&&!online_update_active());
     if(is("cancel-before-start")) {
+        online_update_set_check_wait(ONLINE_UPDATE_WAIT_LINK);
+        step(1,0);
+        assert(snapshot().check_wait==ONLINE_UPDATE_WAIT_LINK && !starts);
         online_update_cancel();step(1,0);assert(!starts&&!online_update_active());
         puts("PASS cancel-before-auto-check");return 0;
     }
@@ -312,7 +315,7 @@ int main(int argc,char **argv)
         assert(snapshot().state==ONLINE_UPDATE_CHECKING && http_service_active());
         assert(online_update_prepare_restart()==0);
         assert(snapshot().state==ONLINE_UPDATE_CANCELLED && snapshot().result==ONLINE_UPDATE_E_CANCELLED);
-        assert(!online_update_active() && !online_update_check_pending() && owner==HTTP_OWNER_NONE);
+        assert(!online_update_active() && !online_update_check_wait() && owner==HTTP_OWNER_NONE);
         assert(cancel_attempts==1 && !handles && !creates && !renames);
         puts("PASS restart synchronously cancels an active release check");return 0;
     }
@@ -438,6 +441,10 @@ int main(int argc,char **argv)
         assert(!strcmp(online_update_ready_path(),path));assert(!handles&&!occupied);
         if(is("old-boot-preserved"))expect_old("0:/BOOT.BIN","OLD BOOT");
         if(is("cancel-ready")) {
+            online_update_set_check_wait(ONLINE_UPDATE_WAIT_DHCP);
+            online_update_cancel();
+            step(1,0);
+            assert(snapshot().check_wait==ONLINE_UPDATE_WAIT_NONE && !strcmp(online_update_ready_path(),path));
             online_update_cancel();assert(!*online_update_ready_path()&&snapshot().state==ONLINE_UPDATE_CANCELLED);
             assert(find(path)==slot&&!unlinks);
         }

@@ -13,6 +13,8 @@ enum { ONLINE_UPDATE_FIRMWARE, ONLINE_UPDATE_BOOT, ONLINE_UPDATE_KIND_COUNT };
 enum { ONLINE_UPDATE_IDLE, ONLINE_UPDATE_CHECKING, ONLINE_UPDATE_CURRENT,
        ONLINE_UPDATE_AVAILABLE, ONLINE_UPDATE_DOWNLOADING, ONLINE_UPDATE_VERIFYING,
        ONLINE_UPDATE_READY, ONLINE_UPDATE_FAILED, ONLINE_UPDATE_CANCELLED };
+enum { ONLINE_UPDATE_WAIT_NONE, ONLINE_UPDATE_WAIT_QUEUED, ONLINE_UPDATE_WAIT_LINK,
+       ONLINE_UPDATE_WAIT_IP, ONLINE_UPDATE_WAIT_DHCP, ONLINE_UPDATE_WAIT_DHCP_RETRY };
 enum { ONLINE_UPDATE_E_ARGUMENT=-200, ONLINE_UPDATE_E_JSON=-201,
        ONLINE_UPDATE_E_RELEASE=-202, ONLINE_UPDATE_E_ASSET=-203,
        ONLINE_UPDATE_E_LENGTH=-204, ONLINE_UPDATE_E_DIGEST=-205,
@@ -33,7 +35,7 @@ typedef struct {
     online_update_asset_t assets[ONLINE_UPDATE_KIND_COUNT];
 } online_update_release_t;
 typedef struct {
-    uint8_t state, kind, available_mask;
+    uint8_t state, kind, available_mask, check_wait;
     int result;
     uint32_t received, total, firmware_bytes, boot_bytes;
     uint32_t elapsed_ms, bytes_per_second, sd_writes;

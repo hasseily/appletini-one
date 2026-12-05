@@ -193,10 +193,16 @@ static void assert_covered(const char *text,const uint8_t *covered)
     }
 }
 static unsigned diagnostic_case, diagnostic_visible, diagnostic_code_visible;
+static const char *expected_check_action;
+static unsigned check_action_rows;
 static const char *diagnostic_marker, *diagnostic_code;
 static int body_x, body_y, body_w, body_h;
 static void record_row(uint16_t *fb,int x,int y,int w,uint8_t focus,uint8_t dim,const char *text)
 {
+    if (expected_check_action && !strcmp(text,expected_check_action)) {
+        assert(focus && !dim);
+        ++check_action_rows;
+    }
     if (!cmui_compact_active()) {
         assert(x>=body_x && x+w<=body_x+body_w && y>=body_y && y+CMUI_ROW_H<=body_y+body_h);
         assert(cmui_text_width(text,CMUI_BODY_SCALE)<=w-34);
@@ -607,6 +613,22 @@ int main(void)
     menu.ethernet_slot1_enabled=1;
     menu.item_focus=0; press(&menu,UI_KEY_ENTER);
     assert(online_checks==1 && !online_downloads && !online_installs);
+    const struct { uint8_t wait, dhcp; const char *action; } waits[] = {
+        { ONLINE_UPDATE_WAIT_LINK, 0, "Waiting for cable (Enter to cancel)" },
+        { ONLINE_UPDATE_WAIT_DHCP, 1, "Getting IP address (Enter to cancel)" },
+        { ONLINE_UPDATE_WAIT_DHCP_RETRY, 0, "DHCP failed (Enter to retry)" }
+    };
+    for (unsigned i=0;i<sizeof(waits)/sizeof(waits[0]);++i) {
+        online.check_wait=waits[i].wait;
+        menu.ethernet_dhcp_pending=waits[i].dhcp;
+        assert(config_menu_poll_online_update(&menu));
+        expected_check_action=waits[i].action;
+        check_action_rows=0;
+        for(unsigned s=0;s<8;++s) render(&menu,sizes[s][0],sizes[s][1],0);
+        assert(check_action_rows==8);
+    }
+    expected_check_action=NULL;
+    online.check_wait=ONLINE_UPDATE_WAIT_NONE;
     online.state=ONLINE_UPDATE_CHECKING; assert(config_menu_poll_online_update(&menu));
     online.received=12345;online.total=1048576;online.elapsed_ms=12345;online.bytes_per_second=45056;
     assert(!config_menu_poll_online_update(&menu));

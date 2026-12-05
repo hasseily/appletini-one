@@ -19,7 +19,7 @@ static struct {
     online_update_release_t release;
     FIL file;
     mbedtls_sha256_context hash;
-    uint8_t phase, open, owns_part, http_owned, hash_active, cancel, cleanup, auto_pending;
+    uint8_t phase, open, owns_part, http_owned, hash_active, cancel, cleanup;
     uint8_t origin_rejected;
     uint32_t pending_bytes;
     char final[24], part[32];
@@ -248,21 +248,21 @@ void online_update_init(const char *firmware,const char *boot)
     memset(&update,0,sizeof update);
     installed(update.status.installed_f,firmware);
     installed(update.status.installed_b,boot);
-    update.auto_pending=1;
+    update.status.check_wait = ONLINE_UPDATE_WAIT_QUEUED;
     detail("Update check waits for the configuration menu");
 }
-void online_update_schedule_check(void)
+void online_update_set_check_wait(uint8_t wait)
 {
-    update.auto_pending=1;
+    update.status.check_wait = wait;
 }
-int online_update_check_pending(void)
+uint8_t online_update_check_wait(void)
 {
-    return update.auto_pending;
+    return update.status.check_wait;
 }
 int online_update_check(void)
 {
     if (online_update_active()) return HTTP_E_BUSY;
-    update.auto_pending=0;
+    update.status.check_wait = ONLINE_UPDATE_WAIT_NONE;
     memset(&update.release,0,sizeof update.release);
     update.status.available_mask=0;
     update.status.latest_f[0]=update.status.latest_b[0]=0;
@@ -281,6 +281,7 @@ int online_update_start(uint8_t kind)
     if (online_update_active()) return HTTP_E_BUSY;
     if (kind>=ONLINE_UPDATE_KIND_COUNT || !(update.status.available_mask&(1U<<kind)) ||
         !update.release.assets[kind].present) return ONLINE_UPDATE_E_ARGUMENT;
+    update.status.check_wait = ONLINE_UPDATE_WAIT_NONE;
     update.status.kind=kind; update.status.state=ONLINE_UPDATE_DOWNLOADING;
     diagnostics_reset(); update.status.received=0;
     update.status.total=update.release.assets[kind].size;
@@ -293,9 +294,10 @@ int online_update_start(uint8_t kind)
 }
 void online_update_cancel(void)
 {
-    update.auto_pending=0;
+    const uint8_t queued = update.status.check_wait;
+    update.status.check_wait = ONLINE_UPDATE_WAIT_NONE;
     if (online_update_active()) update.cancel=1;
-    else if (update.status.state==ONLINE_UPDATE_READY) {
+    else if (queued == ONLINE_UPDATE_WAIT_NONE && update.status.state==ONLINE_UPDATE_READY) {
         /* A complete validated file belongs to the user once renamed. */
         update.status.state=ONLINE_UPDATE_CANCELLED;
         update.status.result=ONLINE_UPDATE_E_CANCELLED;
@@ -481,7 +483,8 @@ static void receive_asset(int discover)
 }
 void online_update_poll(uint8_t allowed,uint8_t busy)
 {
-    if (update.auto_pending && allowed && !busy) (void)online_update_check();
+    if (update.status.check_wait == ONLINE_UPDATE_WAIT_QUEUED && allowed && !busy)
+        (void)online_update_check();
     if (!online_update_active()) return;
     /* Retrying cleanup must preserve the first error, even when the caller
      * remains busy or has already withdrawn menu permission. */

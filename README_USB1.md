@@ -46,6 +46,28 @@ and cached PHY results. Reading status does not enumerate devices or run
 new ULPI transactions. The cache records startup/shutdown checks; PORTSC
 reports the current controller state.
 
+## Binding keyboard media keys and controls
+
+In the Apple boot menu, open **Boot Settings**, select an action under
+**USB Menu Bindings**, then press the key or turn the dial. Playback,
+volume, brightness, browser, application-launch and system keys can drive
+the same actions as letter keys. Turn a volume dial in each direction to
+bind its two directions separately. A key that reports a held state can
+also serve as the long-press menu control when assigned to **OK**.
+
+Common controls have names such as **Play/Pause** and **Volume +**.
+Other controls show their HID page and usage in hex. Appletini saves these
+bindings in the configuration, including vendor buttons that the keyboard
+describes as inputs. A keyboard that handles Fn internally must send a USB
+event for Fn itself to be bindable. Its Fn combinations can still send
+their own media or function keys.
+
+Host tests replay reports for two captured keyboard descriptors. They cover
+media keys on a separate interface, a keyboard sharing report IDs with a
+mouse, and system and vendor buttons. A separate dial test covers repeated
+turns and changes in absolute brightness. The usage names follow the
+[USB-IF HID Usage Tables](https://www.usb.org/hid).
+
 ## Standalone ONE//e keyboard controls
 
 In an active standalone ONE//e session, the USB keyboard provides:

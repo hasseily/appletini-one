@@ -16,6 +16,7 @@
 #include "slot2_gamepad_service.h"
 
 #define USB_HID_SLOT_COUNT ONEE_INPUT_DEVICE_SLOT_COUNT
+#define HID_REPORT_BYTES 64U
 #define HID_SOURCE_TRACK_COUNT 72U
 #define HID_KEY_TRACK_COUNT 64U
 #define CONFIG_USB_HID_MAX_REPORT_ITEMS 48U
@@ -391,6 +392,120 @@ static int test_captured_descriptors(void)
         }
     }
     puts("PASS seven captured descriptors, composite held keys, SNES XY and packed 12-bit mouse runtime");
+    return 0;
+}
+
+static int take_source(usb_hid_menu_source_t source, usb_hid_menu_action_t action)
+{
+    usb_hid_menu_event_t event;
+    return usb_hid_service_pop_menu_event(&event) && event.source == source &&
+        event.action == action && !event.ascii && !event.fixed_action;
+}
+
+static int test_keyboard_media_bindings(void)
+{
+    const usb_hid_live_fixture_t *media = &hid_live_fixtures[1];
+    usb_hid_slot_t *slot = connect_descriptor(media->descriptor, media->length, 0, 0);
+    usb_hid_service_set_menu_capture(1);
+    usb_hid_service_set_binding_capture(1);
+    usb_hid_service_set_screenshot_sources(0x000c00cd, 0);
+    const unsigned guest_calls = mock_keyboard_calls;
+    const uint16_t usages[] = {0xb5,0xb6,0xb7,0xcd,0xe2,0xe9,0xea,0x18a,
+        0x192,0x221,0x223,0x224,0x225,0x226,0x227,0x22a};
+    for (unsigned bit = 0; bit < 16; ++bit) {
+        uint8_t packet[5] = {1,0,0,0,0};
+        packet[1 + bit / 8] = (uint8_t)(1U << (bit % 8));
+        hid_process_report(slot, packet, sizeof(packet));
+        CHECK(take_source(0x000c0000U | usages[bit], USB_HID_MENU_ACTION_NONE),
+            "each captured media bitmap bit learns its own usage, including the embedded range");
+        hid_process_report(slot, packet, sizeof(packet));
+        CHECK(!g_menu_event_count && !usb_hid_service_all_input_released(), "held media key stays down");
+        packet[1 + bit / 8] = 0;
+        hid_process_report(slot, packet, sizeof(packet));
+        CHECK(!g_menu_event_count && usb_hid_service_all_input_released(), "media release rearms learning");
+    }
+    const uint8_t system[] = {2,2}, system_up[] = {2,0};
+    const uint8_t vendor[] = {1,0,0,4,0}, media_up[] = {1,0,0,0,0};
+    hid_process_report(slot, system, sizeof(system));
+    CHECK(take_source(0x00010082, 0), "system sleep retains its page");
+    hid_process_report(slot, vendor, sizeof(vendor));
+    CHECK(take_source(0xff00ff03, 0), "vendor keyboard button retains its page and full usage");
+    hid_process_report(slot, media_up, sizeof(media_up));
+    CHECK(!usb_hid_service_all_input_released(), "releasing media ID leaves system key held");
+    hid_process_report(slot, system_up, sizeof(system_up));
+    CHECK(usb_hid_service_all_input_released() && mock_keyboard_calls == guest_calls,
+        "auxiliary reports do not send characters or empty reports to the guest");
+    usb_hid_service_set_binding_capture(0);
+    usb_hid_service_set_menu_capture(0);
+    const uint8_t play[] = {1,8,0,0,0};
+    hid_process_report(slot, play, sizeof(play));
+    CHECK(take_source(0x000c00cd, USB_HID_MENU_ACTION_SCREENSHOT_A2), "bound Play/Pause works with menu closed");
+    usb_hid_service_set_screenshot_sources(0, 0);
+
+    const usb_hid_live_fixture_t *combo = &hid_live_fixtures[5];
+    slot = connect_descriptor(combo->descriptor, combo->length, 0, 0);
+    usb_hid_service_set_menu_capture(1);
+    const uint8_t a_down[] = {1,0,0,4,0,0,0,0,0};
+    const uint8_t home[] = {5,0x23,2}, no_media[] = {5,0,0};
+    usb_hid_service_set_menu_ok_source(0x000c0223);
+    usb_hid_service_set_menu_open_close_source(0x000c0223);
+    hid_process_report(slot, a_down, sizeof(a_down));
+    CHECK(take_source(USB_HID_MENU_SOURCE_KEY_BASE + 4, 0), "ordinary A remains independent");
+    const unsigned calls = mock_keyboard_calls;
+    hid_process_report(slot, home, sizeof(home));
+    hid_process_report(slot, no_media, 2);
+    CHECK(slot->open_close_down && !g_menu_event_count && mock_keys[4] && mock_keyboard_calls == calls,
+        "short media report cannot release held OK or disturb typing");
+    hid_process_report(slot, no_media, sizeof(no_media));
+    CHECK(take_source(0x000c0223, 0) && !slot->open_close_down, "media OK tap fires once on release");
+    hid_process_report(slot, home, sizeof(home));
+    hid_process_report(slot, a_down, sizeof(a_down));
+    mock_time += MOUSE_MENU_HOLD_TICKS;
+    hid_slots_poll_holds();
+    CHECK(take_event(USB_HID_MENU_ACTION_CLOSE), "other report IDs preserve a long media OK hold");
+    hid_process_report(slot, no_media, sizeof(no_media));
+    CHECK(!g_menu_event_count, "long hold consumes short OK");
+    usb_hid_service_set_menu_ok_source(USB_HID_MENU_ACTION_SELECT);
+    usb_hid_service_set_menu_open_close_source(USB_HID_MENU_ACTION_SELECT);
+    puts("PASS captured keyboard media bitmap, 16-bit array, system/vendor keys, global action and cross-ID holds");
+    return 0;
+}
+
+static int test_keyboard_dial_and_protocol(void)
+{
+    /* Boot keyboard plus signed relative volume, absolute brightness and a
+     * non-contiguous selector array with a nonzero logical minimum. */
+    static const uint8_t descriptor[] = {
+        5,1,9,6,0xa1,1,0x85,1,5,7,0x19,0,0x29,0x65,
+        0x15,0,0x25,0x65,0x75,8,0x95,1,0x81,0,
+        0x85,2,5,12,9,0xe0,0x15,0x81,0x25,0x7f,0x81,6,
+        9,0x71,0x15,0,0x25,100,0x81,2,
+        0x85,3,0x0a,0x24,2,0x0b,0x82,0,1,0,0x15,1,0x25,2,0x81,0x40,0xc0
+    };
+    usb_hid_slot_t *slot = connect_descriptor(descriptor, sizeof(descriptor), HID_SUBCLASS_BOOTIF, HID_PROTOCOL_KEYBOARD);
+    CHECK(!slot->boot_keyboard && slot->report_info_valid && mock_protocol_calls[HID_PROTOCOL_REPORT] == 1,
+        "boot-capable keyboard selects report protocol to expose extra controls");
+    usb_hid_service_set_menu_capture(1);
+    const uint8_t positive[] = {2,1,50}, negative[] = {2,255,50};
+    const uint8_t brighter[] = {2,0,51}, dimmer[] = {2,0,0};
+    for (unsigned i = 0; i < 2; ++i) {
+        hid_process_report(slot, positive, sizeof(positive));
+        CHECK(take_source(0x000c00e0, 0) && !g_menu_event_count, "each volume detent fires, initial level stays quiet");
+    }
+    hid_process_report(slot, negative, sizeof(negative));
+    CHECK(take_source(0x400c00e0, 0) && usb_hid_service_all_input_released(), "reverse turn has a separate binding");
+    hid_process_report(slot, brighter, sizeof(brighter));
+    CHECK(take_source(0x000c0071, 0), "rising absolute brightness produces one pulse");
+    hid_process_report(slot, dimmer, sizeof(dimmer));
+    CHECK(take_source(0x400c0071, 0), "falling absolute brightness reaches zero");
+    const uint8_t back[] = {3,1}, sleep[] = {3,2}, null[] = {3,0};
+    hid_process_report(slot, back, sizeof(back));
+    CHECK(take_source(0x000c0224, 0), "nonzero logical minimum selects the first listed usage");
+    hid_process_report(slot, sleep, sizeof(sleep));
+    CHECK(take_source(0x00010082, 0), "same array can select a usage from another page");
+    hid_process_report(slot, null, sizeof(null));
+    CHECK(usb_hid_service_all_input_released() && !g_menu_event_count, "out-of-range selector releases the key");
+    puts("PASS keyboard report protocol, repeated dial detents, absolute slider, mixed-page selectors and null state");
     return 0;
 }
 
@@ -1836,6 +1951,8 @@ int main(void)
     CHECK(test_gamepad_shortcuts_and_capture() == 0, "32button binding and shoulder coverage");
     CHECK(test_input_kind_state_boundaries() == 0, "input-kind hold and capture boundaries");
     CHECK(test_captured_descriptors() == 0, "captured descriptors and runtime");
+    CHECK(test_keyboard_media_bindings() == 0, "keyboard media bindings");
+    CHECK(test_keyboard_dial_and_protocol() == 0, "keyboard dial and protocol");
     CHECK(test_mouse_source() == 0, "Slot 2 mouse source");
     CHECK(test_keyboard_chunks_and_atomicity() == 0, "keyboard chunks and packet atomicity");
     CHECK(test_collection_isolation_and_relative_axes() == 0, "collection and relative axis parity");

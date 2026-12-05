@@ -279,7 +279,7 @@ test. [DeskTop CPU detection source](https://github.com/a2stuff/a2d/blob/158c080
 
 1. Use the existing compatible Golden boot path. Start an isolated ONE//e
    session on each board. Check that the selected firmware identifies as
-   F1.4.0dev5. Verify keyboard input, video, a Disk II boot and a SmartPort
+   F1.4.0dev6. Verify keyboard input, video, a Disk II boot and a SmartPort
    boot. Run the same TURBO demo and DOOM timedemo used for dev3 and record
    the multiplier and FPS. Repeat a warm reset and return to the menu.
 2. In a fresh ONE//e monitor session, enter `2000:5A A5` to mark bank zero,

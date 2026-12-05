@@ -51,6 +51,7 @@
 #endif
 #define DNS_TIMEOUT 3000000ULL
 #define CONNECT_RETRY_US 200000ULL
+#define RESTORE_GRACE_US 100000U
 
 static struct {
     http_status_t status;
@@ -61,7 +62,10 @@ static struct {
     size_t body_length, sent, request_length, rx_at, rx_length, read_at, ring_at, ring_count;
     uint8_t dns[4], peer[4], credit, sending, owns_eth, redirects, strip_credentials;
     uint8_t crypto_ready, trust_ready, entropy_used, reseed_needed, owner;
-    uint8_t rx_update, rx_restore_needed, cancel_pending, read_calls;
+    uint8_t rx_update, cancel_pending, read_calls;
+    uint8_t close_issued, reset_attempted;
+    uint64_t close_deadline, restore_deadline;
+    uthernet2_network_config_t saved_network;
     uint8_t entropy[HTTP_SEED_BYTES];
     uint16_t source_port, dns_id;
     uint32_t saved_mask, io_bytes, consumed;
@@ -380,57 +384,146 @@ static int request_config(void)
     return 0;
 }
 
-static void close_socket(unsigned socket)
+static int io_failure(const char *operation, int socket)
 {
-    (void)uthernet2_w5100_socket_command((uint8_t)socket, W5100_CR_CLOSE);
-    (void)uthernet2_write_reg(uthernet2_w5100_socket_reg((uint8_t)socket,W5100_SN_IR),0xFF);
+    g_http.status.io_operation = operation;
+    g_http.status.io_socket = (int8_t)socket;
+    return HTTP_E_IO;
+}
+
+static int close_socket(uint8_t socket)
+{
+    if (uthernet2_w5100_socket_command(socket, W5100_CR_CLOSE) ||
+        uthernet2_write_reg(uthernet2_w5100_socket_reg(socket, W5100_SN_IR), 0xFF))
+        return io_failure("close socket", socket);
+    g_http.close_deadline = microseconds() + RESTORE_GRACE_US;
+    return 0;
+}
+
+/* CLOSE can clear Sn_CR before Sn_SR reports CLOSED. Wait across polls
+ * before reallocating memory or reopening TCP on a retry. */
+static int wait_for_closed_sockets(void)
+{
+    for (uint8_t socket = 0; socket < 4; ++socket) {
+        uint8_t state;
+        if (uthernet2_w5100_socket_status(socket, &state))
+            return io_failure("read socket status", socket);
+        if (state != W5100_SR_CLOSED) {
+            if (microseconds() >= g_http.close_deadline)
+                return io_failure("wait for closed", socket);
+            return MBEDTLS_ERR_SSL_WANT_READ;
+        }
+    }
+    return 0;
 }
 static int connection_timeout(unsigned socket, uint8_t *timed_out)
 {
     uint8_t flags;
-    if (uthernet2_read_reg(uthernet2_w5100_socket_reg((uint8_t)socket,W5100_SN_IR),&flags)) return HTTP_E_IO;
+    if (uthernet2_read_reg(uthernet2_w5100_socket_reg((uint8_t)socket,W5100_SN_IR),&flags))
+        return io_failure("read interrupt", socket);
     *timed_out = (flags & W5100_IR_TIMEOUT) != 0;
     /* UDP SEND times out on ARP; TCP CONNECT can also time out on SYN.
      * Acknowledge the flag before retrying, while retaining the request deadline. */
-    if (*timed_out && uthernet2_write_reg(uthernet2_w5100_socket_reg((uint8_t)socket,W5100_SN_IR),W5100_IR_TIMEOUT)) return HTTP_E_IO;
+    if (*timed_out && uthernet2_write_reg(uthernet2_w5100_socket_reg((uint8_t)socket,W5100_SN_IR),W5100_IR_TIMEOUT))
+        return io_failure("clear timeout", socket);
     return 0;
 }
+static void release_slot(void)
+{
+    const uint32_t slot = 1U << 1;
+    uint32_t mask = REG_READ(CARD_CTRL_SLOT_ENABLE_REG);
+    REG_WRITE(CARD_CTRL_SLOT_ENABLE_REG, (mask & ~slot) | (g_http.saved_mask & slot));
+    g_http.owns_eth = 0;
+    g_http.status.ethernet_restore_pending = 0;
+}
+
+static int normal_layout(void)
+{
+    uint8_t tx;
+    return uthernet2_w5100_set_rx_layout(0) ||
+           uthernet2_write_reg(W5100_REG_TMSR, W5100_SOCKET_MEM_4_2_1_1) ||
+           uthernet2_read_reg(W5100_REG_TMSR, &tx) || tx != W5100_SOCKET_MEM_4_2_1_1;
+}
+
 static int claim(void)
 {
     if (ftp_sd_service_active() || usb_sdd_service_active()) return HTTP_E_STORAGE_BUSY;
     g_http.saved_mask = REG_READ(CARD_CTRL_SLOT_ENABLE_REG);
     REG_WRITE(CARD_CTRL_SLOT_ENABLE_REG, g_http.saved_mask & ~(1UL << 1));
     g_http.owns_eth = 1;
-    g_http.rx_restore_needed = 1;
-    for (unsigned i=0;i<4;++i) close_socket(i);
-    if (uthernet2_write_reg(W5100_REG_RMSR,W5100_SOCKET_MEM_4_2_1_1) ||
-        uthernet2_write_reg(W5100_REG_TMSR,W5100_SOCKET_MEM_4_2_1_1)) return HTTP_E_IO;
-    if (uthernet2_w5100_set_rx_layout(0)) return HTTP_E_IO;
-    g_http.rx_update=g_http.rx_restore_needed=0;
+    if (uthernet2_read_network_config(&g_http.saved_network)) {
+        release_slot();
+        return io_failure("read network settings", -1);
+    }
+    for (uint8_t i = 0; i < 4; ++i)
+        if (close_socket(i)) return HTTP_E_IO;
     return 0;
 }
+static int cleanup_failure(const char *operation, int socket)
+{
+    g_http.status.cleanup_operation = operation;
+    g_http.status.cleanup_socket = (int8_t)socket;
+    return HTTP_E_IO;
+}
+
+static int restore_sockets(void)
+{
+    for (uint8_t socket = 0; socket < 4; ++socket) {
+        const uint8_t bit = 1U << socket;
+        if (!(g_http.close_issued & bit)) {
+            if (uthernet2_w5100_socket_command(socket, W5100_CR_CLOSE))
+                return cleanup_failure("close socket", socket);
+            g_http.close_issued |= bit;
+        }
+    }
+    for (uint8_t socket = 0; socket < 4; ++socket) {
+        uint8_t state;
+        if (uthernet2_w5100_socket_status(socket, &state) || state != W5100_SR_CLOSED)
+            return cleanup_failure("wait for closed", socket);
+        if (uthernet2_write_reg(uthernet2_w5100_socket_reg(socket, W5100_SN_IR), 0xFF))
+            return cleanup_failure("clear interrupt", socket);
+    }
+    if (normal_layout()) return cleanup_failure("restore socket buffers", -1);
+    return 0;
+}
+
 static int release_ethernet(void)
 {
-    if (g_http.owns_eth) {
-        close_socket(SOCKET_TCP); close_socket(SOCKET_DNS);
-        if (g_http.rx_restore_needed) {
-            close_socket(2U); close_socket(3U);
-            if (uthernet2_w5100_set_rx_layout(0)) {
-                g_http.status.ethernet_restore_pending=1;
-                return HTTP_E_IO;
-            }
-            g_http.rx_update=g_http.rx_restore_needed=0;
-        }
-        uint32_t mask = REG_READ(CARD_CTRL_SLOT_ENABLE_REG);
-        REG_WRITE(CARD_CTRL_SLOT_ENABLE_REG,(mask & ~(1UL << 1)) | (g_http.saved_mask & (1UL << 1)));
-        g_http.owns_eth = 0;
+    if (!g_http.owns_eth) return 0;
+    uint64_t now = microseconds();
+    if (!g_http.status.ethernet_restore_pending) {
+        g_http.status.ethernet_restore_pending = 1;
+        g_http.restore_deadline = now + RESTORE_GRACE_US;
+        g_http.close_issued = g_http.reset_attempted = 0;
     }
-    g_http.status.ethernet_restore_pending=0;
+    if (g_http.reset_attempted) {
+        if (now < g_http.restore_deadline) return HTTP_E_IO;
+        /* A failed readback keeps slot 1 isolated. Retry at most ten times
+         * per second without resetting the chip again. */
+        g_http.restore_deadline = now + RESTORE_GRACE_US;
+        if (uthernet2_restore_network_config(&g_http.saved_network))
+            return cleanup_failure("restore network settings", -1);
+    }
+    if (restore_sockets()) {
+        if (!g_http.reset_attempted && now >= g_http.restore_deadline) {
+            g_http.reset_attempted = 1;
+            g_http.close_issued = 0;
+            int failed = uthernet2_write_reg(W5100_REG_MR, W5100_MR_RESET);
+            g_http.restore_deadline = microseconds() + W5100_RESET_WAIT_US;
+            if (failed) return cleanup_failure("reset controller", -1);
+        }
+        return HTTP_E_IO;
+    }
+    g_http.rx_update = 0;
+    release_slot();
     return 0;
 }
 static void finish(int result)
 {
     int restored=release_ethernet();
+    /* A complete catalog page can be parsed while CoGS waits for release
+     * before its next request. Keep its body and successful result. */
+    if (g_http.owner == HTTP_OWNER_COGS && g_http.status.retained && !result) restored = 0;
     if (g_http.url.tls) g_http.status.verify = mbedtls_ssl_get_verify_result(&g_http.ssl);
     g_http.status.result = result?result:restored;
     if (result && g_http.status.retained) g_http.ring_count = g_http.read_at = 0;
@@ -498,20 +591,24 @@ static int socket_send(void *ctx, const unsigned char *bytes, size_t length)
     if (!g_http.credit) return MBEDTLS_ERR_SSL_WANT_WRITE;
     --g_http.credit;
     if (g_http.sending) {
-        if (uthernet2_read_reg(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_IR),&flags)) return HTTP_E_IO;
+        if (uthernet2_read_reg(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_IR),&flags))
+            return io_failure("read interrupt", SOCKET_TCP);
         if (flags & W5100_IR_TIMEOUT) return HTTP_E_TIMEOUT;
         if (!(flags & W5100_IR_SENDOK)) return MBEDTLS_ERR_SSL_WANT_WRITE;
-        if (uthernet2_write_reg(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_IR),W5100_IR_SENDOK)) return HTTP_E_IO;
+        if (uthernet2_write_reg(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_IR),W5100_IR_SENDOK))
+            return io_failure("clear send interrupt", SOCKET_TCP);
         g_http.sending = 0;
     }
-    if (uthernet2_w5100_read16_stable(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_TX_FSR),&room)) return HTTP_E_IO;
+    int count = uthernet2_w5100_read16_stable(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_TX_FSR),&room);
+    if (count == UTHERNET2_COUNTER_CHANGING) return MBEDTLS_ERR_SSL_WANT_WRITE;
+    if (count) return io_failure("read TX space", SOCKET_TCP);
     if (!room) return MBEDTLS_ERR_SSL_WANT_WRITE;
     if (length > IO_CHUNK) length = IO_CHUNK;
     if (length > room) length = room;
     if (uthernet2_w5100_read16(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_TX_WR),&pointer) ||
         uthernet2_w5100_socket_ring_write(SOCKET_TCP,pointer,bytes,(uint16_t)length) ||
         uthernet2_w5100_write16(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_TX_WR),(uint16_t)(pointer + length)) ||
-        uthernet2_w5100_socket_command(SOCKET_TCP,W5100_CR_SEND)) return HTTP_E_IO;
+        uthernet2_w5100_socket_command(SOCKET_TCP,W5100_CR_SEND)) return io_failure("send data", SOCKET_TCP);
     g_http.sending = 1; g_http.io_bytes += (uint32_t)length; return (int)length;
 }
 static int socket_receive(void *ctx, unsigned char *bytes, size_t length)
@@ -526,9 +623,11 @@ static int socket_receive(void *ctx, unsigned char *bytes, size_t length)
     if (g_http.owner != HTTP_OWNER_UPDATE && g_http.read_calls &&
         microseconds() >= g_http.read_deadline) return MBEDTLS_ERR_SSL_WANT_READ;
     --g_http.credit;
-    if (uthernet2_w5100_read16_stable(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_RX_RSR),&available)) return HTTP_E_IO;
+    int count = uthernet2_w5100_read16_stable(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_RX_RSR),&available);
+    if (count == UTHERNET2_COUNTER_CHANGING) return MBEDTLS_ERR_SSL_WANT_READ;
+    if (count) return io_failure("read RX count", SOCKET_TCP);
     if (!available) {
-        if (uthernet2_w5100_socket_status(SOCKET_TCP,&status)) return HTTP_E_IO;
+        if (uthernet2_w5100_socket_status(SOCKET_TCP,&status)) return io_failure("read socket status", SOCKET_TCP);
         return status == W5100_SR_CLOSED || status == W5100_SR_CLOSE_WAIT ? 0 : MBEDTLS_ERR_SSL_WANT_READ;
     }
     if (length > IO_CHUNK) length = IO_CHUNK;
@@ -536,7 +635,7 @@ static int socket_receive(void *ctx, unsigned char *bytes, size_t length)
     if (uthernet2_w5100_read16(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_RX_RD),&pointer) ||
         uthernet2_w5100_socket_ring_read(SOCKET_TCP,pointer,bytes,available) ||
         uthernet2_w5100_write16(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_RX_RD),(uint16_t)(pointer + available)) ||
-        uthernet2_w5100_socket_command(SOCKET_TCP,W5100_CR_RECV)) return HTTP_E_IO;
+        uthernet2_w5100_socket_command(SOCKET_TCP,W5100_CR_RECV)) return io_failure("receive data", SOCKET_TCP);
     g_http.io_bytes += available;
     if (g_http.read_calls != UINT8_MAX) ++g_http.read_calls;
     if (g_http.owner == HTTP_OWNER_DOWNLOAD || g_http.owner == HTTP_OWNER_UPDATE ||
@@ -611,27 +710,31 @@ void http_service_status(http_status_t *out)
     }
 }
 
+static void prepare_connection(void)
+{
+    http_parser_init(&g_http.parser, !strcmp(g_http.method, "HEAD"),
+                     g_http.status.retained ? HTTP_RETAIN_MAX : UINT32_MAX);
+    g_http.status.state = HTTP_S_PREPARE;
+}
+
 static int begin_connection(void)
 {
     uint8_t random[4];
+    int result = wait_for_closed_sockets();
+    if (result) return result;
+    /* DNS on S1 needs its normal buffers, including after a redirect. */
+    if (normal_layout()) return io_failure("set socket buffers", -1);
+    g_http.rx_update = 0;
     if (random_bytes(&g_http.drbg,random,sizeof(random))) return HTTP_E_SEED;
-    /* A redirect may need DNS on S1, which has no RX space in UPDATE mode. */
-    if (g_http.rx_restore_needed) {
-        close_socket(SOCKET_TCP);close_socket(SOCKET_DNS);
-        if (uthernet2_w5100_set_rx_layout(0)) return HTTP_E_IO;
-        g_http.rx_update=g_http.rx_restore_needed=0;
-    }
     g_http.source_port = (uint16_t)(49152U + ((((unsigned)random[0] << 8) | random[1]) & 16383U));
     g_http.dns_id = (uint16_t)(((unsigned)random[2] << 8) | random[3]);
     g_http.sent = g_http.rx_at = g_http.rx_length = 0; g_http.sending = 0; g_http.connect_at = 0;
-    http_parser_init(&g_http.parser,!strcmp(g_http.method,"HEAD"),g_http.status.retained ? HTTP_RETAIN_MAX : UINT32_MAX);
     if (!ipv4(g_http.url.host,g_http.peer)) g_http.status.state = HTTP_S_OPEN;
     else {
         if (!(g_http.dns[0] | g_http.dns[1] | g_http.dns[2] | g_http.dns[3])) return HTTP_E_DNS;
-        close_socket(SOCKET_DNS);
         if (uthernet2_write_reg(uthernet2_w5100_socket_reg(SOCKET_DNS,W5100_SN_MR),UDP_MODE) ||
             uthernet2_w5100_write16(uthernet2_w5100_socket_reg(SOCKET_DNS,W5100_SN_PORT),g_http.source_port) ||
-            uthernet2_w5100_socket_command(SOCKET_DNS,W5100_CR_OPEN)) return HTTP_E_IO;
+            uthernet2_w5100_socket_command(SOCKET_DNS,W5100_CR_OPEN)) return io_failure("open DNS", SOCKET_DNS);
         g_http.status.state = HTTP_S_DNS_OPEN;
         g_http.dns_deadline = microseconds() + DNS_TIMEOUT;
     }
@@ -668,12 +771,14 @@ static int redirect(void)
     if ((status == 303 && strcmp(g_http.method,"HEAD")) || ((status == 301 || status == 302) && !strcmp(g_http.method,"POST"))) {
         strcpy(g_http.method,"GET"); g_http.body_length = 0;
     }
-    close_socket(SOCKET_TCP); mbedtls_ssl_free(&g_http.ssl); mbedtls_ssl_init(&g_http.ssl);
+    if (close_socket(SOCKET_TCP)) return HTTP_E_IO;
+    mbedtls_ssl_free(&g_http.ssl); mbedtls_ssl_init(&g_http.ssl);
     g_http.url = next; strcpy(g_http.status.url,target);
     if (next.tls) {
         if (!utc_now()) return HTTP_E_TIME;
         if (!g_http.trust_ready) return HTTP_E_TRUST;
     }
+    prepare_connection();
     return begin_connection();
 }
 
@@ -703,16 +808,15 @@ int http_service_start_owned(const http_request_t *request, uint8_t owner)
     g_http.status.retained = request->retain != 0;
     g_http.ring_at = g_http.ring_count = g_http.read_at = 0;
     g_http.owner = owner; g_http.consumed = 0; g_http.download_idle = 0;
-    g_http.rx_update=g_http.rx_restore_needed=g_http.cancel_pending=0;
+    g_http.rx_update=g_http.cancel_pending=0;
     g_http.redirects = g_http.strip_credentials = 0;
-    memset(&g_http.parser,0,sizeof(g_http.parser));
     g_http.started = microseconds(); g_http.completed = 0; g_http.deadline = g_http.started + REQUEST_TIMEOUT;
     if (owner == HTTP_OWNER_UPDATE && request->retain == 0U) {
         g_http.deadline = g_http.started + HTTP_DOWNLOAD_TOTAL_US;
         g_http.download_idle = g_http.started + HTTP_DOWNLOAD_IDLE_US;
     }
     g_http.status.verify = UINT32_MAX;
-    g_http.status.state = HTTP_S_PREPARE;
+    prepare_connection();
     return 0;
 }
 int http_service_start(const http_request_t *request)
@@ -728,7 +832,11 @@ static int step(void)
         (void)snprintf(line,sizeof(line),"state=%u",traced_state);trace(line);
     }
     if (g_http.status.state == HTTP_S_PREPARE) {
-        trace("config");if ((result=request_config())) return result;
+        if (g_http.owns_eth) return begin_connection();
+        trace("config");
+        result = request_config();
+        if (result == HTTP_E_IO) return io_failure("read network setup", -1);
+        if (result) return result;
         if (g_http.url.tls && !utc_now()) return HTTP_E_TIME;
         if (g_http.url.tls && !g_http.trust_ready) return HTTP_E_TRUST;
         trace("claim");
@@ -737,7 +845,7 @@ static int step(void)
     }
     if (g_http.status.state >= HTTP_S_DNS_OPEN && g_http.status.state <= HTTP_S_DNS_WAIT) {
         if (g_http.status.state == HTTP_S_DNS_OPEN) {
-            if (uthernet2_w5100_socket_status(SOCKET_DNS,&status)) return HTTP_E_IO;
+            if (uthernet2_w5100_socket_status(SOCKET_DNS,&status)) return io_failure("read DNS status", SOCKET_DNS);
             if (status == UDP_READY) g_http.status.state = HTTP_S_DNS_SEND;
         } else if (g_http.status.state == HTTP_S_DNS_SEND) {
             uint8_t query[300]; uint16_t pointer;
@@ -748,7 +856,7 @@ static int step(void)
                 uthernet2_w5100_read16(uthernet2_w5100_socket_reg(SOCKET_DNS,W5100_SN_TX_WR),&pointer) ||
                 uthernet2_w5100_socket_ring_write(SOCKET_DNS,pointer,query,(uint16_t)result) ||
                 uthernet2_w5100_write16(uthernet2_w5100_socket_reg(SOCKET_DNS,W5100_SN_TX_WR),(uint16_t)(pointer + result)) ||
-                uthernet2_w5100_socket_command(SOCKET_DNS,W5100_CR_SEND)) return HTTP_E_IO;
+                uthernet2_w5100_socket_command(SOCKET_DNS,W5100_CR_SEND)) return io_failure("send DNS query", SOCKET_DNS);
             g_http.dns_deadline = microseconds() + DNS_TIMEOUT;
             g_http.status.state = HTTP_S_DNS_WAIT;
         } else {
@@ -756,7 +864,9 @@ static int step(void)
             uint8_t wire[520], timed_out;
             if ((result = connection_timeout(SOCKET_DNS,&timed_out))) return result;
             if (timed_out) { trace("DNS ARP retry");g_http.status.state = HTTP_S_DNS_SEND;return 0; }
-            if (uthernet2_w5100_read16_stable(uthernet2_w5100_socket_reg(SOCKET_DNS,W5100_SN_RX_RSR),&count)) return HTTP_E_IO;
+            result = uthernet2_w5100_read16_stable(uthernet2_w5100_socket_reg(SOCKET_DNS,W5100_SN_RX_RSR),&count);
+            if (result == UTHERNET2_COUNTER_CHANGING) return 0;
+            if (result) return io_failure("read DNS count", SOCKET_DNS);
             if (count < 8) {
                 if (microseconds() >= g_http.dns_deadline) {
                     trace("DNS reply retry");g_http.status.state = HTTP_S_DNS_SEND;
@@ -764,27 +874,27 @@ static int step(void)
                 return MBEDTLS_ERR_SSL_WANT_READ;
             }
             if (uthernet2_w5100_read16(uthernet2_w5100_socket_reg(SOCKET_DNS,W5100_SN_RX_RD),&pointer) ||
-                uthernet2_w5100_socket_ring_read(SOCKET_DNS,pointer,wire,8)) return HTTP_E_IO;
+                uthernet2_w5100_socket_ring_read(SOCKET_DNS,pointer,wire,8)) return io_failure("read DNS header", SOCKET_DNS);
             unsigned length = ((unsigned)wire[6] << 8) | wire[7];
             if (length > 512U || count < length + 8U) return HTTP_E_DNS;
             if (uthernet2_w5100_socket_ring_read(SOCKET_DNS,(uint16_t)(pointer + 8U),wire + 8,(uint16_t)length) ||
                 uthernet2_w5100_write16(uthernet2_w5100_socket_reg(SOCKET_DNS,W5100_SN_RX_RD),(uint16_t)(pointer + length + 8U)) ||
-                uthernet2_w5100_socket_command(SOCKET_DNS,W5100_CR_RECV)) return HTTP_E_IO;
+                uthernet2_w5100_socket_command(SOCKET_DNS,W5100_CR_RECV)) return io_failure("read DNS reply", SOCKET_DNS);
             if (memcmp(wire,g_http.dns,4) || wire[4] || wire[5] != 53) return MBEDTLS_ERR_SSL_WANT_READ;
             if (http_dns_answer(wire + 8,length,g_http.dns_id,g_http.url.host,g_http.peer)) return HTTP_E_DNS;
-            close_socket(SOCKET_DNS); g_http.status.state = HTTP_S_OPEN;
+            if (close_socket(SOCKET_DNS)) return HTTP_E_IO;
+            g_http.status.state = HTTP_S_OPEN;
         }
         return 0;
     }
     if (g_http.status.state == HTTP_S_OPEN) {
         if (microseconds() < g_http.connect_at) return MBEDTLS_ERR_SSL_WANT_WRITE;
-        close_socket(SOCKET_TCP);
+        if ((result = wait_for_closed_sockets())) return result;
         /* The Apple cannot reach the chip while a request owns it, so the
          * TCP socket takes all 8 KiB of receive memory. DNS, when needed,
          * has finished on the normal map before this point. */
         if (!g_http.rx_update) {
-            g_http.rx_restore_needed=1;
-            if (uthernet2_w5100_set_rx_layout(1)) return HTTP_E_IO;
+            if (uthernet2_w5100_set_rx_layout(1)) return io_failure("set TCP buffers", -1);
             g_http.rx_update=1;
         }
         /* W5100S 4.3.3: ND sends TCP ACKs immediately instead of waiting for
@@ -792,22 +902,24 @@ static int step(void)
         const uint8_t mode=W5100_SN_MR_TCP | W5100_SN_MR_ND;
         if (uthernet2_write_reg(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_MR),mode) ||
             uthernet2_w5100_write16(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_PORT),g_http.source_port) ||
-            uthernet2_w5100_socket_command(SOCKET_TCP,W5100_CR_OPEN)) return HTTP_E_IO;
+            uthernet2_w5100_socket_command(SOCKET_TCP,W5100_CR_OPEN)) return io_failure("open TCP", SOCKET_TCP);
         g_http.status.state = HTTP_S_CONNECT; g_http.sending = 0; return 0;
     }
     if (g_http.status.state == HTTP_S_CONNECT) {
         uint8_t timed_out;
-        if (uthernet2_w5100_socket_status(SOCKET_TCP,&status)) return HTTP_E_IO;
+        if (uthernet2_w5100_socket_status(SOCKET_TCP,&status)) return io_failure("read TCP status", SOCKET_TCP);
         if ((result = connection_timeout(SOCKET_TCP,&timed_out))) return result;
         if (timed_out || status == W5100_SR_CLOSED) {
-            trace("TCP connect retry");close_socket(SOCKET_TCP);g_http.sending = 0;
+            trace("TCP connect retry");
+            if (close_socket(SOCKET_TCP)) return HTTP_E_IO;
+            g_http.sending = 0;
             g_http.connect_at = microseconds() + CONNECT_RETRY_US;
             g_http.status.state = HTTP_S_OPEN;return 0;
         }
         if (status == W5100_SR_INIT && !g_http.sending) {
             if (uthernet2_write_block(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_DIPR),g_http.peer,4) ||
                 uthernet2_w5100_write16(uthernet2_w5100_socket_reg(SOCKET_TCP,0x10),g_http.url.port) ||
-                uthernet2_w5100_socket_command(SOCKET_TCP,4)) return HTTP_E_IO;
+                uthernet2_w5100_socket_command(SOCKET_TCP,4)) return io_failure("connect TCP", SOCKET_TCP);
             g_http.sending = 1;
         } else if (status == W5100_SR_ESTABLISHED) {
             g_http.sending = 0;
@@ -996,6 +1108,14 @@ int http_service_command(int argc, char **argv, uint32_t uart)
     }
     if (argc == 2 && !strcmp(argv[1],"status")) {
         http_status_t status;http_service_status(&status);
+        if (status.io_operation || status.cleanup_operation) {
+            (void)snprintf(line, sizeof(line),
+                "[http-io] operation=%s socket=%d cleanup=%s socket=%d pending=%u\r\n",
+                status.io_operation ? status.io_operation : "ok", status.io_operation ? status.io_socket : -1,
+                status.cleanup_operation ? status.cleanup_operation : "ok",
+                status.cleanup_operation ? status.cleanup_socket : -1, status.ethernet_restore_pending);
+            uart_puts(uart, line);
+        }
         (void)snprintf(line,sizeof(line),"[http-status] state=%u result=%d verify=0x%08lX status=%u bytes=%lu step_max_us=%lu slice_max_us=%lu heap_peak=%lu utc=%lu rtc_offset=%d crypto=%u trust=%u seed_generation=%llu dns=%u.%u.%u.%u\r\n",
             status.state,status.result,(unsigned long)status.verify,status.status,(unsigned long)status.body_bytes,
             (unsigned long)status.max_step_us,(unsigned long)status.max_slice_us,(unsigned long)status.tls_heap_peak,

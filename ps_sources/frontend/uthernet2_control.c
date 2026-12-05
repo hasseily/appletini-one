@@ -8,7 +8,6 @@
 #include "sleep.h"
 #include "xiltimer.h"
 
-#define W5100_REG_MR        0x0000U
 #define W5100_REG_GAR       0x0001U
 #define W5100_REG_SUBR      0x0005U
 #define W5100_REG_SHAR      0x0009U
@@ -38,7 +37,6 @@
 #define UTHERNET2_CMD_TIMEOUT_POLLS 10000U
 #define UTHERNET2_READY_POLL_USEC   20U
 #define DHCP_POLL_USEC              10000U
-#define DHCP_RESET_WAIT_USEC        10000U
 #define DHCP_LINK_WAIT_USEC         5000000U
 #define DHCP_REPLY_WAIT_USEC        2000000U
 
@@ -273,7 +271,7 @@ int uthernet2_w5100_read16_stable(uint16_t addr, uint16_t *value)
         }
         previous = current;
     }
-    return -1;
+    return UTHERNET2_COUNTER_CHANGING;
 }
 
 int uthernet2_w5100_write16(uint16_t addr, uint16_t value)
@@ -359,6 +357,14 @@ int uthernet2_write_network_config(const uthernet2_network_config_t *config)
 {
     return config != NULL && uthernet2_mac_is_valid(config->mac) != 0U ?
         w5100_write_network_config(config) : -1;
+}
+
+int uthernet2_restore_network_config(const uthernet2_network_config_t *saved)
+{
+    uthernet2_network_config_t actual;
+    if (saved == NULL || w5100_write_network_config(saved) || uthernet2_read_network_config(&actual))
+        return -1;
+    return memcmp(saved, &actual, sizeof(actual)) == 0 ? 0 : -1;
 }
 
 int uthernet2_test(uthernet2_test_result_t *result)
@@ -961,13 +967,13 @@ int uthernet2_dhcp_start(const uint8_t mac[UTHERNET2_MAC_LEN],
     memset(&g_dhcp, 0, sizeof(g_dhcp));
     g_dhcp.previous = previous;
     memcpy(g_dhcp.mac, mac, sizeof(g_dhcp.mac));
-    if (uthernet2_write_reg(W5100_REG_MR, 0x80U) != 0) {
+    if (uthernet2_write_reg(W5100_REG_MR, W5100_MR_RESET) != 0) {
         return dhcp_async_fail(detail, detail_len, "DHCP RESET FAILED");
     }
 
     now = dhcp_now();
     g_dhcp.state = DHCP_ASYNC_RESET_WAIT;
-    g_dhcp.deadline = now + dhcp_ticks_from_usec(DHCP_RESET_WAIT_USEC);
+    g_dhcp.deadline = now + dhcp_ticks_from_usec(W5100_RESET_WAIT_US);
     set_detail(detail, detail_len, "DHCP REQUEST IN PROGRESS");
     return 0;
 }

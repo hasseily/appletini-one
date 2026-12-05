@@ -36,6 +36,8 @@ typedef struct {
     char suggested_filename[HTTP_FILENAME_MAX];
     /* Ethernet remains isolated from the Apple until normal RX map restores. */
     uint8_t ethernet_restore_pending;
+    const char *io_operation, *cleanup_operation;
+    int8_t io_socket, cleanup_socket; /* -1 for a controller-wide operation. */
 } http_status_t;
 
 #ifdef APPLETINI_HTTP_SERVICE

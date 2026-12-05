@@ -309,7 +309,8 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
 
    wire [9:0] low_mode;
    wire [3:0] bank_mode;
-   mcode #(.FETCH_LANES(SPLIT_READ)) MCode(.FETCH(STATE==0),.FORCE_BRK(GotInterrupt),.FOLD_L0(fold_l0),.FOLD_OTHER(fold_other),.USE_L0(DIN_USE_L0),.OP_L0(DIN_L0),.OP_OTHER(DIN_OTHER),.BANK_MODE(bank_mode),.LOW_MODE(low_mode),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(SPLIT_READ ? IR : NextIR), .STATE(NextState), .M(MC));
+   wire ahead_next, ahead_stack;
+   mcode #(.FETCH_LANES(SPLIT_READ)) MCode(.FETCH(STATE==0),.FORCE_BRK(GotInterrupt),.FOLD_L0(fold_l0),.FOLD_OTHER(fold_other),.USE_L0(DIN_USE_L0),.OP_L0(DIN_L0),.OP_OTHER(DIN_OTHER),.BANK_MODE(bank_mode),.LOW_MODE(low_mode),.AHEAD_NEXT(ahead_next),.AHEAD_STACK(ahead_stack),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(SPLIT_READ ? IR : NextIR), .STATE(NextState), .M(MC));
 
 
    AddrGen AddrGen(.CLK(CLK), .RST_N(RST_N), .EN(EN), .LOAD_PC(MC.LOAD_PC), .PCDec(CO), .GotInterrupt(GotInterrupt), .ADDR_CTRL(MC.ADDR_CTRL), .IND_CTRL(MC.IND_CTRL), .D_IN(D_IN), .X(x_store), .Y(y_store), .D(D), .S(SP), .T(T), .DR(DR), .DBR(DBR), .e6502(EF), .fold_address(fold_address), .fold_dbr(fold_dbr), .fold_direct(fold_direct), .operand_low(fold_operand), .PC(PC), .AA(AA), .AB(AB), .DX(DX), .AALCarry(AALCarry), .JumpNoOfl(JumpNoOverflow));
@@ -1117,24 +1118,73 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
       wire [15:0] direct_offset=({16{low_mode[0]}} & PC) |
           ({16{low_mode[1]}} & AA[15:0]) | ({16{low_mode[4]}} & DX);
       reg [23:0] computed_addr;
-      // A raw AB:AA access with idle address-generator controls leaves AA,
-      // its bank carry and AB intact. While that byte is on the direct bus,
-      // its registered neighbor can serve the following AB:AA+1 cycle.
-      wire first_long_byte = low_mode[1] && bank_mode[2] && !AA[16] &&
-          MC.ADDR_CTRL==0 && !MC.IND_CTRL[1];
-      reg previous_long_byte;
-      always @(posedge CLK or negedge RST_N)
-         if (!RST_N) previous_long_byte<=0;
-         else previous_long_byte<=first_long_byte;
-      wire next_long_byte=previous_long_byte && low_mode[2] && bank_mode[2];
-      wire [7:0] neighbor_bank=(&AA[15:0]) ? AB+8'd1 : AB;
-      always @(posedge CLK)
-         computed_addr<=first_long_byte ? {neighbor_bank,aa1} : full_addr;
+      always @(posedge CLK) computed_addr<=full_addr;
       always @(posedge CLK or negedge RST_N)
          if (!RST_N) captured<=0;
          else captured<=!CE;
-      assign ADDRESS_READY=direct || captured || next_long_byte;
-      assign A_OUT=direct_offset_mode ? {direct_bank,direct_offset} : computed_addr;
+
+      /* Addresses known one cycle early. Two kinds of cycle need not wait
+       * for computed_addr:
+       *  - the byte after an AB:AA or DX access (a pointer's second and
+       *    third bytes, the high byte of 16-bit data), when this cycle
+       *    leaves the address registers alone;
+       *  - a plain stack access (mode $C: page 1 in emulation, the whole
+       *    S in native mode), from the value S takes at this edge.
+       * The microcode says which kind the next cycle is. ahead_addr loads
+       * only when the CPU advances, so it describes the current cycle for
+       * as long as that cycle lasts. */
+      wire by_two = low_mode[2] || low_mode[5];
+      wire from_aa = low_mode[1] || low_mode[2];
+      wire from_dx = low_mode[4] || low_mode[5];
+      wire [15:0] aa_next = by_two ? aa2 : aa1;
+      wire aa_next_carry = by_two ? &AA[15:1] : &AA[15:0];
+      wire [7:0] dbr_next = aa_next_carry ? DBR+8'd1 : DBR;
+      wire [7:0] ab_next = AA[16] ? (aa_next_carry ? AB+8'd2 : AB+8'd1) :
+                                    (aa_next_carry ? AB+8'd1 : AB);
+      wire [7:0] bank_next = ({8{bank_mode[0]}} & PBR) |
+          ({8{bank_mode[1]}} & dbr_next) | ({8{bank_mode[2]}} & ab_next);
+      wire [15:0] dx_next = by_two ? dx2 : dx1;
+      wire [23:0] dx_next_addr = {8'h00, dp_wrap ? DX[15:8] : dx_next[15:8], dx_next[7:0]};
+      logic [15:0] sp_next;
+      logic sp_next_known;
+      always_comb begin
+         sp_next = SP;
+         sp_next_known = 1'b1;
+         case (MC.LOAD_SP)
+            3'b001, 3'b110: sp_next = SP + 16'd1;
+            3'b010: if (!MC.BYTE_SEL[1] && w16) sp_next = SP + 16'd1;
+            3'b011, 3'b111: sp_next = SP - 16'd1;
+            3'b100, 3'b101: sp_next_known = 1'b0;
+            default: ;
+         endcase
+      end
+      // No bank, direct or mode register changes at this edge.
+      wire registers_rest = MC.LOAD_DKB==2'b00 && MC.LOAD_P!=3'b101 && !fold_address;
+      wire aa_rests = MC.ADDR_CTRL==8'd0 && !MC.IND_CTRL[1];
+      wire dx_rests = !MC.ADDR_CTRL[7] && !MC.ADDR_CTRL[4];
+      reg [23:0] ahead_addr;
+      reg ahead_next_ok, ahead_stack_ok;
+      always @(posedge CLK) if (EN)
+         ahead_addr <= from_aa ? {bank_next, aa_next} :
+                       from_dx ? dx_next_addr :
+                       {8'h00, EF ? 8'h01 : sp_next[15:8], sp_next[7:0]};
+      always @(posedge CLK or negedge RST_N)
+         if (!RST_N) begin
+            ahead_next_ok <= 1'b0;
+            ahead_stack_ok <= 1'b0;
+         end else if (EN) begin
+            ahead_next_ok <= registers_rest && (from_aa ? aa_rests : from_dx && dx_rests);
+            ahead_stack_ok <= registers_rest && sp_next_known && !from_aa && !from_dx;
+         end
+      wire ahead = (ahead_next && ahead_next_ok) || (ahead_stack && ahead_stack_ok);
+      assign ADDRESS_READY=direct || captured || ahead;
+      assign A_OUT=direct_offset_mode ? {direct_bank,direct_offset} :
+                   captured ? computed_addr : ahead_addr;
+`ifndef SYNTHESIS
+      always @(posedge CLK)
+         if (RST_N && ahead && !direct && !captured && ahead_addr !== full_addr)
+            $fatal(1, "Early address %06x is not %06x (IR %02x)", ahead_addr, full_addr, IR);
+`endif
    end else begin
       assign ADDRESS_READY=1;
       assign A_OUT=full_addr;

@@ -440,8 +440,10 @@ static void fixture(unsigned target) {
     g_iigs_seen=g_machine_identity_fault=g_iigs_policy_fault_seen=0;
     g_iigs_slot_map=0;
     g_machine_mode_applied=g_aux_provide_applied=g_ramworks_applied=0xFFU;
-    g_intent_enabled=0;g_speed_mode=CARD_CTRL_VTW_SPEED_DIVIDED;
-    g_pace_divider=19U;g_announced_wait=g_announced_handoff_wait=0;
+    g_intent_enabled=0;
+    g_65c02_speed=(vtw_speed_t){CARD_CTRL_VTW_SPEED_DIVIDED,19U};
+    g_65816_speed=(vtw_speed_t)VTW_65816_DEFAULT_SPEED;
+    g_announced_wait=g_announced_handoff_wait=0;
     g_take_polls=g_sessions_started=0;
     boot_menu_service_init();boot_regs[4]=target;
     vtw_service_init(0);vtw_service_set_enabled(1);
@@ -487,7 +489,7 @@ static void single_boot(void) {
         assert(g_boot_menu_speed_hold&&!g_boot_start_active&&!restore_before_echo);
         unsigned resets=reset_writes,rom=shadow_writes;
         vtw_service_set_speed(CARD_CTRL_VTW_SPEED_FULL,37U);
-        assert(speed()==CARD_CTRL_VTW_SPEED_1MHZ&&g_speed_mode==CARD_CTRL_VTW_SPEED_FULL);
+        assert(speed()==CARD_CTRL_VTW_SPEED_1MHZ&&vtw_service_speed_mode()==CARD_CTRL_VTW_SPEED_FULL);
         boot_regs[0]=(0x23U<<24)|(3U<<12)|
             BOOT_MENU_STATUS_BOOT_ELIGIBLE|BOOT_MENU_STATUS_MENU_REQUESTED;
         assert(boot_menu_service_initial_menu_active());

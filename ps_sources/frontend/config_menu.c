@@ -42,7 +42,7 @@
 #define APPLETINI_CFG_TMP_PATH "0:/appletini_cfg.tmp"
 #define APPLETINI_CFG_BAK_PATH "0:/appletini_cfg.bak"
 #define APPLETINI_CFG_MAX 8192U
-#define APPLETINI_CFG_VERSION 124U
+#define APPLETINI_CFG_VERSION 125U
 #define ONEE_PERSIST_RETRY_POLL_LIMIT 4096U
 #define ETHERNET_CONTROL_SLOT 1U
 #define DISK2_CONTROL_SLOT 6U
@@ -2681,9 +2681,13 @@ static void config_menu_coerce_border(config_menu_t *menu)
 
 static void config_menu_coerce_vtw_speed(config_menu_t *menu)
 {
-    if (menu->vtw_turbo_enabled == 0U &&
-        menu->vtw_speed_mode == CARD_CTRL_VTW_SPEED_TURBO) {
-        menu->vtw_speed_mode = CARD_CTRL_VTW_SPEED_FULL;
+    if (menu->vtw_turbo_enabled == 0U) {
+        if (menu->vtw_65c02_speed.mode == CARD_CTRL_VTW_SPEED_TURBO) {
+            menu->vtw_65c02_speed.mode = CARD_CTRL_VTW_SPEED_FULL;
+        }
+        if (menu->vtw_65816_speed.mode == CARD_CTRL_VTW_SPEED_TURBO) {
+            menu->vtw_65816_speed.mode = CARD_CTRL_VTW_SPEED_FULL;
+        }
     }
 }
 
@@ -3544,11 +3548,13 @@ static void config_menu_apply_runtime_internal(config_menu_t *menu,
         menu->platform.set_vtw_turbo_enabled(menu->platform.ctx,
                                              menu->vtw_turbo_enabled);
     }
+    if (menu->platform.set_vtw_speed != NULL) {
+        menu->platform.set_vtw_speed(menu->platform.ctx, VTW_CPU_65C02, menu->vtw_65c02_speed, 0U);
+        menu->platform.set_vtw_speed(menu->platform.ctx, VTW_CPU_65816, menu->vtw_65816_speed, 0U);
+    }
     if (menu->platform.set_vtw_config != NULL) {
         menu->platform.set_vtw_config(menu->platform.ctx,
                                       menu->vtw_enabled,
-                                      menu->vtw_speed_mode,
-                                      menu->vtw_pace_divider,
                                       menu->vtw_ignore_c074,
                                       menu->vtw_disable_disk2_accel);
     }
@@ -3841,9 +3847,11 @@ static void config_menu_parse_key_value(config_menu_t *menu, const char *key, co
         menu->vtw_ignore_c074 = config_menu_bool_text(value);
     } else if (strcmp(key, "vtw.disk2.acceleration.disabled") == 0) {
         menu->vtw_disable_disk2_accel = config_menu_bool_text(value);
-    } else if (strcmp(key, "vtw.speed.mode") == 0) {
+    } else if (strcmp(key, "vtw.speed.mode") == 0 || strcmp(key, "vtw.65816.speed.mode") == 0) {
+        vtw_speed_t *speed = strcmp(key, "vtw.speed.mode") == 0 ?
+                                 &menu->vtw_65c02_speed : &menu->vtw_65816_speed;
         unsigned long mode = strtoul(value, NULL, 10);
-        menu->vtw_speed_mode = (mode <= CARD_CTRL_VTW_SPEED_TURBO) ?
+        speed->mode = (mode <= CARD_CTRL_VTW_SPEED_TURBO) ?
                                   (uint8_t)mode : CARD_CTRL_VTW_SPEED_FULL;
     } else if (strcmp(key, "vtw.turbo.enabled") == 0) {
         menu->vtw_turbo_enabled = config_menu_bool_text(value);
@@ -3855,14 +3863,16 @@ static void config_menu_parse_key_value(config_menu_t *menu, const char *key, co
     } else if (strcmp(key, "vtw.slowdown.cycles") == 0) {
         unsigned long c = strtoul(value, NULL, 10);
         menu->vtw_slowdown_cycles = (c > 0xFFFFUL) ? 0xFFFFU : (uint16_t)c;
-    } else if (strcmp(key, "vtw.pace.divider") == 0) {
+    } else if (strcmp(key, "vtw.pace.divider") == 0 || strcmp(key, "vtw.65816.pace.divider") == 0) {
+        vtw_speed_t *speed = strcmp(key, "vtw.pace.divider") == 0 ?
+                                 &menu->vtw_65c02_speed : &menu->vtw_65816_speed;
         unsigned long div = strtoul(value, NULL, 10);
         if (div < 2UL) {
             div = 2UL;
         } else if (div > 255UL) {
             div = 255UL;
         }
-        menu->vtw_pace_divider = (uint8_t)div;
+        speed->divider = (uint8_t)div;
     } else if (strcmp(key, "disk2.slot6.enabled") == 0) {
         menu->disk2_slot6_enabled = config_menu_bool_text(value);
     } else if (strcmp(key, "disk2.activity.visible") == 0) {
@@ -4106,6 +4116,8 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                "vtw.turbo.enabled=%s\n"
                "vtw.speed.mode=%u\n"
                "vtw.pace.divider=%u\n"
+               "vtw.65816.speed.mode=%u\n"
+               "vtw.65816.pace.divider=%u\n"
                "vtw.slug.key=%s\n"
                "vtw.slowdown.mask=0x%X\n"
                "vtw.slowdown.cycles=%u\n",
@@ -4122,8 +4134,10 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                config_menu_on_off(menu->vtw_ignore_c074),
                config_menu_on_off(menu->vtw_disable_disk2_accel),
                config_menu_on_off(menu->vtw_turbo_enabled),
-               (unsigned)menu->vtw_speed_mode,
-               (unsigned)menu->vtw_pace_divider,
+               (unsigned)menu->vtw_65c02_speed.mode,
+               (unsigned)menu->vtw_65c02_speed.divider,
+               (unsigned)menu->vtw_65816_speed.mode,
+               (unsigned)menu->vtw_65816_speed.divider,
                config_menu_on_off(menu->vtw_slug_key_enabled),
                (unsigned)menu->vtw_slowdown_mask,
                (unsigned)menu->vtw_slowdown_cycles);
@@ -4672,6 +4686,7 @@ static void config_menu_load_settings(config_menu_t *menu)
     }
 
     menu->vtw_cpu = VTW_CPU_DEFAULT;
+    menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;
     /* Each file must opt in; a missing key never inherits TURBO permission. */
     menu->vtw_turbo_enabled = CONFIG_DEFAULT_VTW_TURBO_ENABLED;
     config_menu_slot2_reset(menu);
@@ -4968,9 +4983,10 @@ static void config_menu_reset_settings_only(config_menu_t *menu)
     menu->applicard_resource_max = 0U;
     menu->vtw_enabled = CONFIG_DEFAULT_VTW_ENABLED;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
-    menu->vtw_speed_mode = CONFIG_DEFAULT_VTW_SPEED_MODE;
+    menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;
+    menu->vtw_65c02_speed.mode = CONFIG_DEFAULT_VTW_SPEED_MODE;
     menu->vtw_turbo_enabled = CONFIG_DEFAULT_VTW_TURBO_ENABLED;
-    menu->vtw_pace_divider = CONFIG_DEFAULT_VTW_PACE_DIVIDER;
+    menu->vtw_65c02_speed.divider = CONFIG_DEFAULT_VTW_PACE_DIVIDER;
     menu->vtw_ignore_c074 = CONFIG_DEFAULT_VTW_IGNORE_C074;
     menu->vtw_disable_disk2_accel = CONFIG_DEFAULT_VTW_DISABLE_D2_ACCEL;
     menu->vtw_slug_key_enabled = CONFIG_DEFAULT_VTW_SLUG_KEY;
@@ -5048,6 +5064,7 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
     }
 
     menu->vtw_cpu = VTW_CPU_DEFAULT;
+    menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;
     /* Each file must opt in; a missing key never inherits TURBO permission. */
     menu->vtw_turbo_enabled = CONFIG_DEFAULT_VTW_TURBO_ENABLED;
     config_menu_slot2_reset(menu);
@@ -5288,48 +5305,16 @@ void config_menu_set_applicard_enabled(config_menu_t *menu, uint8_t enable)
     }
 }
 
-/* Speed presets shown in the TransWarp tab. Divided-mode rates follow from
- * the 133.333 MHz fabric clock / divider. The divider column stays
- * meaningful for the 33 MHz, TURBO, and 1 MHz rows so cycling back into a divided
- * preset restores a sane value. */
-typedef struct {
-    const char *label;
-    uint8_t mode;      /* CARD_CTRL_VTW_SPEED_* */
-    uint8_t divider;
-} vtw_speed_preset_t;
-
-static const vtw_speed_preset_t k_vtw_speed_presets[] = {
-    { "1 MHz default",        2U, 37U },
-    { "2.6 MHz",              1U, 51U },
-    { "3.6 MHz (TransWarp)",  1U, 37U },
-    { "7 MHz",                1U, 19U },
-    { "13 MHz (UltraWarp)",   1U, 10U },
-    { "26 MHz",               1U,  5U },
-    { "33 MHz",                0U, 37U },
-    { "TURBO",                3U, 37U },
-};
-#define VTW_SPEED_PRESET_COUNT \
-    ((uint32_t)(sizeof(k_vtw_speed_presets) / sizeof(k_vtw_speed_presets[0])))
-
-static uint32_t config_menu_vtw_preset_index(const config_menu_t *menu)
+static vtw_cpu_t config_menu_vtw_cpu(const config_menu_t *menu)
 {
-    if (menu->vtw_speed_mode == CARD_CTRL_VTW_SPEED_FULL) {
-        return VTW_SPEED_PRESET_COUNT - 2U;
-    }
-    if (menu->vtw_speed_mode == CARD_CTRL_VTW_SPEED_TURBO) {
-        return VTW_SPEED_PRESET_COUNT -
-                   (menu->vtw_turbo_enabled != 0U ? 1U : 2U);
-    }
-    if (menu->vtw_speed_mode == CARD_CTRL_VTW_SPEED_1MHZ) {
-        return 0U;
-    }
-    for (uint32_t i = 0U; i < VTW_SPEED_PRESET_COUNT; ++i) {
-        if (k_vtw_speed_presets[i].mode == CARD_CTRL_VTW_SPEED_DIVIDED &&
-            k_vtw_speed_presets[i].divider == menu->vtw_pace_divider) {
-            return i;
-        }
-    }
-    return 2U;   /* unknown divider (UART-set): treat as the TW preset */
+    return vtw_cpu_effective(menu->vtw_cpu,
+                             menu->onee_mode_state == CONFIG_MENU_ONEE_MODE_RUNNING,
+                             boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS);
+}
+
+static vtw_speed_t config_menu_vtw_speed(const config_menu_t *menu, vtw_cpu_t cpu)
+{
+    return cpu == VTW_CPU_65816 ? menu->vtw_65816_speed : menu->vtw_65c02_speed;
 }
 
 const char *config_menu_vtw_speed_label(const config_menu_t *menu)
@@ -5337,7 +5322,11 @@ const char *config_menu_vtw_speed_label(const config_menu_t *menu)
     if (menu == NULL) {
         return "?";
     }
-    return k_vtw_speed_presets[config_menu_vtw_preset_index(menu)].label;
+    const vtw_cpu_t cpu = config_menu_vtw_cpu(menu);
+    const vtw_speed_t speed = config_menu_vtw_speed(menu, cpu);
+    const vtw_ladder_t ladder = vtw_speed_ladder(cpu);
+    const int index = vtw_preset_index(ladder, speed.mode, speed.divider);
+    return index >= 0 ? ladder.presets[index].name : "Custom divider";
 }
 
 static void config_menu_vtw_cycle_cpu(config_menu_t *menu)
@@ -5361,14 +5350,19 @@ static void config_menu_vtw_cycle_cpu(config_menu_t *menu)
 
 static void config_menu_vtw_cycle_speed(config_menu_t *menu, int8_t delta)
 {
-    uint32_t index = config_menu_vtw_preset_index(menu);
-    const uint32_t count = VTW_SPEED_PRESET_COUNT -
-                               (menu->vtw_turbo_enabled != 0U ? 0U : 1U);
+    const vtw_cpu_t cpu = config_menu_vtw_cpu(menu);
+    const vtw_ladder_t ladder = vtw_speed_ladder(cpu);
+    const vtw_speed_t speed = config_menu_vtw_speed(menu, cpu);
+    const int count = ladder.count - (menu->vtw_turbo_enabled ? 0 : 1);
+    int index = vtw_preset_index(ladder, speed.mode, speed.divider);
 
-    index = (index + count + (uint32_t)(delta < 0 ? -1 : 1)) % count;
-    config_menu_set_vtw_speed(menu,
-                              k_vtw_speed_presets[index].mode,
-                              k_vtw_speed_presets[index].divider);
+    if (index < 0) {
+        /* Re-enter the presets at the CPU default after a custom UART divider. */
+        index = cpu == VTW_CPU_65816 ? 1 : 0;
+    } else {
+        index = (index + count + (delta < 0 ? -1 : 1)) % count;
+    }
+    config_menu_set_vtw_speed(menu, ladder.presets[index].mode, ladder.presets[index].divider);
     config_menu_set_status(menu, 0U, "TRANSWARP SPEED SET");
 }
 
@@ -5403,8 +5397,6 @@ void config_menu_set_vtw_enabled(config_menu_t *menu, uint8_t enable)
     if (menu->platform.set_vtw_config != NULL) {
         menu->platform.set_vtw_config(menu->platform.ctx,
                                       menu->vtw_enabled,
-                                      menu->vtw_speed_mode,
-                                      menu->vtw_pace_divider,
                                       menu->vtw_ignore_c074,
                                       menu->vtw_disable_disk2_accel);
     }
@@ -5427,20 +5419,12 @@ void config_menu_set_vtw_speed(config_menu_t *menu,
         config_menu_set_status(menu, 1U, "ENABLE TURBO SPEED FIRST");
         return;
     }
-    menu->vtw_speed_mode = (speed_mode <= CARD_CTRL_VTW_SPEED_TURBO) ?
-                              speed_mode : CARD_CTRL_VTW_SPEED_FULL;
-    menu->vtw_pace_divider = (pace_divider >= 2U) ? pace_divider : 2U;
+    const vtw_cpu_t cpu = config_menu_vtw_cpu(menu);
+    vtw_speed_t *speed = cpu == VTW_CPU_65816 ? &menu->vtw_65816_speed : &menu->vtw_65c02_speed;
+    speed->mode = speed_mode <= CARD_CTRL_VTW_SPEED_TURBO ? speed_mode : CARD_CTRL_VTW_SPEED_FULL;
+    speed->divider = pace_divider >= 2U ? pace_divider : 2U;
     if (menu->platform.set_vtw_speed != NULL) {
-        menu->platform.set_vtw_speed(menu->platform.ctx,
-                                     menu->vtw_speed_mode,
-                                     menu->vtw_pace_divider);
-    } else if (menu->platform.set_vtw_config != NULL) {
-        menu->platform.set_vtw_config(menu->platform.ctx,
-                                      menu->vtw_enabled,
-                                      menu->vtw_speed_mode,
-                                      menu->vtw_pace_divider,
-                                      menu->vtw_ignore_c074,
-                                      menu->vtw_disable_disk2_accel);
+        menu->platform.set_vtw_speed(menu->platform.ctx, cpu, *speed, 1U);
     }
     config_menu_save_settings(menu);
 }
@@ -5615,6 +5599,10 @@ void config_menu_usb0_sd_remote_host_ejected(config_menu_t *menu)
 static void config_menu_start_usb0_sd_remote(config_menu_t *menu)
 {
     if (menu == NULL) {
+        return;
+    }
+    if (menu->ethernet_ftp_sd_remote_active != 0U) {
+        config_menu_set_status(menu, 1U, "STOP FTP SHARING FIRST");
         return;
     }
     if (menu->sdd_stream_enabled != 0U) {
@@ -8242,8 +8230,6 @@ static void config_menu_activate_item(config_menu_t *menu)
             if (menu->platform.set_vtw_config != NULL) {
                 menu->platform.set_vtw_config(menu->platform.ctx,
                                               menu->vtw_enabled,
-                                              menu->vtw_speed_mode,
-                                              menu->vtw_pace_divider,
                                               menu->vtw_ignore_c074,
                                               menu->vtw_disable_disk2_accel);
             }
@@ -8258,8 +8244,6 @@ static void config_menu_activate_item(config_menu_t *menu)
             if (menu->platform.set_vtw_config != NULL) {
                 menu->platform.set_vtw_config(menu->platform.ctx,
                                               menu->vtw_enabled,
-                                              menu->vtw_speed_mode,
-                                              menu->vtw_pace_divider,
                                               menu->vtw_ignore_c074,
                                               menu->vtw_disable_disk2_accel);
             }
@@ -8412,9 +8396,10 @@ void config_menu_init(config_menu_t *menu)
     menu->applicard_resource_max = 0U;
     menu->vtw_enabled = CONFIG_DEFAULT_VTW_ENABLED;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
-    menu->vtw_speed_mode = CONFIG_DEFAULT_VTW_SPEED_MODE;
+    menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;
+    menu->vtw_65c02_speed.mode = CONFIG_DEFAULT_VTW_SPEED_MODE;
     menu->vtw_turbo_enabled = CONFIG_DEFAULT_VTW_TURBO_ENABLED;
-    menu->vtw_pace_divider = CONFIG_DEFAULT_VTW_PACE_DIVIDER;
+    menu->vtw_65c02_speed.divider = CONFIG_DEFAULT_VTW_PACE_DIVIDER;
     menu->vtw_ignore_c074 = CONFIG_DEFAULT_VTW_IGNORE_C074;
     menu->vtw_disable_disk2_accel = CONFIG_DEFAULT_VTW_DISABLE_D2_ACCEL;
     menu->vtw_slug_key_enabled = CONFIG_DEFAULT_VTW_SLUG_KEY;
@@ -8523,7 +8508,8 @@ void config_menu_poll_onee_mode(config_menu_t *menu)
 
     menu->onee_persisted_enabled = (persist_enable != 0U) ? 1U : 0U;
     /* Keep the pending update unacknowledged until SD ownership is released. */
-    if (menu->ethernet_ftp_sd_remote_active != 0U || http_download_active()) {
+    if (menu->ethernet_ftp_sd_remote_active != 0U || menu->usb0_sd_remote_active != 0U ||
+        http_download_active()) {
         return;
     }
     if (menu->onee_persist_write_failed != 0U) {
@@ -8591,6 +8577,9 @@ void config_menu_set_active(config_menu_t *menu, uint8_t active)
     }
     menu->active = (active != 0U) ? 1U : 0U;
     if (menu->active != 0U) {
+        if (menu->usb0_sd_remote_active || menu->ethernet_ftp_sd_remote_active) {
+            return;
+        }
         /* A menu reopen prompts an immediate retry; background polling also
          * retries after a bounded delay when the menu remains closed. */
         menu->onee_persist_retry_polls = 0U;
@@ -8613,6 +8602,7 @@ void config_menu_set_active(config_menu_t *menu, uint8_t active)
         menu->about_credits_active = 0U;
         config_menu_about_reset_scroll();
         config_menu_stop_usb0_sd_remote(menu);
+        config_menu_stop_ethernet_ftp_sd_remote(menu);
         menu->joystick_page_active = 0U;
         menu->usb_owned = 0U;
         menu->usb_binding_capture = CONFIG_MENU_USB_BIND_CAPTURE_NONE;

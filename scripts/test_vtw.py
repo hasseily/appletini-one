@@ -170,29 +170,22 @@ def static_checks() -> None:
     menu_h = read("ps_sources/frontend/config_menu.h")
     main_c = read("ps_sources/frontend/main.c")
 
-    ladder_match = re.search(
-        r"} k_vtw_ladder\[\] = \{(.*?)\n\};", service, re.DOTALL
-    )
-    require(ladder_match is not None,
-            "vtw_service must keep a readable speed-ladder table")
+    speeds = read("ps_sources/frontend/vtw_speed.h")
     ladder = re.findall(
-        r"\{\s*(CARD_CTRL_VTW_SPEED_[A-Z0-9_]+),\s*(\d+)U,\s*\"[^\"]+\"\s*\}",
-        ladder_match.group(1) if ladder_match is not None else "",
+        r"\{\s*(CARD_CTRL_VTW_SPEED_[A-Z0-9_]+),\s*(\d+)U,",
+        speeds.split("c02[] = {", 1)[1].split("};", 1)[0],
     )
-    require(
-        ladder == [
-            ("CARD_CTRL_VTW_SPEED_1MHZ", "0"),
-            ("CARD_CTRL_VTW_SPEED_DIVIDED", "51"),
-            ("CARD_CTRL_VTW_SPEED_DIVIDED", "37"),
-            ("CARD_CTRL_VTW_SPEED_DIVIDED", "19"),
-            ("CARD_CTRL_VTW_SPEED_DIVIDED", "10"),
-            ("CARD_CTRL_VTW_SPEED_DIVIDED", "5"),
-            ("CARD_CTRL_VTW_SPEED_FULL", "0"),
-            ("CARD_CTRL_VTW_SPEED_TURBO", "0"),
-        ] and "#define VTW_SLUG_DIVIDER 2667U" in service,
-        "the dynamic Disk II speed matrix must match every vTW ladder preset "
-        "and the slug override",
-    )
+    require(ladder == [
+        ("CARD_CTRL_VTW_SPEED_1MHZ", "37"),
+        ("CARD_CTRL_VTW_SPEED_DIVIDED", "51"),
+        ("CARD_CTRL_VTW_SPEED_DIVIDED", "37"),
+        ("CARD_CTRL_VTW_SPEED_DIVIDED", "19"),
+        ("CARD_CTRL_VTW_SPEED_DIVIDED", "10"),
+        ("CARD_CTRL_VTW_SPEED_DIVIDED", "5"),
+        ("CARD_CTRL_VTW_SPEED_FULL", "37"),
+        ("CARD_CTRL_VTW_SPEED_TURBO", "37"),
+    ] and "#define VTW_SLUG_DIVIDER 2667U" in service,
+        "Disk II speed matrix must cover each 65C02 preset and slug")
 
     # PL integration
     require("vtw_core_top vtw_core_top_i" in top and
@@ -625,29 +618,8 @@ def static_checks() -> None:
             "case CONFIG_TAB_TRANSWARP:" in menu_c and
             "config_menu_draw_transwarp(fb, menu, x, y, w);" in menu_c,
             "config menu must have the TransWarp tab wired (enum, label, items, draw)")
-    require("k_vtw_speed_presets" in menu_c and
-            '"3.6 MHz (TransWarp)"' in menu_c and
-            '"1 MHz default"' in menu_c and
-            '"26 MHz"' in menu_c and
-            '"33 MHz"' in menu_c and
-            '"TURBO"' in menu_c,
-            "TransWarp tab must offer the speed presets")
-    require("menu->vtw_speed_mode == CARD_CTRL_VTW_SPEED_TURBO" in menu_c and
-            "(menu->vtw_turbo_enabled != 0U ? 1U : 2U)" in menu_c and
-            "menu->vtw_speed_mode == CARD_CTRL_VTW_SPEED_FULL" in menu_c and
-            "return VTW_SPEED_PRESET_COUNT - 2U;" in menu_c and
-            "menu->vtw_speed_mode == CARD_CTRL_VTW_SPEED_1MHZ" in menu_c and
-            "return 0U;" in menu_c,
-            "TransWarp TURBO, 33 MHz and 1 MHz modes must resolve to their correct labels")
-    ladder_index = service[service.index(
-        "static int vtw_eff_ladder_index(void)"):
-        service.index("void vtw_service_set_slug_enabled", service.index(
-            "static int vtw_eff_ladder_index(void)"))]
-    require(service.index('"26 MHz"') < service.index('"33 MHz"') and
-            "fastest_divided" in ladder_index and
-            "div >= k_vtw_ladder[i].divider" in ladder_index and
-            "if (div >= 51U) return 1;" not in ladder_index,
-            "runtime speed stepping must derive every divided rung from the ladder table")
+    require("vtw_speed_ladder(cpu)" in menu_c and "vtw_speed_ladder(g_active_cpu)" in service,
+            "the menu and active CPU hotkeys must use the shared speed presets")
     require("void config_menu_draw_transwarp" in tabs_c and
             '"Ignore $C074 Speed Switch"' in tabs_c and
             '"Disable DiskII Acceleration"' in tabs_c and

@@ -3227,6 +3227,34 @@ int disk2_service_reset_media(uint8_t drive)
     return probe_file(drive);
 }
 
+/* The caller holds the slot disabled until all drives have been reprobed. */
+int disk2_service_suspend_sd(void)
+{
+    for (uint8_t drive = 0U; drive < DISK2_DRIVE_COUNT; ++drive) {
+        int rc = flush_drive_before_media_change(drive);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    for (uint8_t drive = 0U; drive < DISK2_DRIVE_COUNT; ++drive) {
+        clear_drive_state(drive);
+    }
+    return 0;
+}
+
+int disk2_service_resume_sd(void)
+{
+    int first_error = 0;
+
+    for (uint8_t drive = 0U; drive < DISK2_DRIVE_COUNT; ++drive) {
+        int rc = probe_file(drive);
+        if (rc != 0 && first_error == 0) {
+            first_error = rc;
+        }
+    }
+    return first_error;
+}
+
 int disk2_service_get_image_info(uint8_t drive, disk2_image_info_t *out)
 {
     if (drive >= DISK2_DRIVE_COUNT || out == NULL) {

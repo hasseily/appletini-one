@@ -66,7 +66,7 @@ def main():
     if policy["commit"] != PIN or len(policy["vectors"]) != 44:
         raise ValueError("Unexpected Multitini boundary policy")
     subprocess.run(["verilator", "--cc", "--exe", "--build", "--assert", "-j", "4", "-Wno-fatal",
-                    "--public-flat-rw", "--top-module", "P65C816", "--Mdir", str(model),
+                    "--public-flat-rw", "--top-module", "P65C816", "-GSPLIT_READ=1", "--Mdir", str(model),
                     "-CFLAGS", "-std=c++20", *(str(ROOT / s) for s in SOURCES),
                     str(ROOT / "hdl/sim/p65c816_single_step.cpp")], check=True)
 

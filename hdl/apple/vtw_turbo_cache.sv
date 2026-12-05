@@ -70,7 +70,28 @@ module vtw_turbo_cache #(
     input  logic        snoop_write,
     input  logic [15:0] snoop_addr,
     input  logic [17:0] snoop_phys,
-    input  logic [7:0]  snoop_data
+    input  logic [7:0]  snoop_data,
+    // The 65C02 store looks up its own hit from these two. They stay
+    // apart from snoop_addr so the 65816 address is not on that lookup.
+    input  logic [15:0] snoop_hit_addr,
+    input  logic [9:0]  snoop_hit_page,
+    // A 65816 store brings hits it worked out from its lane sample.
+    input  logic        snoop_pre,
+    input  logic        snoop_pre_hit,
+    input  logic        snoop_pre_low_hit,
+
+    // Read port for the 65816. The address comes straight from the CPU
+    // pins, so the outputs are raw: the wrapper registers them and
+    // checks tags afterwards. The map entry is the write mapping.
+    input  logic [15:0] lane_addr,
+    output logic [7:0]  lane_word_byte,
+    output logic        lane_word_valid,
+    output logic [25-BYTE_INDEX_BITS:0] lane_word_tag,
+    output logic [7:0]  lane_low_byte,
+    output logic        lane_low_valid,
+    output logic [9:0]  lane_low_phys,
+    output logic [18:0] lane_map_entry,
+    output logic        lane_map_valid
 );
     localparam int WORD_INDEX_BITS = BYTE_INDEX_BITS - 2;
     localparam int WORD_COUNT = 1 << WORD_INDEX_BITS;
@@ -98,10 +119,13 @@ module vtw_turbo_cache #(
     wire [LOW_INDEX_BITS-1:0] low_index = addr[8:2];
     wire fill_low = (byte_addr[15:9] == 7'd0);
     wire snoop_low = (snoop_addr[15:9] == 7'd0);
+    wire snoop_hit_low = (snoop_hit_addr[15:9] == 7'd0);
     wire [LOW_INDEX_BITS-1:0] low_fill_index = byte_addr[8:2];
     wire [LOW_INDEX_BITS-1:0] low_snoop_index = snoop_addr[8:2];
-    wire low_snoop_hit = snoop_low && low_valid_q[low_snoop_index] &&
-        low_phys_mem[low_snoop_index] == snoop_phys[17:8];
+    wire [LOW_INDEX_BITS-1:0] low_hit_index = snoop_hit_addr[8:2];
+    wire low_own_hit = snoop_hit_low && low_valid_q[low_hit_index] &&
+        low_phys_mem[low_hit_index] == snoop_hit_page;
+    wire low_snoop_hit = snoop_pre ? snoop_pre_low_hit : low_own_hit;
     wire low_fill = byte_fill && !snoop_select && fill_low;
 `ifndef SYNTHESIS
     always @(posedge clk) if (rstn && snoop_write)
@@ -185,8 +209,23 @@ module vtw_turbo_cache #(
     assign word_fill_set = fill_index;
     // Physical-page identity survives address-table eviction and separate
     // RAMRD/RAMWRT mappings. A write to the other bank leaves this line alone.
-    wire snoop_hit = !snoop_low && word_valid_q[snoop_index] &&
-        word_tag_mem[snoop_index] == {snoop_addr[15:BYTE_INDEX_BITS], snoop_phys[17:8]};
+    wire [WORD_INDEX_BITS-1:0] hit_index = word_set(snoop_hit_addr);
+    wire own_hit = !snoop_hit_low && word_valid_q[hit_index] &&
+        word_tag_mem[hit_index] == {snoop_hit_addr[15:BYTE_INDEX_BITS], snoop_hit_page};
+    wire snoop_hit = snoop_pre ? snoop_pre_hit : own_hit;
+
+    wire [WORD_INDEX_BITS-1:0] lane_index = word_set(lane_addr);
+    wire [31:0] lane_word;
+    wire [31:0] lane_low_word;
+    wire [MAP_INDEX_BITS:0] lane_map_index = {1'b0, page_set(lane_addr[15:8])};
+    assign lane_word_byte = lane_word[8*lane_addr[1:0] +: 8];
+    assign lane_word_valid = word_valid_q[lane_index];
+    assign lane_word_tag = word_tag_mem[lane_index];
+    assign lane_low_byte = lane_low_word[8*lane_addr[1:0] +: 8];
+    assign lane_low_valid = low_valid_q[lane_addr[8:2]];
+    assign lane_low_phys = low_phys_mem[lane_addr[8:2]];
+    assign lane_map_entry = map_mem[lane_map_index];
+    assign lane_map_valid = map_valid_q[lane_map_index];
 
     // No reset on LUT RAM contents: the separate valid bits own lifetime.
     // Fill and snoop are mutually exclusive in the wrapper (a slow read
@@ -217,6 +256,7 @@ module vtw_turbo_cache #(
         assign read_word[8*lane +: 8] = byte_mem[word_index];
         assign read2_word[8*lane +: 8] = byte_mem[word2_index];
         assign read3_word[8*lane +: 8] = byte_mem[word3_index];
+        assign lane_word[8*lane +: 8] = byte_mem[lane_index];
         always_ff @(posedge clk) begin
             if (lane_write)
                 byte_mem[data_write_index] <= lane_wdata;
@@ -227,6 +267,7 @@ module vtw_turbo_cache #(
             (low_fill || (snoop_write && low_snoop_hit && snoop_addr[1:0] == 2'(lane)));
         assign low_word[8*lane +: 8] = low_mem[low_index];
         assign low_cpu_word[8*lane +: 8] = low_mem[low_addr[8:2]];
+        assign lane_low_word[8*lane +: 8] = low_mem[lane_addr[8:2]];
         always_ff @(posedge clk) begin
             if (low_lane_write)
                 low_mem[low_write_index] <= lane_wdata;

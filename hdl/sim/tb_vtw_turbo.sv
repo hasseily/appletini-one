@@ -686,15 +686,19 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         timeout = 0;
         while (!pause && timeout < 200000) begin
             @(negedge clk);
-            if (dut.xstate_q == dut.X_TURBO_DONE && dut.turbo_hit &&
-                dut.core_rwb && dut.core_addr == address)
+            // The 65816 takes a cached read straight from capture.
+            if (dut.core_rwb && dut.core_addr == address &&
+                ((dut.xstate_q == dut.X_TURBO_DONE && dut.turbo_hit) ||
+                 (dut.acc_fast_ready && dut.acc_phase)))
                 pause = 1'b1;
             timeout++;
         end
         check(pause, "did not find a cached read waiting for its execution edge");
         repeat (12) @(posedge clk);
         #1ps;
-        check(dut.xstate_q == dut.X_TURBO_DONE && dut.core_addr == address,
+        check((dut.xstate_q == dut.X_TURBO_DONE ||
+               (dut.xstate_q == dut.X_CAPTURE && dut.acc_fast_read)) &&
+              dut.core_rwb && dut.core_addr == address,
               "pause did not retain the pending cached read");
     endtask
 
@@ -1087,7 +1091,9 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
             end
             issued = instruction_ahead_read && dut.ira_accept && dut.shadow_a_addr == 18'h09008;
         end
-        check(collided, "CPU store did not coincide with the instruction fill");
+        // The 65816 commits a cached store from capture, where no read-ahead
+        // can return on the same edge. Only the 65C02 must reach the collision.
+        check(collided || !dut.legacy_cpu_q, "CPU store did not coincide with the instruction fill");
         check(marker_value[0] === 8'h5A, "self-modifying code saw an old instruction operand");
         freeze_core();
     endtask

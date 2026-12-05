@@ -2374,7 +2374,9 @@ module mcode #(parameter FETCH_LANES=0)
    localparam logic [52:0] DEFAULT_WORD={3'b000, 4'b0000, 2'b00, 3'b000, 2'b00, 2'b00, 8'b00000000, 3'b001, 3'b000, 3'b000, 2'b00, 6'b000000, 5'b00000, 2'b00, 3'b000, 2'b11};
    logic [52:0] rom_word;
    logic use_default;
-   wire [3:0] state_minus_one=STATE-4'd1;
+   // Vivado left a net declared with an initial expression undriven here.
+   wire [3:0] state_minus_one;
+   assign state_minus_one = STATE - 4'd1;
    // Address sources for A[5:0], predecoded at the same clock edge as M.
    // The two stack modes always use zero increment in the pinned ROM. The
    // only emulation stack operation with a different low byte is PLD.

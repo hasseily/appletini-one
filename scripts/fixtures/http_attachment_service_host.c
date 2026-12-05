@@ -10,7 +10,7 @@ static uint32_t slot_mask;
 #include "../../ps_sources/frontend/http_service.c"
 
 uint64_t host_time;
-static uint8_t incoming[16384], socket_state;
+static uint8_t incoming[16384], socket_state, tx_layout;
 static uint16_t incoming_size, incoming_at;
 static unsigned network_receives;
 
@@ -24,11 +24,13 @@ void http_entropy_status(http_entropy_stats_t *out) { memset(out, 0, sizeof(*out
 const char *http_entropy_result_name(int value) { (void)value; return "fixture"; }
 uint16_t uthernet2_w5100_socket_reg(uint8_t socket, uint16_t offset)
 { return (uint16_t)(0x400U + socket * 0x100U + offset); }
-int uthernet2_read_reg(uint16_t address, uint8_t *out) { (void)address; *out = 0; return 0; }
-int uthernet2_write_reg(uint16_t address, uint8_t value) { (void)address; (void)value; return 0; }
+int uthernet2_read_reg(uint16_t address, uint8_t *out) { *out = address == W5100_REG_TMSR ? tx_layout : 0; return 0; }
+int uthernet2_write_reg(uint16_t address, uint8_t value) { if (address == W5100_REG_TMSR) tx_layout = value; return 0; }
 int uthernet2_w5100_set_rx_layout(uint8_t update_only) { (void)update_only; return 0; }
-int uthernet2_w5100_socket_command(uint8_t socket, uint8_t command) { (void)socket; (void)command; return 0; }
-int uthernet2_w5100_socket_status(uint8_t socket, uint8_t *out) { (void)socket; *out = socket_state; return 0; }
+int uthernet2_w5100_socket_command(uint8_t socket, uint8_t command)
+{ if (socket == SOCKET_TCP && command == W5100_CR_CLOSE) socket_state = W5100_SR_CLOSED; return 0; }
+int uthernet2_w5100_socket_status(uint8_t socket, uint8_t *out)
+{ *out = socket == SOCKET_TCP ? socket_state : W5100_SR_CLOSED; return 0; }
 int uthernet2_w5100_read16_stable(uint16_t address, uint16_t *out)
 { assert((address & 255U) == W5100_SN_RX_RSR); *out = incoming_size - incoming_at; return 0; }
 int uthernet2_w5100_read16(uint16_t address, uint16_t *out)
@@ -42,6 +44,7 @@ int uthernet2_w5100_socket_ring_read(uint8_t socket, uint16_t address, uint8_t *
 int uthernet2_w5100_socket_ring_write(uint8_t socket, uint16_t address, const uint8_t *p, uint16_t n)
 { (void)socket; (void)address; (void)p; (void)n; return 0; }
 int uthernet2_read_network_config(uthernet2_network_config_t *out) { memset(out, 0, sizeof(*out)); return 0; }
+int uthernet2_restore_network_config(const uthernet2_network_config_t *saved) { (void)saved; assert(0); return -1; }
 int uthernet2_test(uthernet2_test_result_t *out) { memset(out, 0, sizeof(*out)); return 0; }
 
 static void begin(int retain)

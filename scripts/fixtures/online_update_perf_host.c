@@ -28,6 +28,9 @@ static int part_exists,final_exists,sync_fail,close_fail,scenario;
 static int layout_fail,enforce_layout_closed,enforce_guest_layout;
 static unsigned rx_cost_us;
 static uint8_t registers[4096];
+static uthernet2_network_config_t network;
+static int stuck_close = -1, close_error, counter_result, restore_error;
+static unsigned resets, close_commands[4];
 static void test_reg_write(uint32_t address,uint32_t value)
 {(void)address;if(enforce_guest_layout&&(value&2U))assert(!layout);slot_mask=value;}
 
@@ -42,13 +45,32 @@ const char *http_entropy_result_name(int result){(void)result;return "fixture";}
 uint16_t uthernet2_w5100_socket_reg(uint8_t socket,uint16_t offset){return (uint16_t)(0x400+socket*256+offset);}
 int uthernet2_read_reg(uint16_t address,uint8_t *out){assert(address<sizeof registers);*out=registers[address];return 0;}
 int uthernet2_write_reg(uint16_t address,uint8_t value)
-{assert(address<sizeof registers);if(enforce_layout_closed&&address==0x500+W5100_SN_MR&&value==UDP_MODE)assert(!layout);registers[address]=value;return 0;}
+{
+    assert(address < sizeof registers);
+#ifndef PERF_BASELINE
+    if (address == W5100_REG_MR && value == W5100_MR_RESET) {
+        assert(!(slot_mask & 2U));
+        ++resets;
+        stuck_close = -1;
+        memset(&network, 0, sizeof network);
+        memset(registers, 0, sizeof registers);
+        return 0;
+    }
+#endif
+    if(enforce_layout_closed&&address==0x500+W5100_SN_MR&&value==UDP_MODE)assert(!layout);
+    registers[address]=value;return 0;
+}
 int uthernet2_w5100_socket_command(uint8_t socket,uint8_t command)
-{if(command==W5100_CR_CLOSE)registers[0x400+socket*256+W5100_SN_SR]=W5100_SR_CLOSED;
+{if(command==W5100_CR_CLOSE) {
+     ++close_commands[socket];
+     if (socket == stuck_close) return close_error;
+     registers[0x400+socket*256+W5100_SN_SR]=W5100_SR_CLOSED;
+ }
  if(command==W5100_CR_OPEN)registers[0x400+socket*256+W5100_SN_SR]=W5100_SR_INIT;return 0;}
 int uthernet2_w5100_socket_status(uint8_t socket,uint8_t *out){*out=registers[0x400+socket*256+W5100_SN_SR];return 0;}
 int uthernet2_w5100_read16_stable(uint16_t address,uint16_t *out)
 {
+    if (counter_result) return counter_result;
     assert((address&255)==W5100_SN_RX_RSR);size_t n=wire_n-wire_at;
     size_t maximum=layout?8192:4096;if(n>maximum)n=maximum;*out=(uint16_t)n;return 0;
 }
@@ -65,7 +87,13 @@ int uthernet2_w5100_socket_ring_read(uint8_t socket,uint16_t pointer,uint8_t *ou
 }
 int uthernet2_w5100_socket_ring_write(uint8_t socket,uint16_t pointer,const uint8_t *data,uint16_t n)
 {(void)socket;(void)pointer;(void)data;(void)n;return 0;}
-int uthernet2_read_network_config(uthernet2_network_config_t *out){memset(out,0,sizeof *out);return 0;}
+int uthernet2_read_network_config(uthernet2_network_config_t *out){*out=network;return 0;}
+int uthernet2_restore_network_config(const uthernet2_network_config_t *saved)
+{
+    if (restore_error) return -1;
+    network = *saved;
+    return 0;
+}
 int uthernet2_test(uthernet2_test_result_t *out){memset(out,0,sizeof *out);return 0;}
 /* The layout helper itself is exercised separately against actual controller
  * C and an MMIO model. Here it changes the NIC's exposed RX window only. */

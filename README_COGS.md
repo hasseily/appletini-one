@@ -6,4 +6,8 @@ The browser fetches the 8-bit catalog on first open and keeps its downloadable g
 
 During a download the screen shows the bytes received and the average rate in KiB/s. While the browser loads the catalog or downloads a disk, the screen repaints 10 times each second so that the network gets most of the processor time; a key or button press still repaints at once.
 
+If a catalog page hits an Ethernet I/O error or times out, CoGS keeps the completed pages and retries that page once. If the error persists, the browser shows the page number and error. The UART logs each failed attempt. Its `http status` command also reports the last request’s failed operation and socket, along with any error returning the Uthernet II to slot 1.
+
+Before handing the chip back, the ARM checks that all four sockets have closed and restores their normal buffer sizes. If cleanup still fails after 100 ms, the ARM tries one chip reset and verifies the saved network settings before releasing slot 1. Host tests cover a stuck socket, failed settings readback, and a catalog retry midway through a scan.
+
 Appletini creates `_software/CoGS` on the SD card as needed. It checks the byte count before publishing a disk image and gives a new download a separate name when the original name is already in use.

@@ -1,6 +1,7 @@
 /* Virtual TransWarp service -- see vtw_service.h. */
 
 #include "vtw_service.h"
+#include "vtw_speed.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -65,8 +66,14 @@ static uint32_t g_uart_base;
 static uint8_t g_intent_enabled;
 static vtw_cpu_t g_requested_cpu;
 static vtw_cpu_t g_active_cpu;
-static uint8_t g_speed_mode = CARD_CTRL_VTW_SPEED_FULL;
-static uint8_t g_pace_divider = 37U;   /* ~3.6 MHz-equivalent preset */
+static vtw_speed_t g_65c02_speed = { CARD_CTRL_VTW_SPEED_1MHZ, 37U };
+static vtw_speed_t g_65816_speed = VTW_65816_DEFAULT_SPEED;
+
+static vtw_speed_t *vtw_configured_speed(vtw_cpu_t cpu)
+{
+    return cpu == VTW_CPU_65816 ? &g_65816_speed : &g_65c02_speed;
+}
+
 /* TURBO requires an explicit opt-in in the TransWarp tab (default off). */
 static uint8_t g_turbo_enabled;
 
@@ -97,32 +104,14 @@ static char     g_last_action_text[40];
 static uint16_t g_slowdown_mask;    /* [8:0] region enables */
 static uint16_t g_slowdown_cycles;  /* 1 MHz window per region access */
 
-/* Speed ladder for the up/down actions. Slug is deliberately NOT on it. */
-static const struct {
-    uint8_t     mode;
-    uint16_t    divider;
-    const char *name;
-} k_vtw_ladder[] = {
-    { CARD_CTRL_VTW_SPEED_1MHZ,    0U,  "1 MHz default" },
-    { CARD_CTRL_VTW_SPEED_DIVIDED, 51U, "2.6 MHz" },
-    { CARD_CTRL_VTW_SPEED_DIVIDED, 37U, "3.6 MHz (TransWarp)" },
-    { CARD_CTRL_VTW_SPEED_DIVIDED, 19U, "7 MHz" },
-    { CARD_CTRL_VTW_SPEED_DIVIDED, 10U, "13 MHz (UltraWarp)" },
-    { CARD_CTRL_VTW_SPEED_DIVIDED,  5U, "26 MHz" },
-    { CARD_CTRL_VTW_SPEED_FULL,    0U,  "33 MHz" },
-    { CARD_CTRL_VTW_SPEED_TURBO,   0U,  "TURBO" },
-};
-#define VTW_LADDER_COUNT \
-    (sizeof(k_vtw_ladder) / sizeof(k_vtw_ladder[0]))
-
 static uint8_t vtw_eff_mode(void)
 {
-    return g_ovr_active != 0U ? g_ovr_mode : g_speed_mode;
+    return g_ovr_active != 0U ? g_ovr_mode : vtw_configured_speed(g_active_cpu)->mode;
 }
 
 static uint16_t vtw_eff_divider(void)
 {
-    return g_ovr_active != 0U ? g_ovr_div : (uint16_t)g_pace_divider;
+    return g_ovr_active != 0U ? g_ovr_div : (uint16_t)vtw_configured_speed(g_active_cpu)->divider;
 }
 
 static uint8_t vtw_eff_is_slug(void)
@@ -494,9 +483,11 @@ uint8_t vtw_service_boot_handoff_pending(void)
             boot_menu_service_slot7_handed_off() != 0U) ? 1U : 0U;
 }
 
-static void vtw_set_configured_speed(uint8_t speed_mode, uint8_t pace_divider,
-                                      uint8_t force)
+void vtw_service_configure_speed(vtw_cpu_t cpu, uint8_t speed_mode,
+                                 uint8_t pace_divider, uint8_t force)
 {
+    vtw_speed_t *saved = vtw_configured_speed(cpu);
+
     speed_mode = (uint8_t)(speed_mode & CARD_CTRL_VTW_CTRL_SPEED_MASK);
     if (speed_mode == CARD_CTRL_VTW_SPEED_TURBO && g_turbo_enabled == 0U) {
         speed_mode = CARD_CTRL_VTW_SPEED_FULL;
@@ -508,12 +499,14 @@ static void vtw_set_configured_speed(uint8_t speed_mode, uint8_t pace_divider,
     }
     /* Menu refreshes and SD retries reapply the saved settings. They must
      * leave a live USB override alone unless the saved speed changed. */
-    if (force == 0U && speed_mode == g_speed_mode &&
-        pace_divider == g_pace_divider) {
+    if (force == 0U && speed_mode == saved->mode && pace_divider == saved->divider) {
         return;
     }
-    g_speed_mode = speed_mode;
-    g_pace_divider = pace_divider;
+    saved->mode = speed_mode;
+    saved->divider = pace_divider;
+    if (saved != vtw_configured_speed(g_active_cpu)) {
+        return;
+    }
     /* An explicit speed choice also wins when it selects the same preset. */
     vtw_override_clear();
     /* Live update: rewrite CTRL with the current session bits intact. */
@@ -522,12 +515,7 @@ static void vtw_set_configured_speed(uint8_t speed_mode, uint8_t pace_divider,
 
 void vtw_service_set_speed(uint8_t speed_mode, uint8_t pace_divider)
 {
-    vtw_set_configured_speed(speed_mode, pace_divider, 1U);
-}
-
-void vtw_service_apply_configured_speed(uint8_t speed_mode, uint8_t pace_divider)
-{
-    vtw_set_configured_speed(speed_mode, pace_divider, 0U);
+    vtw_service_configure_speed(g_active_cpu, speed_mode, pace_divider, 1U);
 }
 
 void vtw_service_set_turbo_enabled(uint8_t enable)
@@ -538,8 +526,11 @@ void vtw_service_set_turbo_enabled(uint8_t enable)
     if (g_turbo_enabled == 0U) {
         /* Clear both return paths, including a configured TURBO hidden by
          * a 1 MHz or slug override. Re-enabling must not restore TURBO. */
-        if (g_speed_mode == CARD_CTRL_VTW_SPEED_TURBO) {
-            g_speed_mode = CARD_CTRL_VTW_SPEED_FULL;
+        if (g_65c02_speed.mode == CARD_CTRL_VTW_SPEED_TURBO) {
+            g_65c02_speed.mode = CARD_CTRL_VTW_SPEED_FULL;
+        }
+        if (g_65816_speed.mode == CARD_CTRL_VTW_SPEED_TURBO) {
+            g_65816_speed.mode = CARD_CTRL_VTW_SPEED_FULL;
         }
         if (g_ovr_mode == CARD_CTRL_VTW_SPEED_TURBO) {
             g_ovr_mode = CARD_CTRL_VTW_SPEED_FULL;
@@ -600,14 +591,9 @@ static const char *vtw_eff_speed_name(void)
     if (vtw_eff_is_slug() != 0U) {
         return "0.05 MHz slug";
     }
-    for (uint32_t i = 0U; i < VTW_LADDER_COUNT; ++i) {
-        if (k_vtw_ladder[i].mode == mode &&
-            (mode != CARD_CTRL_VTW_SPEED_DIVIDED ||
-             k_vtw_ladder[i].divider == div)) {
-            return k_vtw_ladder[i].name;
-        }
-    }
-    return "custom divider";
+    const vtw_ladder_t ladder = vtw_speed_ladder(g_active_cpu);
+    const int i = vtw_preset_index(ladder, mode, div);
+    return i >= 0 ? ladder.presets[i].name : "custom divider";
 }
 
 static uint8_t vtw_override_apply(const char *tag)
@@ -641,17 +627,17 @@ static uint8_t vtw_override_apply(const char *tag)
 
 /* Nearest ladder index for the current effective speed; slug maps below
  * the bottom so a step up leaves it at 1 MHz and a step down stays. */
-static int vtw_eff_ladder_index(void)
+static int vtw_eff_ladder_index(vtw_ladder_t ladder)
 {
     const uint8_t mode = vtw_eff_mode();
     const uint16_t div = vtw_eff_divider();
     int fastest_divided = 0;
 
     if (mode == CARD_CTRL_VTW_SPEED_FULL) {
-        return (int)VTW_LADDER_COUNT - 2;
+        return (int)ladder.count - 2;
     }
     if (mode == CARD_CTRL_VTW_SPEED_TURBO) {
-        return (int)VTW_LADDER_COUNT - 1;
+        return (int)ladder.count - 1;
     }
     if (mode == CARD_CTRL_VTW_SPEED_1MHZ) {
         return 0;
@@ -662,12 +648,12 @@ static int vtw_eff_ladder_index(void)
     /* The ladder is ordered slowest to fastest and divided-mode dividers
      * therefore decrease. Derive the index from the table itself so adding a
      * preset cannot leave a stale hard-coded top rung. */
-    for (uint32_t i = 0U; i < VTW_LADDER_COUNT; ++i) {
-        if (k_vtw_ladder[i].mode != CARD_CTRL_VTW_SPEED_DIVIDED) {
+    for (int i = 0; i < ladder.count; ++i) {
+        if (ladder.presets[i].mode != CARD_CTRL_VTW_SPEED_DIVIDED) {
             continue;
         }
         fastest_divided = (int)i;
-        if (div >= k_vtw_ladder[i].divider) {
+        if (div >= ladder.presets[i].divider) {
             return (int)i;
         }
     }
@@ -731,7 +717,7 @@ void vtw_service_speed_toggle(void)
         vtw_eff_mode() == CARD_CTRL_VTW_SPEED_1MHZ) {
         g_ovr_active = 0U;
     } else if (g_ovr_active == 0U &&
-               g_speed_mode == CARD_CTRL_VTW_SPEED_1MHZ) {
+               vtw_configured_speed(g_active_cpu)->mode == CARD_CTRL_VTW_SPEED_1MHZ) {
         /* Configured speed IS 1 MHz: nothing to toggle to. */
     } else {
         g_ovr_active = 1U;
@@ -748,7 +734,8 @@ void vtw_service_speed_toggle(void)
 void vtw_service_speed_step(int8_t dir)
 {
     int idx;
-    const int top_idx = (int)VTW_LADDER_COUNT -
+    const vtw_ladder_t ladder = vtw_speed_ladder(g_active_cpu);
+    const int top_idx = ladder.count -
                        (g_turbo_enabled != 0U ? 1 : 2);
     const uint8_t old_ovr_active = g_ovr_active;
     const uint8_t old_ovr_mode = g_ovr_mode;
@@ -760,7 +747,7 @@ void vtw_service_speed_step(int8_t dir)
                        "TW: OFF");
         return;
     }
-    idx = vtw_eff_ladder_index() + (int)dir;
+    idx = vtw_eff_ladder_index(ladder) + (int)dir;
     if (idx < 0) {
         idx = 0;
     }
@@ -768,9 +755,9 @@ void vtw_service_speed_step(int8_t dir)
         idx = top_idx;
     }
     g_ovr_active = 1U;
-    g_ovr_mode = k_vtw_ladder[idx].mode;
-    g_ovr_div = (k_vtw_ladder[idx].divider != 0U)
-                    ? k_vtw_ladder[idx].divider : (uint16_t)g_pace_divider;
+    g_ovr_mode = ladder.presets[idx].mode;
+    g_ovr_div = (g_ovr_mode == CARD_CTRL_VTW_SPEED_DIVIDED)
+                    ? ladder.presets[idx].divider : (uint16_t)vtw_configured_speed(g_active_cpu)->divider;
     if (vtw_override_apply(dir > 0 ? "speed +" : "speed -") == 0U) {
         g_ovr_active = old_ovr_active;
         g_ovr_mode = old_ovr_mode;
@@ -828,12 +815,12 @@ void vtw_service_set_slowdown(uint16_t region_mask, uint16_t cycles)
 
 uint8_t vtw_service_speed_mode(void)
 {
-    return g_speed_mode;
+    return vtw_configured_speed(g_active_cpu)->mode;
 }
 
 uint8_t vtw_service_pace_divider(void)
 {
-    return g_pace_divider;
+    return vtw_configured_speed(g_active_cpu)->divider;
 }
 
 uint8_t vtw_service_session_active(void)
@@ -871,7 +858,11 @@ uint8_t vtw_service_onee_start(uint8_t disk2_enabled)
      * physical-host startup hold. */
     boot_menu_service_release_vtw_boot_gate();
     vtw_service_set_disk2_config_enabled(disk2_enabled);
-    g_active_cpu = vtw_cpu_effective(g_requested_cpu, 1U, 0U);
+    vtw_cpu_t cpu = vtw_cpu_effective(g_requested_cpu, 1U, 0U);
+    if (cpu != g_active_cpu) {
+        g_ovr_active = 0U;
+    }
+    g_active_cpu = cpu;
 
     /* Only this confirmed-isolation branch asserts the virtual reset. The
      * physical wrapper is already cut off, while ab_write_arb still carries
@@ -973,6 +964,7 @@ uint8_t vtw_service_onee_paused(void)
 uint8_t vtw_service_onee_cold_reboot(void)
 {
     vtw_cpu_t previous_cpu = g_active_cpu;
+    uint8_t previous_override = g_ovr_active;
     if (g_onee_cold_reboot_active != 0U) {
         return 1U;
     }
@@ -984,12 +976,17 @@ uint8_t vtw_service_onee_cold_reboot(void)
     /* Assert virtual RES# before touching the warm vector. Keeping CORE_RUN
      * set makes this the same live ONE//e session to the supervisor; the
      * reset input still holds the 65C02 and every virtual slot card. */
-    g_active_cpu = vtw_cpu_effective(g_requested_cpu, 1U, 0U);
+    vtw_cpu_t cpu = vtw_cpu_effective(g_requested_cpu, 1U, 0U);
+    if (cpu != g_active_cpu) {
+        g_ovr_active = 0U;
+    }
+    g_active_cpu = cpu;
     g_onee_cold_reboot_active = 1U;
     if (vtw_apply_ctrl_live() != VTW_CTRL_LIVE_APPLIED ||
         vtw_onee_isolation_confirmed() == 0U ||
         vtw_shadow_force_cold_start(1U) == 0U) {
         g_active_cpu = previous_cpu;
+        g_ovr_active = previous_override;
         g_onee_cold_reboot_active = 0U;
         (void)vtw_apply_ctrl_live();
         return 0U;

@@ -12,6 +12,19 @@ Profiles without a CPU setting use 65C02 on a physical Apple and 65816 in
 ONE//e. A physical IIgs always shows **65816** with the selector dimmed.
 Acceleration and slot DMA on the IIgs remain disabled on A3 and B1.
 
+Each CPU saves its own speed. The 65816 starts at **2.8 MHz** (IIgs) and
+offers 1, 2.8, 7 (TransWarp GS), 14, 28 and 33 MHz, plus TURBO when enabled.
+The menu edits the selected CPU. USB speed keys act on the running CPU.
+Profiles from dev7 or earlier keep their saved speed for the 65C02 and
+start the 65816 at 2.8 MHz. The fixed rates are nominal. The 65816 waits
+for a bus-controller reply on each cycle outside TURBO, which limits the
+effective speed at the higher settings.
+
+In XSim, the ONE//e 65816 copied 16 bytes at 1.02, 2.78 and 6.67 effective
+MHz on the first three presets. The 14, 28 and 33 MHz presets each reached
+11.45 effective MHz on that loop. TURBO reached 99.63 effective MHz with a
+warm cache. These figures count guest cycles during eight copies.
+
 ## Fixed Enhanced-//e acceleration
 
 Accelerating presents a **fixed Enhanced //e on every host**, //e or II+.

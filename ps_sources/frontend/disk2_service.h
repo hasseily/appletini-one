@@ -100,6 +100,8 @@ int disk2_service_set_image_path(uint8_t drive, const char *path);
 const char *disk2_service_get_image_path(uint8_t drive);
 
 int disk2_service_reset_media(uint8_t drive);
+int disk2_service_suspend_sd(void);
+int disk2_service_resume_sd(void);
 int disk2_service_get_image_info(uint8_t drive, disk2_image_info_t *out);
 int disk2_service_set_woz_write_enable(uint8_t drive, uint8_t enable);
 uint8_t disk2_service_get_woz_write_enable(uint8_t drive);

@@ -2496,16 +2496,16 @@ void smartport_service_suspend_sd(void)
             sp_cache_invalidate_device(i);
         }
     }
-    if (g_fs_mounted) {
-        (void)f_mount((FATFS *)0, "0:/", 0U);
-        g_fs_mounted = 0U;
-    }
+    /* A menu operation may have registered its own FATFS. Release it too. */
+    (void)f_mount((FATFS *)0, "0:/", 0U);
+    g_fs_mounted = 0U;
 }
 
 int smartport_service_resume_sd(void)
 {
     uint8_t i;
-    int first_error = 0;
+    /* Disk II also needs this volume when all SmartPort slots are empty. */
+    int first_error = ensure_sd_mounted();
 
     smartport_devices_ensure_defaults();
     for (i = 0U; i < SP_MAX_DEVICES; ++i) {

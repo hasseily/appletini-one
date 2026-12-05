@@ -377,7 +377,7 @@ def test_live_speed_controls_share_one_verified_writer() -> None:
                    "void vtw_service_slug_toggle(void)",
                    "void vtw_service_set_slowdown")
     configured = between(source,
-                         "static void vtw_set_configured_speed(",
+                         "void vtw_service_configure_speed(",
                          "void vtw_service_set_ignore_c074")
     options = between(source,
                       "static void vtw_apply_ctrl_options_live",
@@ -449,9 +449,10 @@ def test_onee_menu_pause_preserves_the_live_machine() -> None:
 
     require("CARD_CTRL_VTW_CTRL_PAUSE_BIT       (1UL << 8)" in regs and
             "input  logic                    pause" in core and
-            "assign core_en = core_res_n && !pause && !rw_hold_q" in core and
+            "assign core_hold = (pause || rw_hold_q) && !acc_drain;" in core and
+            "assign core_en = core_res_n && !core_hold &&" in core and
             ".pause(vtw_ctrl_q[8])" in top,
-            "VTW_CTRL bit 8 must gate only the 65C02 completion edge")
+            "VTW_CTRL bit 8 must pause the CPU while pending 65816 stores drain")
     require("CARD_CTRL_VTW_CTRL_PAUSE_BIT" in onee_ctrl and
             "g_onee_pause_requested" in onee_ctrl and
             "vtw_apply_ctrl_live()" in setter and
@@ -497,7 +498,7 @@ def menu_speed_replay_harness() -> str:
     """Exercise production retry/callbacks with only SD and unrelated services stubbed."""
     callbacks = between(read(MAIN_C), "static void control_set_vtw_config(",
                         "static void control_set_vtw_turbo_enabled(")
-    require("vtw_service_apply_configured_speed(speed_mode, pace_divider);" in callbacks and
+    require("vtw_service_configure_speed(cpu, speed.mode, speed.divider, force);" in callbacks and
             "static void control_set_vtw_speed(" in callbacks and
             "menu_platform.set_vtw_speed = control_set_vtw_speed;" in read(MAIN_C),
             "generic reapply and explicit menu speed need separate bound callbacks")
@@ -526,8 +527,9 @@ def menu_speed_replay_harness() -> str:
         static void config_menu_apply_runtime(config_menu_t *menu)
         {
             ++runtime_applies;
-            control_set_vtw_config(NULL, menu->vtw_enabled, menu->vtw_speed_mode,
-                                   menu->vtw_pace_divider, 1U, 1U);
+            control_set_vtw_config(NULL, menu->vtw_enabled, 1U, 1U);
+            control_set_vtw_speed(NULL, g_active_cpu,
+                (vtw_speed_t){menu->vtw_speed_mode, menu->vtw_pace_divider}, 0U);
         }
         static int config_menu_apply_ethernet_config(config_menu_t *menu, uint8_t save)
         { (void)menu; (void)save; ++ethernet_applies; return 0; }
@@ -567,8 +569,9 @@ def menu_speed_replay_harness() -> str:
                         g_intent_enabled = 1U;
                         g_state = VTW_ST_RUN;
                     }
-                    control_set_vtw_config(NULL, menu.vtw_enabled,
-                                           menu.vtw_speed_mode, 37U, 1U, 1U);
+                    control_set_vtw_config(NULL, menu.vtw_enabled, 1U, 1U);
+                    control_set_vtw_speed(NULL, g_active_cpu,
+                        (vtw_speed_t){menu.vtw_speed_mode, 37U}, 0U);
                     speed_override(action);
                     if (onee && !check(vtw_service_onee_set_paused(1U),
                                       "ONE//e menu pause failed")) return 0;
@@ -579,8 +582,8 @@ def menu_speed_replay_harness() -> str:
                     config_menu_retry_settings_if_needed(&menu);
                     config_menu_retry_settings_if_needed(&menu);
                     if (!check(ctrl_value() == expected && g_ovr_active &&
-                               g_speed_mode == CARD_CTRL_VTW_SPEED_DIVIDED &&
-                               g_pace_divider == 37U && menu.vtw_pace_divider == 37U,
+                               vtw_service_speed_mode() == CARD_CTRL_VTW_SPEED_DIVIDED &&
+                               vtw_service_pace_divider() == 37U && menu.vtw_pace_divider == 37U,
                                "settings retry changed live speed")) return 0;
                     for (uint32_t i = first; i < write_count; ++i) {
                         if (writes[i].address == CARD_CTRL_VTW_CTRL_REG &&
@@ -603,17 +606,17 @@ def menu_speed_replay_harness() -> str:
                     loaded_divider = 10U;
                     config_menu_retry_settings_if_needed(&menu);
                     if (!check(!g_ovr_active && ctrl_divider() == 10U &&
-                               g_pace_divider == 10U && ethernet_applies == 1U &&
+                               vtw_service_pace_divider() == 10U && ethernet_applies == 1U &&
                                (ctrl_value() & CARD_CTRL_VTW_CTRL_PAUSE_BIT) ==
                                    (expected & CARD_CTRL_VTW_CTRL_PAUSE_BIT),
                                "changed saved speed did not replace override safely")) return 0;
                     speed_override(action);
                     /* Same-value explicit menu/UART selection must still win. */
-                    control_set_vtw_speed(NULL, CARD_CTRL_VTW_SPEED_DIVIDED, 10U);
+                    control_set_vtw_speed(NULL, g_active_cpu, (vtw_speed_t){CARD_CTRL_VTW_SPEED_DIVIDED, 10U}, 1U);
                     if (!check(!g_ovr_active && ctrl_divider() == 10U,
                                "same-baseline explicit speed did not clear override")) return 0;
                     speed_override(action);
-                    vtw_service_apply_configured_speed(CARD_CTRL_VTW_SPEED_FULL, 10U);
+                    vtw_service_configure_speed(g_active_cpu, CARD_CTRL_VTW_SPEED_FULL, 10U, 0U);
                     if (!check(!g_ovr_active && ctrl_speed() == CARD_CTRL_VTW_SPEED_FULL,
                                "changed configured mode did not clear override")) return 0;
                 }
@@ -625,26 +628,25 @@ def menu_speed_replay_harness() -> str:
             vtw_service_set_speed(CARD_CTRL_VTW_SPEED_DIVIDED, 2U);
             vtw_service_speed_toggle();
             uint32_t expected = ctrl_value();
-            vtw_service_apply_configured_speed(
-                CARD_CTRL_VTW_SPEED_DIVIDED | 0xFCU, 0U);
-            if (!check(g_ovr_active && ctrl_value() == expected && g_pace_divider == 2U,
+            vtw_service_configure_speed(g_active_cpu, CARD_CTRL_VTW_SPEED_DIVIDED | 0xFCU, 0U, 0U);
+            if (!check(g_ovr_active && ctrl_value() == expected && vtw_service_pace_divider() == 2U,
                        "equivalent normalized config cleared override")) return 0;
             vtw_service_set_speed(CARD_CTRL_VTW_SPEED_FULL, 37U);
             vtw_service_speed_toggle();
             expected = ctrl_value();
-            vtw_service_apply_configured_speed(CARD_CTRL_VTW_SPEED_TURBO, 37U);
+            vtw_service_configure_speed(g_active_cpu, CARD_CTRL_VTW_SPEED_TURBO, 37U, 0U);
             if (!check(g_ovr_active && ctrl_value() == expected &&
-                       g_speed_mode == CARD_CTRL_VTW_SPEED_FULL,
+                       vtw_service_speed_mode() == CARD_CTRL_VTW_SPEED_FULL,
                        "disabled TURBO normalization cleared ordinary override")) return 0;
             vtw_service_set_turbo_enabled(1U);
             vtw_service_set_speed(CARD_CTRL_VTW_SPEED_TURBO, 37U);
             vtw_service_speed_toggle();
             expected = ctrl_value();
-            vtw_service_apply_configured_speed(CARD_CTRL_VTW_SPEED_TURBO, 37U);
+            vtw_service_configure_speed(g_active_cpu, CARD_CTRL_VTW_SPEED_TURBO, 37U, 0U);
             if (!check(g_ovr_active && ctrl_value() == expected,
                        "same TURBO baseline replay cleared 1MHz override")) return 0;
             vtw_service_set_turbo_enabled(0U);
-            vtw_service_apply_configured_speed(CARD_CTRL_VTW_SPEED_FULL, 37U);
+            vtw_service_configure_speed(g_active_cpu, CARD_CTRL_VTW_SPEED_FULL, 37U, 0U);
             vtw_service_set_turbo_enabled(1U);
             vtw_service_speed_toggle();
             if (!check(ctrl_speed() == CARD_CTRL_VTW_SPEED_FULL,
@@ -911,10 +913,10 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
             fake_time = 0U;
             g_uart_base = 0U;
             g_intent_enabled = 0U;
-            g_requested_cpu = VTW_CPU_DEFAULT;
-            g_active_cpu = VTW_CPU_DEFAULT;
-            g_speed_mode = CARD_CTRL_VTW_SPEED_FULL;
-            g_pace_divider = 37U;
+            g_requested_cpu = VTW_CPU_65C02;
+            g_active_cpu = VTW_CPU_65C02;
+            g_65c02_speed = (vtw_speed_t){CARD_CTRL_VTW_SPEED_FULL, 37U};
+            g_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;
             g_turbo_enabled = 0U;
             g_ovr_active = 0U;
             g_ovr_mode = 0U;
@@ -1234,6 +1236,7 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
             uint32_t before;
             uint32_t before_reads;
             const uint32_t onee_run =
+                CARD_CTRL_VTW_CTRL_65C02_BIT |
                 CARD_CTRL_VTW_CTRL_ENABLE_BIT |
                 CARD_CTRL_VTW_CTRL_CORE_RUN_BIT |
                 CARD_CTRL_VTW_CTRL_DISABLE_D2_ACCEL_BIT;
@@ -1762,6 +1765,15 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
                                                 CARD_CTRL_VTW_CTRL_65C02_BIT)) ==
                                                 CARD_CTRL_VTW_CTRL_APPLE_RES_BIT,
                        "CPU must switch under virtual reset")) return 0;
+            if (!check(ctrl_speed() == CARD_CTRL_VTW_SPEED_DIVIDED && ctrl_divider() == VTW_IIGS_DIVIDER,
+                       "65816 first reset must select the IIgs default")) return 0;
+            vtw_service_speed_step(1);
+            if (!check(ctrl_divider() == 19U && strcmp(vtw_service_last_action_text(), "TW: 7 MHz (TransWarp GS)") == 0,
+                       "65816 hotkey must use its own TransWarp GS preset")) return 0;
+            uint32_t live_ctrl = ctrl_value();
+            vtw_service_configure_speed(VTW_CPU_65C02, CARD_CTRL_VTW_SPEED_1MHZ, 37U, 1U);
+            if (!check(ctrl_value() == live_ctrl && g_ovr_active && g_65c02_speed.mode == CARD_CTRL_VTW_SPEED_1MHZ,
+                       "editing the other CPU changed the active hotkey override")) return 0;
             /* A second edit during the hold belongs to the following restart. */
             vtw_service_set_cpu(VTW_CPU_65C02);
             fake_time += (XTime)VTW_ONEE_COLD_REBOOT_HOLD_MS * (COUNTS_PER_SECOND / 1000U);
@@ -1827,9 +1839,9 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
         mutant = BUILD / "onee_vtw_runtime_old_reapply.c"
         mutant_exe = BUILD / "onee_vtw_runtime_old_reapply.exe"
         text = harness.read_text(encoding="utf-8")
-        old = "vtw_service_apply_configured_speed(speed_mode, pace_divider);"
+        old = "vtw_service_configure_speed(cpu, speed.mode, speed.divider, force);"
         require(text.count(old) == 1, "expected one production generic speed callback")
-        mutant.write_text(text.replace(old, "vtw_service_set_speed(speed_mode, pace_divider);"),
+        mutant.write_text(text.replace(old, "(void)force; vtw_service_configure_speed(cpu, speed.mode, speed.divider, 1U);"),
                           encoding="utf-8")
         mutant_cmd = [str(mutant) if part == str(harness) else
                       str(mutant_exe) if part == str(executable) else part

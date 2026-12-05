@@ -10,7 +10,7 @@
 #include "usb_hid_service.h"
 #include "onee_input_service.h"
 #include "slot2_gamepad_service.h"
-#include "vtw_cpu.h"
+#include "vtw_speed.h"
 #include "online_update_core.h"
 #include "../lib/multiboot.h"
 
@@ -147,12 +147,10 @@ typedef struct {
     void (*set_vtw_cpu)(void *ctx, vtw_cpu_t cpu);
     void (*set_vtw_config)(void *ctx,
                            uint8_t enable,
-                           uint8_t speed_mode,
-                           uint8_t pace_divider,
                            uint8_t ignore_c074,
                            uint8_t disable_disk2_accel);
     /* Explicit speed selection, distinct from reapplying saved settings. */
-    void (*set_vtw_speed)(void *ctx, uint8_t speed_mode, uint8_t pace_divider);
+    void (*set_vtw_speed)(void *ctx, vtw_cpu_t cpu, vtw_speed_t speed, uint8_t force);
     void (*set_vtw_turbo_enabled)(void *ctx, uint8_t enable);
     void (*set_vtw_slug_key_enabled)(void *ctx, uint8_t enable);
     /* Per-region slowdown (TransWarp DIP block 2): region enable mask +
@@ -278,10 +276,10 @@ typedef struct {
     uint8_t slot5_processor;         /* config_slot5_processor_t */
     uint8_t applicard_resource_max;  /* 0 = standard CPU share, 1 = maximum */
     uint8_t vtw_enabled;             /* virtual TransWarp accelerator */
-    uint8_t vtw_speed_mode;          /* CARD_CTRL_VTW_SPEED_* */
+    vtw_speed_t vtw_65c02_speed;
+    vtw_speed_t vtw_65816_speed;
     vtw_cpu_t vtw_cpu;
     uint8_t vtw_turbo_enabled;       /* allow TURBO speed (default off) */
-    uint8_t vtw_pace_divider;        /* divided mode: fabric clks per cycle */
     uint8_t vtw_ignore_c074;         /* ignore every $C074 speed-switch write */
     uint8_t vtw_disable_disk2_accel; /* force Disk II onto physical 1MHz path */
     uint8_t vtw_slug_key_enabled;    /* arm the 0.05 MHz slug USB key (def off) */

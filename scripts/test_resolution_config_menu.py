@@ -155,6 +155,7 @@ static void finish_compact(uint16_t *fb, unsigned selected_tab, const char *stat
     assert(visible_tabs==(1U<<CONFIG_TAB_COUNT)-1U);
     assert(active_tabs==1);
 }
+#include "vtw_speed.h"
 #define HGR_WHITE CMUI_COLOR_TEXT
 #define HGR_DIMMED CMUI_COLOR_DIM
 typedef struct {
@@ -162,6 +163,8 @@ typedef struct {
     uint8_t video_dot_bleed, scanlines_mode, video_blur_strength, video_glow_strength;
     uint8_t video_ghosting_strength, border_flood, border_enabled, video7_auto_mono_enabled;
     uint8_t dhgr_col140m_enabled, border_color, show_bezel, show_debugging, format_badge_enabled;
+    vtw_cpu_t vtw_cpu;
+    vtw_speed_t vtw_65816_speed;
     uint8_t vtw_turbo_enabled, settings_loaded, session_only;
     uint8_t video_legacy_horizontal, video_legacy_vertical, video_smoothing_explicit, video_filter_explicit;
     uint8_t video_legacy_crt_blending, video_legacy_crt_explicit, video_blending_vertical_explicit;
@@ -483,10 +486,10 @@ int main(void)
     cfg_read_result=FR_OK;
     config_menu_load_settings(&m);
     assert(m.size_multiplier==0 && cfg_saves==1 && cfg_saved_multiplier==0);
-    cfg_contents="appletini.config.version=124\nvideo.size_multiplier=2\n";
+    cfg_contents="appletini.config.version=125\nvideo.size_multiplier=2\n";
     config_menu_load_settings(&m);
     assert(m.size_multiplier==2 && cfg_saves==1);
-    cfg_contents="appletini.config.version=124\nvideo.size_multiplier=invalid\n";
+    cfg_contents="appletini.config.version=125\nvideo.size_multiplier=invalid\n";
     config_menu_load_settings(&m);
     assert(m.size_multiplier==0 && cfg_saves==1);
     /* Compile real loaders and writer: explicit restored keys beat old axes
@@ -507,7 +510,7 @@ int main(void)
             "video.dot.bleed=%s\n",strength_tokens[dot]);
         snprintf(axes,sizeof(axes),"video.blending.horizontal=%s\nvideo.blending.vertical=%s\n",
                  strength_tokens[horizontal],strength_tokens[vertical]);
-        snprintf(contents,sizeof(contents),"appletini.config.version=124\nvideo.output=%s\n%s%s",
+        snprintf(contents,sizeof(contents),"appletini.config.version=125\nvideo.output=%s\n%s%s",
                  mono ? "MONOCHROME" : "COLOR",restored_last?axes:restored,restored_last?restored:axes);
         unsigned expected_blur=!mono && horizontal ? (horizontal==3 ? 3:1):0;
         if (vertical && expected_blur<2) expected_blur=2;
@@ -520,7 +523,7 @@ int main(void)
             else {
                 uint32_t version=0;
                 assert(config_menu_read_settings_from_path(&m,"profile/config.txt",loader-1,&version));
-                assert(version==124);
+                assert(version==APPLETINI_CFG_VERSION);
             }
             assert(m.video_blur_strength==expected_blur && m.video_dot_bleed==expected_dot);
             char saved[2048], expected_line[64];
@@ -538,7 +541,7 @@ int main(void)
             ++migration_cases;
         }
     }
-    cfg_contents="appletini.config.version=124\n";
+    cfg_contents="appletini.config.version=125\n";
     config_menu_load_settings(&m);
     assert(!m.video_legacy_crt_blending && !m.video_legacy_crt_explicit);
     assert(m.video_blur_strength==APPLETINI_VIDEO_BLUR_OFF);
@@ -573,7 +576,7 @@ int main(void)
         char contents[300], mask_line[64]={0}, saved[2048], expected_line[64];
         if (mask>=0) snprintf(mask_line,sizeof(mask_line),"video.pixel_mask=%s\n",mask_tokens[mask]);
         else if (mask==-1) snprintf(mask_line,sizeof(mask_line),"video.pixel_mask=invalid\n");
-        snprintf(contents,sizeof(contents),"appletini.config.version=124\nvideo.dot.bleed=%s\nvideo.blur=%s\n%s",
+        snprintf(contents,sizeof(contents),"appletini.config.version=125\nvideo.dot.bleed=%s\nvideo.blur=%s\n%s",
                  strength_tokens[horizontal],strength_tokens[vertical],mask_line);
         cfg_contents=contents; m.video_pixel_mask=3;
         if (!loader) config_menu_load_settings(&m);

@@ -32,6 +32,15 @@ Use the normal Vivado implementation, constraint audit and packaging flow for a 
 3. **Implement the GS memory and I/O map.** Reuse Multitini's GS MMU decode where it matches the motherboard. Distinguish private CPU work, shared fast RAM, slow banks, shadowed video writes, motherboard I/O and slot I/O. Track the physical DMA bank register at `$C037` and preserve the bank the third-party driver selected across every grant. Handle vector pulls, IRQ/NMI, reset, slot-ROM ownership and ROM revision. Load or map the installed system ROM without using its contents as a host-ID fingerprint. Apple documents expansion cards whose RAM does not support native GS DMA. Record those hardware limits explicitly. [Apple IIgs Technical Note 21](https://apple2.gs/technotes/tn-iigs-021/)
 4. **Demonstrate the full path.** In simulation, make the two masters alternate reads and writes to the same byte, the same cache line and the same offset in different banks. Include dirty writes, instruction fetches, bank changes, concurrent requests, reset and aborted transfers. On B1 measure PHI0, incoming grant at Y13, DMAO_EN at Y20, outgoing grant after U434, the shared /DMA line, DIR_A, DIR_D and XCVR_OE#. Check Apple's 100 ns /DMA and 120 ns address deadlines from PHI0 falling. Measure release at the connector. Then boot GS/OS on each supported ROM family and exercise interrupts, video, storage and an independent physical DMA card in both directions. Run A3 negative pad tests in the same suite.
 
+## SD sharing in dev8
+
+USB host eject, leaving the USB or FTP sharing screen, and closing the menu
+return the SD card to the Apple. Firmware remounts the volume, reopens the
+SD-backed SmartPort images and reads both configured Disk II images again.
+An image deleted during sharing leaves its drive empty. RAM32 keeps its
+contents. The host regression exercises image replacement, deletion and a
+cancelled USB handover.
+
 ## CPU choice on the Apple II family
 
 The **CPU** selector on the **TransWarp** tab offers **65C02** and

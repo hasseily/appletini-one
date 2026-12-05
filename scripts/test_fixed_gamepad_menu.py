@@ -140,6 +140,7 @@ static void config_menu_try_read_rtc(config_menu_t *menu, uint8_t status) { (voi
 static void config_menu_retry_settings_if_needed(config_menu_t *menu) { (void)menu; }
 static void config_menu_refresh_smartport_media_after_menu_sd(config_menu_t *menu) { (void)menu; }
 static void config_menu_stop_usb0_sd_remote(config_menu_t *menu) { menu->usb0_sd_remote_active=0U; }
+static void config_menu_stop_ethernet_ftp_sd_remote(config_menu_t *menu) { menu->ethernet_ftp_sd_remote_active=0U; }
 '''
     close_state = re.search(r"typedef enum \{[^{}]*\} ui_menu_close_t;", frontend)
     if not close_state:

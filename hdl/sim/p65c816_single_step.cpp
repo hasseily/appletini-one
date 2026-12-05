@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Functional register/RAM oracle is pinned SingleStepTests, not the RTL.
+#include <cstring>
 #include "VP65C816.h"
 #include "VP65C816___024root.h"
 #include "verilated.h"
@@ -29,7 +30,10 @@ static std::vector<uint32_t> read_ram(FILE *f,std::vector<uint8_t>&ram,bool load
     return addresses;
 }
 int main(int argc,char **argv) {
-    if(argc!=2)return 2;
+    // --fold-address offers every opcode fetch the byte that follows it.
+    const bool fold_address=argc==3 && std::strcmp(argv[2],"--fold-address")==0;
+    if(argc!=2 && !fold_address)return 2;
+    unsigned folded=0,expected_folds=0;
     FILE *f=std::fopen(argv[1],"rb");if(!f)return 2;
     VerilatedContext context;
     VP65C816 cpu(&context);auto *r=cpu.rootp;
@@ -42,6 +46,12 @@ int main(int argc,char **argv) {
         for(auto address:touched)ram[address]=0;touched.clear();
         auto initial_ram=read_ram(f,ram,true),expected_ram=read_ram(f,ram,false);
         unsigned expected_cycles=read32(f);
+        {
+            const unsigned low=opcode&15;
+            const bool direct=low==1 || low==5 || low==6 || low==7 || (opcode&31)==0x12;
+            if(fold_address && (low==13 || low==15 || (opcode&31)==0x19 ||
+                                (direct && (initial.d&255)==0)))expected_folds++;
+        }
         State wdc_expected{};std::vector<uint32_t> wdc_ram,wdc_writes,writes,reads;
         if(boundary_kind) {
             // Only the Python runner may issue these tags, after validating
@@ -69,11 +79,20 @@ int main(int argc,char **argv) {
             cpu.DIN_USE_L0=(cycle+test)&1;
             cpu.DIN_L0=cpu.DIN_USE_L0 ? cpu.D_IN : cpu.D_IN ^ 0xff;
             cpu.DIN_OTHER=cpu.DIN_USE_L0 ? cpu.D_IN ^ 0xff : cpu.D_IN;
+            {
+                // The unused lane offers a wrong operand, also marked valid.
+                const bool offer=fold_address && cpu.VDA && cpu.VPA;
+                const uint8_t next=ram[(cpu.A_OUT&0xff0000U)|((cpu.A_OUT+1)&0xffffU)];
+                cpu.OPND_VALID_L0=offer;cpu.OPND_VALID_OTHER=offer;
+                cpu.OPND_L0=cpu.DIN_USE_L0 ? next : next ^ 0xff;
+                cpu.OPND_OTHER=cpu.DIN_USE_L0 ? next ^ 0xff : next;
+            }
             cpu.eval();
             if(!cpu.WE && (cpu.VDA || cpu.VPA)) {
                 ram[cpu.A_OUT]=cpu.D_OUT;touched.push_back(cpu.A_OUT);
                 if(boundary_kind){writes.push_back(cpu.A_OUT);writes.push_back(cpu.D_OUT);}
             } else if(boundary_kind && cpu.WE && (cpu.VDA || cpu.VPA))reads.push_back(cpu.A_OUT);
+            if(cpu.FOLD_ADDRESS && r->P65C816__DOT__EN)folded++;
             cpu.CLK=1;cpu.eval();cpu.CLK=0;cpu.eval();
             if(move) {if(cycle+1==expected_cycles){completed=true;break;}}
             else if(r->P65C816__DOT__STATE==0 || r->P65C816__DOT__WAIExec || r->P65C816__DOT__STPExec) {completed=true;break;}
@@ -123,6 +142,10 @@ int main(int argc,char **argv) {
     }
     if(known_boundaries!=expected_boundaries) {
         std::printf("FAIL documented boundary count actual=%u expected=%u\n",known_boundaries,expected_boundaries);failures++;
+    }
+    if(fold_address) {
+        std::printf("Folded address operands: %u (expected %u)\n",folded,expected_folds);
+        if(folded!=expected_folds)failures++;
     }
     std::printf("SingleStep65816: %u exact golden passes, %u unexpected failures, %u total (final registers and RAM)\n",passed,failures,count);
     std::printf("Documented WDC boundary disagreements: %u (separate from exact golden passes)\n",known_boundaries);

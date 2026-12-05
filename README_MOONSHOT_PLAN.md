@@ -46,9 +46,9 @@ B1 IIgs acceleration still depends on milestone 3.
 Each choice has its own core. The 65C02 is `hdl/apple/w65c02_core.sv` on
 the 133.33 MHz fabric clock. The 65816 is the Multitini 0.9.0 core in
 `third_party/p65c816`, the one Multitini qualified at 100.227 MHz on the
-XC7Z020-2. Here a clock buffer with an enable passes alternate fabric
-edges to it, so it runs at 66.67 MHz. The core held in reset drives
-nothing. Both use the same cache, shadow memory and bus controller.
+XC7Z020-2. Here it has its own 100 MHz clock and a private read cache
+in `hdl/apple/vtw_acc_island.sv`. The core held in reset drives nothing.
+Both use the same shadow memory and bus controller.
 
 A trial with one shared core for both instruction sets passed its
 instruction vectors but did not close timing on the whole card. Seven
@@ -82,51 +82,79 @@ suite gave 5,119,956 exact matches and the 44 documented WDC cases out of
 4 million cycles of random bus data, interrupts, stalls and resets. The
 65C02 keeps its own suites (`scripts/test_w65c02_*.py`).
 
-### 65816 TURBO paths
+### 65816 at 100 MHz
 
-The first two-core build took about six fabric clocks for each data
-read, data write and internal cycle of the 65816. Three paths now retire
-those cycles on the next CPU edge, two fabric clocks after the last. The
-dev4 and dev5 speed-ups further down used ports of the previous core and
-are not in this design.
+Through dev6 the 65816 ran on alternate fabric edges, at 66.67 MHz, and
+read the TURBO cache across that clock boundary. Every cycle needed the
+fabric twice, so the fabric clock set the limit. The routed core cannot
+run at the fabric rate either: its longest path is 11.5 ns.
 
-- **Internal cycles.** A cycle with VDA and VPA both low has no address.
-  The wrapper advances it without a memory transaction. WAI and STP keep
-  the ordinary route.
-- **Cached reads.** The cache has a read port on the live CPU address
-  pins. On the fabric edge between CPU edges the wrapper registers the
-  raw byte, tag and valid bits, then checks the tag against the
-  registered address. A bank-zero read outside `$Cxxx` that hits goes to
-  the core on `DIN_L0`.
-- **Cached stores.** A store to a page with a writable shadow mapping
-  writes shadow RAM and the cache on the same edge. Its cache hit comes
-  from the same registered sample. A cache write on the sampling edge
-  sends the store by the ordinary route.
+`vtw_acc_island` now holds the core, a cache and two FIFOs. Its clock is
+a separate 100 MHz output of the clock wizard. The module treats that
+clock and the fabric clock as unrelated; `hdl/cdc_async_fifo.sv` carries
+everything between them.
 
-Apple I/O, native banks, video and overlay pages, a pending flush or
-video sync, and a host write all take the ordinary route.
+- **Requests** go from the CPU to the bus controller, one entry for each
+  bus cycle the controller must see, in order. Each entry carries the
+  guest cycles spent since the entry before it, for Disk II time and the
+  counters.
+- **Messages** come back: the reply to a request, or a notice that
+  cached bytes may be old.
 
-| Hot XSim workload, TURBO | First two-core build | Now |
-|---|---:|---:|
-| 16-byte copy at `$9000`, 65816 | 988 | 532 |
-| Zero-page and stack loop, one iteration, 65816 | 4,196 | 2,060 |
-| 16-byte copy at `$9000`, 65C02 | 197 | 197 |
+In TURBO the controller grants a permit, and the CPU runs from its own
+cache. A cached read or an internal cycle takes one CPU clock and sends
+nothing. A bank-zero RAM store goes into the request FIFO and the CPU
+goes on. Anything else waits for its reply: a read the cache does not
+hold, any `$Cxxx` access, another bank. Without the permit every cycle
+waits for its reply, and the controller paces the CPU as before.
 
-The copy runs 83 instructions in 266 guest cycles, so the 65816 reaches
-66.67 effective MHz and 20.80 MIPS, the rate of its clock. Dev5 took 568
-clocks for the copy and 1,722 for the zero-page loop; it consumed some
-operands on the opcode edge, which this design does not. At MAX the copy
-takes 2,032 clocks.
+The cache holds bank-zero bytes outside `$Cxxx` in LUT RAM: 128 words
+for pages 0 and 1, and 256 tagged words for the rest. The controller's
+own cache fills it. When a read hits there, the reply carries the whole
+word and a flag that says a CPU store to that word lands in the same
+memory. The CPU updates a word with that flag on a store and drops a
+word without it. Each entry carries a generation number. A remap, a host
+write or a flush request sends a notice, the CPU adds one to the
+generation, and the cache is empty on the next clock. The FIFO keeps the
+order, so a soft-switch write empties the cache before its own reply
+releases the CPU.
 
-The whole-card build closed at +0.022 ns setup and +0.026 ns hold with
+Pause and the SmartPort flush drop the permit. The CPU then stops at its
+next cycle, and `acc_locked` reports that once the stores already sent
+have landed. The flush handshake waits for that. Pause has no handshake,
+so the CPU may finish a few cached cycles after the ARM sets the bit.
+
+| Hot XSim workload, TURBO | First two-core build | Dev6 | Now |
+|---|---:|---:|---:|
+| 16-byte copy at `$9000`, 65816 | 988 | 532 | 356 |
+| Zero-page and stack loop, one iteration, 65816 | 4,196 | 2,060 | 1,546 |
+| 16-byte copy at `$9000`, 65C02 | 197 | 197 | 197 |
+
+The figures are fabric clocks. The copy runs 83 instructions in 266
+guest cycles, so the 65816 reaches 99.6 effective MHz and 31.1 MIPS.
+At MAX every cycle waits for a reply through both FIFOs, and the copy
+takes 3,098 clocks against 2,032 in dev6.
+
+The core can take an address operand on the opcode edge
+(`OPND_L0`, `FOLD_ADDRESS`): absolute and long modes skip one cycle and
+direct modes with a zero low byte in D skip two. The instruction vectors
+pass with it, and it cut the copy to 313 clocks. It adds 1.3 ns to the
+path from the cache into the microcode register, and the island then
+missed 10 ns by that much. `FOLD_OPERANDS` is therefore 0. The same
+fold on the 66.67 MHz design missed whole-card timing by 0.137 ns.
+
+The whole-card build closed at +0.097 ns setup and +0.046 ns hold with
 `APPLETINI_POSITIVE_SLACK_ONLY=1` and
-`APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS=0.300`. Paths inside the 65816
-clock had +3.390 ns of their 15 ns period. Fabric to CPU had +0.022 ns
-and CPU to fabric +0.306 ns. A first version looked up the cache through
-its existing port and missed setup by 0.786 ns. The separate read port,
-the registers ahead of the tag checks and the store's sampled hit
-brought that to 0.236 ns without the margin. Later changes near this
-logic may need the margin again. Board tests are pending.
+`APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS=0.300`. Paths inside the
+100.013 MHz CPU clock had +0.405 ns. The crossings have a 5 ns bound,
+and 10 ns for a FIFO word, which is written two reader clocks before its
+use. `scripts/check_onee_cpu_clock.tcl` checks the clock and the
+crossings on a routed checkpoint.
+
+`hdl/sim/tb_vtw_acc_island.sv` runs the island against a plain core on
+random memory with random reply delays, fills, notices and permit
+changes, and compares every store. The synthesized island matched its
+RTL in the same bench. Board tests are pending.
 
 ## Phase 1 implementation
 
@@ -279,7 +307,7 @@ test. [DeskTop CPU detection source](https://github.com/a2stuff/a2d/blob/158c080
 
 1. Use the existing compatible Golden boot path. Start an isolated ONE//e
    session on each board. Check that the selected firmware identifies as
-   F1.4.0dev6. Verify keyboard input, video, a Disk II boot and a SmartPort
+   F1.4.0dev7. Verify keyboard input, video, a Disk II boot and a SmartPort
    boot. Run the same TURBO demo and DOOM timedemo used for dev3 and record
    the multiplier and FPS. Repeat a warm reset and return to the menu.
 2. In a fresh ONE//e monitor session, enter `2000:5A A5` to mark bank zero,

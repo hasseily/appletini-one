@@ -32,6 +32,8 @@ module mcode #(parameter FETCH_LANES=0)
    input       RST_N,
    input       EN,
    input FETCH=0, FORCE_BRK=0, USE_L0=0,
+   // Each lane's opcode fetch also takes its low address byte.
+   input FOLD_L0=0, FOLD_OTHER=0,
    input [7:0] OP_L0=0, OP_OTHER=0,
    input [7:0] IR,
    input [3:0] STATE,
@@ -2380,6 +2382,37 @@ module mcode #(parameter FETCH_LANES=0)
    // Address sources for A[5:0], predecoded at the same clock edge as M.
    // The two stack modes always use zero increment in the pinned ROM. The
    // only emulation stack operation with a different low byte is PLD.
+   // A folded fetch goes straight to state two (absolute and long modes)
+   // or state three (direct modes). The index depends on the opcode alone.
+   function automatic logic [2:0] fold_index(input [7:0] opcode);
+      return folds_direct_page(opcode) ? 3'b010 : 3'b001;
+   endfunction
+   // The fold decision arrives last. Look up every candidate word from its
+   // opcode alone, so that the decision only selects.
+   wire [52:0] fold_word_l0 = M_TAB[{OP_L0,fold_index(OP_L0)}];
+   wire [52:0] fold_word_other = M_TAB[{OP_OTHER,fold_index(OP_OTHER)}];
+   wire [52:0] first_word_l0 = M_TAB[{OP_L0,3'b000}];
+   wire [52:0] first_word_other = M_TAB[{OP_OTHER,3'b000}];
+   wire fold_fetch = !FORCE_BRK && (USE_L0 ? FOLD_L0 : FOLD_OTHER);
+`ifndef SYNTHESIS
+   // The address generator repeats by hand what the skipped state-one word
+   // does. Fail if any eligible opcode has a different word there.
+   initial begin : check_folded_address_fetch
+      logic [7:0] control;
+      for (int op = 0; op < 256; op++) begin
+         if (folds_address_byte(op[7:0])) begin
+            control = starts_in_dbr(op[7:0]) ? 8'h43 : 8'h40;
+            if (M_TAB[op * 8] !== {3'b000,4'b0000,2'b00,3'b000,2'b00,2'b00,control,
+                                  3'b001,3'b000,3'b000,2'b00,6'b000000,5'b00000,2'b00,3'b000,2'b01})
+               $fatal(1, "Unexpected folded address fetch for opcode %02x", op);
+         end
+         if (folds_direct_page(op[7:0]) &&
+             M_TAB[op * 8] !== {3'b101,4'b0000,2'b00,3'b000,2'b00,2'b00,8'hB4,
+                                3'b001,3'b000,3'b000,2'b00,6'b000000,5'b00000,2'b00,3'b000,2'b01})
+            $fatal(1, "Unexpected direct-page operand fetch for opcode %02x", op);
+      end
+   end
+`endif
    function automatic logic [9:0] low_mode(input MicroInst_r op, input [7:0] opcode);
       case (op.addrBus)
          4'h0: low_mode=10'b1;
@@ -2394,19 +2427,26 @@ module mcode #(parameter FETCH_LANES=0)
    function automatic logic [3:0] bank_mode(input MicroInst_r op);
       return {op.addrBus==7,op.addrBus==5,op.addrBus==1,op.addrBus==0 || op.addrBus==2};
    endfunction
+   wire [3:0] fold_bank_l0 = bank_mode(fold_word_l0);
+   wire [3:0] fold_bank_other = bank_mode(fold_word_other);
+   wire [9:0] fold_low_l0 = low_mode(fold_word_l0,8'd0);
+   wire [9:0] fold_low_other = low_mode(fold_word_other,8'd0);
    always @(posedge CLK or negedge RST_N) begin
       if (!RST_N) BANK_MODE<=1;
-      else if(EN) BANK_MODE <= STATE==0 || (FETCH_LANES && FETCH) ? 4'd1 : bank_mode(M_TAB[{IR,state_minus_one[2:0]}]);
+      else if(EN) BANK_MODE <= (FETCH_LANES && FETCH) ? (fold_fetch ? (USE_L0 ? fold_bank_l0 : fold_bank_other) : 4'd1) :
+                               STATE==0 ? 4'd1 : bank_mode(M_TAB[{IR,state_minus_one[2:0]}]);
    end
    always @(posedge CLK or negedge RST_N) begin
       if (!RST_N) LOW_MODE <= 10'd1;
-      else if (EN) LOW_MODE <= STATE==0 || (FETCH_LANES && FETCH) ? 10'd1 : low_mode(M_TAB[{IR,state_minus_one[2:0]}],IR);
+      else if (EN) LOW_MODE <= (FETCH_LANES && FETCH) ? (fold_fetch ? (USE_L0 ? fold_low_l0 : fold_low_other) : 10'd1) :
+                               STATE==0 ? 10'd1 : low_mode(M_TAB[{IR,state_minus_one[2:0]}],IR);
    end
    if (FETCH_LANES) begin
       always @(posedge CLK) if (EN) begin
          if (FETCH)
             rom_word <= FORCE_BRK ? M_TAB[0] :
-                        USE_L0 ? M_TAB[{OP_L0,3'b000}] : M_TAB[{OP_OTHER,3'b000}];
+                        USE_L0 ? (FOLD_L0 ? fold_word_l0 : first_word_l0) :
+                                 (FOLD_OTHER ? fold_word_other : first_word_other);
          else
             rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
       end

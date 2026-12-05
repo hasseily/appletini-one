@@ -251,6 +251,8 @@ def main() -> int:
     sources = [
         "hdl/globals.sv",
         "hdl/reset_sync.sv",
+        "hdl/cdc_bit_sync.sv",
+        "hdl/cdc_async_fifo.sv",
         "hdl/apple/soft_switch_manager.sv",
         "hdl/apple/apple_virtual_bus.sv",
         "hdl/apple/apple_c01x_status_decode.sv",
@@ -264,6 +266,7 @@ def main() -> int:
         *P65C816_SOURCES,
         "hdl/apple/w65c02_core.sv",
         "hdl/apple/vtw_turbo_cache.sv",
+        "hdl/apple/vtw_acc_island.sv",
         "hdl/apple/vtw_video_coalescer.sv",
         "hdl/apple/vtw_video_policy.sv",
         "hdl/apple/vtw_video_bank_sync.sv",

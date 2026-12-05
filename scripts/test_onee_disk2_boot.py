@@ -42,6 +42,8 @@ from test_disk2_standard import (  # noqa: E402
 SOURCES = [
     "hdl/globals.sv",
     "hdl/reset_sync.sv",
+    "hdl/cdc_bit_sync.sv",
+    "hdl/cdc_async_fifo.sv",
     "hdl/apple/apple_cycle_capture_pkg.sv",
     "hdl/sim/xpm_fifo_sync_model.sv",
     "hdl/apple/apple_timing_gen.sv",
@@ -56,6 +58,7 @@ SOURCES = [
     *P65C816_SOURCES,
     "hdl/apple/w65c02_core.sv",
     "hdl/apple/vtw_turbo_cache.sv",
+    "hdl/apple/vtw_acc_island.sv",
     "hdl/apple/vtw_video_coalescer.sv",
     "hdl/apple/vtw_video_policy.sv",
     "hdl/apple/vtw_video_bank_sync.sv",

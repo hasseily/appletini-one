@@ -3,6 +3,7 @@
 
 #include "http_download.h"
 #include "http_service.h"
+#include "../lib/uart.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -23,6 +24,7 @@ static uint16_t game_count;
 static uint8_t selected_row;
 static uint8_t phase;
 static uint8_t phase_after_cleanup;
+static uint8_t page_retried;
 static uint8_t cancel_requested;
 static uint8_t cache_ready;
 
@@ -69,6 +71,7 @@ int cogs_service_browse_first(void)
         return 0;
     }
     source_page = 1U;
+    page_retried = 0U;
     source_pages = game_count = 0U;
     cancel_requested = 0U;
     status.received = status.total = status.bytes_per_second = 0U;
@@ -113,6 +116,9 @@ static void release_http_to(uint8_t next)
         http_service_getowner() == HTTP_OWNER_COGS) {
         phase_after_cleanup = next;
         phase = P_HTTP_CLEANUP;
+        if (next == P_PAGE_START)
+            (void)snprintf(status.detail, sizeof(status.detail),
+                           "Waiting for Ethernet before page %u", (unsigned)source_page);
     }
 }
 
@@ -167,6 +173,7 @@ static void read_catalog(void)
         return;
     }
     source_pages = incoming.pages;
+    page_retried = 0U;
     memcpy(&games[game_count], incoming.entries, incoming.count * sizeof(games[0]));
     game_count = (uint16_t)new_count;
 
@@ -183,6 +190,31 @@ static void read_catalog(void)
     cache_ready = 1U;
     show_page(1U);
     release_http();
+}
+
+static void catalog_transport_error(const http_status_t *response)
+{
+    const char *operation = response->io_operation ? response->io_operation : "request";
+    char socket[12] = "";
+    char log[160];
+    if (response->io_operation && response->io_socket >= 0)
+        (void)snprintf(socket, sizeof(socket), " S%d", response->io_socket);
+    (void)snprintf(log, sizeof(log), "[CoGS] page=%u result=%d operation=%s%s cleanup=%s socket=%d pending=%u\r\n",
+                   (unsigned)source_page, response->result, operation, socket,
+                   response->cleanup_operation ? response->cleanup_operation : "ok",
+                   response->cleanup_operation ? response->cleanup_socket : -1,
+                   response->ethernet_restore_pending);
+    uart_puts(UART0_BASE, log);
+    if (page_retried) {
+        status.state = COGS_FAILED;
+        (void)snprintf(status.detail, sizeof(status.detail), "Page %u %s%s (%d)",
+                       (unsigned)source_page, operation, socket, response->result);
+        release_http();
+        return;
+    }
+    page_retried = 1U;
+    (void)snprintf(status.detail, sizeof(status.detail), "Retrying catalog page %u", (unsigned)source_page);
+    release_http_to(P_PAGE_START);
 }
 
 static void begin_image(const http_status_t *response)
@@ -298,7 +330,10 @@ void cogs_service_poll(uint8_t allowed)
 
     http_status_t response;
     http_service_status(&response);
-    if (response.state == HTTP_S_FAILED ||
+    if (phase == P_PAGE_READ && response.state == HTTP_S_FAILED && response.status < 400U &&
+        (response.result == HTTP_E_IO || response.result == HTTP_E_TIMEOUT)) {
+        catalog_transport_error(&response);
+    } else if (response.state == HTTP_S_FAILED ||
         (response.headers_ready && response.status >= 400U) ||
         (response.state == HTTP_S_DONE && response.status != 200U)) {
         transport_error("CoGS server", response.status, response.result);

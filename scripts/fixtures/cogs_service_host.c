@@ -36,6 +36,13 @@ static const char *retained;
 static char request_url[HTTP_URL_MAX];
 static unsigned requests, http_cancels;
 static uint8_t retain_requested, http_cleanup_blocked;
+static char last_log[160];
+
+void uart_puts(uint32_t uart, const char *line)
+{
+    (void)uart;
+    (void)snprintf(last_log, sizeof(last_log), "%s", line);
+}
 
 static http_download_status_t writer;
 static uint8_t writer_active, writer_cleanup_blocked;
@@ -324,6 +331,17 @@ static void check_failed_scans(void)
     expect_no_cache();
 
     begin_scan();
+    response.result = HTTP_E_IO;
+    reply(0U, HTTP_S_FAILED);
+    start_queued_page(1U);
+    response.io_operation = "read RX count";
+    response.io_socket = 0;
+    response.result = HTTP_E_IO;
+    reply(200U, HTTP_S_FAILED);
+    expect_idle(COGS_FAILED, "Page 1 read RX count S0 (-102)");
+    expect_no_cache();
+
+    begin_scan();
     answer_catalog("{\"pages\":2,\"volumes\":[");
     expect_idle(COGS_FAILED, "Invalid CoGS catalog");
     expect_no_cache();
@@ -419,6 +437,20 @@ static void check_compact_scan(void)
     answer_catalog(empty_page);
     assert(strcmp(cogs_service_status()->detail, "Loading games: 50%") == 0);
     start_queued_page(3U);
+    http_cleanup_blocked = 1;
+    response.io_operation = "read RX count";
+    response.cleanup_operation = "close socket";
+    response.ethernet_restore_pending = 1;
+    response.result = HTTP_E_IO;
+    reply(200U, HTTP_S_FAILED);
+    assert(strstr(last_log, "page=3 result=-102 operation=read RX count S0 cleanup=close socket socket=0 pending=1"));
+    unsigned before_retry = requests;
+    cogs_service_poll(1U);
+    assert(requests == before_retry && owner == HTTP_OWNER_COGS);
+    http_cleanup_blocked = 0;
+    cogs_service_poll(1U);
+    assert(requests == before_retry && owner == HTTP_OWNER_NONE);
+    start_queued_page(3U);
     answer_numbered_page(4U, 25U, 1U, 18U);
     assert(cogs_service_page()->count == 0U);
     assert(strcmp(cogs_service_status()->detail, "Loading games: 75%") == 0);
@@ -426,7 +458,7 @@ static void check_compact_scan(void)
     answer_catalog(final_catalog_page);
     expect_idle(COGS_READY, "Choose a game");
     expect_catalog_page(1U, 2U, 20U);
-    assert(requests == previous_requests + 4U && cogs_service_browse(3U) != 0);
+    assert(requests == previous_requests + 5U && cogs_service_browse(3U) != 0);
     expect_entry(0U, "Standalone Game", STANDALONE_URL, STANDALONE_BYTES);
     for (unsigned row = 1U; row < 20U; ++row) {
         expect_numbered_entry(row, row);

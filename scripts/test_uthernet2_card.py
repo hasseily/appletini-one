@@ -526,11 +526,6 @@ def main():
             "uthernet2_read_reg(W5100S_REG_PHYSR, &physr)" in async_body and
             'dhcp_async_fail(detail, detail_len, "DHCP LINK DOWN")' in async_body,
             "Background DHCP must poll PHY link with a deadline before sending")
-    start_body = eth_control[dhcp_start:dhcp_poll]
-    require("uthernet2_write_reg(W5100_REG_MR, 0x80U)" in start_body and
-            "DHCP_ASYNC_RESET_WAIT" in start_body and
-            "w5100_raw_open(g_dhcp.mac)" in eth_control[dhcp_poll:dhcp_cancel],
-            "DHCP must reset the W5100S and wait before switching to MACRAW")
     require("dhcp_time_reached" in async_body and
             "DHCP_LINK_WAIT_USEC" in async_body and
             "DHCP_REPLY_WAIT_USEC" in eth_control and

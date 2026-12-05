@@ -7,8 +7,12 @@
 #define UTHERNET2_MAC_LEN 6U
 #define UTHERNET2_IPV4_LEN 4U
 
-/* Default shared W5100S 4+2+1+1 KB socket-memory layout. The exclusive
- * updater may temporarily change RX only through set_rx_layout below. */
+#define W5100_REG_MR             0x0000U
+#define W5100_MR_RESET           0x80U
+#define W5100_RESET_WAIT_US      10000U
+
+/* Default shared W5100S 4+2+1+1 KB socket-memory layout. HTTP can change
+ * the RX sizes while it owns all four sockets. */
 #define W5100_REG_RMSR           0x001AU
 #define W5100_REG_TMSR           0x001BU
 #define W5100_SOCKET_MEM_4_2_1_1 0x06U
@@ -68,6 +72,8 @@ int uthernet2_read_block(uint16_t addr, uint8_t *dst, uint16_t len);
 int uthernet2_write_block(uint16_t addr, const uint8_t *src, uint16_t len);
 uint16_t uthernet2_w5100_socket_reg(uint8_t socket, uint16_t offset);
 int uthernet2_w5100_read16(uint16_t addr, uint16_t *value);
+/* Retry a moving counter later. A negative result means a register read failed. */
+#define UTHERNET2_COUNTER_CHANGING 1
 int uthernet2_w5100_read16_stable(uint16_t addr, uint16_t *value);
 int uthernet2_w5100_write16(uint16_t addr, uint16_t value);
 int uthernet2_w5100_socket_command(uint8_t socket, uint8_t command);
@@ -87,6 +93,8 @@ int uthernet2_w5100_socket_ring_write(uint8_t socket,
                                       uint16_t len);
 int uthernet2_read_network_config(uthernet2_network_config_t *config);
 int uthernet2_write_network_config(const uthernet2_network_config_t *config);
+/* Restore a register snapshot, including a previously unconfigured interface. */
+int uthernet2_restore_network_config(const uthernet2_network_config_t *saved);
 int uthernet2_test(uthernet2_test_result_t *result);
 int uthernet2_dhcp_start(const uint8_t mac[UTHERNET2_MAC_LEN],
                          char *detail,

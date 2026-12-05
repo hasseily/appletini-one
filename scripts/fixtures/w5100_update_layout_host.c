@@ -17,6 +17,7 @@ static uint16_t selected;
 static uint32_t bridge_status;
 static uint8_t bridge_data;
 static int fail_read=-1,fail_write=-1,corrupt_read=-1;
+static int moving_counter=-1;
 static unsigned writes,reads,groups,max_rx_sum;
 static uint32_t bridge_read(uint32_t address)
 {assert(address==CARD_CTRL_ETH_STATUS_REG);return bridge_status|CARD_CTRL_ETH_STATUS_READY;}
@@ -31,6 +32,8 @@ static void bridge_write(uint32_t address,uint32_t value)
         if(selected==fail_write)error=1;
         else {
             memory[selected]=bridge_data;
+            if (selected >= 0x400 && selected < 0x800 && (selected & 255) == W5100_SN_CR)
+                memory[selected] = 0; /* The chip accepts the socket command. */
             if(selected==W5100_REG_RMSR&&bridge_data==W5100_SOCKET_MEM_4_2_1_1)
                 for(unsigned i=0;i<4;++i)memory[0x400+256*i+W5100_SN_RXBUF_SIZE]=(uint8_t)(i?i==1?2:1:4);
             if(selected>=0x400&&selected<0x800&&(selected&255)==W5100_SN_RXBUF_SIZE) {
@@ -40,6 +43,7 @@ static void bridge_write(uint32_t address,uint32_t value)
         }
     } else {
         ++reads;if(selected==fail_read)error=1;
+        if (selected == moving_counter) ++memory[selected];
         response=memory[selected];if(selected==corrupt_read)response^=1;
     }
     sequence=(uint8_t)((sequence+1U)&CARD_CTRL_ETH_STATUS_SEQ_MASK);
@@ -63,6 +67,33 @@ static void check_rx(unsigned socket,unsigned base,unsigned capacity,uint16_t po
 int main(void)
 {
     normal();
+    const uint16_t count_reg = uthernet2_w5100_socket_reg(0, W5100_SN_RX_RSR);
+    uint16_t count = 0xbeef;
+    moving_counter = count_reg + 1;
+    assert(uthernet2_w5100_read16_stable(count_reg, &count) == UTHERNET2_COUNTER_CHANGING && count == 0xbeef);
+    moving_counter = -1;
+    assert(!uthernet2_w5100_read16_stable(count_reg, &count) && count == memory[count_reg + 1]);
+    fail_read = count_reg;
+    assert(uthernet2_w5100_read16_stable(count_reg, &count) < 0);
+    fail_read = -1;
+    uthernet2_network_config_t saved;
+    uthernet2_default_config(&saved);
+    assert(!uthernet2_restore_network_config(&saved));
+    corrupt_read = W5100_REG_SIPR;
+    assert(uthernet2_restore_network_config(&saved) < 0);
+    corrupt_read = -1;
+    /* A link already up must still observe the reset delay before MACRAW. */
+    memory[W5100S_REG_PHYSR] = W5100S_PHYSR_LINK;
+    assert(!uthernet2_dhcp_start(saved.mac, NULL, 0) && memory[W5100_REG_MR] == 0x80);
+    unsigned after_reset = writes;
+    host_time += 9999;
+    assert(!uthernet2_dhcp_poll(NULL, NULL, 0) && writes == after_reset);
+    ++host_time;
+    /* Stop at OPEN to inspect the requested mode without sending DHCP. */
+    fail_read = uthernet2_w5100_socket_reg(0, W5100_SN_SR);
+    assert(uthernet2_dhcp_poll(NULL, NULL, 0) < 0);
+    assert(memory[uthernet2_w5100_socket_reg(0, W5100_SN_MR)] == W5100_SN_MR_MACRAW_MF);
+    fail_read = -1;
     for(unsigned i=0;i<8192;++i)memory[0x6000+i]=(uint8_t)(i*17+(i>>4));
     const unsigned base[4]={0x6000,0x7000,0x7800,0x7c00},size[4]={4096,2048,1024,1024};
     for(unsigned i=0;i<4;++i)check_rx(i,base[i],size[i],(uint16_t)(size[i]-7),31);

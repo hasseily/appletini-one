@@ -73,7 +73,7 @@ static ui_key_t keys[16];
 static unsigned key_count, captures, screenshots, speed_actions, notices;
 static unsigned opens, closes, rom_closes;
 static unsigned update_cancels, capture_syncs;
-static uint8_t update_active;
+static uint8_t update_active, queued_check;
 static unsigned reader_closes, preview_clears, clamp_calls, clock_refreshes, golden_refreshes;
 static uint32_t g_about_credits_top,g_about_credits_rows,g_about_credits_visible;
 static unsigned compact_scroll_resets;
@@ -110,6 +110,7 @@ static void ui_close_config_menu_child(ui_state_t *state, config_menu_t *menu)
 { ui_handle_input_with_config(state,menu,ui_make_input(UI_KEY_ESC)); }
 /* CLOSE_CONSUMER */
 static int online_update_active(void) { return update_active; }
+static void online_update_set_check_wait(uint8_t wait) { queued_check = wait; }
 static void menu_platform_cancel_online_update(void *ctx) { (void)ctx; ++update_cancels; }
 static void config_menu_apply_boot_runtime(config_menu_t *menu) { (void)menu; }
 static void boot_menu_service_request_rom_close(void) { ++rom_closes; }
@@ -176,7 +177,7 @@ static void reset(config_menu_t *menu, ui_state_t *state)
     reader_closes=preview_clears=clamp_calls=clock_refreshes=golden_refreshes=0U;
     capture_on_enter=share_stop_pending=0U; captured_source=USB_HID_MENU_SOURCE_NONE;
     g_onee_standby_available=0U;
-    update_active=0U; update_cancels=capture_syncs=0U; g_deferred_menu_close=UI_MENU_CLOSE_NONE;
+    update_active=queued_check=0U; update_cancels=capture_syncs=0U; g_deferred_menu_close=UI_MENU_CLOSE_NONE;
     g_about_credits_top=g_about_credits_rows=g_about_credits_visible=compact_scroll_resets=0;
 }
 static void fixed(config_menu_t *menu, ui_state_t *state,
@@ -327,6 +328,11 @@ static void test_deferred_update_close_preserves_owner(void)
     assert(menu.active && !closes && rom_closes == 1U && !capture_syncs);
     ui_poll_deferred_menu_close(&state, &menu);
     assert(rom_closes == 1U);
+    reset(&menu,&state);
+    menu.usb_owned = g_usb_menu_owned = 0U;
+    queued_check = ONLINE_UPDATE_WAIT_LINK;
+    fixed(&menu, &state, USB_HID_MENU_ACTION_NONE, 10U, USB_HID_MENU_ACTION_CLOSE);
+    assert(rom_closes == 1U && !queued_check && !update_cancels);
     puts("PASS deferred USB and ROM menu closes preserve ownership through update cleanup");
 }
 static void test_fixed_tabs_leave_real_child_state(void)

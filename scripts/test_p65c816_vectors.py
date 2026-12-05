@@ -55,6 +55,8 @@ def main():
     parser.add_argument("--vectors", type=Path, default=ROOT / "build/moonshot-vectors")
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build/p65c816-step")
     parser.add_argument("--opcodes", nargs="+", type=lambda s: int(s, 16), default=range(256))
+    parser.add_argument("--fold-address", action="store_true",
+                        help="Offer each opcode fetch the byte that follows it")
     args = parser.parse_args()
     vectors = args.vectors.resolve()
     tree = subprocess.check_output(["git", "-C", str(vectors), "ls-tree", "-r", PIN, "v1"], text=True)
@@ -85,7 +87,8 @@ def main():
                     raise ValueError(f"Vector file differs from {PIN}: {path}")
                 boundaries = {b["index"]: b for b in policy["vectors"] if b["file"] == path.name}
                 count = pack_vectors(path, data, packed, boundaries)
-                result = subprocess.run([str(model / "VP65C816"), str(packed)], text=True,
+                result = subprocess.run([str(model / "VP65C816"), str(packed)] +
+                                        (["--fold-address"] if args.fold_address else []), text=True,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 log.write(path.name + "\n" + result.stdout)
                 log.flush()

@@ -28,6 +28,7 @@ SOURCES = [
     "hdl/cdc_bit_sync.sv",
     "hdl/cdc_bus_sampled.sv",
     "hdl/reset_sync.sv",
+    "hdl/cdc_async_fifo.sv",
     "hdl/apple/soft_switch_manager.sv",
     "hdl/apple/apple_b1_dma_owner.sv",
     "hdl/apple/apple_bus_wrapper.sv",
@@ -39,6 +40,7 @@ SOURCES = [
     *P65C816_SOURCES,
     "hdl/apple/w65c02_core.sv",
     "hdl/apple/vtw_turbo_cache.sv",
+    "hdl/apple/vtw_acc_island.sv",
     "hdl/apple/vtw_video_coalescer.sv",
     "hdl/apple/vtw_video_policy.sv",
     "hdl/apple/vtw_video_bank_sync.sv",
@@ -74,6 +76,7 @@ SOURCES = [
     "hdl/sim/tb_vtw_disk2_speed_matrix.sv",
     "hdl/sim/tb_vtw_disk2_woz_e2e.sv",
     "hdl/sim/tb_vtw_turbo.sv",
+    "hdl/sim/tb_vtw_acc_island.sv",
     "hdl/sim/tb_vtw_usb_joystick.sv",
 ]
 
@@ -113,6 +116,7 @@ BENCHES = [
     ("tb_vtw_disk2_speed_matrix", "VTW DISK2 SPEED MATRIX PASS"),
     ("tb_vtw_disk2_woz_e2e", "VTW DISK2 WOZ E2E PASS"),
     ("tb_vtw_turbo", "VTW TURBO PASS"),
+    ("tb_vtw_acc_island", "VTW ACC ISLAND PASS"),
     ("tb_vtw_usb_joystick", "VTW USB JOYSTICK PASS"),
 ]
 
@@ -379,7 +383,7 @@ def static_checks() -> None:
             "d2_cycle_tick_q <= d2_cycle_tick_accept;" in core_top and
             "d2_cycle_ticks <= core_cycle_ticks;" in core_top and
             ".cycle_ticks(legacy_ticks)" in core_top and
-            "assign core_cycle_ticks = legacy_cpu_q ? legacy_ticks : 4'd1;" in core_top and
+            "assign core_cycle_ticks = legacy_cpu_q ? legacy_ticks : acc_ticks_q;" in core_top and
             "assign d2_cycle_tick =\n        core_en" not in core_top,
             "vTW must stage each accepted normal Disk II tick and guest-cycle "
             "count together without changing private or native selection")

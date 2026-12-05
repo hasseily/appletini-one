@@ -21,14 +21,25 @@ declared with an initial expression. With `SPLIT_READ=0` Vivado left it
 without a driver (warning `Synth 8-3848`) and the built CPU stayed at
 address 0, though simulation passed. A continuous assignment now drives it.
 
-The wrapper sets `SPLIT_READ=1`, as Multitini does. `DIN_L0` carries the
-byte from the TURBO cache, `DIN_OTHER` the byte from the bus controller,
-and `DIN_USE_L0` selects between them. `D_IN` carries the selected byte.
-`STAGE_ADDRESS` keeps its default of 0. `scripts/test_p65c816_vectors.py`
-builds the core with `SPLIT_READ=1`.
+`hdl/apple/vtw_acc_island.sv` sets `SPLIT_READ=1` and `STAGE_ADDRESS=1`,
+as Multitini does. `DIN_L0` carries the byte from the island's cache,
+`DIN_OTHER` the byte from the bus controller, and `DIN_USE_L0` selects
+between them. `D_IN` carries the selected byte. The island holds `CE` low
+while `ADDRESS_READY` is low. `scripts/test_p65c816_vectors.py` builds
+the core with `SPLIT_READ=1` and `STAGE_ADDRESS=0`.
 
-The wrapper clocks the core at half the fabric rate through a clock buffer
-with an enable. The 65C02 is a separate core, `hdl/apple/w65c02_core.sv`.
+Appletini adds an operand fold. `OPND_L0` and `OPND_OTHER` offer the byte
+after an opcode, with a valid flag each. When the offered lane is the one
+in use and the opcode is an absolute or long mode (`xD`, `xF`, `x19`), the
+core takes the low address byte with the opcode and goes to state 2. A
+direct mode (`x1`, `x5`, `x6`, `x7`, `x12`) with a zero low byte in D goes
+to state 3. `FOLD_ADDRESS` reports a fold. `mcode.sv` checks at elaboration
+that each skipped microcode word is the one the fold stands for. The
+vector script runs this with `--fold-address`. The island leaves it off:
+it costs 1.3 ns on the fetch path.
+
+The island clocks the core at 100 MHz. The 65C02 is a separate core,
+`hdl/apple/w65c02_core.sv`.
 
 The instruction harness `hdl/sim/p65c816_single_step.cpp` and its list of 44
 documented WDC boundary cases come from the same Multitini commit. On Linux

@@ -446,20 +446,27 @@ module vtw_core_top (
     assign core_data_out = legacy_cpu_q ? legacy_wdata : acc_wdata;
     assign core_sync = legacy_cpu_q ? legacy_sync : (acc_active && acc_vpa && acc_vda);
     assign core_addr_is_pc = legacy_cpu_q ? legacy_code : (acc_active && acc_rw && acc_vpa);
-    assign core_cycle_ticks = legacy_cpu_q ? legacy_ticks : 4'd1;
+    // A 65816 request carries the guest cycles since the request before it.
+    logic [3:0] acc_ticks_q;
+    assign core_cycle_ticks = legacy_cpu_q ? legacy_ticks : acc_ticks_q;
     assign pf_operand_count = legacy_cpu_q ? legacy_prefetch_count : 2'd0;
     assign dbg_core_pc = legacy_cpu_q ? legacy_pc : acc_pc;
 
-    // A dedicated clock buffer passes alternate fabric edges. Both domains
-    // see the same retirement edge. STA times the crossings in both directions.
+    // The 65816 runs in vtw_acc_island on its own clock and sends its bus
+    // cycles here through a FIFO. acc_phase steps this side: the request at
+    // the head is sampled while it is low and may retire while it is high.
     logic acc_phase = 1'b1;
     always_ff @(posedge clk)
         acc_phase <= !acc_phase;
-    wire acc_clk;
-    BUFGCE #(.SIM_DEVICE("7SERIES")) acc_clock_buffer (.I(cpu_clock_source), .CE(acc_phase), .O(acc_clk));
-    logic acc_return_pending;
-    logic [7:0] acc_return_byte;
-    wire acc_advance;
+    wire island_ready, acc_locked, req_valid, req_respond;
+    wire [3:0] req_ticks;
+    logic acc_respond_q;
+    // A request that expects no reply is a cycle the CPU has already
+    // finished. It still retires while the core is paused or held.
+    wire acc_drain = !legacy_cpu_q && !acc_respond_q;
+    wire core_hold;
+    wire acc_req_pop;
+    wire acc_permit, acc_reply_writable, acc_invalidate;
     // Cache entry sampled from the live CPU address on the middle edge.
     // Raw outputs are registered there; the tags are checked afterwards.
     logic [7:0] acc_fast_wbyte_q, acc_fast_lbyte_q;
@@ -467,7 +474,8 @@ module vtw_core_top (
     logic acc_fast_low_q, acc_fast_region_q, acc_fast_stable_q;
     logic [9:0] acc_fast_lphys_q;
     wire [7:0] acc_fast_data = acc_fast_low_q ? acc_fast_lbyte_q : acc_fast_wbyte_q;
-    wire acc_use_fast;
+    // The whole sampled words, offered to the CPU's own cache.
+    logic [31:0] acc_fast_word_q, acc_fast_lword_q;
     wire acc_fast_complete;
     // Write-map entry sampled with it, for a store.
     logic [18:0] acc_fast_map_q;
@@ -487,13 +495,16 @@ module vtw_core_top (
             acc_addr_q <= acc_pin_addr;
             acc_pc_q <= acc_pin_pc;
             acc_wdata_q <= acc_pin_wdata;
-            {acc_rw_q, acc_vda_q, acc_vpa_q, acc_active_q} <=
-                {acc_pin_rw, acc_pin_vda, acc_pin_vpa, acc_pin_active};
+            // An empty FIFO shows an old entry. Sample an idle cycle then.
+            {acc_rw_q, acc_vda_q, acc_vpa_q, acc_active_q} <= req_valid ?
+                {acc_pin_rw, acc_pin_vda, acc_pin_vpa, acc_pin_active} : 4'b1000;
+            acc_respond_q <= req_respond;
+            acc_ticks_q <= req_ticks;
         end
-        if (!acc_res_n || core_en || acc_return_pending)
+        if (!island_ready || core_en)
             acc_request_valid <= 1'b0;
         else if (!acc_phase)
-            acc_request_valid <= 1'b1;
+            acc_request_valid <= req_valid;
     end
     assign acc_addr = acc_addr_q;
     assign acc_pc = acc_pc_q;
@@ -501,17 +512,23 @@ module vtw_core_top (
     assign {acc_rw, acc_vda, acc_vpa, acc_active} =
         {acc_rw_q, acc_vda_q, acc_vpa_q, acc_active_q};
 
-    // SPLIT_READ gives the core both candidate bytes early and their select
-    // late. It registers a memory operand and runs the arithmetic during the
-    // next opcode fetch, so the cache byte has a short path into the CPU.
-    P65C816 #(.SPLIT_READ(1)) accelerator_cpu (
-        .CLK(acc_clk), .RST_N(acc_res_n), .CE(acc_advance), .RDY_IN(1'b1),
-        .NMI_N(ab_read.nmi), .IRQ_N(core_irq_n), .ABORT_N(1'b1),
-        .D_IN(acc_use_fast ? acc_fast_data : acc_return_byte),
-        .DIN_L0(acc_fast_data), .DIN_OTHER(acc_return_byte), .DIN_USE_L0(acc_use_fast),
-        .ADDRESS_READY(), .D_OUT(acc_pin_wdata), .A_OUT(acc_pin_addr), .WE(acc_pin_rw),
-        .VPA(acc_pin_vpa), .VDA(acc_pin_vda), .MLB(), .VPB(), .RDY_OUT(), .I_FLAG(),
-        .DEBUG_PC(acc_pin_pc), .BUS_ACTIVE(acc_pin_active)
+    // A read that the cache lane completes also carries its whole word,
+    // which the CPU keeps. Every other reply carries the byte alone.
+    assign acc_req_pop = core_en && !legacy_cpu_q;
+    vtw_acc_island acc_island_i (
+        .cclk(cpu_clock_source), .clk(clk), .res_n(acc_res_n),
+        .nmi_n(ab_read.nmi), .irq_n(core_irq_n),
+        .permit(acc_permit), .locked(acc_locked), .ready(island_ready),
+        .req_valid(req_valid), .req_respond(req_respond),
+        .req_addr(acc_pin_addr), .req_pc(acc_pin_pc), .req_wdata(acc_pin_wdata),
+        .req_rw(acc_pin_rw), .req_vpa(acc_pin_vpa), .req_vda(acc_pin_vda),
+        .req_active(acc_pin_active), .req_ticks(req_ticks), .req_pop(acc_req_pop),
+        .reply_valid(acc_req_pop && acc_respond_q),
+        .reply_data(acc_fast_complete ? acc_fast_data : core_data_in),
+        .reply_fill(acc_fast_complete),
+        .reply_word(acc_fast_low_q ? acc_fast_lword_q : acc_fast_word_q),
+        .reply_writable(acc_reply_writable), .reply_free(acc_permit),
+        .invalidate(acc_invalidate)
     );
 
     w65c02_core #(.DEBUG_STATE_LOAD(1'b0)) core_i (
@@ -1584,6 +1601,7 @@ module vtw_core_top (
     // registered there. The pins hold while a request waits, so every
     // later sample is for the same address as acc_addr_q.
     wire [7:0] lane_word_byte, lane_low_byte;
+    wire [31:0] lane_word_data, lane_low_data;
     wire lane_word_valid, lane_low_valid, lane_map_valid;
     wire [25-TURBO_BYTE_INDEX_BITS:0] lane_word_tag;
     wire [9:0] lane_low_phys;
@@ -1594,6 +1612,8 @@ module vtw_core_top (
     always_ff @(posedge clk) begin
         if (!acc_phase) begin
             acc_fast_wbyte_q <= lane_word_byte;
+            acc_fast_word_q <= lane_word_data;
+            acc_fast_lword_q <= lane_low_data;
             acc_fast_lbyte_q <= lane_low_byte;
             acc_fast_tag_q <= lane_word_tag;
             acc_fast_lphys_q <= lane_low_phys;
@@ -1646,7 +1666,8 @@ module vtw_core_top (
         .snoop_pre(acc_store_port), .snoop_pre_hit(acc_snoop_hit),
         .snoop_pre_low_hit(acc_snoop_low_hit),
         .lane_addr(acc_pin_addr[15:0]),
-        .lane_word_byte(lane_word_byte), .lane_word_valid(lane_word_valid),
+        .lane_word_byte(lane_word_byte), .lane_word_data(lane_word_data),
+        .lane_low_data(lane_low_data), .lane_word_valid(lane_word_valid),
         .lane_word_tag(lane_word_tag), .lane_low_byte(lane_low_byte),
         .lane_low_valid(lane_low_valid), .lane_low_phys(lane_low_phys),
         .lane_map_entry(lane_map_entry), .lane_map_valid(lane_map_valid)
@@ -1666,7 +1687,7 @@ module vtw_core_top (
     // In X_TURBO_DONE, every other core completion term is false.
     // Keep the same retirement guards in a local shadow-write cone.
     assign turbo_shadow_write = turbo_complete && core_res_n &&
-                                !pause && !rw_hold_q && d2_cache_time_ready &&
+                                !core_hold && d2_cache_time_ready &&
                                 !cycle_rw_q;
     // A cached access is never a native Disk II bus cycle. Those use X_BUS.
 `ifndef SYNTHESIS
@@ -2003,8 +2024,9 @@ module vtw_core_top (
     // the lookup took the same operand count.
     wire pf_pc_ok = pf_is_code_q ? (core_pc_move == (pf_expects_fusion_q ? 2'd3 : 2'd1))
                                  : (core_pc_move == 2'd0);
-    wire acc_pf_match = acc_request_valid && acc_active_q && acc_rw_q && acc_vpa_q &&
-                        (acc_addr_q == {8'h00, pf_addr_q});
+    // The cache lane serves every cached 65816 read, so the predicted
+    // program byte is for the 65C02 only.
+    wire acc_pf_match = 1'b0;
     wire pf_slot_ready = (xstate_q == X_CAPTURE) && pf_valid_q && pf_tag_hit &&
                          speed_ready && core_active && !turbo_invalidate && !arm_rw_flush_req;
     wire acc_pf_ready = pf_slot_ready && acc_pf_match;
@@ -2020,14 +2042,16 @@ module vtw_core_top (
     // 65816 consumes the registered byte on its next clock. A program
     // byte predicted on the preceding CPU edge can retire immediately
     // when the fabric validates its address, bank and cache tags.
-    wire acc_can_resume = acc_res_n && !pause && !rw_hold_q;
+    assign core_hold = (pause || rw_hold_q) && !acc_drain;
+    wire acc_can_resume = acc_res_n && !core_hold;
     // VDA=VPA=0 is an internal microcycle. It has no address and cannot
     // touch Apple I/O, so TURBO advances it in capture without a memory
     // transaction. WAI and STP clear acc_active and take the ordinary path.
     wire acc_internal_ready = !legacy_cpu_q && xstate_q == X_CAPTURE &&
         acc_request_valid && acc_active_q && !acc_vpa_q && !acc_vda_q &&
         turbo_execute && core_active && !turbo_invalidate &&
-        !video_sync_active && !video_full_flush && !arm_rw_flush_req;
+        !video_sync_active && !video_full_flush && !arm_rw_flush_req &&
+        !rw_flush_pending_q;
     wire acc_internal_complete = acc_internal_ready && retire_phase;
     // A bank-zero read whose cache entry was sampled on the middle edge
     // retires on the next CPU edge. The registered tag is checked against
@@ -2044,7 +2068,6 @@ module vtw_core_top (
         turbo_execute && core_active && !turbo_invalidate &&
         !rw_flush_pending_q && !arm_rw_flush_req &&
         !video_sync_active && !video_full_flush;
-    assign acc_use_fast = !acc_return_pending && !(pf_valid_q && acc_pf_match);
     // A store whose page has a writable shadow mapping commits on the same
     // edge: shadow RAM, the cache snoop and the CPU all take it together.
     // Video, overlay and I/O pages have no fast mapping and keep their route.
@@ -2056,33 +2079,23 @@ module vtw_core_top (
         acc_fast_map_q[18:11] == acc_addr_q[15:8] &&
         turbo_execute && core_active && !turbo_invalidate &&
         !rw_flush_pending_q && !arm_rw_flush_req && !overlay_capture_armed &&
-        !video_sync_active && !video_full_flush && !floating_scan_pending_q &&
-        !acc_return_pending;
+        !video_sync_active && !video_full_flush && !floating_scan_pending_q;
     assign acc_fast_store = acc_fast_store_ready && retire_phase &&
                             acc_can_resume && d2_cache_time_ready;
-    wire acc_fast_ready = acc_fast_read && acc_use_fast;
+    wire acc_fast_ready = acc_fast_read;
     assign acc_fast_complete = acc_fast_ready && retire_phase;
-    assign acc_advance = acc_can_resume && (acc_return_pending ||
-        ((acc_pf_ready || acc_internal_ready || acc_fast_ready || acc_fast_store_ready) && d2_time_ready));
-    always_ff @(posedge acc_clk) begin
-        if (!acc_res_n) begin
-            acc_return_pending <= 1'b0;
-        end else if (acc_return_pending) begin
-            if (acc_can_resume) begin
-                acc_return_pending <= 1'b0;
-                acc_return_byte <= pf_rdata_q;
-            end
-        end else if (core_en) begin
-            if (xstate_q == X_CAPTURE) begin
-                acc_return_byte <= pf_candidate[0];
-            end else begin
-                acc_return_pending <= 1'b1;
-                acc_return_byte <= core_data_in;
-            end
-        end
-    end
+    // The CPU may run from its own cache in TURBO. Dropping the permit
+    // stops it at its next cycle; acc_locked confirms that.
+    assign acc_permit = turbo_execute && core_active && !pause && !rw_hold_q &&
+                        !rw_flush_pending_q && !arm_rw_flush_req;
+    assign acc_invalidate = acc_res_n && turbo_invalidate;
+    // The CPU may update its copy of a word on a store only if that store
+    // would hit the same word here: writable page, same physical page.
+    assign acc_reply_writable = acc_fast_stable_q && acc_fast_wvalid_q && acc_fast_map_q[10] &&
+        acc_fast_map_q[18:11] == acc_addr_q[15:8] && !overlay_capture_armed &&
+        (acc_fast_low_q ? acc_snoop_low_hit : acc_snoop_hit);
 
-    assign core_en = core_res_n && !pause && !rw_hold_q &&
+    assign core_en = core_res_n && !core_hold &&
                      d2_time_ready &&
                      (complete_mem || complete_bus ||
                       complete_rw || complete_sp ||
@@ -2171,9 +2184,10 @@ module vtw_core_top (
      * core_en, so the CPU0 flush below may safely take the cache. */
     wire rw_flush_unsafe =
         (core_res_n || video_mirror_pending) &&
-        // A registered 65816 reply has already committed. No next
-        // request exists until the CPU consumes it after the hold.
-        ((xstate_q == X_CAPTURE && (legacy_cpu_q || !acc_return_pending)) || (xstate_q == X_ROUTE) ||
+        // The 65816 must have stopped at a request that waits for its
+        // reply, with every request sent before that one retired.
+        ((xstate_q == X_CAPTURE) || (xstate_q == X_ROUTE) ||
+         (!legacy_cpu_q && !(acc_locked && acc_request_valid && acc_respond_q)) ||
          (xstate_q == X_VIDEO_WAIT) ||
          ((xstate_q == X_POST_STALL) && video_selected) ||
          (xstate_q == X_TURBO_DONE) ||

@@ -85,6 +85,9 @@ module vtw_turbo_cache #(
     // checks tags afterwards. The map entry is the write mapping.
     input  logic [15:0] lane_addr,
     output logic [7:0]  lane_word_byte,
+    // The whole words, for the CPU's own cache.
+    output logic [31:0] lane_word_data,
+    output logic [31:0] lane_low_data,
     output logic        lane_word_valid,
     output logic [25-BYTE_INDEX_BITS:0] lane_word_tag,
     output logic [7:0]  lane_low_byte,
@@ -219,6 +222,8 @@ module vtw_turbo_cache #(
     wire [31:0] lane_low_word;
     wire [MAP_INDEX_BITS:0] lane_map_index = {1'b0, page_set(lane_addr[15:8])};
     assign lane_word_byte = lane_word[8*lane_addr[1:0] +: 8];
+    assign lane_word_data = lane_word;
+    assign lane_low_data = lane_low_word;
     assign lane_word_valid = word_valid_q[lane_index];
     assign lane_word_tag = word_tag_mem[lane_index];
     assign lane_low_byte = lane_low_word[8*lane_addr[1:0] +: 8];

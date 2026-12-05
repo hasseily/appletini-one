@@ -12,6 +12,8 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
 
     logic clk = 1'b0;
     always #3.75 clk = ~clk;       // 133.333 MHz fabric clock
+    logic cpu_clk = 1'b0;
+    always #5 cpu_clk = ~cpu_clk;  // 100 MHz 65816 clock
 
     logic phi0 = 1'b0;
     always #490 phi0 = ~phi0;      // about 1.02 MHz Apple clock
@@ -212,7 +214,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     end
 
     vtw_core_top dut (
-        .cpu_clock_source(clk), .clk(clk), .rstn(rstn), .enable(enable),
+        .cpu_clock_source(cpu_clk), .clk(clk), .rstn(rstn), .enable(enable),
         .host_is_iiplus(host_is_iiplus), .virtual_motherboard(NATIVE_BANK_TEST || ONEE_TURBO_TEST || CPU_SELECT_TEST),
         .cpu_65c02(request_65c02),
         .core_run(core_run),
@@ -290,10 +292,16 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     integer code_pos;
     integer fabric_cycles = 0;
     integer acc_steps = 0, acc_opcodes = 0;
-    always @(posedge dut.acc_clk) begin
-        if (dut.acc_res_n && dut.accelerator_cpu.EN) begin
-            acc_steps <= acc_steps + 1;
-            if (dut.acc_vpa && dut.acc_vda)
+    always @(posedge cpu_clk) begin
+        if (dut.acc_res_n && dut.acc_island_i.accelerator_cpu.EN) begin
+            // A folded fetch stands for two guest cycles.
+            acc_steps <= acc_steps + (dut.acc_island_i.fold ? 2 : 1);
+            if (dut.acc_island_i.fold &&
+                (!dut.acc_island_i.free_hit || !dut.acc_island_i.vpa || !dut.acc_island_i.vda ||
+                 dut.acc_island_i.a[23:16] != 0 || dut.acc_island_i.a[1:0] == 2'd3 ||
+                 dut.acc_island_i.a[15:12] == 4'hC || dut.acc_island_i.a[15:9] == 7'd0))
+                $fatal(1, "65816 folded an unqualified program read at %06h", dut.acc_island_i.a);
+            if (dut.acc_island_i.vpa && dut.acc_island_i.vda)
                 acc_opcodes <= acc_opcodes + 1;
         end
     end
@@ -684,6 +692,21 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     task automatic freeze_cached_read(input logic [15:0] address);
         integer timeout;
         timeout = 0;
+        if (!dut.legacy_cpu_q) begin
+            // The 65816 reads its own cache. Pause stops it at its next
+            // cycle, once the stores it has already sent have landed.
+            @(negedge clk);
+            pause = 1'b1;
+            while (!(dut.acc_locked && dut.acc_request_valid && dut.acc_respond_q) &&
+                   timeout < 2000) begin
+                @(negedge clk);
+                timeout++;
+            end
+            check(timeout < 2000, "pause did not stop the 65816");
+            repeat (12) @(posedge clk);
+            #1ps;
+            return;
+        end
         while (!pause && timeout < 200000) begin
             @(negedge clk);
             // The 65816 takes a cached read straight from capture.
@@ -877,7 +900,9 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         pause = 1'b0;
         // This read was captured but had not reached the CPU. A host write
         // must reissue it, so even the first result after pause is current.
-        wait_marker(0, n + 1);
+        // The 65816 may have loaded the byte before it stopped, so its
+        // first store may still carry the old value.
+        wait_marker(0, n + (dut.legacy_cpu_q ? 1 : 2));
         check(marker_value[0] == 8'hE7, "paused cached response consumed pre-ARM data");
         wait_marker(0, n + 3);
         check(marker_value[0] == 8'hE7, "ARM write left stale cached RAM");
@@ -1027,7 +1052,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
             end
             if (cached && dut.core_en && dut.core_sync &&
                 dut.core_addr[15:2] == target[15:2] &&
-                (dut.turbo_complete || dut.pf_accept)) begin
+                (dut.turbo_complete || dut.pf_accept || dut.acc_fast_complete)) begin
                 timely_hits++;
                 cached = 0;
             end
@@ -1041,7 +1066,10 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         end
         check(!host_write || modified, "missed the host write on an instruction fill");
         check(marker_value[0] === (host_write ? 8'h5A : 8'h00), "instruction stream used stale bytes");
-        check(fills > 1 && timely_hits > 0, "instruction stream did not use a continued fill");
+        // The 65816 keeps each word in its own cache after one read, so
+        // its later fetches from that word never reach this cache.
+        check(fills > 1 && (timely_hits > 0 || !dut.legacy_cpu_q),
+              "instruction stream did not use a continued fill");
         freeze_core();
     endtask
 
@@ -1185,6 +1213,71 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         sh_check(18'h19000, 8'h66);
         sh_check(18'h00020, 8'h33);
         sh_check(18'h10020, 8'h5C);
+    endtask
+
+    // The CPU replaces the low address byte of an instruction it then
+    // fetches with that byte folded in.
+    task automatic selfmod_address_operand;
+        integer patched_folds;
+        begin_program(2'd3);
+        absolute(8'h4C, 16'h6000);
+        load_main_code(16'h6000, '{8'hAD,8'h00,8'h90,  // LDA $9000, later $9001
+                                   8'h8D,8'h00,8'hA1,  // write completion marker
+                                   8'hA9,8'h01,
+                                   8'h8D,8'h01,8'h60,  // replace the low address byte
+                                   8'h4C,8'h00,8'h60});
+        sh_write(18'h09000, 8'h11);
+        sh_write(18'h09001, 8'h22);
+        start_program();
+        wait_marker(0, 1);
+        check(marker_value[0] == 8'h11, "first absolute read had the wrong operand");
+        patched_folds = 0;
+        while (marker_count[0] < 6) begin
+            @(negedge cpu_clk);
+            if (dut.acc_island_i.accelerator_cpu.EN && dut.acc_island_i.fold &&
+                dut.acc_island_i.a == 24'h006000) begin
+                check(dut.acc_island_i.l0_next == 8'h01, "folded a stale low address byte");
+                patched_folds++;
+            end
+        end
+        freeze_core();
+        check(patched_folds > 0 && marker_value[0] == 8'h22,
+              "failed to execute a patched, folded absolute operand");
+    endtask
+
+    // The host replaces the low address byte while the CPU fetches the
+    // opcode and its operand from its own cache. The fetch in flight may
+    // use either byte; the one after must use the new byte.
+    task automatic host_patches_address_operand;
+        integer waited;
+        begin_program(2'd3);
+        absolute(8'h4C, 16'h6000);
+        load_main_code(16'h6000, '{8'hEA,8'hEA,8'hAD,8'h00,8'h90, // LDA $9000
+                                   8'h8D,8'h00,8'hA1,8'h4C,8'h00,8'h60});
+        sh_write(18'h09000, 8'h11);
+        sh_write(18'h09001, 8'h22);
+        start_program();
+        wait_marker(0, 3);
+        check(marker_value[0] == 8'h11, "initial operand read failed");
+        waited = 0;
+        do begin
+            @(negedge cpu_clk);
+            waited++;
+        end while (waited < 4096 &&
+            !(dut.acc_island_i.a == 24'h006002 && dut.acc_island_i.free_hit &&
+              dut.acc_island_i.fold));
+        check(waited < 4096, "missed the folded opcode fetch");
+        @(negedge clk);
+        sh_en = 1'b1;
+        sh_we = 1'b1;
+        sh_addr = 18'h06003;
+        sh_wdata = 8'h01;
+        @(negedge clk);
+        sh_en = 1'b0;
+        sh_we = 1'b0;
+        wait_marker(0, marker_count[0] + 2);
+        check(marker_value[0] == 8'h22, "CPU used the old operand after the host write");
+        freeze_core();
     endtask
 
     task automatic selfmod_program;
@@ -2201,7 +2294,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
                 start_program();
                 wait_marker(2, 1);
                 check(marker_value[0] == 8'h16 && marker_value[1] == 8'h65 &&
-                      marker_value[2] == 8'h51 && dut.accelerator_cpu.EF,
+                      marker_value[2] == 8'h51 && dut.acc_island_i.accelerator_cpu.EF,
                       "native long call or return to emulation failed");
             end
             // Exercise the line-port handoff used by ARM storage transfers.
@@ -2270,14 +2363,14 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
             absolute(8'hEE, 16'hA103);
             emit(8'h40);
             start_program();
-            wait (dut.accelerator_cpu.WAIExec);
+            wait (dut.acc_island_i.accelerator_cpu.WAIExec);
             @(negedge clk);
             test_irq = 1;
             wait_marker(2, 1);
             @(negedge clk);
             test_irq = 0;
             wait_marker(0, 1);
-            wait (dut.accelerator_cpu.WAIExec);
+            wait (dut.acc_island_i.accelerator_cpu.WAIExec);
             @(negedge clk);
             pause = 1;
             test_nmi_n = 0;
@@ -2288,7 +2381,9 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
             pause = 0;
             wait_marker(3, 1);
             wait_marker(1, 1);
-            wait (dut.accelerator_cpu.STPExec);
+            wait (dut.acc_island_i.accelerator_cpu.STPExec);
+            // Let the stores already sent reach the controller.
+            repeat (64) @(posedge clk);
             repeat (50) begin
                 @(posedge clk);
                 check(!dut.core_valid && !dut.shadow_a_we,
@@ -2327,6 +2422,10 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         instruction_ahead_cpu_write();
         if (ONEE_TURBO_TEST) begin
             selfmod_program();
+            if (dut.acc_island_i.FOLD_OPERANDS) begin
+                selfmod_address_operand();
+                host_patches_address_operand();
+            end
             $display("ONE//e 65816 TURBO PASS");
             $finish;
         end

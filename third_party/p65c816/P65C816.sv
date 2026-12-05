@@ -47,6 +47,12 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
    output logic  VPB/*verilator public_flat*/,
    input [7:0] DIN_L0=0, DIN_OTHER=0,
    input DIN_USE_L0=0,
+   // The byte after the opcode, one per lane, with its valid bit. When the
+   // selected lane has it, an eligible opcode fetch also takes its low
+   // address byte and skips that cycle. Needs SPLIT_READ.
+   input [7:0] OPND_L0=0, OPND_OTHER=0,
+   input OPND_VALID_L0=0, OPND_VALID_OTHER=0,
+   output FOLD_ADDRESS,
    output ADDRESS_READY,
    output logic  I_FLAG, // P[2] (interrupt disable)
    output [15:0] DEBUG_PC,
@@ -172,12 +178,25 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
    assign DLNoZero = (D[7:0] == 8'h00) ? 1'b0 :
                      1'b1;
 
+   // Each lane decides from its own opcode. The lane select comes last.
+   wire d_low_zero = D[7:0] == 8'h00;
+   wire fold_l0 = SPLIT_READ && OPND_VALID_L0 &&
+       (folds_address_byte(DIN_L0) || (folds_direct_page(DIN_L0) && d_low_zero));
+   wire fold_other = SPLIT_READ && OPND_VALID_OTHER &&
+       (folds_address_byte(DIN_OTHER) || (folds_direct_page(DIN_OTHER) && d_low_zero));
+   wire fold_fetch = STATE == 4'b0000 && !GotInterrupt;
+   wire fold_address = fold_fetch && (DIN_USE_L0 ? fold_l0 : fold_other);
+   wire fold_direct = DIN_USE_L0 ? folds_direct_page(DIN_L0) : folds_direct_page(DIN_OTHER);
+   wire fold_dbr = DIN_USE_L0 ? starts_in_dbr(DIN_L0) : starts_in_dbr(DIN_OTHER);
+   wire [7:0] fold_operand = DIN_USE_L0 ? OPND_L0 : OPND_OTHER;
+   assign FOLD_ADDRESS = fold_address;
+
    assign NextIR = ((STATE != 4'b0000)) ? IR :
                    (GotInterrupt == 1'b1) ? 8'h00 :
                    D_IN;
 
 
-   always_comb
+   always_comb begin
       case (MC.STATE_CTRL)
          3'b000 :
             NextState = STATE + 4'd1;
@@ -219,6 +238,11 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
          default :
             ;
       endcase
+      // A folded absolute fetch skips state one. A folded direct fetch also
+      // skips state two, as its own microcode does when D has a zero low byte.
+      if (fold_address)
+         NextState = fold_direct ? 4'd3 : 4'd2;
+   end
 
    assign LAST_CYCLE = (NextState == 4'b0000) ? 1'b1 :
                        1'b0;
@@ -285,10 +309,10 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
 
    wire [9:0] low_mode;
    wire [3:0] bank_mode;
-   mcode #(.FETCH_LANES(SPLIT_READ)) MCode(.FETCH(STATE==0),.FORCE_BRK(GotInterrupt),.USE_L0(DIN_USE_L0),.OP_L0(DIN_L0),.OP_OTHER(DIN_OTHER),.BANK_MODE(bank_mode),.LOW_MODE(low_mode),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(SPLIT_READ ? IR : NextIR), .STATE(NextState), .M(MC));
+   mcode #(.FETCH_LANES(SPLIT_READ)) MCode(.FETCH(STATE==0),.FORCE_BRK(GotInterrupt),.FOLD_L0(fold_l0),.FOLD_OTHER(fold_other),.USE_L0(DIN_USE_L0),.OP_L0(DIN_L0),.OP_OTHER(DIN_OTHER),.BANK_MODE(bank_mode),.LOW_MODE(low_mode),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(SPLIT_READ ? IR : NextIR), .STATE(NextState), .M(MC));
 
 
-   AddrGen AddrGen(.CLK(CLK), .RST_N(RST_N), .EN(EN), .LOAD_PC(MC.LOAD_PC), .PCDec(CO), .GotInterrupt(GotInterrupt), .ADDR_CTRL(MC.ADDR_CTRL), .IND_CTRL(MC.IND_CTRL), .D_IN(D_IN), .X(x_store), .Y(y_store), .D(D), .S(SP), .T(T), .DR(DR), .DBR(DBR), .e6502(EF), .PC(PC), .AA(AA), .AB(AB), .DX(DX), .AALCarry(AALCarry), .JumpNoOfl(JumpNoOverflow));
+   AddrGen AddrGen(.CLK(CLK), .RST_N(RST_N), .EN(EN), .LOAD_PC(MC.LOAD_PC), .PCDec(CO), .GotInterrupt(GotInterrupt), .ADDR_CTRL(MC.ADDR_CTRL), .IND_CTRL(MC.IND_CTRL), .D_IN(D_IN), .X(x_store), .Y(y_store), .D(D), .S(SP), .T(T), .DR(DR), .DBR(DBR), .e6502(EF), .fold_address(fold_address), .fold_dbr(fold_dbr), .fold_direct(fold_direct), .operand_low(fold_operand), .PC(PC), .AA(AA), .AB(AB), .DX(DX), .AALCarry(AALCarry), .JumpNoOfl(JumpNoOverflow));
 
    assign w16 = (MC.ALU_CTRL.w16 == 1'b1) ? 1'b1 :
                 (IR == 8'hEB | IR == 8'hAB) ? 1'b0 :
@@ -645,7 +669,7 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
       begin
          if (EN == 1'b1)
          begin
-            DR <= D_IN;
+            DR <= fold_address ? fold_operand : D_IN;
 
             case (MC.LOAD_T)
                2'b01 :

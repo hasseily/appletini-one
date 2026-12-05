@@ -2,6 +2,7 @@
 #define USB_HID_SERVICE_H
 
 #include <stdint.h>
+#include "usb_controller_identity.h"
 
 typedef uint16_t usb_hid_menu_source_t;
 
@@ -71,6 +72,9 @@ void usb_hid_service_stop(void);
 void usb_hid_service_poll(void);
 uint32_t usb_hid_service_activity_count(void);
 void usb_hid_service_set_sensitivity(uint8_t sensitivity);
+/* Each set bit identifies a connected mouse interface in the shared USB slots. */
+uint8_t usb_hid_service_mouse_devices(void);
+void usb_hid_service_set_mouse_source(const usb_controller_identity_t *source);
 void usb_hid_service_set_menu_capture(uint8_t capture);
 /* Give name editors text before saved keyboard shortcuts. */
 void usb_hid_service_set_text_capture(uint8_t active);

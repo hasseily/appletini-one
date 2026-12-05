@@ -158,6 +158,9 @@ static uint8_t g_power_shutdown_required;
 static uint8_t g_ready;
 static uint8_t g_seq;
 static uint8_t g_sensitivity = MOUSE_SENSITIVITY_BASE;
+/* Settings can load before USB starts. Keep the binding through host resets. */
+static usb_controller_identity_t g_mouse_source;
+static uint8_t g_routed_mice;
 static uint8_t g_menu_capture;
 static uint8_t g_menu_text_capture;
 static uint8_t g_joystick_preview;
@@ -619,6 +622,7 @@ static void hid_slot_reset(usb_hid_slot_t *slot)
 
 static void hid_slots_reset_all(void)
 {
+    g_routed_mice = 0U;
     slot2_gamepad_service_release_all();
     for (uint32_t i = 0U; i < USB_HID_SLOT_COUNT; ++i) {
         usb_controller_identity_disconnect((uint8_t)i);
@@ -1166,11 +1170,18 @@ static void mouse_publish_state(uint8_t connected, int32_t x, int32_t y, uint8_t
     REG_WRITE(MOUSE_REG_COMMIT, (uint32_t)g_seq++);
 }
 
+uint8_t usb_hid_service_mouse_devices(void)
+{
+    uint8_t mask = 0U;
+    for (unsigned i = 0; i < USB_HID_SLOT_COUNT; ++i) {
+        if (g_hid_slots[i].active && g_hid_slots[i].mouse_card) mask |= 1U << i;
+    }
+    return mask;
+}
+
 static uint8_t mouse_slot_contributes(const usb_hid_slot_t *slot)
 {
-    return (slot != NULL &&
-            slot->active != 0U &&
-            slot->mouse_card != 0U) ? 1U : 0U;
+    return slot != NULL && (g_routed_mice & (1U << slot->index)) != 0U;
 }
 
 static uint32_t mouse_card_active_count(void)
@@ -1205,6 +1216,32 @@ static uint8_t mouse_card_publish_buttons(void)
     return mouse_card_aggregate_buttons();
 }
 
+static void mouse_refresh_sources(void)
+{
+    uint8_t mask = usb_hid_service_mouse_devices();
+    if (usb_controller_identity_valid(&g_mouse_source)) {
+        uint8_t slot = usb_controller_identity_resolve(&g_mouse_source, 0U, mask);
+        mask = slot < USB_HID_SLOT_COUNT ? (uint8_t)(1U << slot) : 0U;
+    }
+    uint8_t changed = mask ^ g_routed_mice;
+    if (!changed) return;
+    for (unsigned i = 0; i < USB_HID_SLOT_COUNT; ++i) {
+        if (changed & (1U << i)) g_hid_slots[i].apple_buttons = 0U;
+    }
+    g_routed_mice = mask;
+    g_ready = mask != 0U;
+    g_x_residue = g_y_residue = 0;
+    g_x = (int32_t)(REG_READ(MOUSE_REG_X) & 0xFFFFU);
+    g_y = (int32_t)(REG_READ(MOUSE_REG_Y) & 0xFFFFU);
+    mouse_publish_state(g_ready, g_x, g_y, mouse_card_publish_buttons());
+}
+
+void usb_hid_service_set_mouse_source(const usb_controller_identity_t *source)
+{
+    g_mouse_source = *source;
+    mouse_refresh_sources();
+}
+
 static void mouse_mark_connected(usb_hid_slot_t *slot)
 {
     struct usbh_hid *hid;
@@ -1216,13 +1253,8 @@ static void mouse_mark_connected(usb_hid_slot_t *slot)
     hid = slot->hid;
     slot->mouse_card = 1U;
     slot->apple_buttons = 0U;
-    if (g_ready == 0U) {
-        g_x = (int32_t)(REG_READ(MOUSE_REG_X) & 0xFFFFU);
-        g_y = (int32_t)(REG_READ(MOUSE_REG_Y) & 0xFFFFU);
-    }
-    g_ready = 1U;
     g_last_error = 0;
-    mouse_publish_state(1U, g_x, g_y, mouse_card_publish_buttons());
+    mouse_refresh_sources();
 
     uart_puts(UART0_BASE, "[usb1] CherryUSB mousecard HID dev=");
     uart_putdec(UART0_BASE, hid->hport->dev_addr);
@@ -1257,12 +1289,7 @@ static void mouse_release_slot(usb_hid_slot_t *slot)
 
     slot->mouse_card = 0U;
     slot->apple_buttons = 0U;
-    if (mouse_card_active_count() == 0U) {
-        mouse_mark_disconnected();
-        return;
-    }
-
-    mouse_publish_state(1U, g_x, g_y, mouse_card_publish_buttons());
+    mouse_refresh_sources();
 }
 
 static void mouse_apply_motion(usb_hid_slot_t *slot,
@@ -2507,7 +2534,7 @@ static void hid_parse_report_descriptor(usb_hid_slot_t *slot)
         slot->onee_joystick = 1U;
     }
     if (hid_report_info_has_relative_mouse(slot)) slot->mouse_capable = 1U;
-    if (slot->onee_joystick) {
+    if (slot->onee_joystick || slot->mouse_capable) {
         uint32_t buttons = 0U;
         uint16_t axes = 0U;
         for (unsigned i = 0U; i < slot->report_info.report_item_count; ++i) {
@@ -2643,21 +2670,20 @@ void usbh_hid_run(struct usbh_hid *hid_class)
         const uint8_t boot_mouse = slot->boot_mouse;
         hid_parse_report_descriptor(slot);
         if ((boot_keyboard || boot_mouse) &&
-            (!slot->report_info_valid || (boot_keyboard && !slot->onee_joystick) ||
+            (!slot->report_info_valid || (boot_keyboard && !slot->onee_joystick && !slot->mouse_capable) ||
              usbh_hid_set_protocol(hid_class, HID_PROTOCOL_REPORT) != 0)) {
             slot->report_info_valid = 0U;
             slot->onee_joystick = 0U;
             usb_controller_identity_disconnect(slot->index);
             slot->boot_keyboard = boot_keyboard;
             slot->boot_mouse = boot_mouse;
+            slot->mouse_capable = boot_mouse;
             if (usbh_hid_set_protocol(hid_class, HID_PROTOCOL_BOOT) != 0) {
                 slot->boot_keyboard = slot->boot_mouse = slot->mouse_capable = 0U;
                 slot->interface_protocol = 0U;
                 slot->last_error = g_last_error = -USB_ERR_IO;
             } else if (boot_mouse) {
                 slot->generic_axes = slot->onee_joystick = 1U;
-                identify_controller(slot->index, hid_class->hport, hid_class->intf,
-                    USB_CONTROLLER_TRANSPORT_HID, UINT32_C(0x424f4f54), 0x1fU, 3U, 1U);
             }
         } else {
             slot->boot_keyboard = slot->boot_mouse = 0U;
@@ -2666,6 +2692,9 @@ void usbh_hid_run(struct usbh_hid *hid_class)
 
     hid_log_connected(slot);
     if (slot->mouse_capable != 0U) {
+        if (!slot->report_info_valid)
+            identify_controller(slot->index, hid_class->hport, hid_class->intf,
+                USB_CONTROLLER_TRANSPORT_HID, UINT32_C(0x424f4f54), 0x1fU, 3U, 1U);
         mouse_mark_connected(slot);
     }
 

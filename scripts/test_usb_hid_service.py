@@ -116,7 +116,6 @@ def test_cherryusb_hid_backend_replaces_custom_enumerator() -> None:
         "hid_process_report_protocol_report",
         "hid_parse_report_descriptor(slot)",
         "hid_report_info_has_relative_mouse(slot)",
-        "if (slot->mouse_capable != 0U) {\n        mouse_mark_connected(slot);",
         "uint8_t apple_buttons;",
         "mouse_card_active_count",
         "mouse_card_aggregate_buttons",

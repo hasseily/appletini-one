@@ -14,6 +14,12 @@ Selecting it in slot 2 removes it from slot 4. F1.3.7dev16 passed FPGA timing
 and package checks; board tests remain pending. See the
 [Phasor validation record](README_PHASOR_GS.md).
 
+## Mouse source
+
+Select **Slot 2 → Card → Mouse**, then use Left, Right, or Return on **Mouse source**. **All mice** combines movement and buttons from every connected USB mouse. Select a named device to give it sole control of the Apple mouse. A combo keyboard that reports its trackpad as a USB mouse can supply both pointer and keyboard input.
+
+Appletini saves the choice with the current settings and in profiles. Unplugging the selected device releases its buttons and shows it as offline. A mouse with a USB serial number can reconnect on another port. Reconnect a serial-less mouse to the same hub port. The USB number in the menu identifies its current connection and can change after a reboot.
+
 ## Controllers and player choices
 
 4Play has four player ports. SNES MAX has two player ports and the full twelve
@@ -91,7 +97,9 @@ Global settings and profiles save `slot2.card` as `OFF`, `MOUSE`, `FOUR_PLAY`,
 `AUTO`, `1`–`8`, or `OFF`. Fresh settings default to Off and Auto. Old
 `mouse.slot2.enabled` settings still select Mouse or Off. An explicit new
 card key wins regardless of file order. New files also save the legacy mouse
-key as ON only for Mouse, for safe use with older firmware. Config schema is 120.
+key as ON only for Mouse, for safe use with older firmware. The optional
+`slot2.mouse.source` key stores the USB interface identity. A missing key or
+`None` selects **All mice**.
 
 The new PS registers use the existing fabric clock and need no new clock
 crossing or placement constraint:

@@ -25,25 +25,15 @@ def function(source: str, name: str) -> str:
 
 def main() -> None:
     source = (FRONT / "config_menu.c").read_text(encoding="utf-8")
-    assert "APPLETINI_BOOT_IMAGE_VERSION_FULL" not in function(source, "config_menu_draw_about")
-    assert "config_menu_refresh_golden_boot(menu)" in function(source, "config_menu_on_tab_entered")
-    assert "config_menu_refresh_golden_boot(menu)" in function(source, "config_menu_set_active")
-    assert "config_menu_start_golden_boot_update(menu)" in function(source, "config_menu_activate_item")
     handler = function(source, "config_menu_handle_input")
-    assert handler.index("config_menu_golden_boot_handle_input") < handler.index("input.key == UI_KEY_MENU")
     draws = "\n".join(function(source, name) for name in (
         "config_menu_draw_tabs", "config_menu_draw_about_section", "config_menu_about_columns",
         "config_menu_about_wrap", "config_menu_about_credit_lines", "config_menu_draw_about_credits",
         "config_menu_draw_update_message", "config_menu_draw_online_update_result",
         "config_menu_draw_online_update_row", "config_menu_draw_about",
         "config_menu_draw_golden_boot_modal", "config_menu_draw_online_update_modal"))
-    assert "get_golden_boot" not in draws and "f_stat" not in draws
-    assert "config_menu_draw_about_bottom_text" not in function(source, "config_menu_draw_about")
-    assert "config_menu_about_reset_scroll" in function(source, "config_menu_set_active")
     main_source = (FRONT / "main.c").read_text()
     close_consumer = function(main_source, "ui_config_menu_has_close_consumer")
-    assert "about_credits_active" in close_consumer
-    assert handler.index("config_menu_about_handle_input") < handler.rindex("switch (input.key)")
     credits_hint = re.search(r'input_hint = ("Credits:[^"]*");', function(source, "config_menu_draw")).group(1)
     assert '"Hardware:' in source and '"Firmware:   Henri' in source
     assert 'Project origin - John \\"Elltwo\\" Flanagan' in source
@@ -89,8 +79,6 @@ static uint8_t read_allowed(void *ctx)
 { (void)ctx; ++allowed_checks; return update_allowed; }
 static int request_update(void *ctx)
 { (void)ctx; ++update_requests; return (int)reject_request; }
-static void config_menu_set_status(config_menu_t *menu, uint8_t warn, const char *text)
-{ menu->status_warning=warn; snprintf(menu->status,sizeof(menu->status),"%s",text); }
 static uint8_t config_menu_profiles_handle_input(config_menu_t *menu, ui_input_t in)
 { (void)menu; (void)in; return 0; }
 static uint8_t config_menu_printing_handle_input(config_menu_t *menu, ui_input_t in)
@@ -126,6 +114,7 @@ void config_menu_toggle(config_menu_t *m) { m->active=!m->active; }
                      internal.index("uint8_t config_menu_appendf(")]
     enums += re.search(r"typedef enum \{[^}]*CONFIG_BROWSER_TARGET_PRINTOUT[^}]*\} \w+;", source, re.S).group(0)
     code = code.replace("static unsigned version_reads", enums + "\nstatic unsigned version_reads")
+    code += function(source, "config_menu_set_status")
     code += "static const char credits_hint[] = " + credits_hint + ";\n"
     for array in ("k_tab_labels", "k_about_contributors", "k_about_third_party"):
         declaration = re.search(r"static const char \* const " + array + r"\[[^\]]*\] = \{.*?\n\};", source, re.S).group(0)

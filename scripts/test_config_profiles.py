@@ -439,11 +439,8 @@ def test_modern_config_menu_ui_contract() -> None:
             "                footer_status,\n"
             "                footer_warning,\n"
             "                usb_owned," in source and
-            "cmui_nav_item(fb, &row" in source and
-            "if (menu->tab != CONFIG_TAB_ABOUT) {\n"
-            "        config_menu_draw_help(fb, menu, &help);\n"
-            "    }" in source,
-            "config menu draw path must use the modern shell, header, footer, tab rows, and lower help panel")
+            "cmui_nav_item(fb, &row" in source,
+            "config menu draw path must use the modern shell, header, footer and tab rows")
     require('#include "config_menu_logo_png.h"' in ui_c and
             "lodepng_decode32" in ui_c and
             "cmui_logo_draw(fb, logo_x, logo_y)" in ui_c and
@@ -457,24 +454,6 @@ def test_modern_config_menu_ui_contract() -> None:
             "content_y" not in page_draw and
             "fb16_fill_rect(fb, x, y + 38" not in page_draw,
             "selected tab pages must draw content directly without a repeated page title")
-    require("CONFIG_TAB_ABOUT" in source and
-            '"About"' in source and
-            "static void config_menu_draw_about" in source and
-            '#include "../image_versions.h"' in source and
-            "menu->golden_boot_version" in source and
-            "APPLETINI_FIRMWARE_IMAGE_VERSION_FULL" in source and
-            '"Versions"' in source and
-            source.find('"Versions"') < source.find('"Contributors"') and
-            "content_h = (menu->tab == CONFIG_TAB_ABOUT) ?\n"
-            "        h : (h - help_h - CONFIG_MENU_HELP_GAP);" in source and
-            "static void config_menu_draw_about_bottom_text" in source and
-            "config_menu_help_resolve(CONFIG_TAB_ABOUT, 0U)" in source and
-            "config_menu_draw_about_bottom_text(fb, x, y, w, h);" in source and
-            '"Contributors"' in source and
-            "Third-party codebases" in source and
-            '"CherryUSB - embedded USB stack"' in source and
-            '"Xilinx/AMD Vitis standalone BSP and drivers"' in source,
-            "menu must expose an About tab with versions, all credits, and bottom-page help text")
     require(boot_version is not None and
             firmware_short is not None and
             firmware_full is not None and

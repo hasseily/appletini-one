@@ -164,6 +164,8 @@ def main() -> int:
                 check_png(output / f"raw-{layout}-scan-{scanlines}.png", *dimensions,
                           raw_layout=layout, scanlines=scanlines)
         check_png(output / "raw-interlace-baseline.png", 1120, 768, raw_layout=0)
+        check_png(output / "raw-override.png", 1280, 800, raw_layout=2)
+        check_png(output / "raw-after-override.png", 1120, 768, raw_layout=0)
         check_png(output / "raw-fallback.png", 1280, 800, raw_layout=2)
         check_png(output / "raw-gs-fallback.png", 1280, 800, raw_layout=3)
         check_png(output / "full.png", 1920, 1080)

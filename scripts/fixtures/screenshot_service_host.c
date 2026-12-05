@@ -31,6 +31,7 @@ static XTime mock_ticks = 123456000U, write_delay_ticks;
 static int usb_connected, disconnects, reconnects, invalidations;
 static uint16_t frame[1920 * 1080];
 static uint8_t frame_slot, output_mode, apple_slot;
+static const uint32_t *apple_override;
 static int frame_width, frame_height, capture_calls;
 static video_pixel_mask_frame_t frame_mask;
 static uint32_t apple_mode, video_settings;
@@ -169,8 +170,12 @@ uint8_t compositor_capture_output_frame(compositor_output_frame_t *captured)
     return 1U;
 }
 uint8_t compositor_output_mode(void) { return output_mode; }
-uint8_t apple_fb_reader_claim(void) { return apple_slot; }
-uint32_t apple_fb_reader_display_mode(void) { return apple_mode; }
+const uint32_t *apple_fb_reader_override_frame(void) { return apple_override; }
+uint8_t apple_fb_reader_claim(void) { return apple_override != NULL ? 0U : apple_slot; }
+uint32_t apple_fb_reader_display_mode(void)
+{
+    return apple_override != NULL ? APPLE_FB_DISPLAY_MODE_SHR : apple_mode;
+}
 uint32_t apple_fb_video_settings_get(void) { return video_settings; }
 void compositor_pixel_mask_exclude(int x, int y, int w, int h)
 { (void)x; (void)y; (void)w; (void)h; }
@@ -248,6 +253,7 @@ static void reset_case(void)
     capture_calls = 0;
     memset(&frame_mask, 0, sizeof(frame_mask));
     apple_slot = 1; video_settings = 0;
+    apple_override = NULL;
     g_compositor_last_apple_slot = APPLE_FB_NO_SLOT;
     g_compositor_last_apple_mode = APPLE_FB_DISPLAY_MODE_LEGACY;
     set_frame(11, 7);
@@ -260,10 +266,11 @@ static const rtc_pcf8563_time_t rtc = {
 };
 static void queue(screenshot_service_kind_t kind)
 {
+    const int disconnects_before = disconnects;
     screenshot_service_result_t result;
     assert(screenshot_service_request(kind, &rtc, &result) == 0);
     assert(result.rc == 0 && screenshot_service_busy());
-    assert(open_handles == 0 && disconnects == 0);
+    assert(open_handles == 0 && disconnects == disconnects_before);
     assert(g_fattime_override_active == 0);
 }
 static void step(void)
@@ -347,6 +354,23 @@ int main(int argc, char **argv)
     reset_case(); set_apple_frame(APPLE_FB_DISPLAY_MODE_LEGACY_I);
     queue(SCREENSHOT_SERVICE_KIND_A2); result = finish(1);
     export_png(argv[1], "raw-interlace-baseline", &result);
+
+    /* Capture an override while the underlying Apple is in legacy mode. */
+    static uint32_t override_pixels[COMP_APPLE_SHR_ROW_PIXELS * COMP_APPLE_SHR_HEIGHT];
+    reset_case();
+    set_apple_frame(APPLE_FB_DISPLAY_MODE_SHR);
+    memcpy(override_pixels, (const void *)(uintptr_t)comp_apple_slot_addr[0], sizeof(override_pixels));
+    set_apple_frame(APPLE_FB_DISPLAY_MODE_LEGACY);
+    memset((void *)(uintptr_t)comp_apple_slot_addr[0], 0, COMP_APPLE_SLOT_BYTES);
+    apple_override = override_pixels;
+    queue(SCREENSHOT_SERVICE_KIND_A2);
+    apple_override = NULL;
+    memset(override_pixels, 0, sizeof(override_pixels));
+    result = finish(1);
+    export_png(argv[1], "raw-override", &result);
+    queue(SCREENSHOT_SERVICE_KIND_A2);
+    result = finish(1);
+    export_png(argv[1], "raw-after-override", &result);
 
     reset_case(); set_apple_frame(APPLE_FB_DISPLAY_MODE_SHR);
     apple_slot = APPLE_FB_NO_SLOT;

@@ -467,6 +467,7 @@ module vtw_core_top (
     wire core_hold;
     wire acc_req_pop;
     wire acc_permit, acc_reply_writable, acc_invalidate;
+    wire [3:0] acc_pace_clocks;
     // Cache entry sampled from the live CPU address on the middle edge.
     // Raw outputs are registered there; the tags are checked afterwards.
     logic [7:0] acc_fast_wbyte_q, acc_fast_lbyte_q;
@@ -519,6 +520,7 @@ module vtw_core_top (
         .cclk(cpu_clock_source), .clk(clk), .res_n(acc_res_n),
         .nmi_n(ab_read.nmi), .irq_n(core_irq_n),
         .permit(acc_permit), .locked(acc_locked), .ready(island_ready),
+        .pace_clocks(acc_pace_clocks),
         .req_valid(req_valid), .req_respond(req_respond),
         .req_addr(acc_pin_addr), .req_pc(acc_pin_pc), .req_wdata(acc_pin_wdata),
         .req_rw(acc_pin_rw), .req_vpa(acc_pin_vpa), .req_vda(acc_pin_vda),
@@ -1282,8 +1284,31 @@ module vtw_core_top (
     localparam logic [1:0] SPEED_1MHZ    = 2'd2;
     localparam logic [1:0] SPEED_TURBO   = 2'd3;
 
+    // A reply to the 65816 takes about twelve clocks to cross to its clock
+    // and back, so the controller cannot pace it faster than that. At MAX
+    // and at the fast divided settings the 65816 runs as in TURBO, from
+    // its own cache, and paces itself to the speed asked for.
+    // The divider compare is registered to keep it off the paths that the
+    // speed mode gates; the mode itself still acts in the clock it changes.
+    logic       acc_fast_divider_q;
+    logic [3:0] acc_pace_clocks_q;
+    always_ff @(posedge clk) begin
+        acc_fast_divider_q <= !legacy_cpu_q && pace_divider < 16'd16;
+        acc_pace_clocks_q <= (speed_mode == SPEED_FULL) ? 4'd4 : pace_divider[3:0];
+    end
+    wire acc_self_paced = !legacy_cpu_q &&
+        (speed_mode == SPEED_FULL ||
+         (speed_mode == SPEED_DIVIDED && acc_fast_divider_q));
+    wire [1:0] run_mode = acc_self_paced ? SPEED_TURBO : speed_mode;
+    assign acc_pace_clocks = acc_self_paced ? acc_pace_clocks_q : 4'd0;
+
     logic [1:0]  c074_q;
     logic [15:0] pace_cnt_q;
+    // The count is zero in the first clock of a cycle, so a cycle of
+    // pace_divider clocks may end once it reads pace_divider - 1.
+    logic [15:0] pace_last_q;
+    always_ff @(posedge clk)
+        pace_last_q <= (pace_divider == 16'd0) ? 16'd0 : pace_divider - 16'd1;
     logic        pace_tick_pending_q;
     /* Exact-1 MHz $C019 reads span one physical Apple cycle. Resample at
      * data_en and hold the registered operand for the core's completing
@@ -1367,11 +1392,11 @@ module vtw_core_top (
         (c074_q != 2'd0 || slow_active || cycle_d2_native_q ||
          (usb_paddle_poll_q || cycle_usb_native_q) ||
          d2_write_timing_active) ?
-                          SPEED_1MHZ : speed_mode;
+                          SPEED_1MHZ : run_mode;
 
     wire speed_ready =
         (eff_mode == SPEED_FULL || eff_mode == SPEED_TURBO) ? 1'b1 :
-        (eff_mode == SPEED_DIVIDED) ? (pace_cnt_q >= pace_divider) :
+        (eff_mode == SPEED_DIVIDED) ? (pace_cnt_q >= pace_last_q) :
                                       pace_tick_pending_q;
     wire retire_phase = legacy_cpu_q || acc_phase;
     wire pace_ok = speed_ready && retire_phase;
@@ -1421,7 +1446,7 @@ module vtw_core_top (
             turbo_mapping_q <= '0;
         end
         else begin
-            turbo_mode_q <= speed_mode;
+            turbo_mode_q <= run_mode;
             turbo_ramworks_q <= ramworks_en;
             turbo_post_wide_q <= post_main_wide_eff;
             turbo_overlay_q <= overlay_capture_armed;
@@ -1433,7 +1458,7 @@ module vtw_core_top (
     // External shadow writes and changes to write-through policy invalidate
     // both caches. No physical I/O, PSRAM, or card response is ever cached.
     wire turbo_remap = !core_res_n ||
-        (speed_mode != turbo_mode_q) || (ramworks_en != turbo_ramworks_q) ||
+        (run_mode != turbo_mode_q) || (ramworks_en != turbo_ramworks_q) ||
         (post_main_wide_eff != turbo_post_wide_q) ||
         (overlay_capture_armed != turbo_overlay_q) ||
         (turbo_mapping != turbo_mapping_q);
@@ -1813,7 +1838,7 @@ module vtw_core_top (
     logic [15:0] post_stage_addr_q;
     logic [7:0]  post_stage_wdata_q;
     wire video_selected = (video_record_enable === 1'b1) &&
-                          speed_mode == SPEED_TURBO;
+                          run_mode == SPEED_TURBO;
     logic video_mirror_mode_q;
     /* Memory-switch writes that the CPU does not wait for: RAMRD, RAMWRT,
      * ALTZP ($C002-$C005, $C008, $C009) and the RamWorks bank ($C073). The
@@ -2004,10 +2029,7 @@ module vtw_core_top (
     wire complete_status = (xstate_q == X_STATUS_DONE) && pace_ok &&
                            (!status_vbl_data_phase_q ||
                             status_vbl_sampled_q);
-    // MAX promises a four-clock guest cycle. A 65816 internal cycle skips
-    // both the address route and BRAM read stages, so enforce its cadence here.
-    wire complete_dead   = (xstate_q == X_DEAD) && pace_ok &&
-        (legacy_cpu_q || eff_mode != SPEED_FULL || pace_cnt_q >= 16'd3);
+    wire complete_dead   = (xstate_q == X_DEAD) && pace_ok;
 
     /* The prefetched byte is good when its cache entry was valid, its tag
      * matches, and the core now reads the byte at that same address. A
@@ -2466,7 +2488,10 @@ module vtw_core_top (
                 pace_tick_pending_q <= 1'b1;
             end
             if (core_en) begin
-                pace_cnt_q          <= '0;
+                // The 65816 retires on every other clock. When that made
+                // a divided cycle one clock long, the next is one short.
+                pace_cnt_q          <= (!legacy_cpu_q && eff_mode == SPEED_DIVIDED &&
+                                        pace_cnt_q >= pace_divider) ? 16'd1 : 16'd0;
                 pace_tick_pending_q <= 1'b0;
                 cnt_core_q          <= cnt_core_q + 32'd1;
             end

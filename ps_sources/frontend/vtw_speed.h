@@ -20,10 +20,11 @@ typedef struct {
     int count;
 } vtw_ladder_t;
 
-/* The bus controller paces both CPUs from the 133.33 MHz fabric clock.
- * The counter starts at zero on retirement, so 47 gives 48 fabric clocks.
- * The 65816 can retire only on alternate fabric edges and waits for each
- * FIFO reply outside TURBO. The labels are nominal speed settings. */
+/* The divider is the length of one guest cycle in 133.33 MHz fabric
+ * clocks: 47 gives 2.84 MHz and 5 gives 26.7 MHz. The bus controller paces
+ * the 65C02 and, from 16 clocks up, the 65816. Under 16 clocks and at
+ * 33 MHz the 65816 runs from its own cache and paces itself to the same
+ * mean. The labels are nominal speed settings. */
 #define VTW_IIGS_DIVIDER 47U
 #define VTW_65816_DEFAULT_SPEED { CARD_CTRL_VTW_SPEED_DIVIDED, VTW_IIGS_DIVIDER }
 
@@ -44,7 +45,7 @@ static inline vtw_ladder_t vtw_speed_ladder(vtw_cpu_t cpu)
         { CARD_CTRL_VTW_SPEED_DIVIDED, VTW_IIGS_DIVIDER, "2.8 MHz (IIgs)" },
         { CARD_CTRL_VTW_SPEED_DIVIDED, 19U, "7 MHz (TransWarp GS)" },
         { CARD_CTRL_VTW_SPEED_DIVIDED,  9U, "14 MHz" },
-        { CARD_CTRL_VTW_SPEED_DIVIDED,  4U, "28 MHz" },
+        { CARD_CTRL_VTW_SPEED_DIVIDED,  5U, "28 MHz" },
         { CARD_CTRL_VTW_SPEED_FULL,    VTW_IIGS_DIVIDER, "33 MHz" },
         { CARD_CTRL_VTW_SPEED_TURBO,   VTW_IIGS_DIVIDER, "TURBO" },
     };

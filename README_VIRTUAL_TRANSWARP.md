@@ -16,14 +16,27 @@ Each CPU saves its own speed. The 65816 starts at **2.8 MHz** (IIgs) and
 offers 1, 2.8, 7 (TransWarp GS), 14, 28 and 33 MHz, plus TURBO when enabled.
 The menu edits the selected CPU. USB speed keys act on the running CPU.
 Profiles from dev7 or earlier keep their saved speed for the 65C02 and
-start the 65816 at 2.8 MHz. The fixed rates are nominal. The 65816 waits
-for a bus-controller reply on each cycle outside TURBO, which limits the
-effective speed at the higher settings.
+start the 65816 at 2.8 MHz. The fixed rates are nominal: the divider is
+the length of a guest cycle in fabric clocks (133.33 MHz), so the 65816
+presets run at 2.84, 7.02, 14.8, 26.7 and 33.3 MHz. A profile that saved
+divider 4 for the old 28 MHz preset now runs at 33.3 MHz.
 
-In XSim, the ONE//e 65816 copied 16 bytes at 1.02, 2.78 and 6.67 effective
-MHz on the first three presets. The 14, 28 and 33 MHz presets each reached
-11.45 effective MHz on that loop. TURBO reached 99.63 effective MHz with a
-warm cache. These figures count guest cycles during eight copies.
+A reply from the bus controller takes the 65816 about twelve fabric clocks,
+so the controller paces it only from 16 clocks a cycle up (2.8 and 7 MHz).
+There an odd divider alternates between the two even counts beside it.
+At 14, 28 and 33 MHz the 65816 runs as in TURBO, from its own cache, and
+paces itself: each guest cycle is still one CPU cycle, and the mean cycle
+time is the one set. A cycle that waits for a reply runs late; the cycles
+after it make up at most twelve CPU clocks (120 ns). Code that misses the
+cache more often than that falls behind the set speed, never ahead.
+These presets share TURBO's memory rules in
+[README_TURBO.md](README_TURBO.md), without its shortened instructions.
+
+In XSim (`tb_vtw_native_65816`) a loop held in the cache took 30.00, 37.50,
+67.50, 142.50 and 352.42 ns a cycle at dividers 4, 5, 9, 19 and 47, and
+30.00 ns at 33 MHz. The 65C02 took 37.50, 142.50 and 382.41 ns at dividers
+5, 19 and 51. Before this change a divided cycle lasted one clock more than
+its divider, and the 65816 reached 11.45 MHz at most outside TURBO.
 
 ## Fixed Enhanced-//e acceleration
 

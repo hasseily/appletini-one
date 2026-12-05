@@ -3,12 +3,15 @@
 // Both must issue the same stores in the same order. The controller model
 // answers requests after random delays, offers cache fills at random,
 // sends needless notices, and moves the CPU between free and locked mode.
+// Each run sets a speed; the CPU must never run ahead of it by more than
+// the cycles the pacer may make up.
 module tb_vtw_acc_island;
     logic clk = 0, cclk = 0;
     always #3.75 clk = !clk;
     always #5 cclk = !cclk;
 
     logic res_n = 0, permit = 0;
+    logic [3:0] pace_clocks = 0;
     wire locked, ready, req_valid, req_respond, req_rw, req_vpa, req_vda, req_active;
     wire [23:0] req_addr;
     wire [15:0] req_pc;
@@ -21,7 +24,7 @@ module tb_vtw_acc_island;
 
     vtw_acc_island #(.FOLD_OPERANDS(1'b1)) dut (
         .cclk(cclk), .clk(clk), .res_n(res_n), .nmi_n(1'b1), .irq_n(1'b1),
-        .permit(permit), .locked(locked), .ready(ready),
+        .permit(permit), .locked(locked), .ready(ready), .pace_clocks(pace_clocks),
         .req_valid(req_valid), .req_respond(req_respond), .req_addr(req_addr), .req_pc(req_pc),
         .req_wdata(req_wdata), .req_rw(req_rw), .req_vpa(req_vpa), .req_vda(req_vda),
         .req_active(req_active), .req_ticks(req_ticks), .req_pop(req_pop),
@@ -142,10 +145,48 @@ module tb_vtw_acc_island;
         permit <= free_mode && ($urandom_range(0, 1999) != 0);
     end
 
+    // Guest cycles against the time the speed setting allows for them.
+    // 64 CPU clocks after the reset the setting has crossed; from there
+    // any stretch of N quarter-clocks holds at most N / cost cycles, and
+    // 48 quarters of saved time on top.
+    longint pace_quarters, pace_spent, pace_peak;
+    int pace_settle, paced_runs, pace_failures;
+    always @(posedge cclk) begin
+        if (!res_n) begin
+            pace_settle <= 0;
+            pace_quarters <= 0;
+            pace_spent <= 0;
+            pace_peak <= 0;
+        end else if (pace_settle < 64) begin
+            pace_settle <= pace_settle + 1;
+        end else if (pace_clocks != 0) begin
+            pace_quarters <= pace_quarters + 4;
+            if (dut.ce)
+                pace_spent <= pace_spent + longint'(3 * int'(pace_clocks));
+            // The most time ever in hand, against the time in hand now.
+            if (pace_quarters - pace_spent > pace_peak)
+                pace_peak <= pace_quarters - pace_spent;
+            if (pace_peak - (pace_quarters - pace_spent) > longint'(48 + 3 * int'(pace_clocks) + 4)) begin
+                if (pace_failures < 5)
+                    $display("FAIL: CPU ahead of its speed at %0t (pace %0d)", $time, pace_clocks);
+                pace_failures <= pace_failures + 1;
+            end
+        end
+    end
+
     initial begin
         for (int run = 0; run < 60; run++) begin
             salt = $urandom;
             res_n = 0;
+            case (run % 5)
+                0: pace_clocks = 0;
+                1: pace_clocks = 4;
+                2: pace_clocks = 5;
+                3: pace_clocks = 9;
+                default: pace_clocks = 15;
+            endcase
+            if (pace_clocks != 0)
+                paced_runs++;
             ref_rst_n = 0;
             dut_mem.delete();
             ref_mem.delete();
@@ -171,7 +212,8 @@ module tb_vtw_acc_island;
         end
         $display("island: %0d stores (%0d posted), %0d replies, %0d fills, %0d ticks, %0d failures",
                  stores, posted, replies, fills, ticks, failures);
-        if (failures == 0 && stores > 10000 && posted > 1000 && fills > 1000)
+        if (failures == 0 && pace_failures == 0 && paced_runs > 40 &&
+            stores > 10000 && posted > 1000 && fills > 1000)
             $display("VTW ACC ISLAND PASS");
         else
             $display("VTW ACC ISLAND FAIL");

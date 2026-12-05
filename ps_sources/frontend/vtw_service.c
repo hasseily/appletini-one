@@ -629,18 +629,16 @@ static uint8_t vtw_override_apply(const char *tag)
  * the bottom so a step up leaves it at 1 MHz and a step down stays. */
 static int vtw_eff_ladder_index(vtw_ladder_t ladder)
 {
-    const uint8_t mode = vtw_eff_mode();
+    uint8_t mode = vtw_eff_mode();
     const uint16_t div = vtw_eff_divider();
     int fastest_divided = 0;
 
-    if (mode == CARD_CTRL_VTW_SPEED_FULL) {
-        return (int)ladder.count - 2;
+    /* A saved custom divider of 4 runs at the 65816's 33 MHz FULL rate. */
+    if (g_active_cpu == VTW_CPU_65816 && mode == CARD_CTRL_VTW_SPEED_DIVIDED && div == 4U) {
+        mode = CARD_CTRL_VTW_SPEED_FULL;
     }
-    if (mode == CARD_CTRL_VTW_SPEED_TURBO) {
-        return (int)ladder.count - 1;
-    }
-    if (mode == CARD_CTRL_VTW_SPEED_1MHZ) {
-        return 0;
+    if (mode != CARD_CTRL_VTW_SPEED_DIVIDED) {
+        return vtw_preset_index(ladder, mode, div);
     }
     if (div >= VTW_SLUG_DIVIDER) {
         return -1;                      /* slug: below the ladder */

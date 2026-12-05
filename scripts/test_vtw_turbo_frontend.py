@@ -222,7 +222,7 @@ def main() -> int:
             assert(strcmp(config_menu_vtw_speed_label(&menu), "2.8 MHz (IIgs)") == 0);
             config_menu_vtw_cycle_speed(&menu, -1);
             const char *names[] = {"1 MHz", "2.8 MHz (IIgs)", "7 MHz (TransWarp GS)", "14 MHz",
-                                   "28 MHz", "33 MHz", "TURBO"};
+                                   "28 MHz", "33 MHz", "44.4 MHz", "TURBO"};
             config_menu_vtw_set_turbo_enabled(&menu, 1U);
             for (unsigned i = 0; i < sizeof(names)/sizeof(names[0]); ++i) {
                 assert(strcmp(config_menu_vtw_speed_label(&menu), names[i]) == 0);
@@ -235,6 +235,14 @@ def main() -> int:
             config_menu_vtw_cycle_speed(&menu, -1);
             config_menu_vtw_set_turbo_enabled(&menu, 0U);
             assert(menu.vtw_65816_speed.mode == CARD_CTRL_VTW_SPEED_FULL);
+            config_menu_vtw_cycle_speed(&menu, 1);
+            assert(strcmp(config_menu_vtw_speed_label(&menu), "44.4 MHz") == 0);
+            assert(applied_mode == CARD_CTRL_VTW_SPEED_DIVIDED && menu.vtw_65816_speed.divider == 3U);
+            assert(strstr(saved, "vtw.65816.speed.mode=1\n"));
+            assert(strstr(saved, "vtw.65816.pace.divider=3\n"));
+            parse_setting(&loaded, "vtw.65816.speed.mode", "1");
+            parse_setting(&loaded, "vtw.65816.pace.divider", "3");
+            assert(strcmp(config_menu_vtw_speed_label(&loaded), "44.4 MHz") == 0);
             config_menu_vtw_cycle_speed(&menu, 1);
             assert(menu.vtw_65816_speed.mode == CARD_CTRL_VTW_SPEED_1MHZ);
             parse_setting(&loaded, "vtw.65816.speed.mode", "1");

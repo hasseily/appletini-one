@@ -1,0 +1,324 @@
+`timescale 1ns / 1ps
+// The 65816 on its own clock, with a private read cache.
+//
+// The CPU clock cclk is unrelated to the bus controller's clock clk as far
+// as this module is concerned. Two FIFOs cross between them:
+//   requests (CPU to controller): one entry per bus cycle the controller
+//     must see, in order. Each carries the guest cycles spent since the
+//     entry before it.
+//   messages (controller to CPU): the reply to a blocking request, or a
+//     notice that cached bytes may be old.
+//
+// While the controller permits (free mode) the CPU runs from its cache:
+// a cached read or an internal cycle takes one clock and sends nothing,
+// and a bank-zero RAM store goes into the request FIFO without a wait.
+// Anything else is a blocking request: the CPU stops until the reply.
+// Without the permit (locked mode) every cycle is a blocking request and
+// the controller paces the CPU cycle by cycle.
+//
+// The cache holds bank-zero bytes outside $Cxxx, keyed by CPU address:
+// 128 words for pages 0 and 1 and 256 tagged words for the rest. The
+// controller fills a word with a reply. Entries carry a generation number;
+// a notice bumps the generation, which empties the cache in one clock.
+module vtw_acc_island #(
+    parameter bit STAGE_ADDRESS = 1'b1,
+    // Take an address operand along with its opcode when both sit in one
+    // cached word. This adds 1.3 ns to the path from the cache into the
+    // microcode register, too much for a 100 MHz clock on a Zynq-7020.
+    parameter bit FOLD_OPERANDS = 1'b0
+) (
+    // CPU domain.
+    input  logic        cclk,
+
+    // Controller domain.
+    input  logic        clk,
+    input  logic        res_n,          // low holds the CPU in reset
+    input  logic        nmi_n,
+    input  logic        irq_n,
+    // Level: the CPU may run from its cache. Low also stops it at the next
+    // cycle that needs a reply; locked reports that this has taken effect
+    // and that every request sent before it has reached the controller.
+    input  logic        permit,
+    output logic        locked,
+    // High once both sides are out of reset.
+    output logic        ready,
+
+    // Head of the request FIFO. req_pop retires it.
+    output logic        req_valid,
+    output logic        req_respond,
+    output logic [23:0] req_addr,
+    output logic [15:0] req_pc,
+    output logic [7:0]  req_wdata,
+    output logic        req_rw,
+    output logic        req_vpa,
+    output logic        req_vda,
+    output logic        req_active,
+    output logic [3:0]  req_ticks,
+    input  logic        req_pop,
+
+    // Reply to the request retired with req_respond set. reply_fill offers
+    // the whole word around the address; reply_writable says a CPU store
+    // to that word lands in the same memory a read comes from.
+    input  logic        reply_valid,
+    input  logic [7:0]  reply_data,
+    input  logic        reply_fill,
+    input  logic [31:0] reply_word,
+    input  logic        reply_writable,
+    input  logic        reply_free,
+    // Any clock: bytes the CPU may have cached changed, or the map did.
+    input  logic        invalidate
+);
+    // ------------------------------------------------------------------
+    // Resets. The CPU side leaves reset last and the controller side of
+    // the FIFOs waits for it.
+    // ------------------------------------------------------------------
+    wire crst_n;
+    reset_sync cpu_reset_sync_i (.clk(cclk), .arst_n(res_n), .srst_n(crst_n));
+    wire cpu_alive;
+    cdc_bit_sync cpu_alive_sync_i (.clk(clk), .resetn(res_n), .din(crst_n), .dout(cpu_alive));
+    wire fab_rstn = res_n && cpu_alive;
+    assign ready = fab_rstn;
+
+    wire permit_c, nmi_c, irq_c, locked_raw;
+    cdc_bit_sync permit_sync_i (.clk(cclk), .resetn(crst_n), .din(permit), .dout(permit_c));
+    // Interrupt lines idle high; the synchronizers reset low, which the
+    // CPU ignores while it is itself in reset.
+    cdc_bit_sync nmi_sync_i (.clk(cclk), .resetn(1'b1), .din(nmi_n), .dout(nmi_c));
+    cdc_bit_sync irq_sync_i (.clk(cclk), .resetn(1'b1), .din(irq_n), .dout(irq_c));
+    cdc_bit_sync locked_sync_i (.clk(clk), .resetn(fab_rstn), .din(locked_raw), .dout(locked));
+
+    // ------------------------------------------------------------------
+    // FIFOs.
+    // ------------------------------------------------------------------
+    localparam int REQ_WIDTH = 1 + 24 + 16 + 8 + 4 + 4;
+    logic                 c2f_push;
+    logic [REQ_WIDTH-1:0] c2f_data;
+    wire                  c2f_full;
+    wire [REQ_WIDTH-1:0]  req_head;
+    cdc_async_fifo #(.WIDTH(REQ_WIDTH), .ADDR_BITS(4)) request_fifo_i (
+        .wr_clk(cclk), .wr_rstn(crst_n), .wr_en(c2f_push), .wr_data(c2f_data),
+        .wr_full(c2f_full), .wr_room(),
+        .rd_clk(clk), .rd_rstn(fab_rstn), .rd_valid(req_valid), .rd_data(req_head),
+        .rd_pop(req_pop)
+    );
+    assign {req_respond, req_addr, req_pc, req_wdata,
+            req_rw, req_vpa, req_vda, req_active, req_ticks} = req_head;
+
+    // {notice only, old bytes, free, fill, writable, byte, word}
+    localparam int MSG_WIDTH = 5 + 8 + 32;
+    logic                 inv_pending_q;
+    wire                  inv_now = inv_pending_q || invalidate;
+    wire                  f2c_room;
+    wire                  inv_push = !reply_valid && inv_now && f2c_room;
+    wire [MSG_WIDTH-1:0]  f2c_wdata = reply_valid ?
+        {1'b0, inv_now, reply_free, reply_fill, reply_writable, reply_data, reply_word} :
+        {1'b1, 1'b1, 3'b000, 8'd0, 32'd0};
+    always_ff @(posedge clk) begin
+        if (!fab_rstn)
+            inv_pending_q <= 1'b0;
+        else
+            inv_pending_q <= inv_now && !reply_valid && !inv_push;
+    end
+    wire                  msg_valid;
+    wire [MSG_WIDTH-1:0]  msg_head;
+    logic                 msg_pop;
+    // A notice needs two free slots, so a reply always has room.
+    cdc_async_fifo #(.WIDTH(MSG_WIDTH), .ADDR_BITS(2), .ROOM(2)) message_fifo_i (
+        .wr_clk(clk), .wr_rstn(fab_rstn), .wr_en(reply_valid || inv_push), .wr_data(f2c_wdata),
+        .wr_full(), .wr_room(f2c_room),
+        .rd_clk(cclk), .rd_rstn(crst_n), .rd_valid(msg_valid), .rd_data(msg_head),
+        .rd_pop(msg_pop)
+    );
+    wire        msg_notice, msg_old, msg_free, msg_fill, msg_writable;
+    wire [7:0]  msg_byte;
+    wire [31:0] msg_word;
+    assign {msg_notice, msg_old, msg_free, msg_fill, msg_writable, msg_byte, msg_word} = msg_head;
+
+    // ------------------------------------------------------------------
+    // CPU.
+    // ------------------------------------------------------------------
+    wire [23:0] a;
+    wire [15:0] pc;
+    wire [7:0]  wdata;
+    wire        rw, vpa, vda, active, address_ready, fold;
+    logic       ce;
+    logic       sent_q;
+    wire [7:0]  l0_byte, l0_next;
+    wire        l0_next_valid;
+    P65C816 #(.SPLIT_READ(1), .STAGE_ADDRESS(STAGE_ADDRESS)) accelerator_cpu (
+        .CLK(cclk), .RST_N(crst_n), .CE(ce), .RDY_IN(1'b1),
+        .NMI_N(nmi_c), .IRQ_N(irq_c), .ABORT_N(1'b1),
+        // A cycle finishes from the cache or from a reply, never both, and
+        // sent_q says which before the cycle's address is known.
+        .D_IN(sent_q ? msg_byte : l0_byte),
+        .DIN_L0(l0_byte), .DIN_OTHER(msg_byte), .DIN_USE_L0(!sent_q),
+        .OPND_L0(l0_next), .OPND_OTHER(8'd0),
+        .OPND_VALID_L0(l0_next_valid), .OPND_VALID_OTHER(1'b0), .FOLD_ADDRESS(fold),
+        .ADDRESS_READY(address_ready), .D_OUT(wdata), .A_OUT(a), .WE(rw),
+        .VPA(vpa), .VDA(vda), .MLB(), .VPB(), .RDY_OUT(), .I_FLAG(),
+        .DEBUG_PC(pc), .BUS_ACTIVE(active)
+    );
+
+    // ------------------------------------------------------------------
+    // Cache. Generation 0 marks an empty entry, so the live generation
+    // runs 1 to 15. After 15 a walk empties every entry.
+    // ------------------------------------------------------------------
+    logic [3:0] epoch_q = 4'd1;
+    logic       wiping_q = 1'b0;
+    logic [7:0] wipe_index_q = 8'd0;
+
+    wire        low = a[15:9] == 7'd0;
+    wire        cacheable = a[23:16] == 8'h00 && a[15:12] != 4'hC;
+    // The main index folds in the tag, so that two buffers at the same
+    // offset in different pages do not share an entry.
+    wire [7:0]  main_slot = {a[9:4] ^ a[15:10], a[3:2]};
+    wire [6:0]  low_index = wiping_q ? wipe_index_q[6:0] : a[8:2];
+    wire [7:0]  main_index = wiping_q ? wipe_index_q : main_slot;
+
+    (* ram_style = "distributed" *) logic [4:0]  low_meta [0:127];    // {writable, epoch}
+    (* ram_style = "distributed" *) logic [10:0] main_meta [0:255];   // {writable, tag, epoch}
+    initial begin
+        for (int i = 0; i < 128; i++) low_meta[i] = '0;
+        for (int i = 0; i < 256; i++) main_meta[i] = '0;
+    end
+    wire [4:0]  low_entry = low_meta[a[8:2]];
+    wire [10:0] main_entry = main_meta[main_slot];
+    wire        low_hit = low_entry[3:0] == epoch_q;
+    wire        main_hit = main_entry[3:0] == epoch_q && main_entry[9:4] == a[15:10];
+    wire        present = cacheable && !wiping_q && (low ? low_hit : main_hit);
+    wire        writable = low ? low_entry[4] : main_entry[10];
+
+    logic       fill_write, store_write, drop_write;
+    wire [31:0] low_word, main_word;
+    for (genvar lane = 0; lane < 4; lane++) begin : g_lane
+        (* ram_style = "distributed" *) logic [7:0] low_mem [0:127];
+        (* ram_style = "distributed" *) logic [7:0] main_mem [0:255];
+        wire lane_write = fill_write || (store_write && a[1:0] == 2'(lane));
+        wire [7:0] lane_wdata = fill_write ? msg_word[8*lane +: 8] : wdata;
+        assign low_word[8*lane +: 8] = low_mem[a[8:2]];
+        assign main_word[8*lane +: 8] = main_mem[main_slot];
+        always_ff @(posedge cclk) begin
+            if (lane_write && low)
+                low_mem[a[8:2]] <= lane_wdata;
+            if (lane_write && !low)
+                main_mem[main_slot] <= lane_wdata;
+        end
+    end
+    wire [31:0] word = low ? low_word : main_word;
+    assign l0_byte = word[8*a[1:0] +: 8];
+    assign l0_next = a[1] ? word[31:24] : a[0] ? word[23:16] : word[15:8];
+
+    wire meta_write = wiping_q || fill_write || drop_write;
+    wire [3:0] meta_epoch = (wiping_q || drop_write) ? 4'd0 : epoch_q;
+    always_ff @(posedge cclk) begin
+        if (meta_write && (wiping_q || low))
+            low_meta[low_index] <= {msg_writable, meta_epoch};
+        if (meta_write && (wiping_q || !low))
+            main_meta[main_index] <= {msg_writable, a[15:10], meta_epoch};
+    end
+
+    // ------------------------------------------------------------------
+    // Cycle control.
+    // ------------------------------------------------------------------
+    logic       free_q;
+    logic [3:0] tick_q;
+    logic       boot_flush_q;
+
+    wire is_read = active && rw && (vpa || vda);
+    wire is_store = active && !rw && vda;
+    wire is_idle = !is_read && !is_store;
+    // Ticks owed are bounded: past 12 a free cycle needs a slot to report
+    // them, and it waits for one.
+    wire tick_report = tick_q >= 4'd8;
+    wire tick_block = tick_q >= 4'd12 && c2f_full;
+
+    wire can_free = free_q && !sent_q && address_ready && !wiping_q && !tick_block;
+    wire free_hit = can_free && is_read && present;
+    wire free_idle = can_free && is_idle;
+    wire free_store = can_free && is_store && cacheable && !c2f_full;
+    wire wants_store = free_q && is_store && cacheable;
+    wire need_reply = address_ready && !wiping_q && !sent_q &&
+                      !(free_q && ((is_read && present) || is_idle || wants_store));
+    wire send_blocking = need_reply && !c2f_full;
+    wire reply_now = sent_q && msg_valid && !msg_notice && !wiping_q;
+    assign ce = free_hit || free_idle || free_store || reply_now;
+
+    assign l0_next_valid = FOLD_OPERANDS && free_q && present && !low && a[1:0] != 2'd3;
+
+    wire [3:0] cycle_ticks = (free_hit && fold) ? 4'd2 : 4'd1;
+    wire [3:0] ticks_now = tick_q + cycle_ticks;
+    wire tick_only = (free_hit || free_idle) && tick_report && !c2f_full;
+    always_comb begin
+        c2f_push = send_blocking || free_store || tick_only;
+        // A tick report is an internal cycle with no reply.
+        c2f_data = tick_only ?
+            {1'b0, 24'd0, pc, 8'd0, 1'b1, 1'b0, 1'b0, 1'b1, ticks_now} :
+            {send_blocking, a, pc, wdata, rw, vpa, vda, active, ticks_now};
+    end
+
+    // A store that completes updates a cached word it can trust, and
+    // empties one it cannot.
+    wire store_done = ce && is_store && cacheable && present;
+    assign store_write = store_done && writable;
+    assign drop_write = store_done && !writable;
+    assign fill_write = reply_now && msg_fill && !msg_old && cacheable && is_read;
+
+    // A notice at the head is taken at once, also while a reply is awaited.
+    wire notice_now = msg_valid && msg_notice && !wiping_q;
+    assign msg_pop = reply_now || notice_now || (msg_valid && !msg_notice && !sent_q && !wiping_q);
+    wire flush = notice_now || (reply_now && msg_old) || (boot_flush_q && crst_n);
+
+    // The generation and the walk keep going through a CPU reset.
+    always_ff @(posedge cclk) begin
+        if (wiping_q) begin
+            wipe_index_q <= wipe_index_q + 8'd1;
+            if (wipe_index_q == 8'hFF) begin
+                wiping_q <= 1'b0;
+                epoch_q <= 4'd1;
+            end
+        end else if (flush) begin
+            if (epoch_q == 4'd15) begin
+                wiping_q <= 1'b1;
+                wipe_index_q <= 8'd0;
+            end else begin
+                epoch_q <= epoch_q + 4'd1;
+            end
+        end
+    end
+
+    logic [2:0] locked_count_q;
+    assign locked_raw = locked_count_q == 3'd7;
+    always_ff @(posedge cclk) begin
+        if (!crst_n) begin
+            sent_q <= 1'b0;
+            free_q <= 1'b0;
+            tick_q <= 4'd0;
+            boot_flush_q <= 1'b1;
+            locked_count_q <= 3'd0;
+        end else begin
+            if (!wiping_q)
+                boot_flush_q <= 1'b0;
+            if (send_blocking)
+                sent_q <= 1'b1;
+            else if (reply_now)
+                sent_q <= 1'b0;
+
+            if (reply_now)
+                free_q <= msg_free && permit_c;
+            else if (!permit_c)
+                free_q <= 1'b0;
+
+            if (c2f_push)
+                tick_q <= 4'd0;
+            else if (ce && !reply_now)
+                tick_q <= ticks_now;
+
+            // Requests sent while free need a few clocks to reach the
+            // controller. Report locked only after that.
+            if (free_q)
+                locked_count_q <= 3'd0;
+            else if (!locked_raw)
+                locked_count_q <= locked_count_q + 3'd1;
+        end
+    end
+endmodule

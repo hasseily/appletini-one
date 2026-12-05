@@ -70,5 +70,21 @@ package P65C816_pkg;
     logic [1:0]  VA;
   } MCode_r;
 
+  // Operand folding. These absolute and long modes all fetch the low
+  // address byte in state one; the direct modes add it to D there. mcode
+  // checks the complete control word of every opcode named here.
+  function automatic logic folds_address_byte(input logic [7:0] opcode);
+    return opcode[3:0] == 4'hD || opcode[3:0] == 4'hF || opcode[4:0] == 5'h19;
+  endfunction
+
+  function automatic logic starts_in_dbr(input logic [7:0] opcode);
+    return opcode[4:0] == 5'h1D || opcode[4:0] == 5'h19;
+  endfunction
+
+  function automatic logic folds_direct_page(input logic [7:0] opcode);
+    return opcode[3:0] == 4'h1 || opcode[3:0] == 4'h5 ||
+           opcode[3:0] == 4'h6 || opcode[3:0] == 4'h7 || opcode[4:0] == 5'h12;
+  endfunction
+
 endpackage // P65C816_pkg
 `endif //  `ifndef _P65C816_PKG

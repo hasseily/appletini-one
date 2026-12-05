@@ -6,6 +6,7 @@ cdc_bus_sampled.sv
 cdc_pulse_toggle.sv
 cdc_handshake_reg.sv
 reset_sync.sv
+cdc_async_fifo.sv
 audio_i2s_tone.sv
 audio_i2s_pcm_tx.sv
 audio_spdif_pcm_tx.sv
@@ -43,6 +44,7 @@ apple/vtw_shadow.sv
 apple/vtw_shadow_host_port.sv
 apple/vtw_copy_engine.sv
 apple/vtw_turbo_cache.sv
+apple/vtw_acc_island.sv
 apple/vtw_video_coalescer.sv
 apple/vtw_video_policy.sv
 apple/vtw_video_bank_sync.sv

@@ -40,6 +40,11 @@ module AddrGen
    input [7:0]         DR,
    input [7:0]         DBR,
    input               e6502,
+   // A folded fetch takes the opcode and its low address byte on one edge.
+   input               fold_address,
+   input               fold_dbr,
+   input               fold_direct,
+   input [7:0]         operand_low,
    output logic [15:0] PC,
    output logic [16:0] AA,
    output logic [7:0]  AB,
@@ -114,8 +119,8 @@ module AddrGen
       begin
          if (EN == 1'b1)
          begin
-            PCOffset <= ({D_IN, DR});
-            PCr <= NextPC;
+            PCOffset <= fold_address ? {operand_low, D_IN} : {D_IN, DR};
+            PCr <= fold_address ? PCr + 16'd2 : NextPC;
          end
       end
    end
@@ -290,6 +295,22 @@ module AddrGen
                default :
                   ;
             endcase
+
+            // The folded fetch does the work of the skipped state one.
+            if (fold_address) begin
+               if (fold_direct) begin
+                  // D has a zero low byte, so adding the operand has no carry.
+                  DL <= operand_low;
+                  DH <= D[15:8];
+                  AAHCarry <= 1'b0;
+                  SavedCarry <= 1'b0;
+               end else begin
+                  AAL <= operand_low;
+                  SavedCarry <= 1'b0;
+                  if (fold_dbr)
+                     AB <= DBR;
+               end
+            end
          end
       end
 

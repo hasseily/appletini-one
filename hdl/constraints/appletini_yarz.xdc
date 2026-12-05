@@ -704,9 +704,19 @@ set_property CFGBVS VCCO [current_design]
 # End of Constraints
 ################################################################################
 
-# ONE//e 65816. The BUFGCE passes one full high pulse in every two fabric
-# periods. Time all fabric/CPU crossings against their common source.
-# On 7-series the netlist maps BUFGCE.I to BUFGCTRL.I0.
-create_generated_clock -name onee_cpu_clk -edges {1 2 5} \
-    -source [get_pins -quiet {apple_top_i/vtw_core_top_i/acc_clock_buffer/I apple_top_i/vtw_core_top_i/acc_clock_buffer/I0}] \
-    [get_pins apple_top_i/vtw_core_top_i/acc_clock_buffer/O]
+# ONE//e 65816. It runs on its own 100 MHz clock. Everything between that
+# clock and the fabric clock goes through the FIFOs and synchronizers of
+# vtw_acc_island, which treat the two clocks as unrelated. Bound the delay
+# of each crossing so the Gray pointers and FIFO words settle well inside
+# one period of either clock.
+set_max_delay -datapath_only 5.000 \
+    -from [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0] \
+    -to [get_clocks clk_out3_zynq_ps_bd_clk_wiz_1_0]
+set_max_delay -datapath_only 5.000 \
+    -from [get_clocks clk_out3_zynq_ps_bd_clk_wiz_1_0] \
+    -to [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0]
+# A FIFO word is written at least two reader clocks before the reader may
+# use it. Its path from the RAM runs on into the reader's logic, so give it
+# a bound of its own, still below two periods of the faster clock.
+set_max_delay -datapath_only 10.000 \
+    -from [get_cells -hierarchical -filter {NAME =~ *acc_island_i/*_fifo_i/mem_reg*}]

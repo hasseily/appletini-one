@@ -180,7 +180,7 @@ def test_usb_keyboard_and_keypad_emit_bindable_sources() -> None:
     source = read(USB_HID_C)
 
     for token in [
-        "typedef uint16_t usb_hid_menu_source_t;",
+        "typedef uint32_t usb_hid_menu_source_t;",
         "USB_HID_MENU_SOURCE_KEY_BASE",
         "usb_hid_menu_source_from_keyboard_usage(uint8_t usage)",
         "usb_hid_menu_source_is_keyboard(usb_hid_menu_source_t source)",
@@ -209,7 +209,7 @@ def test_onee_uses_fixed_keyboard_controls_and_blocks_menu_leakage() -> None:
     frontend_main = read(FRONTEND_MAIN_C)
     fixed = function_body(controls, "onee_usb_fixed_keyboard_action")
     active = function_body(fixed_mode, "onee_usb_fixed_mode_active")
-    keyboard = function_body(source, "hid_process_keyboard_usages")
+    keyboard = function_body(source, "hid_forward_keyboard_usages") + function_body(source, "hid_update_keyboard_menu")
     selection = function_body(frontend_main, "ui_onee_selected")
     pause_sync = function_body(frontend_main, "ui_sync_onee_menu_pause")
     policy = function_body(onee_service, "onee_service_update_ui_policy")

@@ -10,8 +10,8 @@
 
 #define APPLETINI_USB_HID_MAX_APPLICATIONS 16U
 #define APPLETINI_USB_HID_MAX_COLLECTION_DEPTH 16U
-#define APPLETINI_USB_HID_MAX_KEYBOARD_ITEMS 16U
-#define APPLETINI_USB_HID_MAX_KEYBOARD_USAGES 64U
+#define APPLETINI_USB_HID_MAX_KEYBOARD_ITEMS 32U
+#define APPLETINI_USB_HID_MAX_KEYBOARD_USAGES 128U
 #define APPLETINI_USB_HID_NO_APPLICATION UINT8_MAX
 enum {
     APPLETINI_USB_HID_APPLICATION_GAMEPAD = 1U,
@@ -26,108 +26,108 @@ typedef struct {
     uint16_t usage_page, usage;
     uint8_t capabilities;
 } appletini_usb_hid_application_t;
+/* Local usages and usage ranges share one ordered list in HID. */
+typedef struct {
+    uint32_t first, last;
+} appletini_usb_usage_range_t;
 typedef struct {
     struct usbh_hid_report_item item;
-    uint8_t application, usage_index, usage_count;
+    uint8_t usage_index, usage_count, has_keys;
 } appletini_usb_hid_keyboard_item_t;
 typedef struct {
     appletini_usb_hid_application_t applications[APPLETINI_USB_HID_MAX_APPLICATIONS];
     uint8_t application_count;
     /* Index in applications[], for each retained report_items[] entry. */
     uint8_t field_application[CONFIG_USB_HID_MAX_REPORT_ITEMS];
-    /* Keyboard arrays/bitmaps are compact chunks, outside the axis budget.
-     * usage_count==0 selects the item's range; otherwise use keyboard_usages.
-     * Explicit usages preserve their order, including nonconsecutive keys. */
+    /* Keep one chunk per input item, including large selector arrays. */
     appletini_usb_hid_keyboard_item_t keyboard_items[APPLETINI_USB_HID_MAX_KEYBOARD_ITEMS];
-    uint16_t keyboard_usages[APPLETINI_USB_HID_MAX_KEYBOARD_USAGES];
-    uint8_t keyboard_item_count, keyboard_usage_count;
+    appletini_usb_usage_range_t keyboard_usages[APPLETINI_USB_HID_MAX_KEYBOARD_USAGES];
+    uint8_t keyboard_item_count, keyboard_usage_count, has_keyboard_controls;
+    /* One-based cache index for each report ID with keyboard inputs. */
+    uint8_t keyboard_report_index[256];
     uint16_t input_bits[256];
 } appletini_usb_hid_descriptor_meta_t;
 
-/* For a Variable item, index is the field number. For an Array, it is the
- * reported selector minus logical_min (validate that subtraction first).
- * Variables repeat the last usage; out-of-range array selectors mean no key. */
-static inline uint16_t appletini_usb_hid_keyboard_usage(const appletini_usb_hid_descriptor_meta_t *meta,
-    const appletini_usb_hid_keyboard_item_t *keyboard, uint32_t index)
+static inline uint32_t appletini_usb_hid_usage_at(const appletini_usb_usage_range_t *ranges,
+    unsigned count, uint32_t index, uint8_t variable)
 {
-    const struct usbh_hid_report_item *item = &keyboard->item;
-    const uint8_t variable = (item->report_flags & HID_MAINITEM_VARIABLE) != 0U;
-    if (keyboard->usage_count != 0U) {
-        if (index >= keyboard->usage_count) {
-            if (!variable) return 0;
-            index = keyboard->usage_count - 1U;
-        }
-        return meta->keyboard_usages[keyboard->usage_index + index];
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t span = ranges[i].last - ranges[i].first;
+        if (index <= span) return ranges[i].first + index;
+        index -= span + 1U;
     }
-    const uint32_t count = (uint32_t)item->attribute.usage_max - item->attribute.usage_min + 1U;
-    if (index >= count) {
-        if (!variable) return 0;
-        index = count - 1U;
-    }
-    return (uint16_t)(item->attribute.usage_min + index);
+    return variable && count ? ranges[count - 1U].last : 0U;
 }
 
-static inline int appletini_usb_hid_add_keyboard_item(appletini_usb_hid_descriptor_meta_t *meta,
-    const struct usbh_hid_report_item_attribute *globals, uint32_t flags,
-    uint32_t offset, uint32_t count, uint8_t application,
-    const uint32_t *usages, unsigned usage_count, uint16_t usage_min, uint16_t usage_max)
+static inline uint8_t appletini_usb_hid_key_range(const appletini_usb_hid_application_t *app,
+    const appletini_usb_usage_range_t *range, uint8_t vendor_button)
 {
-    if (meta->keyboard_item_count == APPLETINI_USB_HID_MAX_KEYBOARD_ITEMS ||
-        usage_count > APPLETINI_USB_HID_MAX_KEYBOARD_USAGES - meta->keyboard_usage_count) return -1;
-    appletini_usb_hid_keyboard_item_t *keyboard = &meta->keyboard_items[meta->keyboard_item_count++];
-    keyboard->item.report_type = HID_REPORT_INPUT;
-    keyboard->item.report_flags = (uint16_t)flags;
-    keyboard->item.report_bit_offset = offset;
-    keyboard->item.attribute = *globals;
-    keyboard->item.attribute.report_count = count;
-    keyboard->item.attribute.usage_page = HID_USAGE_PAGE_KEYBOARD_KEYPAD;
-    keyboard->item.attribute.usage_min = usage_min;
-    keyboard->item.attribute.usage_max = usage_max;
-    keyboard->application = application;
-    keyboard->usage_index = meta->keyboard_usage_count;
-    keyboard->usage_count = (uint8_t)usage_count;
-    for (unsigned i = 0; i < usage_count; ++i)
-        meta->keyboard_usages[meta->keyboard_usage_count++] =
-            (usages[i] >> 16U) == HID_USAGE_PAGE_KEYBOARD_KEYPAD ? (uint16_t)usages[i] : 0;
-    return 0;
+    const uint16_t page = (uint16_t)(range->first >> 16);
+    const uint8_t keyboard_app = (app->capabilities & APPLETINI_USB_HID_APPLICATION_KEYBOARD) ||
+        app->usage_page == HID_USAGE_PAGE_CONSUMER || app->usage_page == HID_USAGE_PAGE_TELEPHONY ||
+        (app->usage_page == HID_USAGE_PAGE_GENERIC_DESKTOP_CONTROLS && app->usage == HID_DESKTOP_USAGE_CONTROL);
+    if (page == HID_USAGE_PAGE_KEYBOARD_KEYPAD) return 1U;
+    if (page == HID_USAGE_PAGE_CONSUMER) {
+        /* Pointer AC Pan belongs to the existing horizontal scroll path. */
+        return keyboard_app || range->first != 0x000c0238U || range->last != range->first;
+    }
+    if (!keyboard_app) {
+        /* A separate vendor interface may declare physical switches. Opaque
+         * byte streams on the same kind of interface have no key mapping. */
+        return vendor_button && app->usage_page >= 0xff00U && page >= 0xff00U;
+    }
+    if (page == HID_USAGE_PAGE_BUTTON) {
+        /* Axis-bearing devices already expose their buttons as controller bindings. */
+        return !(app->capabilities & APPLETINI_USB_HID_APPLICATION_AXIS);
+    }
+    if (page == HID_USAGE_PAGE_GENERIC_DESKTOP_CONTROLS) {
+        return (uint16_t)range->last >= 0x80U ||
+            ((uint16_t)range->first <= HID_DESKTOP_USAGE_WHEEL &&
+             (uint16_t)range->last >= HID_DESKTOP_USAGE_DIAL);
+    }
+    return page == HID_USAGE_PAGE_TELEPHONY || page >= 0xff00U;
 }
 
 static inline int appletini_usb_hid_retain_keyboard(appletini_usb_hid_descriptor_meta_t *meta,
     const struct usbh_hid_report_item_attribute *globals, uint32_t flags,
-    uint32_t offset, uint8_t application, const uint32_t *usages,
-    unsigned usage_count, uint32_t usage_min, uint32_t usage_max, uint8_t have_range)
+    uint32_t offset, const appletini_usb_hid_application_t *app,
+    const appletini_usb_usage_range_t *ranges, unsigned count)
 {
-    if (globals->report_count == 0U) return 0;
-    if (usage_count == 0U) {
-        if (have_range != 3U || usage_max < usage_min ||
-            (usage_min >> 16U) != HID_USAGE_PAGE_KEYBOARD_KEYPAD ||
-            (usage_max >> 16U) != HID_USAGE_PAGE_KEYBOARD_KEYPAD) return 0;
-        return appletini_usb_hid_add_keyboard_item(meta, globals, flags, offset,
-            globals->report_count, application, NULL, 0, (uint16_t)usage_min, (uint16_t)usage_max);
+    const uint8_t vendor_button = globals->report_size == 1U &&
+        globals->logical_min == 0 && globals->logical_max == 1 &&
+        (flags & (HID_MAINITEM_VARIABLE | HID_MAINITEM_RELATIVE)) == HID_MAINITEM_VARIABLE;
+    uint8_t has_keys = 0U, has_controls = 0U;
+    for (unsigned i = 0; i < count; ++i) {
+        if (!appletini_usb_hid_key_range(app, &ranges[i], vendor_button)) continue;
+        if ((ranges[i].first >> 16) == HID_USAGE_PAGE_KEYBOARD_KEYPAD) {
+            has_keys |= (uint16_t)ranges[i].first < 256U;
+            has_controls |= (uint16_t)ranges[i].last >= 256U;
+        } else {
+            has_controls = 1U;
+        }
     }
-    if ((flags & HID_MAINITEM_VARIABLE) == 0U) {
-        unsigned key_usages = 0;
-        for (unsigned i = 0; i < usage_count; ++i)
-            if ((usages[i] >> 16U) == HID_USAGE_PAGE_KEYBOARD_KEYPAD) ++key_usages;
-        if (key_usages == 0U) return 0;
-        return appletini_usb_hid_add_keyboard_item(meta, globals, flags, offset,
-            globals->report_count, application, usages, usage_count, 0, 0);
-    }
-    /* Explicit variable fields may mix pages. Keep each run of keyboard
-     * fields with its original bit offset; other fields stay in their path. */
-    for (uint32_t field = 0; field < globals->report_count;) {
-        const uint32_t first = field;
-        const unsigned usage_index = field < usage_count ? field : usage_count - 1U;
-        if ((usages[usage_index] >> 16U) != HID_USAGE_PAGE_KEYBOARD_KEYPAD) { ++field; continue; }
-        do {
-            ++field;
-        } while (field < globals->report_count &&
-            (usages[field < usage_count ? field : usage_count - 1U] >> 16U) == HID_USAGE_PAGE_KEYBOARD_KEYPAD);
-        const unsigned available = usage_count - usage_index;
-        const unsigned retained = field - first < available ? field - first : available;
-        if (appletini_usb_hid_add_keyboard_item(meta, globals, flags,
-            offset + first * globals->report_size, field - first, application,
-            usages + usage_index, retained, 0, 0) < 0) return -1;
+    if ((!has_keys && !has_controls) || !globals->report_count) return 0;
+    if (meta->keyboard_item_count == APPLETINI_USB_HID_MAX_KEYBOARD_ITEMS ||
+        count > APPLETINI_USB_HID_MAX_KEYBOARD_USAGES - meta->keyboard_usage_count) return -1;
+    appletini_usb_hid_keyboard_item_t *keyboard = &meta->keyboard_items[meta->keyboard_item_count++];
+    if (!meta->keyboard_report_index[globals->report_id])
+        meta->keyboard_report_index[globals->report_id] = meta->keyboard_item_count;
+    keyboard->item.report_type = HID_REPORT_INPUT;
+    keyboard->item.report_flags = (uint16_t)flags;
+    keyboard->item.report_bit_offset = offset;
+    keyboard->item.attribute = *globals;
+    keyboard->usage_index = meta->keyboard_usage_count;
+    keyboard->usage_count = (uint8_t)count;
+    keyboard->has_keys = has_keys;
+    meta->has_keyboard_controls |= has_controls;
+    for (unsigned i = 0; i < count; ++i) {
+        appletini_usb_usage_range_t range = ranges[i];
+        if (!appletini_usb_hid_key_range(app, &range, vendor_button)) {
+            /* Keep selector positions for fields routed to a different device. */
+            range.last -= range.first;
+            range.first = 0U;
+        }
+        meta->keyboard_usages[meta->keyboard_usage_count++] = range;
     }
     return 0;
 }
@@ -156,7 +156,8 @@ static inline int appletini_usb_hid_descriptor_pass(const uint8_t *data,
 {
     struct usbh_hid_report_item_attribute globals = {0}, stack[8];
     uint32_t offsets[256][3] = {{0}};
-    uint32_t usages[64], usage_min = 0, usage_max = 0;
+    appletini_usb_usage_range_t usages[64];
+    uint32_t usage_min = 0, usage_max = 0;
     unsigned usage_count = 0, stack_count = 0, depth = 0;
     uint8_t ancestry[APPLETINI_USB_HID_MAX_COLLECTION_DEPTH];
     uint8_t application = APPLETINI_USB_HID_NO_APPLICATION, application_count = 0;
@@ -207,9 +208,15 @@ static inline int appletini_usb_hid_descriptor_pass(const uint8_t *data,
             switch (tag) {
             case 0:
                 if (usage_count == 64U) return -1;
-                usages[usage_count++] = usage; break;
+                usages[usage_count++] = (appletini_usb_usage_range_t){usage, usage}; break;
             case 1: usage_min = usage; have_range = 1; break;
-            case 2: usage_max = usage; have_range |= 2; break;
+            case 2:
+                if (have_range != 1U || usage < usage_min ||
+                    (usage >> 16) != (usage_min >> 16) || usage_count == 64U) return -1;
+                usage_max = usage;
+                have_range = 3U;
+                usages[usage_count++] = (appletini_usb_usage_range_t){usage_min, usage};
+                break;
             case 3: case 4: case 5: case 7: case 8: case 9: break;
             default: return -1;
             }
@@ -221,7 +228,7 @@ static inline int appletini_usb_hid_descriptor_pass(const uint8_t *data,
                     if (application_count == APPLETINI_USB_HID_MAX_APPLICATIONS) return -1;
                     application = application_count++;
                     if (!retain) {
-                        const uint32_t usage = usage_count != 0U ? usages[0] :
+                        const uint32_t usage = usage_count != 0U ? usages[0].first :
                             (have_range & 1U) != 0U ? usage_min : 0;
                         appletini_usb_hid_application_t *app = &meta->applications[application];
                         app->usage_page = (uint16_t)(usage >> 16U);
@@ -242,13 +249,9 @@ static inline int appletini_usb_hid_descriptor_pass(const uint8_t *data,
                     globals.report_size != 0U && application != APPLETINI_USB_HID_NO_APPLICATION) {
                     appletini_usb_hid_application_t *app = &meta->applications[application];
                     if (retain && appletini_usb_hid_retain_keyboard(meta, &globals, value,
-                        *offset, application, usages, usage_count, usage_min, usage_max, have_range) < 0) return -1;
+                        *offset, app, usages, usage_count) < 0) return -1;
                     for (uint32_t field = 0; field < globals.report_count; ++field) {
-                        uint32_t usage = 0;
-                        if (usage_count != 0U)
-                            usage = usages[field < usage_count ? field : usage_count - 1U];
-                        else if (have_range == 3U && usage_max >= usage_min)
-                            usage = field <= usage_max - usage_min ? usage_min + field : usage_max;
+                        const uint32_t usage = appletini_usb_hid_usage_at(usages, usage_count, field, 1U);
                         const uint16_t page = (uint16_t)(usage >> 16U);
                         const uint16_t id = (uint16_t)usage;
                         const uint8_t variable = (value & HID_MAINITEM_VARIABLE) != 0U;

@@ -108,6 +108,24 @@ int main(void){
  CHECK(normal_keys==1&&last_normal==UI_KEY_RIGHT,"custom keyboard mapping outside editor remains unchanged");
  open_save();menu.usb_binding_capture=CONFIG_MENU_USB_BIND_ACTION_OK;ui_sync_usb_menu_capture(&menu);key((HID_KBD_USAGE_A+2U),0);
  CHECK(captures==1&&captured==usb_hid_menu_source_from_keyboard_usage((HID_KBD_USAGE_A+2U))&&!menu.profile_name_editor_text[0],"binding capture wins over name text");
+ /* Consumer usage 0x0229 shares its low byte with keyboard Escape. */
+ setup(1,0,1);
+ usb_hid_slot_t *combo = &g_hid_slots[0];
+ static const uint8_t media_desc[]={5,12,9,1,0xa1,1,0x19,0,0x2a,255,2,
+     0x15,0,0x26,255,2,0x75,16,0x95,1,0x81,0,0xc0};
+ const uint8_t media_key[]={0x29,2}, media_up[]={0,0};
+ CHECK(appletini_usb_parse_input_descriptor(media_desc,sizeof(media_desc),&combo->report_info,
+     &combo->descriptor_meta)==0,"consumer descriptor parses");
+ combo->boot_keyboard=0;combo->report_info_valid=1;
+ menu.usb_menu_bindings[CONFIG_MENU_USB_BIND_ACTION_RIGHT]=0x000c0229;
+ ui_sync_usb_menu_capture(&menu);
+ hid_process_report(combo,media_key,sizeof(media_key));drain();
+ CHECK(normal_keys==1&&last_normal==UI_KEY_RIGHT,"media control uses its binding in fixed ONEe mode");
+ hid_process_report(combo,media_up,sizeof(media_up));
+ open_save();hid_process_report(combo,media_key,sizeof(media_key));drain();
+ CHECK(menu.profile_name_editor_active&&!menu.profile_name_editor_text[0]&&normal_keys==1,
+     "media source cannot masquerade as Escape or type in a name editor");
+ puts("PASS full-width consumer control routes to its menu binding and leaves editor text alone");
  puts("PASS physical Apple keyboard, unchanged custom mapping outside text and binding capture precedence");
  setup(1,0,1);menu.item_focus=2;
  ui_handle_input_with_config(&ui,&menu,(ui_input_t){UI_KEY_ENTER,1,0});

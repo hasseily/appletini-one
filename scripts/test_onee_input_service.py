@@ -256,7 +256,7 @@ def test_vtw_gate_and_menu_joystick_lifetime() -> None:
 def test_hid_parser_feeds_boot_keyboard_and_absolute_joystick() -> None:
     source = read(USB_C)
     keyboard = between(source,
-                       "static void hid_process_keyboard_usages",
+                       "static uint8_t hid_forward_keyboard_usages",
                        "static void hid_process_boot_keyboard_report")
     report = between(source,
                      "static void hid_process_report_protocol_report",

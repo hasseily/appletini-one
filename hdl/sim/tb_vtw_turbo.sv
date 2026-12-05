@@ -576,6 +576,38 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         sh_write(18'h0A100, 8'h00);
     endtask
 
+    // Guest cycles of either CPU.
+    longint guest_cycles = 0;
+    always @(posedge clk)
+        if (request_65c02 && dut.core_en)
+            guest_cycles++;
+    always @(posedge cpu_clk)
+        if (!request_65c02 && dut.acc_island_i.ce)
+            guest_cycles++;
+
+    // Mean time of one guest cycle in a loop that needs no bus cycle,
+    // against the time the speed setting asks for.
+    task automatic check_cycle_time(input logic [1:0] mode, input logic [15:0] divider,
+                                    input real want_ns);
+        longint first;
+        realtime start;
+        real got_ns;
+        begin_program(mode);
+        pace_divider = divider;
+        immediate(8'hA9, 8'h00);
+        absolute(8'h4C, 16'hF002);
+        start_program();
+        #100us;
+        first = guest_cycles;
+        start = $realtime;
+        #400us;
+        got_ns = ($realtime - start) / real'(guest_cycles - first);
+        $display("VTW PACE %s mode %0d divider %0d: %0.2f ns a cycle, want %0.2f",
+                 request_65c02 ? "65C02" : "65816", mode, divider, got_ns, want_ns);
+        check(got_ns > want_ns * 0.995 && got_ns < want_ns * 1.005,
+              "guest cycle time does not match the speed setting");
+    endtask
+
     task automatic ramworks_program;
         integer n;
         integer core_before;
@@ -2297,6 +2329,18 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
                       marker_value[2] == 8'h51 && dut.acc_island_i.accelerator_cpu.EF,
                       "native long call or return to emulation failed");
             end
+            // The 65816 keeps each speed setting: at MAX and under 16
+            // clocks from its own cache, above that through the controller,
+            // where an odd count alternates between the even ones beside it.
+            check_cycle_time(2'd0, 16'd47, 30.0);
+            check_cycle_time(2'd1, 16'd4, 30.0);
+            check_cycle_time(2'd1, 16'd5, 37.5);
+            check_cycle_time(2'd1, 16'd9, 67.5);
+            check_cycle_time(2'd1, 16'd15, 112.5);
+            check_cycle_time(2'd1, 16'd16, 120.0);
+            check_cycle_time(2'd1, 16'd19, 142.5);
+            check_cycle_time(2'd1, 16'd20, 150.0);
+            check_cycle_time(2'd1, 16'd47, 352.5);
             // Exercise the line-port handoff used by ARM storage transfers.
             // The same byte offset in RamWorks and native bank one must
             // stay separate across a flush, resize and restart.
@@ -2394,6 +2438,11 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
             $display("VTW NATIVE 65816 PASS");
             $finish;
         end
+        // A divided 65C02 cycle lasts as many clocks as the divider says.
+        check_cycle_time(2'd0, 16'd37, 30.0);
+        check_cycle_time(2'd1, 16'd5, 37.5);
+        check_cycle_time(2'd1, 16'd19, 142.5);
+        check_cycle_time(2'd1, 16'd51, 382.5);
         benchmark(2'd0, 16'h9000, max_cold, max_hot);
         benchmark(2'd3, 16'h9000, turbo_cold, turbo_hot);
         check(turbo_cold < max_cold, "cold TURBO program was not faster than MAX");
@@ -2472,7 +2521,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
 `endif
 
     initial begin
-        if (NATIVE_BANK_TEST) #2ms;
+        if (NATIVE_BANK_TEST) #8ms;
         else #50ms;
         $fatal(1, "VTW TURBO FAIL: timeout PC=%h state=%d flush=%b hold=%b dirty=%b line=%h run=%b",
                dut.dbg_core_pc, dut.xstate_q, arm_rw_flush_done, arm_rw_hold_state,

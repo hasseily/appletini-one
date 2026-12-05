@@ -16,6 +16,10 @@
 // Without the permit (locked mode) every cycle is a blocking request and
 // the controller paces the CPU cycle by cycle.
 //
+// pace_clocks sets a speed for free mode: one guest cycle for that many
+// controller clocks, on average. A cycle that waited for a reply is made
+// up by the cycles after it, up to twelve CPU clocks of lost time.
+//
 // The cache holds bank-zero bytes outside $Cxxx, keyed by CPU address:
 // 128 words for pages 0 and 1 and 256 tagged words for the rest. The
 // controller fills a word with a reply. Entries carry a generation number;
@@ -40,6 +44,10 @@ module vtw_acc_island #(
     // and that every request sent before it has reached the controller.
     input  logic        permit,
     output logic        locked,
+    // Controller clocks for one guest cycle; 0 runs every CPU clock. The
+    // CPU clock is taken as 4/3 of the controller clock period (100 and
+    // 133.33 MHz). Held steady; a change may take a few clocks to apply.
+    input  logic [3:0]  pace_clocks,
     // High once both sides are out of reset.
     output logic        ready,
 
@@ -86,6 +94,22 @@ module vtw_acc_island #(
     cdc_bit_sync nmi_sync_i (.clk(cclk), .resetn(1'b1), .din(nmi_n), .dout(nmi_c));
     cdc_bit_sync irq_sync_i (.clk(cclk), .resetn(1'b1), .din(irq_n), .dout(irq_c));
     cdc_bit_sync locked_sync_i (.clk(clk), .resetn(fab_rstn), .din(locked_raw), .dout(locked));
+
+    // The speed setting changes rarely. Take a new value only when two
+    // samples in a row agree, so a change of several bits lands whole.
+    wire [3:0] pace_sync;
+    for (genvar bit_index = 0; bit_index < 4; bit_index++) begin : g_pace_sync
+        cdc_bit_sync pace_sync_i (.clk(cclk), .resetn(crst_n),
+                                  .din(pace_clocks[bit_index]), .dout(pace_sync[bit_index]));
+    end
+    logic [3:0] pace_seen_q, pace_clocks_q;
+    always_ff @(posedge cclk) begin
+        pace_seen_q <= pace_sync;
+        if (!crst_n)
+            pace_clocks_q <= 4'd0;
+        else if (pace_seen_q == pace_sync)
+            pace_clocks_q <= pace_sync;
+    end
 
     // ------------------------------------------------------------------
     // FIFOs.
@@ -232,7 +256,31 @@ module vtw_acc_island #(
     wire tick_report = tick_q >= 4'd8;
     wire tick_block = tick_q >= 4'd12 && c2f_full;
 
-    wire can_free = free_q && !sent_q && address_ready && !wiping_q && !tick_block;
+    // Pacing, in quarters of a CPU clock. Each clock earns four; a guest
+    // cycle costs three for each controller clock it should last. The
+    // balance stops at one cycle plus twelve clocks. Both outcomes of this
+    // clock are worked out before ce selects one.
+    localparam int PACE_SPARE = 48;
+    logic [5:0] pace_cost_q;
+    logic [6:0] pace_credit_q;
+    logic       pace_ok_q;
+    wire [6:0]  pace_cap = 7'(pace_cost_q) + 7'(PACE_SPARE);
+    wire [7:0]  pace_sum = 8'(pace_credit_q) + 8'd4;
+    wire [6:0]  pace_gain = (pace_sum > 8'(pace_cap)) ? pace_cap : pace_sum[6:0];
+    wire [6:0]  pace_spent = pace_gain - 7'(pace_cost_q);
+    wire        pace_off = pace_clocks_q == 4'd0;
+    always_ff @(posedge cclk) begin
+        pace_cost_q <= 6'(pace_clocks_q) + {1'b0, pace_clocks_q, 1'b0};
+        if (!crst_n || pace_off) begin
+            pace_credit_q <= 7'(PACE_SPARE);
+            pace_ok_q <= 1'b1;
+        end else begin
+            pace_credit_q <= ce ? pace_spent : pace_gain;
+            pace_ok_q <= ce ? (pace_spent >= 7'(pace_cost_q)) : (pace_gain >= 7'(pace_cost_q));
+        end
+    end
+
+    wire can_free = free_q && !sent_q && address_ready && !wiping_q && !tick_block && pace_ok_q;
     wire free_hit = can_free && is_read && present;
     wire free_idle = can_free && is_idle;
     wire free_store = can_free && is_store && cacheable && !c2f_full;
@@ -240,7 +288,7 @@ module vtw_acc_island #(
     wire need_reply = address_ready && !wiping_q && !sent_q &&
                       !(free_q && ((is_read && present) || is_idle || wants_store));
     wire send_blocking = need_reply && !c2f_full;
-    wire reply_now = sent_q && msg_valid && !msg_notice && !wiping_q;
+    wire reply_now = sent_q && msg_valid && !msg_notice && !wiping_q && pace_ok_q;
     assign ce = free_hit || free_idle || free_store || reply_now;
 
     assign l0_next_valid = FOLD_OPERANDS && free_q && present && !low && a[1:0] != 2'd3;

@@ -1031,7 +1031,7 @@ static void control_set_slot_enabled(void *ctx, uint8_t slot, uint8_t enable)
     if (slot == 1U && ((slot_mask ^ g_card_slot_enable_mask) & slot_bit) != 0U &&
         enable != 0U) {
         g_online_update_network_probe_after = 0U;
-        online_update_schedule_check();
+        online_update_set_check_wait(ONLINE_UPDATE_WAIT_QUEUED);
     }
 #endif
     card_control_write_slot_mask(slot_mask);
@@ -2266,19 +2266,22 @@ static uint8_t control_online_update_ethernet_enabled(const config_menu_t *menu)
         (g_card_slot_effective_mask & (1UL << 1)) != 0U);
 }
 
-static uint8_t control_online_update_network_ready(const config_menu_t *menu)
+static uint8_t control_online_update_network_wait(const config_menu_t *menu)
 {
     uthernet2_test_result_t network;
 
+    if (uthernet2_test(&network) != 0) return ONLINE_UPDATE_WAIT_QUEUED;
+    if (network.link_up == 0U) return ONLINE_UPDATE_WAIT_LINK;
     /* A failed DHCP attempt may restore a previous lease to the NIC. */
     if (menu->ethernet_config_enabled != 0U &&
         menu->ethernet_address_mode == CONFIG_MENU_ETHERNET_ADDRESS_DHCP &&
         menu->ethernet_dhcp_acquired == 0U) {
-        return 0U;
+        return ONLINE_UPDATE_WAIT_DHCP;
     }
-    return (uint8_t)(uthernet2_test(&network) == 0 && network.link_up != 0U &&
-        (network.config.ip[0] | network.config.ip[1] |
-         network.config.ip[2] | network.config.ip[3]) != 0U);
+    if ((network.config.ip[0] | network.config.ip[1] |
+         network.config.ip[2] | network.config.ip[3]) == 0U)
+        return ONLINE_UPDATE_WAIT_IP;
+    return ONLINE_UPDATE_WAIT_NONE;
 }
 
 static int menu_platform_request_online_update_check(void *ctx)
@@ -2288,7 +2291,7 @@ static int menu_platform_request_online_update_check(void *ctx)
         !control_online_update_ethernet_enabled(g_config_menu_state) ||
         online_update_active()) return -1;
     g_online_update_network_probe_after = 0U;
-    online_update_schedule_check();
+    online_update_set_check_wait(ONLINE_UPDATE_WAIT_QUEUED);
     return 0;
 }
 
@@ -2300,7 +2303,7 @@ static int menu_platform_request_online_update_download(void *ctx, uint8_t kind)
         control_golden_boot_update_allowed() == 0U ||
         !control_online_update_ethernet_enabled(g_config_menu_state) ||
         online_update_active() || g_config_menu_state->ethernet_dhcp_pending != 0U ||
-        !control_online_update_network_ready(g_config_menu_state)) return -1;
+        control_online_update_network_wait(g_config_menu_state) != ONLINE_UPDATE_WAIT_NONE) return -1;
     rc = online_update_start(kind);
     if (rc == 0) g_online_update_approved_kind = kind;
     return rc;
@@ -2352,6 +2355,36 @@ static uint8_t control_online_update_busy(const config_menu_t *menu)
         config_menu_ethernet_ftp_sd_remote_active(menu));
 }
 
+static bool control_prepare_update_network(config_menu_t *menu, XTime now)
+{
+    if (now < g_online_update_network_probe_after ||
+        http_service_getowner() != HTTP_OWNER_NONE || http_service_active())
+        return false;
+
+    uint8_t wait = control_online_update_network_wait(menu);
+    if (wait == ONLINE_UPDATE_WAIT_NONE) {
+        online_update_set_check_wait(ONLINE_UPDATE_WAIT_QUEUED);
+        return true;
+    }
+
+    const uint8_t previous = online_update_check_wait();
+    if (wait == ONLINE_UPDATE_WAIT_LINK) {
+        menu->ethernet_dhcp_acquired = 0U;
+    } else if (wait == ONLINE_UPDATE_WAIT_DHCP) {
+        /* Starting DHCP marks this attempt. If it ends without a lease,
+         * wait for a new link or an explicit retry. */
+        if (previous == ONLINE_UPDATE_WAIT_DHCP || previous == ONLINE_UPDATE_WAIT_DHCP_RETRY ||
+            !config_menu_start_ethernet_dhcp(menu, 0U))
+            wait = ONLINE_UPDATE_WAIT_DHCP_RETRY;
+    } else if (wait == ONLINE_UPDATE_WAIT_QUEUED) {
+        /* A failed NIC read tells us nothing about a change of link. */
+        wait = previous;
+    }
+    online_update_set_check_wait(wait);
+    g_online_update_network_probe_after = now + (COUNTS_PER_SECOND) / 4U;
+    return false;
+}
+
 static void control_service_online_update(ui_state_t *ui, config_menu_t *menu)
 {
     online_update_snapshot_t status;
@@ -2372,14 +2405,9 @@ static void control_service_online_update(ui_state_t *ui, config_menu_t *menu)
             online_update_poll(allowed, busy);
             break;
         }
-        if (!online_update_active() && online_update_check_pending()) {
-            if (!ethernet || !allowed || busy || started < g_online_update_network_probe_after)
-                break;
-            if (!control_online_update_network_ready(menu)) {
-                g_online_update_network_probe_after = started + (COUNTS_PER_SECOND) / 4U;
-                break;
-            }
-        }
+        if (!online_update_active() && online_update_check_wait() != ONLINE_UPDATE_WAIT_NONE &&
+            (!ethernet || !allowed || busy || !control_prepare_update_network(menu, started)))
+            break;
         online_update_poll(allowed, busy);
         XTime_GetTime(&now);
         if (allowed == 0U || busy != 0U || !online_update_active() ||
@@ -2432,7 +2460,7 @@ static void control_service_cogs(config_menu_t *menu)
         (REG_READ(CARD_CTRL_SSC_STATUS_REG) & CARD_CTRL_SSC_STATUS_COUNT_MASK) == 0U &&
         (owner == HTTP_OWNER_COGS ||
          (owner == HTTP_OWNER_NONE && !http_service_active() && !http_download_active() &&
-          control_online_update_network_ready(menu))));
+          control_online_update_network_wait(menu) == ONLINE_UPDATE_WAIT_NONE)));
     cogs_service_poll(allowed);
 }
 
@@ -3219,6 +3247,7 @@ static void ui_handle_input(ui_state_t *s, ui_input_t in)
 static bool ui_defer_menu_close_for_update(config_menu_t *menu, ui_menu_close_t close)
 {
     if (!online_update_active()) {
+        online_update_set_check_wait(ONLINE_UPDATE_WAIT_NONE);
         return false;
     }
     if (g_deferred_menu_close == UI_MENU_CLOSE_NONE) {

@@ -3142,8 +3142,7 @@ static void config_menu_ethernet_set_status_ip(
     uint8_t warning,
     const uthernet2_network_config_t *config);
 
-static uint8_t config_menu_start_ethernet_dhcp(config_menu_t *menu,
-                                               uint8_t report)
+uint8_t config_menu_start_ethernet_dhcp(config_menu_t *menu, uint8_t report)
 {
     char detail[CONFIG_MENU_STATUS_LEN];
 
@@ -4342,14 +4341,16 @@ uint8_t config_menu_poll_online_update(config_menu_t *menu)
     status.latest_b[sizeof(status.latest_b) - 1U] = '\0';
     status.detail[sizeof(status.detail) - 1U] = '\0';
     status.stage[sizeof(status.stage) - 1U] = '\0';
-    changed = (uint8_t)(memcmp(&menu->online_update, &status, sizeof(status)) != 0);
     comparison = menu->online_update;
+    comparison.check_wait = status.check_wait; /* A queued check can coexist with a staged image. */
+    changed = (uint8_t)(memcmp(&comparison, &status, sizeof(status)) != 0);
     comparison.received = status.received;
     comparison.total = status.total;
     comparison.elapsed_ms = status.elapsed_ms;
     comparison.bytes_per_second = status.bytes_per_second;
     comparison.sd_writes = status.sd_writes;
-    redraw = (uint8_t)(memcmp(&comparison, &status, sizeof(status)) != 0);
+    redraw = (uint8_t)(menu->online_update.check_wait != status.check_wait ||
+                       memcmp(&comparison, &status, sizeof(status)) != 0);
     previous_state = menu->online_update.state;
     menu->online_update = status;
     if (previous_state != status.state && (status.state == ONLINE_UPDATE_CHECKING ||
@@ -4425,9 +4426,15 @@ static void config_menu_start_online_update(config_menu_t *menu, uint8_t kind)
 
 static void config_menu_online_update_check(config_menu_t *menu)
 {
-    if (menu->online_update.state == ONLINE_UPDATE_CHECKING) {
+    const uint8_t wait = menu->online_update.check_wait;
+    if (menu->online_update.state == ONLINE_UPDATE_CHECKING ||
+        (menu->ethernet_slot1_enabled && wait != ONLINE_UPDATE_WAIT_NONE &&
+         (wait != ONLINE_UPDATE_WAIT_DHCP_RETRY || menu->ethernet_dhcp_pending))) {
         if (menu->platform.cancel_online_update != NULL) {
             menu->platform.cancel_online_update(menu->platform.ctx);
+            (void)config_menu_poll_online_update(menu);
+            if (wait != ONLINE_UPDATE_WAIT_NONE)
+                config_menu_set_status(menu, 0U, "UPDATE CHECK CANCELLED");
         }
         return;
     }
@@ -4443,7 +4450,8 @@ static void config_menu_online_update_check(config_menu_t *menu)
         config_menu_set_status(menu, 1U, "UPDATE CHECK UNAVAILABLE");
     } else {
         menu->online_update_ui_error[0] = '\0';
-        config_menu_set_status(menu, 0U, "UPDATE CHECK QUEUED; WAITING FOR ETHERNET");
+        (void)config_menu_poll_online_update(menu);
+        config_menu_set_status(menu, 0U, "UPDATE CHECK QUEUED");
     }
 }
 
@@ -9719,6 +9727,21 @@ static void config_menu_draw_about(uint16_t *fb,
     int cursor = y + 10;
     const int bottom = cmui_compact_active() ? 10000 : y + h - 8;
     const uint8_t button_disabled = (uint8_t)(menu->golden_boot_update_allowed == 0U);
+    const char *check_button = "Check for updates";
+    if (menu->online_update.state == ONLINE_UPDATE_CHECKING) {
+        check_button = "Checking GitHub... (Enter to cancel)";
+    } else if (menu->ethernet_slot1_enabled && menu->online_update.check_wait != ONLINE_UPDATE_WAIT_NONE) {
+        if (menu->ethernet_dhcp_pending) {
+            check_button = "Getting IP address (Enter to cancel)";
+        } else {
+            switch (menu->online_update.check_wait) {
+            case ONLINE_UPDATE_WAIT_LINK: check_button = "Waiting for cable (Enter to cancel)"; break;
+            case ONLINE_UPDATE_WAIT_IP: check_button = "Waiting for IP address (Enter to cancel)"; break;
+            case ONLINE_UPDATE_WAIT_DHCP_RETRY: check_button = "DHCP failed (Enter to retry)"; break;
+            default: check_button = "Update check queued (Enter to cancel)"; break;
+            }
+        }
+    }
 
     cmui_text(fb, x, cursor, "Versions", CMUI_COLOR_ACCENT,
                CMUI_COLOR_BG, CMUI_BODY_SCALE);
@@ -9728,8 +9751,7 @@ static void config_menu_draw_about(uint16_t *fb,
         (uint8_t)(menu->platform.request_online_update_check == NULL ||
                   menu->ethernet_slot1_enabled == 0U ||
                   config_menu_online_update_busy(menu) != 0U),
-        menu->online_update.state == ONLINE_UPDATE_CHECKING ?
-            "Checking GitHub... (Enter to cancel)" : "Check for updates");
+        check_button);
     cursor += 42;
     config_menu_draw_online_update_result(fb, menu, x + 18, &cursor, w - 36);
     config_menu_draw_online_update_row(fb, menu, ONLINE_UPDATE_FIRMWARE, x, cursor, w);

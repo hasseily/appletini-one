@@ -17,6 +17,11 @@ The card queues an automatic check at boot and when you enable Ethernet.
 The check runs when the initial boot menu or an isolated ONE//e menu is open,
 SD storage is available, and the Ethernet card has an IP address.
 Use **Check for updates** in About to retry a failed check.
+With the cable unplugged, the About row waits for a link. Reconnecting the
+cable starts a fresh DHCP request if the saved configuration uses DHCP.
+With static addressing, the check starts once the link and IP address are
+available. Press Enter on the row to cancel the wait, or to retry if DHCP
+fails with the cable connected.
 Closing the menu during a check cancels the check. The menu finishes closing
 as soon as the updater releases its HTTP and SD resources. ONE//e resumes
 after the menu closes and the controls are released.

@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -43,6 +44,7 @@ static uint8_t started_kind;
 static const char *ready_path;
 static XTime g_ethernet_dhcp_started;
 static unsigned nic_reads,nic_tests,nic_writes,dhcp_starts,dhcp_polls,dhcp_cancels,timing_logs;
+static unsigned writes_at_dhcp_start;
 static int dhcp_result;
 static config_menu_t *g_deferred_smartport_refresh;
 static uint32_t g_card_slot_enable_mask,g_card_slot_effective_mask,slot_register,filter_seen;
@@ -73,6 +75,7 @@ int uthernet2_test(uthernet2_test_result_t *result) {
     return 0;
 }
 int uthernet2_dhcp_start(const uint8_t mac[UTHERNET2_MAC_LEN],char *detail,size_t size) {
+    writes_at_dhcp_start = nic_writes;
     (void)mac;(void)detail;(void)size;++dhcp_starts;return 0;
 }
 int uthernet2_dhcp_poll(uthernet2_network_config_t *config,char *detail,size_t size) {
@@ -98,6 +101,7 @@ uint8_t config_menu_cogs_active(const config_menu_t *menu) { (void)menu; return 
 static int cogs_service_active(void) { return cogs_active; }
 static uint8_t net_image_active;
 static int net_service_image_active(void) { return net_image_active; }
+static uint8_t onewww_busy(void) { return 0U; }
 static void cogs_service_poll(uint8_t safe) { ++cogs_polls; cogs_allowed=safe; }
 static int http_service_active(void) { return transport_active; }
 static uint8_t vtw_service_boot_start_pending(void) { return boot_start; }
@@ -111,17 +115,20 @@ uint8_t config_menu_ethernet_ftp_sd_remote_active(const config_menu_t *menu) { (
 static uint32_t read_register(uint32_t address)
 { assert(address == CARD_CTRL_SSC_STATUS_REG); return ssc_pending; }
 #define REG_READ(address) read_register(address)
-static void online_update_status(online_update_snapshot_t *status) { *status = live; }
-static void online_update_schedule_check(void) { check_pending=1; }
-static int online_update_check_pending(void) { return check_pending; }
+static void online_update_status(online_update_snapshot_t *status) {
+    *status = live;
+    status->check_wait = check_pending;
+}
+static void online_update_set_check_wait(uint8_t wait) { check_pending=wait; }
+static uint8_t online_update_check_wait(void) { return check_pending; }
 static int online_update_start(uint8_t kind) { ++start_calls; started_kind = kind; return service_result; }
-static void online_update_cancel(void) { ++cancel_calls; }
+static void online_update_cancel(void) { ++cancel_calls; check_pending=0; }
 static uint8_t online_update_active(void) { return service_active; }
 static const char *online_update_ready_path(void) { return ready_path; }
 static void online_update_poll(uint8_t safe, uint8_t busy)
 {
     ++poll_calls; poll_allowed = safe; poll_busy = busy;
-    if (check_pending && safe && !busy && !service_active) {
+    if (check_pending == ONLINE_UPDATE_WAIT_QUEUED && safe && !busy && !service_active) {
         check_pending=0;
         ++check_calls;
     }
@@ -171,6 +178,7 @@ static void reset(config_menu_t *menu, ui_state_t *ui)
     ready_path = "0:/FIRMWARE.BIN";
     menu->platform.get_online_update_status = menu_platform_get_online_update_status;
     menu->platform.request_online_update_check=menu_platform_request_online_update_check;
+    menu->platform.cancel_online_update=menu_platform_cancel_online_update;
     menu->platform.set_slot_enabled=control_set_slot_enabled;
     menu->platform.ethernet_write_config=menu_platform_ethernet_write_config;
     menu->platform.ethernet_dhcp_start=menu_platform_ethernet_dhcp_start;
@@ -202,6 +210,7 @@ int main(void)
     config_menu_t menu;
     ui_state_t ui;
     reset(&menu, &ui);
+    http_owner=HTTP_OWNER_NONE;
     assert(menu_platform_request_online_update_check(NULL) == 0 && !check_calls && check_pending);
     control_service_online_update(&ui,&menu);
     assert(check_calls==1 && !check_pending && nic_tests==1);
@@ -217,7 +226,7 @@ int main(void)
 
     reset(&menu,&ui);
     menu.ethernet_slot1_enabled=0;
-    online_update_schedule_check();
+    online_update_set_check_wait(ONLINE_UPDATE_WAIT_QUEUED);
     assert(menu_platform_request_online_update_check(NULL)!=0);
     assert(menu_platform_request_online_update_download(NULL,ONLINE_UPDATE_FIRMWARE)!=0);
     control_service_online_update(&ui,&menu);
@@ -230,19 +239,25 @@ int main(void)
     control_service_online_update(&ui,&menu);
     assert(check_pending && !check_calls && !nic_tests);
     menu.ethernet_dhcp_pending=0;
+    /* A foreign HTTP owner still has the NIC. */
     control_service_online_update(&ui,&menu);
-    assert(check_pending && !check_calls && !nic_tests); /* NIC still has stale IP. */
+    assert(check_pending && !check_calls && !nic_tests && !dhcp_starts);
+    http_owner=HTTP_OWNER_NONE;
+    link_up=0;
+    control_service_online_update(&ui,&menu);
+    assert(check_pending == ONLINE_UPDATE_WAIT_LINK && !check_calls && nic_tests==1);
     assert(menu_platform_request_online_update_download(NULL,ONLINE_UPDATE_FIRMWARE)!=0);
-    assert(!start_calls && !nic_tests);
+    assert(!start_calls && nic_tests==2);
+    config_menu_online_update_check(&menu); /* Enter cancels while unplugged. */
+    assert(!check_pending && cancel_calls==1);
     clock_ticks+=250000;
-    menu.ethernet_dhcp_acquired=1;
+    link_up=1;
     control_service_online_update(&ui,&menu);
-    control_service_online_update(&ui,&menu);
-    assert(!check_pending && check_calls==1 && nic_tests==1);
+    assert(!check_calls && !dhcp_starts);
 
-    reset(&menu,&ui);
+    reset(&menu,&ui);http_owner=HTTP_OWNER_NONE;
     ip_assigned=0;
-    online_update_schedule_check();
+    online_update_set_check_wait(ONLINE_UPDATE_WAIT_QUEUED);
     control_service_online_update(&ui,&menu);
     control_service_online_update(&ui,&menu);
     assert(check_pending && !check_calls && nic_tests==1);
@@ -255,7 +270,7 @@ int main(void)
     clock_ticks+=250000;
     link_up=1;
     control_service_online_update(&ui,&menu);
-    assert(!check_pending && check_calls==1 && nic_tests==4);
+    assert(!check_pending && check_calls==1 && nic_tests==4 && !dhcp_starts);
     reset(&menu,&ui);
     menu.ethernet_slot1_enabled=0;
     service_active=1;
@@ -276,21 +291,58 @@ int main(void)
     config_menu_ethernet_toggle_slot(&menu);
     menu.usb_owned=0;
     config_menu_ethernet_toggle_slot(&menu);
-    assert(menu.ethernet_dhcp_pending && dhcp_starts==1 && nic_writes==1);
+    assert(menu.ethernet_dhcp_pending && dhcp_starts==1 && writes_at_dhcp_start==1);
+    link_up=0;
     dhcp_result=-1;
     config_menu_poll_ethernet(&menu);
     control_service_online_update(&ui,&menu);
-    assert(!menu.ethernet_dhcp_pending && !menu.ethernet_dhcp_acquired && !nic_tests && !check_calls);
-    assert(config_menu_start_ethernet_dhcp(&menu,1));
+    assert(check_pending == ONLINE_UPDATE_WAIT_LINK && !menu.ethernet_dhcp_pending);
+    for (unsigned tick=0; tick<240; ++tick) {
+        clock_ticks+=250000;
+        control_service_online_update(&ui,&menu);
+    }
+    assert(dhcp_starts==1 && !check_calls);
+    link_up=1; /* A stale nonzero chip IP must not release the update. */
+    clock_ticks+=250000;
+    control_service_online_update(&ui,&menu);
+    assert(menu.ethernet_dhcp_pending && dhcp_starts==2 && writes_at_dhcp_start==2 && !check_calls);
+    control_service_online_update(&ui,&menu);
+    assert(dhcp_starts==2);
     dhcp_result=1;
     config_menu_poll_ethernet(&menu);
     clock_ticks+=250000;
     control_service_online_update(&ui,&menu);
+    control_service_online_update(&ui,&menu);
     assert(menu.ethernet_dhcp_acquired && !menu.ethernet_dhcp_pending && check_calls==1);
+    puts("PASS cable reconnected after boot DHCP timeout: one new lease and one update check");
     config_menu_ethernet_toggle_slot(&menu);
     assert(!menu.ethernet_dhcp_acquired);
     ready(ONLINE_UPDATE_FIRMWARE);
     assert(!menu_platform_request_online_update_install(NULL,ONLINE_UPDATE_FIRMWARE));
+
+    reset(&menu,&ui);http_owner=HTTP_OWNER_NONE;
+    menu.ethernet_config_enabled=1;
+    menu.ethernet_address_mode=CONFIG_MENU_ETHERNET_ADDRESS_DHCP;
+    config_menu_online_update_check(&menu);
+    control_service_online_update(&ui,&menu);
+    assert(dhcp_starts==1 && !check_calls);
+    dhcp_result=-1;
+    config_menu_poll_ethernet(&menu);
+    for (unsigned tick=0; tick<8; ++tick) {
+        clock_ticks+=250000;
+        control_service_online_update(&ui,&menu);
+    }
+    assert(check_pending == ONLINE_UPDATE_WAIT_DHCP_RETRY && dhcp_starts==1 && !check_calls);
+    config_menu_online_update_check(&menu); /* Enter retries a failed lease. */
+    control_service_online_update(&ui,&menu);
+    assert(menu.ethernet_dhcp_pending && dhcp_starts==2);
+    config_menu_online_update_check(&menu);
+    dhcp_result=1;
+    config_menu_poll_ethernet(&menu);
+    clock_ticks+=250000;
+    control_service_online_update(&ui,&menu);
+    assert(!check_pending && menu.ethernet_dhcp_acquired && !check_calls && cancel_calls==1);
+    puts("PASS failed DHCP waits for Retry, and cancelling a check during DHCP survives lease completion");
 
     reset(&menu,&ui);http_owner=HTTP_OWNER_NONE;
     assert(!menu.ethernet_config_enabled && config_menu_start_ethernet_dhcp(&menu,1));
@@ -527,6 +579,6 @@ int main(void)
     control_service_cogs(&menu);
     assert(cogs_polls==6U && !cogs_allowed);
     puts("PASS CoGS waits for network and storage, excludes update discovery, and cancels across menu close and boot takeover");
-    puts("12 online main integration groups passed (native; service/flash mocked)");
+    puts("Online update main integration checks passed (native; service/flash mocked)");
     return 0;
 }

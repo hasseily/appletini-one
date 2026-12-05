@@ -2333,6 +2333,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
             // clocks from its own cache, above that through the controller,
             // where an odd count alternates between the even ones beside it.
             check_cycle_time(2'd0, 16'd47, 30.0);
+            check_cycle_time(2'd1, 16'd3, 22.5);
             check_cycle_time(2'd1, 16'd4, 30.0);
             check_cycle_time(2'd1, 16'd5, 37.5);
             check_cycle_time(2'd1, 16'd9, 67.5);

@@ -1,13 +1,12 @@
 # vTW TURBO
 
-TURBO is an execution mode separate from the fixed 1 MHz through 33 MHz presets.
-Check **Enable TURBO speed** below Speed in the TransWarp tab to make
-**TURBO** appear after 33 MHz in the speed selector. The checkbox defaults to
-off, and profiles store the choice as `vtw.turbo.enabled`. With it checked,
-`vtw speed turbo` over UART selects TURBO, and USB speed-up moves from 33 MHz
-to TURBO; speed-down returns to 33 MHz. With it unchecked, the speed selector
-omits TURBO, USB speed-up stops at 33 MHz, and UART cannot select TURBO. Unchecking
-it while TURBO is selected changes the speed to 33 MHz.
+The fixed presets reach **33 MHz** on the 65C02 and **44.4 MHz** on the 65816.
+Check **Enable TURBO speed** in the TransWarp tab to add **TURBO** after the
+fastest fixed preset. USB speed-up can then step from that preset to TURBO,
+and speed-down returns to it. You can also select TURBO over UART with
+`vtw speed turbo`. The checkbox defaults to off, and profiles store it as
+`vtw.turbo.enabled`. Turning it off while TURBO is selected sets either CPU
+to 33 MHz.
 
 The 1 MHz toggle and optional slug toggle return to the selected TURBO
 setting when released. Profiles store `vtw.speed.mode=3`; existing mode
@@ -176,7 +175,7 @@ already needed to wait gains no extra cycle. The video-wait counter includes
 this admission cycle; classic posted writes keep their existing timing.
 
 TURBO does not preserve cycle-counted RAM loops or dummy memory-read timing.
-Use a 1 MHz through 33 MHz preset for software that depends on those details. Selecting
+Use a fixed speed preset for software that depends on those details. Selecting
 1 MHz restores the classic path; throttling TURBO instructions alone would
 not restore omitted cycles. An instruction already shortened before a live
 mode change cannot recover its elapsed cycles.

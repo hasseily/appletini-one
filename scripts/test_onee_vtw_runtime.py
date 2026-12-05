@@ -1770,6 +1770,26 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
             vtw_service_speed_step(1);
             if (!check(ctrl_divider() == 19U && strcmp(vtw_service_last_action_text(), "TW: 7 MHz (TransWarp GS)") == 0,
                        "65816 hotkey must use its own TransWarp GS preset")) return 0;
+            vtw_service_set_speed(CARD_CTRL_VTW_SPEED_FULL, VTW_IIGS_DIVIDER);
+            vtw_service_speed_step(1);
+            if (!check(ctrl_speed() == CARD_CTRL_VTW_SPEED_DIVIDED && ctrl_divider() == 3U &&
+                       strcmp(vtw_service_last_action_text(), "TW: 44.4 MHz") == 0,
+                       "65816 speed up from 33 MHz must select divider 3")) return 0;
+            vtw_service_speed_step(1);
+            if (!check(ctrl_speed() == CARD_CTRL_VTW_SPEED_DIVIDED && ctrl_divider() == 3U,
+                       "44.4 MHz must be the 65816 limit with TURBO off")) return 0;
+            vtw_service_set_turbo_enabled(1U);
+            vtw_service_speed_step(1);
+            if (!check(ctrl_speed() == CARD_CTRL_VTW_SPEED_TURBO, "step from 44.4 MHz to TURBO")) return 0;
+            vtw_service_speed_step(-1);
+            if (!check(ctrl_speed() == CARD_CTRL_VTW_SPEED_DIVIDED && ctrl_divider() == 3U,
+                       "step from TURBO to 44.4 MHz")) return 0;
+            vtw_service_speed_step(-1);
+            if (!check(ctrl_speed() == CARD_CTRL_VTW_SPEED_FULL, "step from 44.4 MHz to 33 MHz")) return 0;
+            vtw_service_set_speed(CARD_CTRL_VTW_SPEED_DIVIDED, 4U);
+            vtw_service_speed_step(1);
+            if (!check(ctrl_speed() == CARD_CTRL_VTW_SPEED_DIVIDED && ctrl_divider() == 3U,
+                       "a saved divider of 4 must step up to 44.4 MHz")) return 0;
             uint32_t live_ctrl = ctrl_value();
             vtw_service_configure_speed(VTW_CPU_65C02, CARD_CTRL_VTW_SPEED_1MHZ, 37U, 1U);
             if (!check(ctrl_value() == live_ctrl && g_ovr_active && g_65c02_speed.mode == CARD_CTRL_VTW_SPEED_1MHZ,

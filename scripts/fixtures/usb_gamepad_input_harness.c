@@ -30,14 +30,24 @@
 #define MOUSE_BUTTON_MIDDLE 4U
 #define MOUSE_BUTTON_4 8U
 #define MOUSE_BUTTON_5 16U
+#define MOUSE_BUTTON_APPLE_MASK 3U
+#define MOUSE_SENSITIVITY_BASE 100U
 #define MOUSE_BOOT_WHEEL_INDEX 3U
 #define UART0_BASE 0U
 #define MOUSE_REG_X 0U
 #define MOUSE_REG_Y 1U
+#define MOUSE_REG_X_MIN 2U
+#define MOUSE_REG_Y_MIN 3U
+#define MOUSE_REG_X_MAX 4U
+#define MOUSE_REG_Y_MAX 5U
+static uint32_t guest_mouse_x=2048U, guest_mouse_y=2048U;
 static uint32_t mock_pct_status, mock_pct_cga_state;
 static uint32_t mock_reg_read(uintptr_t address)
 {
     switch (address) {
+    case MOUSE_REG_X: return guest_mouse_x;
+    case MOUSE_REG_Y: return guest_mouse_y;
+    case MOUSE_REG_X_MAX: case MOUSE_REG_Y_MAX: return 65535U;
     case PCT_STATUS: return mock_pct_status;
     case PCT_CGA_STATE: return mock_pct_cga_state;
     default: return 0U;
@@ -55,11 +65,11 @@ struct usbh_urb {
     struct usb_setup_packet *setup;
     uint8_t *transfer_buffer;
 };
-struct mock_hub { struct usbh_hubport *parent; };
+struct mock_hub { struct usbh_hubport *parent; unsigned index; };
 struct usbh_hubport {
     struct { struct mock_interface intf[8]; } config;
     struct { uint16_t idVendor, idProduct; uint8_t iProduct, iSerialNumber; } device_desc;
-    uint8_t connected, port;
+    uint8_t connected, port, dev_addr, speed;
     struct mock_hub *parent;
     struct usb_setup_packet *setup;
     struct usbh_urb ep0_urb;
@@ -71,6 +81,7 @@ struct usbh_hid {
     uint8_t minor, intf, protocol;
     void *user_data;
     struct mock_hport *hport;
+    struct usb_endpoint_descriptor *intin;
     uint16_t report_size;
 };
 
@@ -85,6 +96,8 @@ static uint8_t g_menu_capture, g_joystick_preview, g_onee_fixed_mode;
 static uint8_t g_menu_text_capture;
 static uint8_t g_onee_standby_mode;
 static uint8_t g_onee_input_blocked, g_ready, g_binding_capture;
+static usb_controller_identity_t g_mouse_source;
+static uint8_t g_routed_mice, g_sensitivity = 100U;
 static uint32_t g_gamepad_binding_mask;
 static usb_hid_menu_source_t g_screenshot_a2_source, g_screenshot_1080p_source;
 static usb_hid_menu_source_t g_vtw_sources[USB_HID_VTW_SOURCE_COUNT];
@@ -115,7 +128,7 @@ static bool enabled, opcode_failed, memory_failed, guest_running, guest_keyboard
 /* PRODUCTION_PCT_KEYBOARD */
 static int32_t mock_mouse_dx, mock_mouse_dy;
 static uint8_t mock_mouse_buttons;
-static uint32_t mock_mouse_calls;
+static uint8_t guest_mouse_connected;
 static uint8_t g_controller_string[256], g_controller_string_busy;
 static unsigned mock_string_calls, mock_mutex_take, mock_mutex_give;
 static uint32_t mock_string_timeout;
@@ -130,6 +143,9 @@ static void uart_puts(uint32_t base, const char *text)
 { (void)base; (void)text; }
 static void uart_putdec(uint32_t base, uint32_t value)
 { (void)base; (void)value; }
+static void uart_puthex(uint32_t base, uint32_t value)
+{ (void)base; (void)value; }
+static const char *usb_speed_name(unsigned speed) { (void)speed; return ""; }
 static int usbh_hid_set_idle(struct usbh_hid *hid, uint8_t id, uint8_t duration)
 { (void)hid; (void)id; (void)duration; return 0; }
 static int usbh_hid_set_protocol(struct usbh_hid *hid, uint8_t protocol)
@@ -179,8 +195,6 @@ static void hid_log_connected(const usb_hid_slot_t *slot) { (void)slot; }
 static void hid_process_boot_keyboard_report(usb_hid_slot_t *slot,
                                              const uint8_t *report, uint32_t len)
 { (void)slot; (void)report; (void)len; ++mock_other_report_calls; }
-static void mouse_apply_motion(usb_hid_slot_t *slot, int32_t dx,int32_t dy,uint8_t buttons)
-{ ++mock_mouse_calls; mock_mouse_dx = dx; mock_mouse_dy = dy; mock_mouse_buttons = buttons; if (slot->mouse_card) ++mock_mouse_writes; }
 static void hid_resubmit_report(usb_hid_slot_t *slot)
 {
     ++mock_submit_calls[slot->index];
@@ -188,11 +202,17 @@ static void hid_resubmit_report(usb_hid_slot_t *slot)
     slot->report_retry_armed = 0U;
     slot->report_retry_started = 0U;
 }
-static void mouse_mark_connected(usb_hid_slot_t *slot) { slot->mouse_card = 1U; }
-static void mouse_release_slot(usb_hid_slot_t *slot) { slot->mouse_card = 0U; }
 static void mouse_publish_state(uint8_t connected, int32_t x, int32_t y,
                                 uint8_t buttons)
-{ (void)connected; (void)x; (void)y; (void)buttons; ++mock_mouse_writes; }
+{
+    guest_mouse_connected = connected;
+    mock_mouse_dx = x - (int32_t)guest_mouse_x;
+    mock_mouse_dy = y - (int32_t)guest_mouse_y;
+    guest_mouse_x = (uint32_t)x;
+    guest_mouse_y = (uint32_t)y;
+    mock_mouse_buttons = buttons;
+    ++mock_mouse_writes;
+}
 void onee_input_service_disconnect(uint8_t slot)
 {
     ++mock_disconnect_calls[slot];
@@ -265,6 +285,60 @@ static usb_hid_slot_t *connect_descriptor(const uint8_t *descriptor, uint32_t le
     return &g_hid_slots[0];
 }
 
+static int test_mouse_source(void)
+{
+    const usb_hid_live_fixture_t *combo = &hid_live_fixtures[5];
+    usb_hid_slot_t *pad = connect_descriptor(combo->descriptor, combo->length,
+        HID_SUBCLASS_BOOTIF, HID_PROTOCOL_KEYBOARD);
+    struct usbh_hid *combo_hid = pad->hid;
+    struct mock_hport port = {.port=2, .connected=1};
+    struct usbh_hid mouse = {.minor=3, .protocol=HID_PROTOCOL_MOUSE, .hport=&port};
+    port.device_desc.idVendor = 0x1234;
+    port.config.intf[0].altsetting[0].intf_desc.bInterfaceSubClass = HID_SUBCLASS_BOOTIF;
+    usbh_hid_run(&mouse);
+    const uint8_t motion[] = {1, 3, 0};
+    const uint8_t pad_motion[] = {2, 2, 4, 0, 0};
+    const uint8_t key[] = {1, 0, 0, 4, 0, 0, 0, 0, 0};
+    hid_process_report(mouse.user_data, motion, sizeof(motion));
+    hid_process_report(pad, pad_motion, sizeof(pad_motion));
+    CHECK(mock_mouse_dx == 4 && mock_mouse_buttons == 3 && usb_hid_service_mouse_devices() == 9,
+        "All mice merges motion and held buttons from a standalone mouse and a combo");
+
+    usb_controller_device_t device;
+    CHECK(usb_controller_identity_get(pad->index, &device), "combo pointer has a saved identity");
+    usb_hid_service_set_mouse_source(&device.identity);
+    CHECK(mock_mouse_buttons == 2, "switching source releases the other mouse button immediately");
+    unsigned writes = mock_mouse_writes;
+    hid_process_report(mouse.user_data, motion, sizeof(motion));
+    CHECK(mock_mouse_writes == writes, "unselected mouse motion and buttons do not reach the guest");
+    hid_process_report(pad, key, sizeof(key));
+    CHECK(mock_keys[4], "selected combo retains its keyboard");
+    hid_process_report(pad, pad_motion, sizeof(pad_motion));
+    CHECK(mock_mouse_dx == 4 && mock_mouse_buttons == 2, "selected combo retains its mouse");
+    usbh_hid_stop(combo_hid);
+    CHECK(!guest_mouse_connected && !mock_mouse_buttons, "unplugging the bound mouse releases the guest");
+    writes = mock_mouse_writes;
+    hid_process_report(mouse.user_data, motion, sizeof(motion));
+    CHECK(mock_mouse_writes == writes, "no fallback to remaining mouse");
+    combo_hid->minor = 5;
+    usbh_hid_run(combo_hid);
+    CHECK(guest_mouse_connected && combo_hid->user_data == &g_hid_slots[5], "saved mouse follows USB slot reorder");
+    hid_process_report(combo_hid->user_data, pad_motion, sizeof(pad_motion));
+    CHECK(mock_mouse_dx == 4 && mock_mouse_buttons == 2, "reconnected combo controls the guest");
+
+    CHECK(usb_controller_identity_get(3, &device), "standalone mouse has an identity");
+    usb_hid_service_set_mouse_source(&device.identity);
+    writes = mock_mouse_writes;
+    hid_process_report(combo_hid->user_data, pad_motion, sizeof(pad_motion));
+    hid_process_report(combo_hid->user_data, key, sizeof(key));
+    CHECK(mock_mouse_writes == writes && mock_keys[4], "excluding the combo pointer preserves keyboard input");
+    usbh_hid_stop(&mouse);
+    usbh_hid_stop(combo_hid);
+    usb_hid_service_set_mouse_source(&(usb_controller_identity_t){0});
+    puts("PASS Slot 2 mouse selection, shared keyboard report IDs, disconnect and reordered reconnect");
+    return 0;
+}
+
 static int test_captured_descriptors(void)
 {
     struct usbh_hid_report_info info;
@@ -307,7 +381,8 @@ static int test_captured_descriptors(void)
                 "captured packed 12-bit mouse offsets remain exact");
             const uint8_t packet[] = {17U,0x34U,0xF2U,0xFFU,1U};
             hid_process_report(slot, packet, sizeof(packet));
-            CHECK(mock_mouse_dx == 564 && mock_mouse_dy == -1 && mock_mouse_buttons == 17U,
+            CHECK(mock_mouse_dx == 564 && mock_mouse_dy == -1 && mock_mouse_buttons == 1U &&
+                slot->native_mouse_buttons == 17U,
                 "packed 12-bit native mouse keeps signs and five buttons");
             CHECK(mock_reports[0].axis[ONEE_INPUT_AXIS_X] == 32767 &&
                 mock_reports[0].axis[ONEE_INPUT_AXIS_Y] == -256 &&
@@ -478,10 +553,10 @@ static int test_descriptor_fetch_and_protocol_fallback(void)
     usbh_hid_stop(hid);
     mock_protocol_result[HID_PROTOCOL_BOOT] = -USB_ERR_IO;
     usbh_hid_run(hid);
-    unsigned before = mock_mouse_calls, keys_before = mock_keyboard_calls;
+    unsigned before = mock_mouse_writes, keys_before = mock_keyboard_calls;
     const uint8_t packet[] = {1U,2U,3U,4U,5U,6U,7U,8U};
     hid_process_report(slot, packet, sizeof(packet));
-    CHECK(!slot->boot_mouse && !slot->report_info_valid && mock_mouse_calls == before && mock_keyboard_calls == keys_before,
+    CHECK(!slot->boot_mouse && !slot->report_info_valid && mock_mouse_writes == before && mock_keyboard_calls == keys_before,
         "failed report and boot selection disables unknown-format decoding");
     memset(mock_protocol_result, 0, sizeof(mock_protocol_result));
     mock_descriptor = NULL; mock_descriptor_size = 0U;
@@ -567,7 +642,7 @@ static int test_generic_button_bindings_and_composite_guards(void)
 static int test_optional_identity_metadata(void)
 {
     struct mock_hport port = {0}, upstream = {0};
-    struct mock_hub hub = {&upstream};
+    struct mock_hub hub = {.parent=&upstream};
     struct usb_setup_packet setup = {0};
     usb_controller_device_t device, moved;
     usb_controller_identity_init();
@@ -1761,6 +1836,7 @@ int main(void)
     CHECK(test_gamepad_shortcuts_and_capture() == 0, "32button binding and shoulder coverage");
     CHECK(test_input_kind_state_boundaries() == 0, "input-kind hold and capture boundaries");
     CHECK(test_captured_descriptors() == 0, "captured descriptors and runtime");
+    CHECK(test_mouse_source() == 0, "Slot 2 mouse source");
     CHECK(test_keyboard_chunks_and_atomicity() == 0, "keyboard chunks and packet atomicity");
     CHECK(test_collection_isolation_and_relative_axes() == 0, "collection and relative axis parity");
     CHECK(test_descriptor_fetch_and_protocol_fallback() == 0, "descriptor fetch and protocol fallback");

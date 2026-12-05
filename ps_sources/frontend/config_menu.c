@@ -3345,12 +3345,20 @@ uint8_t config_menu_slot2_player_count(uint8_t card)
         (card == SLOT2_CARD_SNES_MAX ? 2U : 0U);
 }
 
+static uint8_t config_menu_slot2_rows(uint8_t card)
+{
+    if (card == SLOT2_CARD_MOUSE) return 3U;
+    if (card == SLOT2_CARD_PHASOR) return 2U;
+    return 1U + config_menu_slot2_player_count(card);
+}
+
 static void config_menu_slot2_reset(config_menu_t *menu)
 {
     menu->slot2_card = SLOT2_CARD_OFF;
     menu->slot2_card_explicit = 0U;
     menu->mouse_slot2_enabled = 0U;
     memset(menu->slot2_player_devices, 0, sizeof(menu->slot2_player_devices));
+    memset(&menu->mouse_source, 0, sizeof(menu->mouse_source));
 }
 
 static uint8_t config_menu_parse_slot2(config_menu_t *menu,
@@ -3371,6 +3379,10 @@ static uint8_t config_menu_parse_slot2(config_menu_t *menu,
             }
         }
         menu->mouse_slot2_enabled = menu->slot2_card == SLOT2_CARD_MOUSE;
+        return 1U;
+    }
+    if (strcmp(key, "slot2.mouse.source") == 0) {
+        (void)usb_controller_identity_parse(value, &menu->mouse_source);
         return 1U;
     }
     if (strcmp(key, "mouse.slot2.enabled") == 0) {
@@ -3403,12 +3415,13 @@ static void config_menu_apply_slot2(config_menu_t *menu)
     }
     menu->mouse_slot2_enabled = menu->slot2_card == SLOT2_CARD_MOUSE;
     if (menu->tab == CONFIG_TAB_MOUSE) {
-        const uint32_t rows = 1U + ((menu->mouse_slot2_enabled || menu->slot2_card == SLOT2_CARD_PHASOR) ? 1U :
-            config_menu_slot2_player_count(menu->slot2_card));
+        const uint32_t rows = config_menu_slot2_rows(menu->slot2_card);
         if (menu->item_focus >= rows) {
             menu->item_focus = rows - 1U;
         }
     }
+    if (menu->platform.set_mouse_source != NULL)
+        menu->platform.set_mouse_source(menu->platform.ctx, &menu->mouse_source);
     if (menu->platform.set_slot2_player_devices != NULL) {
         menu->platform.set_slot2_player_devices(menu->platform.ctx,
                                                   menu->slot2_player_devices);
@@ -3454,6 +3467,35 @@ void config_menu_set_phasor_slot(config_menu_t *menu, uint8_t slot)
     config_menu_save_settings(menu);
 }
 
+static void config_menu_cycle_mouse_source(config_menu_t *menu, int8_t delta)
+{
+    const uint8_t mice = usb_hid_service_mouse_devices();
+    const uint8_t all = USB_CONTROLLER_SLOT_COUNT;
+    const uint8_t saved = usb_controller_identity_valid(&menu->mouse_source);
+    uint8_t slot = saved ? usb_controller_identity_resolve(&menu->mouse_source, 0U, mice) : all;
+    /* A saved mouse that is absent can always be switched back to All mice. */
+    if (!saved || slot != all) {
+        for (;;) {
+            if (delta < 0) slot = slot == 0U ? all : slot - 1U;
+            else slot = slot == all ? 0U : slot + 1U;
+            if (slot == all) break;
+            usb_controller_identity_t candidate;
+            if ((mice & (1U << slot)) && usb_controller_identity_bind(slot + 1U, &candidate) &&
+                usb_controller_identity_resolve(&candidate, 0U, mice) == slot) {
+                menu->mouse_source = candidate;
+                break;
+            }
+        }
+    }
+    if (slot == all) {
+        if (!saved) return;
+        memset(&menu->mouse_source, 0, sizeof(menu->mouse_source));
+    }
+    if (menu->platform.set_mouse_source != NULL)
+        menu->platform.set_mouse_source(menu->platform.ctx, &menu->mouse_source);
+    config_menu_save_settings(menu);
+}
+
 static uint8_t config_menu_slot2_adjust(config_menu_t *menu, int8_t delta)
 {
     uint8_t *value;
@@ -3462,6 +3504,9 @@ static uint8_t config_menu_slot2_adjust(config_menu_t *menu, int8_t delta)
     if (menu->item_focus == 0U) {
         value = &menu->slot2_card;
         count = SLOT2_CARD_COUNT;
+    } else if (menu->slot2_card == SLOT2_CARD_MOUSE && menu->item_focus == 1U) {
+        config_menu_cycle_mouse_source(menu, delta);
+        return 1U;
     } else if (menu->item_focus <= config_menu_slot2_player_count(menu->slot2_card)) {
         value = &menu->slot2_player_devices[menu->item_focus - 1U];
         count = 10U;
@@ -4097,6 +4142,9 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
     }
 
     APPEND_CFG("slot2.card=%s\n", config_menu_slot2_card_config(menu->slot2_card));
+    char mouse_source[USB_CONTROLLER_IDENTITY_TEXT_BYTES];
+    (void)usb_controller_identity_format(&menu->mouse_source, mouse_source, sizeof(mouse_source));
+    APPEND_CFG("slot2.mouse.source=%s\n", mouse_source);
     for (uint32_t player = 0U; player < 4U; ++player) {
         APPEND_CFG("slot2.player%u.device=%s\n", (unsigned)(player + 1U),
                    config_menu_slot2_device_config(menu->slot2_player_devices[player]));
@@ -5811,9 +5859,7 @@ static uint32_t config_menu_tab_item_count(const config_menu_t *menu)
     case CONFIG_TAB_DISK2:
         return 5U;
     case CONFIG_TAB_MOUSE:
-        return 1U + ((menu->slot2_card == SLOT2_CARD_MOUSE ||
-                     menu->slot2_card == SLOT2_CARD_PHASOR) ? 1U :
-            config_menu_slot2_player_count(menu->slot2_card));
+        return config_menu_slot2_rows(menu->slot2_card);
     case CONFIG_TAB_MOCKINGBOARD:
         return config_menu_phasor_item_count();
     case CONFIG_TAB_ETHERNET:
@@ -6753,7 +6799,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
         return 1U;
     }
     if (menu->tab == CONFIG_TAB_MOUSE && menu->slot2_card == SLOT2_CARD_MOUSE &&
-        menu->item_focus == 1U) {
+        menu->item_focus == 2U) {
         index = config_menu_mouse_sensitivity_index(menu->mouse_sensitivity);
         if (delta < 0) {
             if (index > 0U) {
@@ -8063,7 +8109,7 @@ static void config_menu_activate_item(config_menu_t *menu)
         if (config_menu_slot2_adjust(menu, 1) != 0U) {
             break;
         }
-        if (menu->slot2_card == SLOT2_CARD_MOUSE && menu->item_focus == 1U) {
+        if (menu->slot2_card == SLOT2_CARD_MOUSE && menu->item_focus == 2U) {
             menu->mouse_sensitivity = CONFIG_DEFAULT_MOUSE_SENSITIVITY;
             if (menu->platform.set_mouse_sensitivity != NULL) {
                 menu->platform.set_mouse_sensitivity(menu->platform.ctx,

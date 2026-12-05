@@ -191,6 +191,7 @@ typedef struct {
                              uint8_t psg_ay_mode,
                              uint8_t mockingboard_only);
     void (*set_mouse_sensitivity)(void *ctx, uint8_t sensitivity);
+    void (*set_mouse_source)(void *ctx, const usb_controller_identity_t *source);
     void (*set_disk2_sound_volume)(void *ctx, uint8_t volume);
     void (*play_disk2_sound_event)(void *ctx, uint8_t event);
     int (*set_smartport_image_path)(void *ctx, uint8_t device, const char *path);
@@ -272,6 +273,7 @@ typedef struct {
     uint8_t slot2_player_devices[4]; /* 0 Auto, 1..8 USB device, 9 Off */
     uint8_t mouse_slot2_enabled; /* derived from slot2_card for older callers */
     uint8_t mouse_sensitivity;
+    usb_controller_identity_t mouse_source; /* Empty selects all mouse interfaces. */
     uint8_t applicard_slot5_enabled; /* selected coprocessor in slot 5 */
     uint8_t slot5_processor;         /* config_slot5_processor_t */
     uint8_t applicard_resource_max;  /* 0 = standard CPU share, 1 = maximum */

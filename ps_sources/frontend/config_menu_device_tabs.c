@@ -530,8 +530,21 @@ void config_menu_draw_mouse(uint16_t *fb,
     hgr_draw_value_item(fb, x, y, w, (uint8_t)(menu->item_focus == 0U),
                         "Card", config_menu_slot2_card_text(menu->slot2_card));
     if (menu->slot2_card == SLOT2_CARD_MOUSE) {
-        hgr_draw_mouse_sensitivity_item(fb, x, y + (CMUI_ROW_H + CMUI_ROW_GAP),
-                                        w, (uint8_t)(menu->item_focus == 1U),
+        char source[48] = "All mice";
+        if (usb_controller_identity_valid(&menu->mouse_source)) {
+            uint8_t slot = usb_controller_identity_resolve(&menu->mouse_source, 0U,
+                                                           usb_hid_service_mouse_devices());
+            usb_controller_device_t device;
+            if (usb_controller_identity_get(slot, &device))
+                (void)snprintf(source, sizeof(source), "USB %u %.32s", (unsigned)slot + 1U, device.name);
+            else
+                (void)snprintf(source, sizeof(source), "%04X:%04X (offline)",
+                               (unsigned)menu->mouse_source.vendor_id, (unsigned)menu->mouse_source.product_id);
+        }
+        hgr_draw_value_item(fb, x, y + (CMUI_ROW_H + CMUI_ROW_GAP), w,
+                            menu->item_focus == 1U, "Mouse source", source);
+        hgr_draw_mouse_sensitivity_item(fb, x, y + 2 * (CMUI_ROW_H + CMUI_ROW_GAP),
+                                        w, (uint8_t)(menu->item_focus == 2U),
                                         menu->mouse_sensitivity);
     } else if (menu->slot2_card == SLOT2_CARD_PHASOR) {
         hgr_draw_item(fb, x, y + (CMUI_ROW_H + CMUI_ROW_GAP), w,

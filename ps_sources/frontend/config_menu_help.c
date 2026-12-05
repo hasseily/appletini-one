@@ -406,11 +406,13 @@ HELP(disk2,
 /*  SLOT 2                                                                  */
 /* ======================================================================== */
 HELP(mouse,
-    "Choose one card for slot 2: Mouse, 4Play, SNES MAX, or Off. Changes apply immediately.",
+    "Choose Mouse, 4Play, SNES MAX, Phasor, or Off. Changes apply immediately.",
+    "Mouse source defaults to All mice. Choose a USB mouse or a keyboard's trackpad to use it alone.",
+    "The card remembers the mouse. Reconnect a mouse without a USB serial number to the same port.",
+    "Mouse sensitivity changes movement speed.",
     "4Play supports four players with directions and fire buttons. SNES MAX supports two full gamepads.",
     "For each player, Auto picks an available controller; USB 1-8 selects a device; Off leaves it empty.",
-    "SNES buttons follow their positions: B bottom, Y left, A right, X top; shoulders are L and R.",
-    "Mouse sensitivity changes movement speed. Its setting stays saved when another card is selected.");
+    "SNES buttons follow their positions: B bottom, Y left, A right, X top; shoulders are L and R.");
 
 /* ======================================================================== */
 /*  MOCKINGBOARD / PHASOR                                                   */

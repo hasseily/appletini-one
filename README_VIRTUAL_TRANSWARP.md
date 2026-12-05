@@ -1,7 +1,7 @@
 # Virtual TransWarp
 
-**TURBO** is a separate speed choice after the fixed **33 MHz** preset.
-The 1 MHz through 33 MHz presets retain their cycle-exact execution path.
+The fastest fixed preset is **33 MHz** for the 65C02 and **44.4 MHz** for
+the 65816. Enabling **TURBO** adds one more choice after the fixed presets.
 See [README_TURBO.md](README_TURBO.md) for the cache design, compatibility
 rules, tests, and firmware build instructions.
 
@@ -13,18 +13,19 @@ ONE//e. A physical IIgs always shows **65816** with the selector dimmed.
 Acceleration and slot DMA on the IIgs remain disabled on A3 and B1.
 
 Each CPU saves its own speed. The 65816 starts at **2.8 MHz** (IIgs) and
-offers 1, 2.8, 7 (TransWarp GS), 14, 28 and 33 MHz, plus TURBO when enabled.
+offers 1, 2.8, 7 (TransWarp GS), 14, 28, 33 and 44.4 MHz, plus TURBO when enabled.
 The menu edits the selected CPU. USB speed keys act on the running CPU.
 Profiles from dev7 or earlier keep their saved speed for the 65C02 and
 start the 65816 at 2.8 MHz. The fixed rates are nominal: the divider is
 the length of a guest cycle in fabric clocks (133.33 MHz), so the 65816
-presets run at 2.84, 7.02, 14.8, 26.7 and 33.3 MHz. A profile that saved
+accelerated presets run at 2.84, 7.02, 14.8, 26.7, 33.3 and 44.4 MHz.
+The 44.4 MHz preset uses divider 3. A profile that saved
 divider 4 for the old 28 MHz preset now runs at 33.3 MHz.
 
 A reply from the bus controller takes the 65816 about twelve fabric clocks,
 so the controller paces it only from 16 clocks a cycle up (2.8 and 7 MHz).
 There an odd divider alternates between the two even counts beside it.
-At 14, 28 and 33 MHz the 65816 runs as in TURBO, from its own cache, and
+At 14, 28, 33 and 44.4 MHz the 65816 runs as in TURBO, from its own cache, and
 paces itself: each guest cycle is still one CPU cycle, and the mean cycle
 time is the one set. A cycle that waits for a reply runs late; the cycles
 after it make up at most twelve CPU clocks (120 ns). Code that misses the
@@ -32,11 +33,25 @@ cache more often than that falls behind the set speed, never ahead.
 These presets share TURBO's memory rules in
 [README_TURBO.md](README_TURBO.md), without its shortened instructions.
 
-In XSim (`tb_vtw_native_65816`) a loop held in the cache took 30.00, 37.50,
-67.50, 142.50 and 352.42 ns a cycle at dividers 4, 5, 9, 19 and 47, and
-30.00 ns at 33 MHz. The 65C02 took 37.50, 142.50 and 382.41 ns at dividers
+In XSim (`tb_vtw_native_65816`) a loop held in the cache took 22.50 ns a
+cycle at 44.4 MHz (divider 3). The same loop took 30.00, 37.50, 67.50,
+142.50 and 352.42 ns at dividers 4, 5, 9, 19 and 47, and 30.00 ns at
+33 MHz. The 65C02 took 37.50, 142.50 and 382.41 ns at dividers
 5, 19 and 51. Before this change a divided cycle lasted one clock more than
 its divider, and the 65816 reached 11.45 MHz at most outside TURBO.
+
+On a card (`SPEEDO.SYSTEM`, 5 December 2026) the 65816 measured:
+
+| Preset | Speed | Workload rows | Cycle check |
+| --- | --- | --- | --- |
+| 33 MHz | 33.21 MHz | 33.06 to 33.26 | 42 of 42 |
+| 44.4 MHz | 44.12 MHz | 44.05 and above | 42 of 42 |
+
+The lowest rows are the ones with the most cache misses and stores
+(READ 4K, COPY 256B). SCREEN WR reads 14.66 MHz at any fast preset: the
+video write queue sets that rate, not the CPU. 44.4 MHz is the fastest
+preset that keeps every instruction at its data-sheet cycle count; TURBO
+runs faster but cannot make up a wait.
 
 ## Fixed Enhanced-//e acceleration
 

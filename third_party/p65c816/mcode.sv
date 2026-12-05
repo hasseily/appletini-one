@@ -39,9 +39,13 @@ module mcode #(parameter FETCH_LANES=0)
    input [3:0] STATE,
    output logic [3:0] BANK_MODE,
    output logic [9:0] LOW_MODE,
-   // The next cycle's address is this cycle's plus one (AHEAD_NEXT), or the
-   // plain stack address (AHEAD_STACK). Registered with LOW_MODE.
-   output logic AHEAD_NEXT, AHEAD_STACK,
+   // The address stage may prepare the next cycle's address when that is
+   // this cycle's plus one (OK_NEXT), this cycle's again (OK_SAME), or a
+   // stack address: mode $C (OK_STACK) or mode $8 (OK_NATIVE). The OK
+   // inputs say that this cycle allows it. AHEAD and AGAIN are registered
+   // with LOW_MODE and describe the cycle then starting.
+   input OK_NEXT=0, OK_SAME=0, OK_STACK=0, OK_NATIVE=0,
+   output logic AHEAD, AGAIN,
    output MCode_r   M
    );
 (* rom_style="distributed" *) logic [52:0] M_TAB[0:2047] = '{
@@ -2452,12 +2456,18 @@ module mcode #(parameter FETCH_LANES=0)
    wire quiet_fetch = (FETCH_LANES && FETCH) || STATE==0;
    always @(posedge CLK or negedge RST_N) begin
       if (!RST_N) begin
-         AHEAD_NEXT <= 1'b0;
-         AHEAD_STACK <= 1'b0;
+         AHEAD <= 1'b0;
+         AGAIN <= 1'b0;
       end else if (EN) begin
-         AHEAD_NEXT <= !quiet_fetch && steps_address && !MI.addrInc[1] &&
-             next_word.addrBus==MI.addrBus && next_word.addrInc==MI.addrInc+2'd1;
-         AHEAD_STACK <= !quiet_fetch && next_word.addrBus==4'hc;
+         AHEAD <= !quiet_fetch &&
+             ((OK_NEXT && steps_address && !MI.addrInc[1] &&
+               next_word.addrBus==MI.addrBus && next_word.addrInc==MI.addrInc+2'd1) ||
+              (OK_STACK && next_word.addrBus==4'hc) ||
+              (OK_NATIVE && next_word.addrBus==4'h8));
+         // Only an incremented address repeats here: a plain one is on
+         // the direct path, which needs no help.
+         AGAIN <= !quiet_fetch && OK_SAME && steps_address && MI.addrInc!=2'd0 &&
+             next_word.addrBus==MI.addrBus && next_word.addrInc==MI.addrInc;
       end
    end
    if (FETCH_LANES) begin

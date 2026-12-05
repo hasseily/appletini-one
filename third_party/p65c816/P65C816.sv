@@ -309,8 +309,8 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
 
    wire [9:0] low_mode;
    wire [3:0] bank_mode;
-   wire ahead_next, ahead_stack;
-   mcode #(.FETCH_LANES(SPLIT_READ)) MCode(.FETCH(STATE==0),.FORCE_BRK(GotInterrupt),.FOLD_L0(fold_l0),.FOLD_OTHER(fold_other),.USE_L0(DIN_USE_L0),.OP_L0(DIN_L0),.OP_OTHER(DIN_OTHER),.BANK_MODE(bank_mode),.LOW_MODE(low_mode),.AHEAD_NEXT(ahead_next),.AHEAD_STACK(ahead_stack),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(SPLIT_READ ? IR : NextIR), .STATE(NextState), .M(MC));
+   wire ok_next, ok_same, ok_stack, ok_native, ahead, again;
+   mcode #(.FETCH_LANES(SPLIT_READ)) MCode(.FETCH(STATE==0),.FORCE_BRK(GotInterrupt),.FOLD_L0(fold_l0),.FOLD_OTHER(fold_other),.USE_L0(DIN_USE_L0),.OP_L0(DIN_L0),.OP_OTHER(DIN_OTHER),.BANK_MODE(bank_mode),.LOW_MODE(low_mode),.OK_NEXT(ok_next),.OK_SAME(ok_same),.OK_STACK(ok_stack),.OK_NATIVE(ok_native),.AHEAD(ahead),.AGAIN(again),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(SPLIT_READ ? IR : NextIR), .STATE(NextState), .M(MC));
 
 
    AddrGen AddrGen(.CLK(CLK), .RST_N(RST_N), .EN(EN), .LOAD_PC(MC.LOAD_PC), .PCDec(CO), .GotInterrupt(GotInterrupt), .ADDR_CTRL(MC.ADDR_CTRL), .IND_CTRL(MC.IND_CTRL), .D_IN(D_IN), .X(x_store), .Y(y_store), .D(D), .S(SP), .T(T), .DR(DR), .DBR(DBR), .e6502(EF), .fold_address(fold_address), .fold_dbr(fold_dbr), .fold_direct(fold_direct), .operand_low(fold_operand), .PC(PC), .AA(AA), .AB(AB), .DX(DX), .AALCarry(AALCarry), .JumpNoOfl(JumpNoOverflow));
@@ -1129,7 +1129,12 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
        *    third bytes, the high byte of 16-bit data), when this cycle
        *    leaves the address registers alone;
        *  - a plain stack access (mode $C: page 1 in emulation, the whole
-       *    S in native mode), from the value S takes at this edge.
+       *    S in native mode), from the value S takes at this edge. Mode $8
+       *    is the same address in native mode; its emulation page rules
+       *    depend on the cycle, so there it waits as before;
+       *  - the same incremented address again (the idle and write-back
+       *    cycles of a 16-bit read-modify-write). computed_addr still
+       *    holds it on the first clock of the new cycle.
        * The microcode says which kind the next cycle is. ahead_addr loads
        * only when the CPU advances, so it describes the current cycle for
        * as long as that cycle lasts. */
@@ -1163,29 +1168,34 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
       wire aa_rests = MC.ADDR_CTRL==8'd0 && !MC.IND_CTRL[1];
       wire dx_rests = !MC.ADDR_CTRL[7] && !MC.ADDR_CTRL[4];
       reg [23:0] ahead_addr;
-      reg ahead_next_ok, ahead_stack_ok;
       always @(posedge CLK) if (EN)
          ahead_addr <= from_aa ? {bank_next, aa_next} :
                        from_dx ? dx_next_addr :
                        {8'h00, EF ? 8'h01 : sp_next[15:8], sp_next[7:0]};
-      always @(posedge CLK or negedge RST_N)
-         if (!RST_N) begin
-            ahead_next_ok <= 1'b0;
-            ahead_stack_ok <= 1'b0;
-         end else if (EN) begin
-            ahead_next_ok <= registers_rest && (from_aa ? aa_rests : from_dx && dx_rests);
-            ahead_stack_ok <= registers_rest && sp_next_known && !from_aa && !from_dx;
-         end
-      wire ahead = (ahead_next && ahead_next_ok) || (ahead_stack && ahead_stack_ok);
-      assign ADDRESS_READY=direct || captured || ahead;
+      // The microcode joins these with the kind of the next cycle, so one
+      // register each says whether the new cycle's address is ready.
+      assign ok_next = registers_rest && (from_aa ? aa_rests : from_dx && dx_rests);
+      assign ok_same = registers_rest &&
+          ((low_mode[2] || low_mode[3]) ? aa_rests :
+           (low_mode[5] || low_mode[6]) && dx_rests);
+      assign ok_stack = registers_rest && sp_next_known && !from_aa && !from_dx;
+      assign ok_native = ok_stack && !EF;
+      assign ADDRESS_READY=direct || captured || ahead || again;
       assign A_OUT=direct_offset_mode ? {direct_bank,direct_offset} :
-                   captured ? computed_addr : ahead_addr;
+                   (captured || again) ? computed_addr : ahead_addr;
 `ifndef SYNTHESIS
       always @(posedge CLK)
-         if (RST_N && ahead && !direct && !captured && ahead_addr !== full_addr)
-            $fatal(1, "Early address %06x is not %06x (IR %02x)", ahead_addr, full_addr, IR);
+         if (RST_N && !direct && !captured) begin
+            if (ahead && !again && ahead_addr !== full_addr)
+               $fatal(1, "Early address %06x is not %06x (IR %02x)", ahead_addr, full_addr, IR);
+            if (again && computed_addr !== full_addr)
+               $fatal(1, "Repeated address %06x is not %06x (IR %02x)", computed_addr, full_addr, IR);
+            if ((ahead || again) && direct_offset_mode)
+               $fatal(1, "Early address on the direct path (IR %02x)", IR);
+         end
 `endif
    end else begin
+      assign {ok_next, ok_same, ok_stack, ok_native} = 4'd0;
       assign ADDRESS_READY=1;
       assign A_OUT=full_addr;
    end

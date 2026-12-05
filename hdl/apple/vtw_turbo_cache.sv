@@ -144,7 +144,7 @@ module vtw_turbo_cache #(
     function automatic logic [WORD_INDEX_BITS-1:0] word_set(input logic [15:0] a);
         word_set = a[BYTE_INDEX_BITS-1:2] ^
                    WORD_INDEX_BITS'(a[15:BYTE_INDEX_BITS]) ^
-                   (WORD_INDEX_BITS'(a >> (BYTE_INDEX_BITS + WORD_INDEX_BITS)) << 3);
+                   (WORD_INDEX_BITS'(a >> (BYTE_INDEX_BITS + WORD_INDEX_BITS)) << 1);
     endfunction
     function automatic logic [MAP_INDEX_BITS-1:0] page_set(input logic [7:0] page);
         page_set = MAP_INDEX_BITS'(page) ^

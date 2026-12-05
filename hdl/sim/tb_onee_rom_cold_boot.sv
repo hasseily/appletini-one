@@ -316,6 +316,9 @@ module tb_onee_rom_cold_boot #(
     logic saw_slot7_entry = 1'b0;
     logic saw_slot6_entry = 1'b0;
     logic saw_warm_vector = 1'b0;
+    // The 65816 reports a PC only with a bus cycle it sends to the
+    // controller. Between those the port holds an old value.
+    wire pc_live = core_i.legacy_cpu_q || core_i.acc_request_valid;
     logic clear_observation = 1'b0;
 
     always @(posedge clk) begin
@@ -328,7 +331,7 @@ module tb_onee_rom_cold_boot #(
             saw_slot6_entry <= 1'b0;
             saw_warm_vector <= 1'b0;
         end else begin
-            if (core_run && dbg_core_pc == 16'hFA62)
+            if (core_run && pc_live && dbg_core_pc == 16'hFA62)
                 saw_reset_entry <= 1'b1;
 
             if (saw_reset_entry && ab_read.serve_en && ab_read.rw &&
@@ -343,11 +346,11 @@ module tb_onee_rom_cold_boot #(
                 ab_read.addr[15:8] == 8'hC6 && slot7_hidden)
                 saw_slot6_probe <= 1'b1;
 
-            if (saw_reset_entry && core_run && dbg_core_pc == 16'hC700)
+            if (saw_reset_entry && core_run && pc_live && dbg_core_pc == 16'hC700)
                 saw_slot7_entry <= 1'b1;
-            if (saw_reset_entry && core_run && dbg_core_pc == 16'hC600)
+            if (saw_reset_entry && core_run && pc_live && dbg_core_pc == 16'hC600)
                 saw_slot6_entry <= 1'b1;
-            if (saw_reset_entry && core_run && dbg_core_pc == 16'h0400)
+            if (saw_reset_entry && core_run && pc_live && dbg_core_pc == 16'h0400)
                 saw_warm_vector <= 1'b1;
         end
     end

@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include "usb_controller_identity.h"
 
-typedef uint16_t usb_hid_menu_source_t;
+typedef uint32_t usb_hid_menu_source_t;
 
 typedef enum {
     USB_HID_MENU_ACTION_NONE = 0,
@@ -36,6 +36,27 @@ typedef enum {
 #define USB_HID_MENU_SOURCE_KEY_MASK 0x00FFU
 #define USB_HID_MENU_SOURCE_GAMEPAD_BASE 0x0200U
 #define USB_HID_MENU_SOURCE_GAMEPAD_COUNT 32U
+
+/* Extended keyboard controls use the HID page in the high word and the
+ * usage in the low word. Reserve a direction bit for standard-page dials. */
+#define USB_HID_MENU_NEGATIVE 0x40000000U
+static inline uint8_t usb_hid_menu_source_is_control(usb_hid_menu_source_t source)
+{
+    const uint16_t page = (uint16_t)(source >> 16);
+    const uint16_t usage = (uint16_t)source;
+    if (!usage) return 0U;
+    switch (page) {
+    case 0x4001: return usage == 0x37U || usage == 0x38U;
+    case 0x0001: return usage == 0x37U || usage == 0x38U ||
+        usage >= 0x80U;
+    case 0x0007: return usage >= 256U; /* Extended Keyboard/Keypad usage */
+    case 0x0009: /* Button */
+    case 0x000b: /* Telephony */
+    case 0x000c: /* Consumer */
+    case 0x400c: return 1U;
+    default: return page >= 0xff00U;
+    }
+}
 
 typedef struct {
     usb_hid_menu_action_t action;

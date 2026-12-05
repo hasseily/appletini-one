@@ -89,6 +89,13 @@
 #define MOUSE_REG_Y_MAX MOUSE_REG(9)
 
 typedef struct {
+    uint8_t keys[32];
+    usb_hid_menu_source_t controls[HID_SOURCE_TRACK_COUNT];
+    usb_hid_menu_source_t pulses[HID_SOURCE_TRACK_COUNT];
+    uint32_t control_count, pulse_count;
+} hid_keyboard_input_t;
+
+typedef struct {
     uint8_t index;
     uint8_t active;
     uint8_t vendor_gamepad;
@@ -135,7 +142,9 @@ typedef struct {
     struct usbh_hid *hid;
     struct usbh_hid_report_info report_info;
     appletini_usb_hid_descriptor_meta_t descriptor_meta;
-    uint8_t keyboard_state[APPLETINI_USB_HID_MAX_KEYBOARD_ITEMS][32];
+    /* The last complete input for each report ID keeps other report IDs held. */
+    uint8_t keyboard_reports[APPLETINI_USB_HID_MAX_KEYBOARD_ITEMS][HID_REPORT_BYTES];
+    uint8_t keyboard_lengths[APPLETINI_USB_HID_MAX_KEYBOARD_ITEMS];
     uint16_t relative_pending;
     uint16_t relative_active;
     XTime relative_started[ONEE_INPUT_AXIS_COUNT];
@@ -218,7 +227,7 @@ static const char *usb_speed_name(uint8_t speed)
 
 usb_hid_menu_source_t usb_hid_menu_source_from_keyboard_usage(uint8_t usage)
 {
-    if (usage <= HID_KBD_USAGE_ERRUNDEF || usage > HID_KBD_USAGE_MAX) {
+    if (usage <= HID_KBD_USAGE_ERRUNDEF) {
         return USB_HID_MENU_SOURCE_NONE;
     }
     return (usb_hid_menu_source_t)(USB_HID_MENU_SOURCE_KEY_BASE | usage);
@@ -228,6 +237,7 @@ uint8_t usb_hid_menu_source_is_keyboard(usb_hid_menu_source_t source)
 {
     const uint8_t usage = (uint8_t)(source & USB_HID_MENU_SOURCE_KEY_MASK);
 
+    if (usb_hid_menu_source_is_control(source)) return 1U;
     return ((source & (usb_hid_menu_source_t)~USB_HID_MENU_SOURCE_KEY_MASK) ==
                 USB_HID_MENU_SOURCE_KEY_BASE &&
             usb_hid_menu_source_from_keyboard_usage(usage) == source) ? 1U : 0U;
@@ -371,6 +381,12 @@ static const char *hid_keyboard_usage_label(uint8_t usage)
         return "KP =";
     case HID_KBD_USAGE_MENU:
         return "Menu";
+    case HID_KBD_USAGE_MUTE:
+        return "Mute";
+    case HID_KBD_USAGE_VOLUP:
+        return "Vol +";
+    case HID_KBD_USAGE_VOLDOWN:
+        return "Vol -";
     case HID_KBD_USAGE_LCTRL:
         return "L Ctrl";
     case HID_KBD_USAGE_LSHIFT:
@@ -398,6 +414,53 @@ const char *usb_hid_menu_source_text(usb_hid_menu_source_t source)
     const uint8_t usage = (uint8_t)(source & USB_HID_MENU_SOURCE_KEY_MASK);
     const char *label;
 
+    if (usb_hid_menu_source_is_control(source)) {
+        switch (source) {
+        case 0x00010037: return "Dial +";
+        case 0x40010037: return "Dial -";
+        case 0x00010038: return "Wheel +";
+        case 0x40010038: return "Wheel -";
+        case 0x00010081: return "Power";
+        case 0x00010082: return "Sleep";
+        case 0x00010083: return "Wake";
+        case 0x000100a9: return "Mic Mute";
+        case 0x000b002f: return "Call Mute";
+        case 0x000c006f: return "Bright +";
+        case 0x000c0070: return "Bright -";
+        case 0x000c0071: return "Bright Dial +";
+        case 0x400c0071: return "Bright Dial -";
+        case 0x000c0079: return "Key Light +";
+        case 0x000c007a: return "Key Light -";
+        case 0x000c007b: return "Key Dial +";
+        case 0x400c007b: return "Key Dial -";
+        case 0x000c00b0: return "Play";
+        case 0x000c00b1: return "Pause";
+        case 0x000c00b3: return "Fast Fwd";
+        case 0x000c00b4: return "Rewind";
+        case 0x000c00b5: return "Next Track";
+        case 0x000c00b6: return "Prev Track";
+        case 0x000c00b7: return "Stop";
+        case 0x000c00b8: return "Eject";
+        case 0x000c00cd: return "Play/Pause";
+        case 0x000c00e0: return "Vol Dial +";
+        case 0x400c00e0: return "Vol Dial -";
+        case 0x000c00e2: return "Mute";
+        case 0x000c00e9: return "Volume +";
+        case 0x000c00ea: return "Volume -";
+        case 0x000c018a: return "Email";
+        case 0x000c0192: return "Calculator";
+        case 0x000c0221: return "Search";
+        case 0x000c0223: return "Web Home";
+        case 0x000c0224: return "Web Back";
+        case 0x000c0225: return "Web Fwd";
+        case 0x000c0227: return "Refresh";
+        case 0x000c022a: return "Bookmarks";
+        default:
+            (void)snprintf(text, sizeof(text), "%04X:%04X",
+                (unsigned)(source >> 16), (unsigned)(uint16_t)source);
+            return text;
+        }
+    }
     if (usb_hid_menu_source_is_gamepad(source)) {
         (void)snprintf(text, sizeof(text), "Gamepad %u",
             (unsigned)(source - USB_HID_MENU_SOURCE_GAMEPAD_BASE + 1U));
@@ -1420,32 +1483,19 @@ static void keyboard_menu_start_ok_hold(usb_hid_slot_t *slot,
     XTime_GetTime(&slot->ok_down_tick);
 }
 
-static void hid_process_keyboard_usages(usb_hid_slot_t *slot,
-                                        uint8_t modifier,
-                                        const uint8_t *keys,
-                                        uint32_t count)
+static uint8_t hid_forward_keyboard_usages(usb_hid_slot_t *slot, uint8_t modifier,
+    const uint8_t *keys, uint32_t count)
 {
-    usb_hid_menu_source_t next_sources[HID_SOURCE_TRACK_COUNT];
     uint8_t onee_keys[HID_KEY_TRACK_COUNT];
-    uint32_t next_count = 0U;
     uint32_t onee_key_count = 0U;
     uint8_t onee_modifier = modifier;
-    uint8_t onee_reset_chord;
     const uint8_t fixed_keyboard_mode =
         (g_onee_fixed_mode != 0U || g_onee_standby_mode != 0U) ? 1U : 0U;
 
-    if (slot == NULL || keys == NULL) {
-        return;
-    }
-
-    slot->keyboard_keys_down = (modifier != 0U) ? 1U : 0U;
     memset(onee_keys, 0, sizeof(onee_keys));
     for (uint32_t i = 0U; i < count; ++i) {
         const uint8_t key = keys[i];
 
-        if (key > HID_KBD_USAGE_ERRUNDEF) {
-            slot->keyboard_keys_down = 1U;
-        }
         if (onee_key_count >= HID_KEY_TRACK_COUNT ||
             key <= HID_KBD_USAGE_ERRUNDEF ||
             onee_usb_apple_usage_allowed(key, fixed_keyboard_mode) == 0U) {
@@ -1462,11 +1512,16 @@ static void hid_process_keyboard_usages(usb_hid_slot_t *slot,
         onee_modifier = 0U;
         onee_key_count = 0U;
     }
-    onee_reset_chord = onee_input_service_keyboard_report(slot->index,
-                                                           onee_modifier,
-                                                           onee_keys,
-                                                           onee_key_count);
+    return onee_input_service_keyboard_report(slot->index, onee_modifier, onee_keys, onee_key_count);
+}
 
+static void hid_update_keyboard_menu(usb_hid_slot_t *slot, uint8_t modifier,
+    const uint8_t *keys, uint32_t count, const usb_hid_menu_source_t *controls,
+    uint32_t control_count, uint8_t onee_reset_chord)
+{
+    usb_hid_menu_source_t next_sources[HID_SOURCE_TRACK_COUNT];
+    uint32_t next_count = 0U;
+    const uint8_t fixed_keyboard_mode = g_onee_fixed_mode || g_onee_standby_mode;
     memset(next_sources, 0, sizeof(next_sources));
     for (uint8_t bit = 0U; bit < 8U; ++bit) {
         if ((modifier & (uint8_t)(1U << bit)) != 0U) {
@@ -1492,6 +1547,11 @@ static void hid_process_keyboard_usages(usb_hid_slot_t *slot,
         hid_source_list_add(next_sources, &next_count, source);
     }
 
+    for (uint32_t i = 0U; i < control_count; ++i) {
+        hid_source_list_add(next_sources, &next_count, controls[i]);
+    }
+    slot->keyboard_keys_down = next_count != 0U;
+
     for (uint32_t i = 0U; i < next_count; ++i) {
         usb_hid_menu_action_t fixed_action;
         uint8_t fixed_route;
@@ -1507,8 +1567,14 @@ static void hid_process_keyboard_usages(usb_hid_slot_t *slot,
                                HID_SOURCE_TRACK_COUNT) != 0U) {
             continue;
         }
-        const uint8_t usage =
-            (uint8_t)(next_sources[i] & USB_HID_MENU_SOURCE_KEY_MASK);
+        /* Extended usages have their own page. Only keyboard-page keys
+         * produce text, latch Caps Lock or invoke a fixed ONE//e shortcut. */
+        const uint8_t control = usb_hid_menu_source_is_control(next_sources[i]);
+        const uint8_t usage = control ? 0U : (uint8_t)(next_sources[i] & USB_HID_MENU_SOURCE_KEY_MASK);
+        if (g_menu_capture && g_binding_capture) {
+            keyboard_menu_push_source(next_sources[i]);
+            continue;
+        }
         if (usage == HID_KBD_USAGE_CAPSLOCK) {
             slot->keyboard_caps_lock ^= 1U;
         }
@@ -1524,7 +1590,7 @@ static void hid_process_keyboard_usages(usb_hid_slot_t *slot,
                 continue;
             }
         }
-        if (fixed_keyboard_mode != 0U) {
+        if (usage && fixed_keyboard_mode != 0U) {
             fixed_action = onee_usb_keyboard_action(
                 usage, modifier, g_menu_capture, fixed_keyboard_mode);
             fixed_route = onee_usb_fixed_route(usage, fixed_action);
@@ -1586,6 +1652,14 @@ static void hid_process_keyboard_usages(usb_hid_slot_t *slot,
 
     memcpy(slot->prev_sources, next_sources, sizeof(slot->prev_sources));
     menu_poll_open_close_hold(slot);
+}
+
+static void hid_process_keyboard_usages(usb_hid_slot_t *slot, uint8_t modifier,
+    const uint8_t *keys, uint32_t count)
+{
+    if (!slot || !keys) return;
+    uint8_t reset = hid_forward_keyboard_usages(slot, modifier, keys, count);
+    hid_update_keyboard_menu(slot, modifier, keys, count, NULL, 0U, reset);
 }
 
 static void hid_process_boot_keyboard_report(usb_hid_slot_t *slot,
@@ -1684,51 +1758,101 @@ static int32_t hid_item_signed_value(const struct usbh_hid_report_item *item,
     return (int32_t)raw;
 }
 
+/* A dial detent is a complete press. It can select OK, but cannot start
+ * a timed hold. Repeated deltas need no intervening zero report. */
+static void hid_keyboard_control_pulse(usb_hid_menu_source_t source)
+{
+    if (g_menu_capture && g_binding_capture) {
+        keyboard_menu_push_source(source);
+        return;
+    }
+    if (g_menu_capture && g_menu_text_capture) return;
+    if (screenshot_push_source(source) || vtw_push_source(source)) return;
+    if (g_menu_capture) keyboard_menu_push_source(source);
+}
+
+static uint8_t hid_decode_keyboard_chunk(const usb_hid_slot_t *slot,
+    const appletini_usb_hid_keyboard_item_t *chunk, const uint8_t *report, uint32_t length,
+    uint8_t id, hid_keyboard_input_t *input)
+{
+    const struct usbh_hid_report_item *item = &chunk->item;
+    const uint8_t chunk_id = item->attribute.report_id;
+    const unsigned cache = slot->descriptor_meta.keyboard_report_index[chunk_id] - 1U;
+    const uint8_t current = chunk_id == id;
+    const uint8_t *data = current ? report : slot->keyboard_reports[cache];
+    const uint32_t size = current ? length : slot->keyboard_lengths[cache];
+    const uint8_t variable = (item->report_flags & HID_MAINITEM_VARIABLE) != 0U;
+    if (!size) return 1U;
+    for (uint32_t field = 0; field < item->attribute.report_count; ++field) {
+        uint32_t raw;
+        if (!hid_extract_bits(item, data, size, field, &raw)) return 0U;
+        uint32_t index = field;
+        if (!variable) {
+            const int32_t value = hid_item_signed_value(item, raw);
+            if (value < item->attribute.logical_min || value > item->attribute.logical_max) continue;
+            index = (uint32_t)value - (uint32_t)item->attribute.logical_min;
+        }
+        const uint32_t source = appletini_usb_hid_usage_at(
+            slot->descriptor_meta.keyboard_usages + chunk->usage_index, chunk->usage_count, index, variable);
+        const uint16_t usage = (uint16_t)source;
+        if ((source >> 16) == HID_USAGE_PAGE_KEYBOARD_KEYPAD && usage < 256U) {
+            if (!variable && usage >= 1U && usage <= 3U) return 0U; /* Keep last good report on rollover. */
+            if ((!variable || raw) && usage > 3U)
+                input->keys[usage / 8U] |= (uint8_t)(1U << (usage % 8U));
+            continue;
+        }
+        if (!usb_hid_menu_source_is_control(source)) continue;
+        if (variable && ((item->report_flags & HID_MAINITEM_RELATIVE) ||
+            source == 0x000c00e0U || source == 0x000c0071U || source == 0x000c007bU)) {
+            if (!current) continue;
+            int64_t delta = item->attribute.logical_min < 0 ?
+                (int64_t)hid_sign_extend(raw, item->attribute.report_size) : (int64_t)raw;
+            if (!(item->report_flags & HID_MAINITEM_RELATIVE)) {
+                /* Absolute volume and brightness start at the device's current level. */
+                uint32_t previous;
+                if (!hid_extract_bits(item, slot->keyboard_reports[cache], slot->keyboard_lengths[cache],
+                                      field, &previous)) continue;
+                delta -= hid_item_signed_value(item, previous);
+            }
+            if (delta) {
+                const uint32_t negative = (source >> 16) == HID_USAGE_PAGE_CONSUMER ||
+                    source == 0x10037U || source == 0x10038U ? USB_HID_MENU_NEGATIVE : 0U;
+                hid_source_list_add(input->pulses, &input->pulse_count, delta < 0 ? source | negative : source);
+            }
+        } else if (!variable || raw) {
+            hid_source_list_add(input->controls, &input->control_count, source);
+        }
+    }
+    return 1U;
+}
+
 static void hid_process_keyboard_chunks(usb_hid_slot_t *slot,
     const uint8_t *report, uint32_t length)
 {
     const appletini_usb_hid_descriptor_meta_t *meta = &slot->descriptor_meta;
-    uint8_t pending[APPLETINI_USB_HID_MAX_KEYBOARD_ITEMS][32];
-    uint8_t changed = 0U;
-    memcpy(pending, slot->keyboard_state, sizeof(pending));
-    for (unsigned i = 0U; i < meta->keyboard_item_count; ++i) {
-        const appletini_usb_hid_keyboard_item_t *keyboard = &meta->keyboard_items[i];
-        const struct usbh_hid_report_item *item = &keyboard->item;
-        uint8_t next[32] = {0};
-        if (!hid_report_id_matches(item, report, length)) continue;
-        for (uint32_t field = 0U; field < item->attribute.report_count; ++field) {
-            uint32_t raw;
-            uint16_t usage;
-            if (!hid_extract_bits(item, report, length, field, &raw)) return;
-            if (item->report_flags & HID_MAINITEM_VARIABLE) {
-                if (raw == 0U) continue;
-                usage = appletini_usb_hid_keyboard_usage(meta, keyboard, field);
-            } else {
-                const int64_t selector = (int64_t)hid_item_signed_value(item, raw) - item->attribute.logical_min;
-                if (selector < 0 || selector > UINT32_MAX) continue;
-                usage = appletini_usb_hid_keyboard_usage(meta, keyboard, (uint32_t)selector);
-                if (usage >= 1U && usage <= 3U) return; /* Rollover preserves the last good state. */
-            }
-            if (usage > 3U && usage < 256U) next[usage / 8U] |= (uint8_t)(1U << (usage % 8U));
-        }
-        memcpy(pending[i], next, sizeof(next));
-        changed = 1U;
+    const uint8_t id = slot->report_info.using_report_id ? report[0] : 0U;
+    uint8_t key_report = 0U;
+    if (length > HID_REPORT_BYTES || !meta->keyboard_report_index[id]) return;
+    hid_keyboard_input_t input = {0};
+    for (unsigned i = 0; i < meta->keyboard_item_count; ++i) {
+        const appletini_usb_hid_keyboard_item_t *chunk = &meta->keyboard_items[i];
+        key_report |= chunk->has_keys && chunk->item.attribute.report_id == id;
+        if (!hid_decode_keyboard_chunk(slot, chunk, report, length, id, &input)) return;
     }
-    if (changed) {
-        uint8_t aggregate[32] = {0}, keys[HID_KEY_TRACK_COUNT], modifier = 0U;
-        uint32_t count = 0U;
-        memcpy(slot->keyboard_state, pending, sizeof(pending));
-        for (unsigned i = 0U; i < meta->keyboard_item_count; ++i)
-            for (unsigned byte = 0U; byte < sizeof(aggregate); ++byte)
-                aggregate[byte] |= pending[i][byte];
-        for (unsigned usage = 4U; usage < 256U; ++usage) {
-            if (!(aggregate[usage / 8U] & (1U << (usage % 8U)))) continue;
-            if (usage >= HID_KBD_USAGE_LCTRL && usage <= HID_KBD_USAGE_RGUI)
-                modifier |= (uint8_t)(1U << (usage - HID_KBD_USAGE_LCTRL));
-            else if (count < sizeof(keys)) keys[count++] = (uint8_t)usage;
-        }
-        hid_process_keyboard_usages(slot, modifier, keys, count);
+    const unsigned cache = meta->keyboard_report_index[id] - 1U;
+    memcpy(slot->keyboard_reports[cache], report, length);
+    slot->keyboard_lengths[cache] = (uint8_t)length;
+    uint8_t keys[HID_KEY_TRACK_COUNT], modifier = 0U;
+    uint32_t count = 0U;
+    for (unsigned usage = 4U; usage < 256U; ++usage) {
+        if (!(input.keys[usage / 8U] & (1U << (usage % 8U)))) continue;
+        if (usage >= HID_KBD_USAGE_LCTRL && usage <= HID_KBD_USAGE_RGUI)
+            modifier |= (uint8_t)(1U << (usage - HID_KBD_USAGE_LCTRL));
+        else if (count < sizeof(keys)) keys[count++] = (uint8_t)usage;
     }
+    uint8_t reset = key_report ? hid_forward_keyboard_usages(slot, modifier, keys, count) : 0U;
+    hid_update_keyboard_menu(slot, modifier, keys, count, input.controls, input.control_count, reset);
+    for (uint32_t i = 0; i < input.pulse_count; ++i) hid_keyboard_control_pulse(input.pulses[i]);
 }
 
 static uint8_t hid_packet_complete(const usb_hid_slot_t *slot,
@@ -2670,7 +2794,8 @@ void usbh_hid_run(struct usbh_hid *hid_class)
         const uint8_t boot_mouse = slot->boot_mouse;
         hid_parse_report_descriptor(slot);
         if ((boot_keyboard || boot_mouse) &&
-            (!slot->report_info_valid || (boot_keyboard && !slot->onee_joystick && !slot->mouse_capable) ||
+            (!slot->report_info_valid || (boot_keyboard && !slot->onee_joystick && !slot->mouse_capable &&
+             !slot->descriptor_meta.has_keyboard_controls) ||
              usbh_hid_set_protocol(hid_class, HID_PROTOCOL_REPORT) != 0)) {
             slot->report_info_valid = 0U;
             slot->onee_joystick = 0U;

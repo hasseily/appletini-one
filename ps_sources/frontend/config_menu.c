@@ -1665,11 +1665,8 @@ static usb_hid_menu_source_t config_menu_usb_binding_source_clamp_for_action(
     uint32_t action,
     uint32_t source)
 {
-    const usb_hid_menu_source_t value =
-        (source > 0xFFFFU) ? USB_HID_MENU_SOURCE_NONE : (usb_hid_menu_source_t)source;
-
-    return (config_menu_usb_binding_source_valid_for_action(action, value) != 0U) ?
-        value : USB_HID_MENU_SOURCE_NONE;
+    return config_menu_usb_binding_source_valid_for_action(action, source) ?
+        source : USB_HID_MENU_SOURCE_NONE;
 }
 
 static void config_menu_usb_bindings_set_defaults(config_menu_t *menu)
@@ -1786,6 +1783,10 @@ static const char *config_menu_usb_binding_source_config(
 {
     static char text[24];
 
+    if (usb_hid_menu_source_is_control(source)) {
+        (void)snprintf(text, sizeof(text), "HID.%08lX", (unsigned long)source);
+        return text;
+    }
     if (usb_hid_menu_source_is_gamepad(source) != 0U) {
         (void)snprintf(text, sizeof(text), "GAMEPAD.BUTTON%u",
                        (unsigned)(source - USB_HID_MENU_SOURCE_GAMEPAD_BASE + 1U));
@@ -1913,6 +1914,13 @@ static usb_hid_menu_source_t config_menu_usb_binding_source_value(const char *va
 
     if (value == NULL) {
         return USB_HID_MENU_SOURCE_NONE;
+    }
+    if (config_menu_str_starts_ieq(value, "hid.")) {
+        const char *hex = value + 4;
+        if (strlen(hex) != 8U || strspn(hex, "0123456789abcdefABCDEF") != 8U)
+            return USB_HID_MENU_SOURCE_NONE;
+        usb_hid_menu_source_t source = (usb_hid_menu_source_t)strtoul(hex, NULL, 16);
+        return usb_hid_menu_source_is_control(source) ? source : USB_HID_MENU_SOURCE_NONE;
     }
     if (config_menu_str_ieq(value, "none") != 0U) {
         return USB_HID_MENU_SOURCE_NONE;

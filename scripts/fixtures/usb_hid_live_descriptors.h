@@ -74,11 +74,11 @@ typedef struct {
 } usb_hid_live_fixture_t;
 static const usb_hid_live_fixture_t hid_live_fixtures[] = {
     {0x06A3, 0x8000, 0, 1, 1, 8, 10, hid_live_descriptor_0, sizeof(hid_live_descriptor_0), 0, 2},
-    {0x06A3, 0x8000, 1, 0, 0, 5, 10, hid_live_descriptor_1, sizeof(hid_live_descriptor_1), 0, 0},
+    {0x06A3, 0x8000, 1, 0, 0, 5, 10, hid_live_descriptor_1, sizeof(hid_live_descriptor_1), 0, 4},
     {0x06A3, 0x8000, 2, 0, 0, 2, 10, hid_live_descriptor_2, sizeof(hid_live_descriptor_2), 11, 0},
     {0x081F, 0xE401, 0, 0, 0, 8, 10, hid_live_descriptor_3, sizeof(hid_live_descriptor_3), 12, 0},
     {0x1189, 0x8840, 0, 0, 0, 64, 1, hid_live_descriptor_4, sizeof(hid_live_descriptor_4), 0, 0},
-    {0x1189, 0x8840, 1, 0, 0, 16, 1, hid_live_descriptor_5, sizeof(hid_live_descriptor_5), 6, 4},
+    {0x1189, 0x8840, 1, 0, 0, 16, 1, hid_live_descriptor_5, sizeof(hid_live_descriptor_5), 6, 5},
     {0x30FA, 0x0400, 0, 1, 2, 5, 10, hid_live_descriptor_6, sizeof(hid_live_descriptor_6), 8, 0},
 };
 

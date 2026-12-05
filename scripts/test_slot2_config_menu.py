@@ -30,8 +30,6 @@ def main():
     assert 'APPEND_CFG("slot2.card=%s\\n"' in serializer
     assert 'APPEND_CFG("slot2.player%u.device=%s\\n"' in serializer
     assert 'config_menu_on_off(menu->slot2_card == SLOT2_CARD_MOUSE)' in serializer
-    count = function(menu, "config_menu_tab_item_count")
-    assert "config_menu_slot2_player_count(menu->slot2_card)" in count
 
     OUT.mkdir(parents=True, exist_ok=True)
     compiler = find_native_c_compiler()
@@ -48,6 +46,7 @@ def main():
 #include <stdlib.h>
 #include <string.h>
 #include "slot2_gamepad_service.h"
+#include "vtw_speed.h"
 #include "config_menu_ui.h"
 #include "display_modes.h"
 #include "video_blur.h"
@@ -122,8 +121,11 @@ static void test_slot2_selector(void)
 typedef struct {
     uint8_t slot2_card, slot2_card_explicit, slot2_player_devices[4];
     uint8_t mouse_slot2_enabled, mouse_sensitivity;
+    usb_controller_identity_t mouse_source;
     uint8_t mockingboard_slot4_enabled;
     uint8_t settings_loaded, session_only, vtw_turbo_enabled, size_multiplier;
+    vtw_cpu_t vtw_cpu;
+    vtw_speed_t vtw_65816_speed;
     uint8_t video_legacy_horizontal, video_legacy_vertical, video_filter_explicit;
     uint8_t video_blur_strength, video_dot_bleed, video_smoothing_explicit;
     uint8_t video_legacy_crt_blending, video_legacy_crt_explicit;
@@ -135,6 +137,7 @@ typedef struct {
         void *ctx;
         void (*set_slot2_card)(void *,uint8_t);
         void (*set_slot2_player_devices)(void *,const uint8_t [4]);
+        void (*set_mouse_source)(void *,const usb_controller_identity_t *);
         void (*set_slot_enabled)(void *,uint8_t,uint8_t);
         void (*set_vtw_slowdown)(void *,uint16_t,uint16_t);
         uint8_t (*slot2_phasor_available)(void *);
@@ -142,6 +145,11 @@ typedef struct {
 } config_menu_t;
 static unsigned saves, card_applies, device_applies, legacy_applies, events;
 static uint8_t applied_card, applied_devices[4], legacy_enabled, applied_slot4;
+static uint8_t mice;
+static usb_controller_identity_t applied_mouse;
+static uint8_t usb_hid_service_mouse_devices(void) { return mice; }
+static void apply_mouse(void *ctx, const usb_controller_identity_t *source)
+{ (void)ctx; applied_mouse = *source; }
 static void config_menu_refresh_vtw_slowdown(config_menu_t *menu);
 static void config_menu_save_settings(config_menu_t *menu)
 { ++saves; menu->session_only=0; }
@@ -162,9 +170,9 @@ static void apply_slot4(void *ctx,uint8_t slot,uint8_t enable)
                  "config_menu_on_off", "config_menu_parse_indexed_config_key",
                  "config_menu_slot2_card_text", "config_menu_slot2_card_config",
                  "config_menu_slot2_device_text", "config_menu_slot2_device_config",
-                 "config_menu_slot2_player_count", "config_menu_slot2_reset",
+                 "config_menu_slot2_player_count", "config_menu_slot2_rows", "config_menu_slot2_reset",
                  "config_menu_parse_slot2", "config_menu_apply_slot2", "config_menu_coerce_phasor_slot",
-                 "config_menu_apply_slot_cards", "config_menu_set_phasor_slot", "config_menu_slot2_adjust",
+                 "config_menu_apply_slot_cards", "config_menu_set_phasor_slot", "config_menu_cycle_mouse_source", "config_menu_slot2_adjust",
                  "config_menu_ascii_lower_in_place", "config_menu_is_space", "config_menu_trim",
                  "config_menu_parse_config_line"):
         code += function(menu, name)
@@ -237,6 +245,10 @@ static void record_string(uint16_t *fb,int x,int y,const char *text,uint16_t fg,
                  "hgr_draw_mouse_sensitivity_item", "hgr_draw_value_item", "hgr_draw_lock_icon", "hgr_draw_item_with_lock_ex", "hgr_draw_item_ex", "hgr_draw_item"):
         code += function(menu, name)
     code += function(tabs, "config_menu_draw_mouse")
+    slot_settings = serializer[serializer.index('    APPEND_CFG("slot2.card='):serializer.index('    /* Keep the old key')]
+    code += 'static void save_slot2(config_menu_t *menu, char *out, size_t size) { size_t len=0;\n'
+    code += '#define APPEND_CFG(...) len += (size_t)snprintf(out+len, size-len, __VA_ARGS__)\n' + slot_settings
+    code += '#undef APPEND_CFG\n}\n'
     code += "static const char *const help[]={\n" + re.search(r"HELP\(mouse,\s*(.*?)\);", help_source, re.S).group(1) + "\n};\n"
     code += r'''
 static void parse(config_menu_t *m,const char *key,const char *value)
@@ -252,9 +264,49 @@ static void save_preview(uint16_t *fb,const char *name)
     }
     fclose(out);
 }
+static void test_mouse_source_settings(void)
+{
+    config_menu_t m = {.tab=CONFIG_TAB_MOUSE, .slot2_card=SLOT2_CARD_MOUSE};
+    m.platform.set_mouse_source = apply_mouse;
+    m.item_focus = 1;
+    usb_controller_device_t combo = {.connected=1,.name="Keyboard + trackpad",
+        .identity={.vendor_id=1,.product_id=2,.serial_hash=123,.interface_id=2}};
+    usb_controller_device_t keyboard = {.connected=1,.name="Keyboard",
+        .identity={.vendor_id=1,.product_id=2,.serial_hash=123,.interface_id=1}};
+    usb_controller_identity_set(0, &keyboard);
+    usb_controller_identity_set(4, &combo);
+    mice = 1U << 4;
+    assert(config_menu_slot2_adjust(&m, -1) && usb_controller_identity_equal(&applied_mouse,&combo.identity));
+    char saved[512];
+    save_slot2(&m, saved, sizeof(saved));
+    cfg_contents = saved;
+    config_menu_slot2_reset(&m);
+    assert(!usb_controller_identity_valid(&m.mouse_source));
+    assert(config_menu_read_settings_from_path(&m,"profile",1,NULL));
+    assert(usb_controller_identity_equal(&m.mouse_source, &combo.identity));
+    m.settings_loaded=0;
+    config_menu_load_settings(&m);
+    assert(usb_controller_identity_equal(&m.mouse_source, &combo.identity));
+    cmui_compact_begin();
+    config_menu_draw_mouse(NULL, &m, 0, 0, 1480);
+    assert(strstr(s_compact_rows[1].text,"USB 5 Keyboard + trackpad"));
+    usb_controller_identity_disconnect(4);
+    mice = 0;
+    cmui_compact_begin();
+    config_menu_draw_mouse(NULL, &m, 0, 0, 1480);
+    assert(strstr(s_compact_rows[1].text,"offline"));
+    m.item_focus = 1;
+    assert(config_menu_slot2_adjust(&m,1) && !usb_controller_identity_valid(&applied_mouse));
+    m.mouse_source = combo.identity;
+    cfg_contents="slot2.card=MOUSE\n";
+    config_menu_load_settings(&m);
+    assert(!usb_controller_identity_valid(&m.mouse_source));
+    puts("PASS mouse source cycles, saves, and loads through global and profile settings");
+}
 int main(void)
 {
     test_slot2_selector();
+    test_mouse_source_settings();
     config_menu_t m={0};
     m.tab=CONFIG_TAB_MOUSE; m.mouse_sensitivity=65;
     m.platform.set_slot2_card=apply_card;
@@ -327,7 +379,6 @@ int main(void)
     m.mouse_sensitivity=65; m.item_focus=0; events=0;
     assert(config_menu_slot2_adjust(&m,1));
     assert(applied_card==SLOT2_CARD_MOUSE && m.mouse_slot2_enabled && events==12);
-    assert(!config_menu_slot2_adjust(&(config_menu_t){.slot2_card=SLOT2_CARD_MOUSE,.item_focus=1},1));
     assert(config_menu_slot2_adjust(&m,1)); assert(applied_card==SLOT2_CARD_FOUR_PLAY);
     m.item_focus=4;
     for (unsigned i=1;i<=10;++i) {
@@ -336,7 +387,7 @@ int main(void)
     }
     assert(config_menu_slot2_adjust(&m,-1)); assert(m.slot2_player_devices[3]==9);
     m.slot2_card=SLOT2_CARD_SNES_MAX; config_menu_apply_slot2(&m); assert(m.item_focus==2);
-    m.slot2_card=SLOT2_CARD_MOUSE; config_menu_apply_slot2(&m); assert(m.item_focus==1);
+    m.slot2_card=SLOT2_CARD_MOUSE; config_menu_apply_slot2(&m); assert(m.item_focus==2);
     m.platform.set_slot_enabled=apply_slot4;
     m.platform.set_vtw_slowdown=apply_slowdown;
     m.platform.slot2_phasor_available=phasor_available;
@@ -382,7 +433,7 @@ int main(void)
         uint16_t *fb=allocation+64;
         for (unsigned card=0;card<SLOT2_CARD_COUNT;++card) {
             m.slot2_card=(uint8_t)card;
-            unsigned count=(card==SLOT2_CARD_MOUSE || card==SLOT2_CARD_PHASOR) ? 2 : 1+config_menu_slot2_player_count((uint8_t)card);
+            unsigned count=config_menu_slot2_rows((uint8_t)card);
             for (unsigned focus=0;focus<count;++focus) {
                 m.item_focus=focus; cmui_compact_begin();
                 config_menu_draw_mouse(fb,&m,0,0,1480);
@@ -391,6 +442,11 @@ int main(void)
                 for (unsigned i=0;i<count;++i) focused+=s_compact_rows[i].focused!=0;
                 assert(focused==1 && s_compact_rows[focus].focused);
                 assert(strstr(s_compact_rows[0].text,config_menu_slot2_card_text((uint8_t)card)));
+                if (card == SLOT2_CARD_MOUSE) {
+                    assert(count == 3 && strstr(s_compact_rows[1].text,"Mouse source"));
+                    assert(strstr(s_compact_rows[1].text,"All mice"));
+                    assert(strstr(s_compact_rows[2].text,"Sensitivity"));
+                }
                 cmui_help_panel(fb,NULL,"Help",help,sizeof(help)/sizeof(help[0]));
                 cmui_compact_finish(fb,k_tab_labels[CONFIG_TAB_MOUSE],k_compact_tab_labels,
                     CONFIG_TAB_COUNT,CONFIG_TAB_MOUSE,"Settings saved",0,0,0,NULL);
@@ -405,7 +461,7 @@ int main(void)
         }
         free(allocation);
     }
-    assert(render_cases==DISPLAY_MODE_COUNT*13);
+    assert(render_cases==DISPLAY_MODE_COUNT*14);
     puts("PASS: slot2 legacy migration, key precedence, strict device values, global retry/profile reset, callbacks, controls, focus, all resolution text/framebuffer bounds");
     return 0;
 }
@@ -414,7 +470,7 @@ int main(void)
     harness.write_text(code)
     exe = OUT / "test.exe"
     subprocess.run([str(compiler), "-std=c11", "-O0", "-funsigned-char", "-Wall", "-Wextra", "-Werror",
-                    "-I", str(FRONT), str(harness), str(FRONT / "config_menu_logo_png.c"),
+                    "-I", str(FRONT), str(harness), str(FRONT / "config_menu_logo_png.c"), str(FRONT / "usb_controller_identity.c"),
                     str(ROOT / "ps_sources/lib/fb16.c"), str(ROOT / "ps_sources/lib/lodepng.c"),
                     "-o", str(exe)], check=True, env=env)
     subprocess.run([str(exe)], cwd=OUT, check=True, env=env)

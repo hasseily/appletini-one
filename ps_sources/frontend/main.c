@@ -1214,6 +1214,12 @@ static void control_set_mouse_sensitivity(void *ctx, uint8_t sensitivity)
     usb_hid_service_set_sensitivity(sensitivity);
 }
 
+static void control_set_mouse_source(void *ctx, const usb_controller_identity_t *source)
+{
+    (void)ctx;
+    usb_hid_service_set_mouse_source(source);
+}
+
 static void control_set_disk2_sound_volume(void *ctx, uint8_t volume)
 {
     (void)ctx;
@@ -4979,6 +4985,7 @@ int main(void)
         menu_platform.set_phasor_pan = control_set_phasor_pan;
         menu_platform.set_phasor_audio = control_set_phasor_audio;
         menu_platform.set_mouse_sensitivity = control_set_mouse_sensitivity;
+        menu_platform.set_mouse_source = control_set_mouse_source;
         menu_platform.set_disk2_sound_volume = control_set_disk2_sound_volume;
         menu_platform.play_disk2_sound_event = control_play_disk2_sound_event;
         menu_platform.set_smartport_image_path = menu_platform_set_smartport_image;

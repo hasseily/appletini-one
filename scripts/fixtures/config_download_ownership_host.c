@@ -38,6 +38,7 @@ typedef struct {
     uint8_t ethernet_slot1_enabled, ethernet_config_enabled, ethernet_address_mode;
     uint8_t session_only, onee_mode_state, onee_persisted_enabled;
     uint32_t onee_mode_status, onee_persist_retry_polls;
+    uint8_t usb0_sd_remote_active;
     uint8_t tab, item_focus, ethernet_ftp_sd_remote_active, onee_persist_write_failed;
     uint8_t golden_boot_update_confirm, golden_boot_confirm_update;
     uint8_t online_update_confirm, online_update_confirm_update, about_credits_active;
@@ -91,6 +92,7 @@ static void config_menu_try_read_rtc(config_menu_t *m, uint8_t report)
 { (void)m; (void)report; ++probes; }
 static void config_menu_refresh_golden_boot(config_menu_t *m) { (void)m; assert(!busy); ++probes; }
 static void config_menu_stop_usb0_sd_remote(config_menu_t *m) { (void)m; }
+static void config_menu_stop_ethernet_ftp_sd_remote(config_menu_t *m) { m->ethernet_ftp_sd_remote_active = 0; }
 static void config_menu_browser_close(config_menu_t *m) { (void)m; ++closes; }
 static void config_menu_about_reset_scroll(void) {}
 #include "config_sd_helpers.inc"
@@ -151,6 +153,18 @@ int main(void)
     busy = 0; save_ok = 1; m.onee_persist_retry_polls = 0;
     config_menu_poll_onee_mode(&m);
     assert(!pending && acks == 1 && saves == 2 && !m.onee_persist_write_failed);
+
+    reset(&m); pending = m.usb0_sd_remote_active = 1;
+    config_menu_poll_onee_mode(&m);
+    assert(pending && !saves && !acks);
+    m.usb0_sd_remote_active = 0;
+    config_menu_poll_onee_mode(&m);
+    assert(!pending && saves == 1 && acks == 1);
+    m.ethernet_ftp_sd_remote_active = 1;
+    config_menu_set_active(&m, 1);
+    assert(m.active && !resets && !probes);
+    config_menu_set_active(&m, 0);
+    assert(!m.ethernet_ftp_sd_remote_active);
 
     for (unsigned i = 0; i < sizeof(errors)/sizeof(errors[0]); ++i) {
         reset(&m); busy = 1; open_result = errors[i];

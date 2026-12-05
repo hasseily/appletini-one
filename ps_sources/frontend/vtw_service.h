@@ -40,7 +40,8 @@ uint8_t vtw_service_boot_handoff_pending(void);
  * selection clears a live USB override, even for the same saved preset. */
 void vtw_service_set_speed(uint8_t speed_mode, uint8_t pace_divider);
 /* Reapply saved settings, preserving a live override when they are unchanged. */
-void vtw_service_apply_configured_speed(uint8_t speed_mode, uint8_t pace_divider);
+void vtw_service_configure_speed(vtw_cpu_t cpu, uint8_t speed_mode,
+                                 uint8_t pace_divider, uint8_t force);
 uint8_t vtw_service_speed_mode(void);
 uint8_t vtw_service_pace_divider(void);
 

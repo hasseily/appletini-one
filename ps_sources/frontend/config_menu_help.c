@@ -573,7 +573,8 @@ HELP(transwarp_cpu,
     "On the Apple IIgs this setting is fixed to 65816.");
 
 HELP(transwarp_speed,
-    "33 MHz runs the normal core at a fixed speed. 3.6 MHz matches the real TransWarp.",
+    "Each CPU saves its own speed. The 65816 defaults to 2.8 MHz (IIgs). Its 7 MHz setting",
+    "matches the TransWarp GS rating. Memory and bus waits can lower the effective speed.",
     "1 MHz cycle-exact locks every core cycle to the Apple bus clock and passes cycle-counting",
     "speed detectors and vapor lock, but disable acceleration for really precise demos.",
     "Most I/O and video writes always run at 1 MHz bus speed, whatever the setting.");

@@ -9,7 +9,7 @@ from test_onee_input_service import find_native_c_compiler
 ROOT = Path(__file__).resolve().parents[1]
 
 def function(source, name):
-    match = re.search(r"^static (?:void|int) " + name + r"\([^;]*?\)\s*\{", source, re.M)
+    match = re.search(r"^(?:static )?(?:void|int) " + name + r"\([^;]*?\)\s*\{", source, re.M)
     if not match:
         raise RuntimeError("Missing callback: " + name)
     start = source.index("{", match.start())
@@ -26,11 +26,18 @@ def main():
         raise RuntimeError("Native C compiler required")
     out = ROOT / "build/http-download-media-tests"
     out.mkdir(parents=True, exist_ok=True)
-    source = (ROOT / "ps_sources/frontend/main.c").read_text()
-    callbacks = ("control_set_usb0_sd_remote_mount", "control_poll_usb0_sd_handover",
+    frontend = ROOT / "ps_sources/frontend"
+    source = (frontend / "main.c").read_text()
+    callbacks = ("control_suspend_shared_sd", "control_restore_shared_sd",
+                 "control_set_usb0_sd_remote_mount", "control_poll_usb0_sd_handover",
                  "control_set_ethernet_ftp_sd_remote", "ui_screenshot_sd_write_complete",
                  "ui_poll_screenshot_media_refresh")
-    (out / "main_download_media.inc").write_text("\n\n".join(function(source, n) for n in callbacks))
+    functions = []
+    for service in ("disk2_service", "smartport_service"):
+        media = (frontend / (service + ".c")).read_text()
+        functions.extend(function(media, service + action) for action in ("_suspend_sd", "_resume_sd"))
+    functions.extend(function(source, n) for n in callbacks)
+    (out / "main_download_media.inc").write_text("\n\n".join(functions))
     env = {k: v for k, v in os.environ.items() if k.lower() != "path"}
     env["PATH"] = str(compiler.parent) + os.pathsep + next(
         (v for k, v in os.environ.items() if k.lower() == "path"), "")

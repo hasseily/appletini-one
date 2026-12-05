@@ -245,8 +245,8 @@ static uint8_t g_apple_reset_seq_valid = 0U;
 static uint8_t g_apple_reset_seq_last = 0U;
 static uint8_t g_usb1_background_poll_active = 0U;
 static uint8_t g_usb1_background_compositor_ready = 0U;
-static uint8_t g_ftp_slots_suppressed = 0U;
-static uint32_t g_ftp_saved_slot_mask = 0U;
+static uint8_t g_shared_sd_active = 0U;
+static uint32_t g_shared_sd_saved_slot_mask = 0U;
 static uint8_t g_usb0_sd_handover_pending = 0U;
 static uint8_t g_screenshot_media_refresh_pending = 0U;
 
@@ -1816,6 +1816,35 @@ static void control_set_sdd_stream_enabled(void *ctx, uint8_t enable)
     }
 }
 
+static int control_suspend_shared_sd(uint32_t suppressed_slots)
+{
+    g_shared_sd_saved_slot_mask = g_card_slot_enable_mask;
+    card_control_write_slot_mask(g_card_slot_enable_mask & ~suppressed_slots);
+    int rc = disk2_service_suspend_sd();
+    if (rc != 0) {
+        card_control_write_slot_mask(g_shared_sd_saved_slot_mask);
+        return rc;
+    }
+    smartport_service_suspend_sd();
+    g_shared_sd_active = 1U;
+    return 0;
+}
+
+static void control_restore_shared_sd(void)
+{
+    if (g_shared_sd_active == 0U) {
+        return;
+    }
+    /* Disk II opens its paths on the volume registered by SmartPort. */
+    const int smartport_rc = smartport_service_resume_sd();
+    const int disk2_rc = disk2_service_resume_sd();
+    if (disk2_rc != 0 || smartport_rc != 0) {
+        xil_printf("sd: media restore disk2=%d smartport=%d\r\n", disk2_rc, smartport_rc);
+    }
+    card_control_write_slot_mask(g_shared_sd_saved_slot_mask);
+    g_shared_sd_active = 0U;
+}
+
 static void control_set_usb0_sd_remote_mount(void *ctx, uint8_t enable)
 {
     (void)ctx;
@@ -1846,32 +1875,25 @@ static void control_set_usb0_sd_remote_mount(void *ctx, uint8_t enable)
             g_usb0_sd_handover_pending = 1U;
             return;
         }
-        g_usb0_sd_handover_pending = 0U;
         if (usb_sdd_service_active()) {
             usb_sdd_service_stop();
         }
-        /* Hand the host a fully-flushed card: a dirty Disk II track can
-         * stay deferred indefinitely under CP/M (the PCPI BIOS holds the
-         * drive enabled), and a flush landing after the host rewrites
-         * the FAT would interleave two writers on one filesystem. */
-        {
-            int rc = 0;
-            for (uint32_t attempt = 0U; attempt < 64U; ++attempt) {
-                rc = disk2_service_flush_dirty_now();
-                if (rc == 0) {
-                    break;
-                }
-            }
-            if (rc != 0) {
-                uart_puts(UART0_BASE,
-                          "usb0 sd remote: dirty disk2 track NOT flushed, "
-                          "image file may be stale\r\n");
-            }
+        if (g_shared_sd_active != 0U) {
+            return;
         }
+        if (control_suspend_shared_sd(CARD_CTRL_SLOT_BIT(CARD_CTRL_SLOT_DISK2)) != 0) {
+            if (g_usb0_sd_handover_pending == 0U) {
+                uart_puts(UART0_BASE, "usb0 sd remote: waiting for Disk II writeback\r\n");
+            }
+            g_usb0_sd_handover_pending = 1U;
+            return;
+        }
+        g_usb0_sd_handover_pending = 0U;
         usb_storage_service_connect();
     } else {
         g_usb0_sd_handover_pending = 0U;
         (void)usb_storage_service_disconnect();
+        control_restore_shared_sd();
     }
 }
 
@@ -1880,36 +1902,6 @@ static void control_poll_usb0_sd_handover(void)
     if (g_usb0_sd_handover_pending != 0U && http_download_quiesce() == 0) {
         control_set_usb0_sd_remote_mount(NULL, 1U);
     }
-}
-
-static void control_restore_ftp_sd_media(void)
-{
-    int disk2_rc = 0;
-    int smartport_rc;
-
-    for (uint8_t drive = 0U; drive < DISK2_DRIVE_COUNT; ++drive) {
-        const int rc = disk2_service_reset_media(drive);
-        if (rc != 0 && disk2_rc == 0) {
-            disk2_rc = rc;
-        }
-    }
-    /* SmartPort owns long-lived FIL objects, so reopen it after every other
-     * service has finished its own FatFs mount and probe work. */
-    smartport_rc = smartport_service_resume_sd();
-    if (disk2_rc != 0 || smartport_rc != 0) {
-        xil_printf("ftp sd: media restore disk2=%d smartport=%d\r\n",
-                   disk2_rc,
-                   smartport_rc);
-    }
-}
-
-static void control_restore_ftp_slots(void)
-{
-    if (g_ftp_slots_suppressed == 0U) {
-        return;
-    }
-    card_control_write_slot_mask(g_ftp_saved_slot_mask);
-    g_ftp_slots_suppressed = 0U;
 }
 
 static int control_set_ethernet_ftp_sd_remote(void *ctx,
@@ -1935,41 +1927,31 @@ static int control_set_ethernet_ftp_sd_remote(void *ctx,
         (void)screenshot_service_cancel();
     }
     if (enable != 0U) {
-        int flush_rc = 0;
-
         if (ftp_sd_service_active() != 0U) {
             return 0;
         }
-        for (uint32_t attempt = 0U; attempt < 64U; ++attempt) {
-            flush_rc = disk2_service_flush_dirty_now();
-            if (flush_rc == 0) {
-                break;
-            }
-        }
-        if (flush_rc != 0) {
+        if (g_shared_sd_active || g_usb0_sd_handover_pending) {
             if (detail != NULL && detail_len != 0U) {
-                (void)snprintf(detail, detail_len,
-                               "FTP START FAILED: DISK II FLUSH RC=%d",
-                               flush_rc);
+                (void)snprintf(detail, detail_len, "Stop USB SD sharing first");
             }
             return -1;
         }
-
-        smartport_service_suspend_sd();
-        g_ftp_saved_slot_mask = g_card_slot_enable_mask;
-        g_ftp_slots_suppressed = 1U;
-        card_control_write_slot_mask(g_card_slot_enable_mask & ~suppressed_slots);
+        const int rc = control_suspend_shared_sd(suppressed_slots);
+        if (rc != 0) {
+            if (detail != NULL && detail_len != 0U) {
+                (void)snprintf(detail, detail_len, "FTP START FAILED: DISK II FLUSH RC=%d", rc);
+            }
+            return -1;
+        }
         if (ftp_sd_service_start(detail, detail_len) != 0) {
-            control_restore_ftp_sd_media();
-            control_restore_ftp_slots();
+            control_restore_shared_sd();
             return -1;
         }
         return 0;
     }
 
     ftp_sd_service_stop();
-    control_restore_ftp_sd_media();
-    control_restore_ftp_slots();
+    control_restore_shared_sd();
     if (detail != NULL && detail_len != 0U) {
         (void)snprintf(detail, detail_len, "SD CARD FTP SHARING STOPPED");
     }
@@ -1990,23 +1972,19 @@ static void control_set_applicard_resource_max(void *ctx, uint8_t maximum)
 
 static void control_set_vtw_config(void *ctx,
                                    uint8_t enable,
-                                   uint8_t speed_mode,
-                                   uint8_t pace_divider,
                                    uint8_t ignore_c074,
                                    uint8_t disable_disk2_accel)
 {
     (void)ctx;
     vtw_service_set_ignore_c074(ignore_c074);
     vtw_service_set_disk2_accel_disabled(disable_disk2_accel);
-    vtw_service_apply_configured_speed(speed_mode, pace_divider);
     vtw_service_set_enabled(enable);
 }
 
-static void control_set_vtw_speed(void *ctx, uint8_t speed_mode,
-                                   uint8_t pace_divider)
+static void control_set_vtw_speed(void *ctx, vtw_cpu_t cpu, vtw_speed_t speed, uint8_t force)
 {
     (void)ctx;
-    vtw_service_set_speed(speed_mode, pace_divider);
+    vtw_service_configure_speed(cpu, speed.mode, speed.divider, force);
 }
 
 static void control_set_vtw_turbo_enabled(void *ctx, uint8_t enable)

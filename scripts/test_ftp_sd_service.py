@@ -156,23 +156,17 @@ def test_exclusive_ethernet_and_sd_ownership() -> None:
     start = main.index("static int control_set_ethernet_ftp_sd_remote")
     end = main.index("static void control_set_applicard_resource_max", start)
     body = main[start:end]
-    require("disk2_service_flush_dirty_now()" in body and
-            "smartport_service_suspend_sd();" in body and
-            "CARD_CTRL_SLOT_BIT(CARD_CTRL_SLOT_ETHERNET)" in body and
+    suspend = main[main.index("static int control_suspend_shared_sd"):main.index("static void control_restore_shared_sd")]
+    restore = main[main.index("static void control_restore_shared_sd"):main.index("static void control_set_usb0_sd_remote_mount")]
+    require(suspend.index("card_control_write_slot_mask") < suspend.index("disk2_service_suspend_sd()") <
+            suspend.index("smartport_service_suspend_sd()"), "stop Apple writes before closing SD media")
+    require("CARD_CTRL_SLOT_BIT(CARD_CTRL_SLOT_ETHERNET)" in body and
             "CARD_CTRL_SLOT_BIT(CARD_CTRL_SLOT_DISK2)" in body and
-            "card_control_write_slot_mask(g_card_slot_enable_mask & ~suppressed_slots);" in body and
-            "ftp_sd_service_start(detail, detail_len)" in body,
-            "FTP start must flush Disk II, suspend SmartPort, hide Ethernet and Disk II, and then listen")
-    require(body.index("smartport_service_suspend_sd();") <
-            body.index("ftp_sd_service_start(detail, detail_len)"),
-            "all local SD file handles must close before FTP mounts the volume")
-    require("ftp_sd_service_stop();" in body and
-            "control_restore_ftp_slots();" in body and
-            "control_restore_ftp_sd_media();" in body,
-            "FTP stop must release TCP and restore local media and card slots")
-    require(body.index("control_restore_ftp_sd_media();", body.index("ftp_sd_service_stop();")) <
-            body.index("control_restore_ftp_slots();", body.index("ftp_sd_service_stop();")),
-            "FTP stop must reload Disk II before Apple-side slots return")
+            body.index("control_suspend_shared_sd(suppressed_slots)") < body.index("ftp_sd_service_start("),
+            "FTP must release the media and Ethernet before listening")
+    require(body.index("ftp_sd_service_stop();") < body.rindex("control_restore_shared_sd();") and
+            restore.index("smartport_service_resume_sd()") < restore.index("disk2_service_resume_sd()") <
+            restore.index("card_control_write_slot_mask"), "remount and reload both drives before slot access")
     require("if (g_devices[i].is_ram == 0U)" in smartport and
             "int smartport_service_resume_sd(void)" in smartport,
             "SmartPort SD suspension must preserve the volatile RAM disk")

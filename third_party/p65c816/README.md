@@ -15,7 +15,17 @@ and `AddSubBCD.sv` come from `hdl/core/apple_iigs/ports`. `AddrGen.sv` and
 Appletini makes three changes to `P65C816.sv`. It exposes the PC
 (`DEBUG_PC`) and the WAI/STP state (`BUS_ACTIVE`) to its bus controller.
 It samples NMI on each processor clock, including while a bus access stalls.
-The `SPLIT_READ` and `STAGE_ADDRESS` parameters keep their defaults of 0.
+
+Appletini makes one change to `mcode.sv`. `state_minus_one` was a net
+declared with an initial expression. With `SPLIT_READ=0` Vivado left it
+without a driver (warning `Synth 8-3848`) and the built CPU stayed at
+address 0, though simulation passed. A continuous assignment now drives it.
+
+The wrapper sets `SPLIT_READ=1`, as Multitini does. `DIN_L0` carries the
+byte from the TURBO cache, `DIN_OTHER` the byte from the bus controller,
+and `DIN_USE_L0` selects between them. `D_IN` carries the selected byte.
+`STAGE_ADDRESS` keeps its default of 0. `scripts/test_p65c816_vectors.py`
+builds the core with `SPLIT_READ=1`.
 
 The wrapper clocks the core at half the fabric rate through a clock buffer
 with an enable. The 65C02 is a separate core, `hdl/apple/w65c02_core.sv`.

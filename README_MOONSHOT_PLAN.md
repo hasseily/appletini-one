@@ -64,19 +64,69 @@ the paths on both sides of it. The two-core cost in LUTs is small:
 The first two rows come from a routed dev5 trial. The 0.9.0 core holds
 its microcode in LUTs with a registered output and uses no block RAM.
 
-The whole-card build with both cores closed at +0.168 ns setup and
-+0.031 ns hold with `APPLETINI_POSITIVE_SLACK_ONLY=1`. Paths inside the
-65816 clock had +3.349 ns of their 15 ns period. Fabric to CPU had
-+0.278 ns and CPU to fabric +1.839 ns. Run
-`python scripts/test_vtw.py` for the 29 accelerator benches;
+The first whole-card build with both cores closed at +0.168 ns setup and
++0.031 ns hold with `APPLETINI_POSITIVE_SLACK_ONLY=1`. On the card its
+65C02 ran normally and its 65816 showed a text screen of `@`. With
+`SPLIT_READ=0` Vivado had left the net `state_minus_one` in `mcode.sv`
+without a driver (warning `Synth 8-3848`), and the built CPU stayed at
+address 0. Simulation, the instruction vectors and timing all passed.
+The net now has a continuous assignment and the core runs with
+`SPLIT_READ=1`, as in Multitini. Before a build goes to the card, read
+the synthesis log for undriven nets and run the synthesized core in
+lockstep with its RTL.
+
+Run `python scripts/test_vtw.py` for the 29 accelerator benches;
 `tb_vtw_cpu_select` restarts into each core in turn. The 65816 vector
 suite gave 5,119,956 exact matches and the 44 documented WDC cases out of
-5,120,000. The 65C02 keeps its own suites (`scripts/test_w65c02_*.py`).
+5,120,000 with `SPLIT_READ=1`. The synthesized core matched its RTL over
+4 million cycles of random bus data, interrupts, stalls and resets. The
+65C02 keeps its own suites (`scripts/test_w65c02_*.py`).
 
-In XSim the hot 16-byte copy at `$9000` in TURBO takes 197 fabric clocks
-on the 65C02 and 988 on the 65816. The 65816 figure equals dev3. The
-dev4 and dev5 speed-ups below used ports of the previous core and are
-not in this design. Board tests are pending.
+### 65816 TURBO paths
+
+The first two-core build took about six fabric clocks for each data
+read, data write and internal cycle of the 65816. Three paths now retire
+those cycles on the next CPU edge, two fabric clocks after the last. The
+dev4 and dev5 speed-ups further down used ports of the previous core and
+are not in this design.
+
+- **Internal cycles.** A cycle with VDA and VPA both low has no address.
+  The wrapper advances it without a memory transaction. WAI and STP keep
+  the ordinary route.
+- **Cached reads.** The cache has a read port on the live CPU address
+  pins. On the fabric edge between CPU edges the wrapper registers the
+  raw byte, tag and valid bits, then checks the tag against the
+  registered address. A bank-zero read outside `$Cxxx` that hits goes to
+  the core on `DIN_L0`.
+- **Cached stores.** A store to a page with a writable shadow mapping
+  writes shadow RAM and the cache on the same edge. Its cache hit comes
+  from the same registered sample. A cache write on the sampling edge
+  sends the store by the ordinary route.
+
+Apple I/O, native banks, video and overlay pages, a pending flush or
+video sync, and a host write all take the ordinary route.
+
+| Hot XSim workload, TURBO | First two-core build | Now |
+|---|---:|---:|
+| 16-byte copy at `$9000`, 65816 | 988 | 532 |
+| Zero-page and stack loop, one iteration, 65816 | 4,196 | 2,060 |
+| 16-byte copy at `$9000`, 65C02 | 197 | 197 |
+
+The copy runs 83 instructions in 266 guest cycles, so the 65816 reaches
+66.67 effective MHz and 20.80 MIPS, the rate of its clock. Dev5 took 568
+clocks for the copy and 1,722 for the zero-page loop; it consumed some
+operands on the opcode edge, which this design does not. At MAX the copy
+takes 2,032 clocks.
+
+The whole-card build closed at +0.022 ns setup and +0.026 ns hold with
+`APPLETINI_POSITIVE_SLACK_ONLY=1` and
+`APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS=0.300`. Paths inside the 65816
+clock had +3.390 ns of their 15 ns period. Fabric to CPU had +0.022 ns
+and CPU to fabric +0.306 ns. A first version looked up the cache through
+its existing port and missed setup by 0.786 ns. The separate read port,
+the registers ahead of the tag checks and the store's sampled hit
+brought that to 0.236 ns without the margin. Later changes near this
+logic may need the margin again. Board tests are pending.
 
 ## Phase 1 implementation
 

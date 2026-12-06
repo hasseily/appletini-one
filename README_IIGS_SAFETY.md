@@ -81,7 +81,8 @@ It grants no SmartPort ROM/FIFO access or boot commands.
 
 The GS policy blocks `/INH`, `/DMA`, address/RW drive, host-memory
 replacement, RamWorks, vTW/TURBO, AD8088 host-memory access, and PS host-memory
-DMA. RDY and `/NMI` remain released. The dedicated open-collector reset
+DMA. The one exception is the read probe on a B1 board, described
+below. RDY and `/NMI` remain released. The dedicated open-collector reset
 path retains the boot hold and reset behavior. Only a supported legacy ROM
 report can grant legacy host-memory rights. The PS cannot grant them.
 
@@ -89,6 +90,139 @@ The physical arbiter discards prohibited ownership tuples. The wrapper
 checks buffered replies against the live physical policy and applies
 reset, fault, and ONE//e isolation at the pad boundary. The private ONE//e
 arbiter stays separate.
+
+## B1 read probe
+
+One master may take a physical IIgs bus: the read probe in
+`hdl/apple/apple_gs_dma_probe.sv`. It exists to prove the B1 grant chain
+and `/DMA` timing at the connector before any other IIgs master is built.
+**It has not run on a IIgs.** The timings below come from simulation.
+
+The probe takes the bus, reads 1 to 32 bytes at consecutive addresses and
+gives the bus back. It drives `/DMA`, the address and R/W. R/W stays high.
+It cannot drive data or `/INH`.
+
+Its permission is separate from the legacy one and needs all of:
+
+- a board ID the FPGA has accepted as B1;
+- a IIgs confirmed by the boot ROM report, with no identity or slot fault;
+- ONE//e off and no output isolation;
+- an arm word from the ARM, which the firmware writes for one transfer and
+  clears after it.
+
+The FPGA checks the first three itself; the arm word cannot stand in for
+them. Any of them going false disarms the probe and releases the pads in
+the same clock. The physical arbiter passes the permission to the probe's
+client alone. vTW, the AD8088 and every INH user stay blocked on a IIgs.
+On an A3 the permission reaches neither `/DMA` driver nor the address
+drivers, and the firmware refuses the command.
+
+### Sequence
+
+One step for each Apple cycle:
+
+1. Late in PHI0 high the probe raises its request. The B1 arbiter blocks
+   the outgoing grant at once.
+2. When PHI0 falls, and only with the incoming grant high and `/DMA`
+   reading high, the arbiter drives `/DMA` low.
+3. Once the sense buffer reads `/DMA` low, the probe drives a read of
+   `$FFFF` and holds it for a whole cycle.
+4. It reads one address in each cycle. The address changes when PHI0
+   falls. The byte, `/M2SEL` and M2B0 are sampled late in PHI0 high.
+5. It drives `$FFFF` for one more cycle.
+6. When PHI0 falls it releases `/DMA`, the address and R/W together. The
+   outgoing grant passes again after `/DMA` reads high.
+
+With no grant for 8 cycles the probe gives up without driving anything.
+Grant loss, reset or a stopped PHI0 releases every driver at once.
+
+`scripts/test_gs_dma_probe.py` checks this at the pads against a model of
+the IIgs side. Limits are those of Technical Note 68 and the Hardware
+Reference, Table 8-11. Times are at the FPGA pads; the level shifters add
+to them.
+
+| Event, from PHI0 falling | Simulated | Limit |
+| --- | --- | --- |
+| `/DMA` driver on | 59 ns | 100 ns |
+| First address on | 96 ns | 120 ns |
+| Later address changes | 44 ns | 120 ns |
+| `/DMA` and address released | 44 ns | 100 ns, and at least 10 ns |
+
+The grant is blocked at least 30 ns before `/DMA` asserts. The first
+address comes on about 32 ns after the `/DMA` line reads low; the
+motherboard may take 30 ns to float its buffers. That margin is the one
+to measure first.
+
+### What the bank is
+
+A slot master gives 16 address bits. The IIgs adds the bank from its DMA
+bank register at `$C037`. The probe cannot set it. Set it from the IIgs
+before a read. Its value after reset is not documented.
+
+Apple's rules for the IIgs side:
+
+- Run the IIgs at 1 MHz (`$C036` bit 7 clear) before a DMA to I/O, slot or
+  video memory. At 2.8 MHz only RAM banks `$00-$7F` work.
+- A DMA read of `$D000-$FFFF` in banks `$00`, `$01`, `$E0` or `$E1` returns
+  ROM if `/DMA` falls while the CPU pulls an interrupt vector. Turn
+  interrupts off for exact results there.
+- A read in `$C000-$C0FF` acts on the soft switch it names. Read RAM first.
+
+While the probe holds the bus the card does not answer as a slot card, so
+a probe read of the card's own slot ROM or registers returns no data.
+
+### UART commands
+
+```
+dma gs status
+dma gs read <addr16> [count<=32]
+```
+
+`status` prints the firmware verdict and the FPGA's view: `b1`, `iigs`,
+`fault`, `armed`. `read` prints each byte with the `/M2SEL` and M2B0
+levels seen in its cycle. Errors name the cause: not allowed, no grant, or
+aborted.
+
+### Bench procedure
+
+Probe PHI0, the incoming grant at Y13, DMAO_EN at Y20, the outgoing grant
+after U434, `/DMA` at the connector, DIR_A, DIR_D and XCVR_OE#.
+
+1. Boot the IIgs to the monitor with the B1 card alone. `dma gs status`
+   must show `fw_allowed=1 b1=1 iigs=1 fault=0 armed=0`.
+2. From the monitor set 1 MHz, write `00` to `$C037`, and store a known
+   pattern at `$0800`.
+3. `dma gs read 0x0800 4`. Check the four bytes. On the scope check each
+   row of the table above at the connector, that DIR_D never changes, and
+   that the outgoing grant drops before `/DMA` and returns after `/DMA`
+   is high again.
+4. Check that the address bus shows no contention where the card's
+   drivers come on and where they go off.
+5. Write `E0` to `$C037` and read `$0400`. `/M2SEL` must read low for
+   these cycles, and the bytes must match the text screen.
+6. Repeat reads in a loop while the IIgs runs a program. It must carry on
+   unharmed.
+7. Hold the incoming grant low, or put a DMA card in a lower slot and keep
+   it busy. The read must report no grant, with `/DMA` and DIR_A quiet.
+8. Press reset during a run of reads. Every driver must release at once
+   and the IIgs must restart.
+9. Put a second DMA card in a higher slot. It must get the grant while
+   the probe is idle and lose it only while the probe owns the bus.
+10. Fit an A3 in the same IIgs. `dma gs read` must print `BLOCKED`, and
+    `/DMA` and DIR_A must stay quiet.
+
+Repeat on a ROM 01 and a ROM 3 machine.
+
+### Probe registers
+
+| Word index | Address | Access | Fields |
+| --- | --- | --- | --- |
+| `0xC8` | `0x40000320` | Write | Bits 31:16 must be `0x65D3`. Bit 0 arms or disarms. A set bit takes effect only while the FPGA's own conditions hold. |
+| `0xC8` | `0x40000320` | Read | Bit 0 armed. Bit 1 confirmed IIgs. Bit 2 valid B1. Bit 3 identity fault. Bit 4 probe allowed. |
+| `0xC9` | `0x40000324` | Write | Bit 31 starts a read. Bits 21:16 hold the count, 1 to 32. Bits 15:0 hold the first address. |
+| `0xC9` | `0x40000324` | Read | Bit 31 busy. Bit 30 done. Bits 26:24 error: 0 none, 1 not allowed, 2 no grant, 3 aborted, 4 bad count. Bits 21:16 bytes read. |
+| `0xCA` | `0x40000328` | Write | Bits 4:0 select a sample. |
+| `0xCA` | `0x40000328` | Read | Bits 7:0 byte. Bit 8 `/M2SEL`. Bit 9 M2B0. Bits 20:16 the selected index. |
 
 The GS video path captures M2B0 and replays video events in order. It requires confirmed GS identity and observed scanner phase.
 The 704x232 output carries text colors, native SHR, and captured borders.

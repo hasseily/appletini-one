@@ -98,7 +98,8 @@ def static_checks() -> None:
 
     require(
         "localparam int APPLE_BUS_CLIENT_COUNT = 13;" in top and
-        top.count(".NUM_CLIENTS(APPLE_BUS_CLIENT_COUNT)") >= 3 and
+        top.count(".NUM_CLIENTS(APPLE_BUS_CLIENT_COUNT)") == 1 and
+        top.count(".NUM_CLIENTS(PHYSICAL_BUS_CLIENT_COUNT)") == 2 and
         ".FAST_DATA_CLIENT(2)" in top and
         ".FAST_ADDR_CLIENT(11)" in top and
         "apple_bus_client_policy_gate" in top and

@@ -11,7 +11,10 @@
 module apple_bus_write_arbiter #(
     parameter NUM_CLIENTS = 1,
     parameter integer FAST_DATA_CLIENT = -1,
-    parameter integer FAST_ADDR_CLIENT = -1
+    parameter integer FAST_ADDR_CLIENT = -1,
+    /* One client may hold the separate IIgs master permission. It never
+     * gains INH, and no other client gains anything from it. */
+    parameter integer GS_MASTER_CLIENT = -1
 ) (
     /* Physical-bus ownership interlock. When low, drop the whole request
      * if it needs INH or bus-master ownership. Suppressing only INH or DMA
@@ -19,6 +22,7 @@ module apple_bus_write_arbiter #(
      * the host. Selected card-read responses set none of the ownership
      * fields and still pass through. */
     input  logic                                      inh_allowed,
+    input  logic                                      gs_master_allowed = 1'b0,
     input  globals::AppleBus_write [NUM_CLIENTS-1:0] client_writes,
     output globals::AppleBus_write                    ab_write
 );
@@ -28,14 +32,21 @@ module apple_bus_write_arbiter #(
 
     always_comb begin
         for (int i = 0; i < NUM_CLIENTS; i++) begin
+            // The IIgs master may own address, R/W and /DMA. It may not
+            // drive data as a master or assert INH.
+            logic own_allowed;
+            own_allowed = inh_allowed ||
+                          (i == GS_MASTER_CLIENT && gs_master_allowed);
             gated_writes[i] = client_writes[i];
             // Each ownership bit implies an ownership-dependent tuple.
             // Qualify it directly so another request bit cannot enter its pad path.
-            gated_writes[i].wr_addr_rw_en = inh_allowed && client_writes[i].wr_addr_rw_en;
+            gated_writes[i].wr_addr_rw_en = own_allowed && client_writes[i].wr_addr_rw_en;
             gated_writes[i].wr_dma_data_en = inh_allowed && client_writes[i].wr_dma_data_en;
-            gated_writes[i].assert_dma = inh_allowed && client_writes[i].assert_dma;
+            gated_writes[i].assert_dma = own_allowed && client_writes[i].assert_dma;
             gated_writes[i].assert_inh = inh_allowed && client_writes[i].assert_inh;
-            if (!inh_allowed &&
+            if (i == GS_MASTER_CLIENT && !inh_allowed)
+                gated_writes[i].wr_data_en = 1'b0;
+            if (!own_allowed &&
                 (client_writes[i].assert_inh ||
                  client_writes[i].assert_dma ||
                  client_writes[i].wr_addr_rw_en ||

@@ -52,6 +52,16 @@ def test_machine_policy_is_fail_closed() -> None:
             "g_machine_identity_fault == 0U" in allowed and
             "CARD_MACHINE_MODE_IIGS" not in allowed,
             "only II/II+ and IIe with valid identity may use host bus masters")
+    probe = function(source, "boot_menu_service_gs_probe_allowed")
+    require("board_revision_current() == BOARD_REV_B1" in probe and
+            "g_machine_identity_fault == 0U" in probe and
+            "CARD_MACHINE_MODE_IIGS" in probe,
+            "the IIgs probe needs a B1 board, a IIgs and valid identity")
+    uart = read("uart_control.c")
+    gs_read = function(uart, "gs_probe_read")
+    require("boot_menu_service_gs_probe_allowed() == 0U" in gs_read and
+            gs_read.count("CARD_CTRL_GS_PROBE_ARM_KEY") >= 3,
+            "the UART probe must check the B1 gate and disarm after each read")
     observe = function(source, "machine_observe_status")
     require("CARD_CTRL_IIGS_PROFILE_ID_FAULT_BIT" in observe and
             "BOOT_MENU_MACHINE_ID_FAULT" in observe,

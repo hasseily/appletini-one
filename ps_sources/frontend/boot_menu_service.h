@@ -63,6 +63,9 @@ uint8_t boot_menu_service_machine_mode(void);
 /* Host bus masters are allowed only after a II/II+ or IIe report. UNKNOWN,
  * IIgs, and conflicting reports fail closed. */
 uint8_t boot_menu_service_host_bus_master_allowed(void);
+/* The IIgs read probe alone: a B1 board in a confirmed IIgs. An A3 must
+ * never master a IIgs bus, so this is false there whatever the host. */
+uint8_t boot_menu_service_gs_probe_allowed(void);
 /* Permissions for the physical host. The IIgs maps I/O and slot ROM
  * separately. Unknown hosts and invalid maps grant neither permission. */
 uint8_t boot_menu_service_slot_io_allowed(uint8_t slot);

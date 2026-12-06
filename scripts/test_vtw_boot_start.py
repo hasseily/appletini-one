@@ -343,6 +343,7 @@ typedef struct { ui_key_t key; uint8_t pressed,ascii; } ui_input_t;
 #define REG_READ(a) test_reg_read((uint32_t)(a))
 #define REG_WRITE(a,v) test_reg_write((uint32_t)(a),(uint32_t)(v))
 #include "../../ps_sources/frontend/boot_menu_service.c"
+board_revision_t board_revision_current(void) { return BOARD_REV_A3; }
 #include "../../ps_sources/frontend/vtw_service.c"
 const uint8_t apple2e_cpu_rom[16384] = {0};
 uint8_t appletini_config_ramworks_16mb(void) { return 0; }

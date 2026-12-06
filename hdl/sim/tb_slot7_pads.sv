@@ -18,8 +18,9 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     tri [7:0] data;
     tri [15:0] addr;
     tri bus_rw;
-    assign addr = address;
-    assign bus_rw = rw;
+    // The motherboard lets go of the address bus while a card owns it.
+    assign addr = dir_a ? 16'hzzzz : address;
+    assign bus_rw = dir_a ? 1'bz : rw;
     assign data = !rw ? write_data : (address == 16'hC061 ? 8'h80 : 8'hzz);
     assign res_n = reset_release ? 1'bz : 1'b0;
     assign v19 = b1_dma_n ? 1'bz : 1'b0;
@@ -106,6 +107,50 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         end
         if (saw_drive != expect_drive)
             $fatal(1, "no reply at %h B1=%b connector=%d ID=%d", a,board_b1,connector,card.boot_menu_machine_id);
+    endtask
+    // The IIgs read probe through its real registers. A B1 must take the
+    // bus and read; an A3 must refuse and leave every master pad alone.
+    task automatic gs_probe(input bit b1);
+        bit saw_dma, saw_addr;
+        int phase;
+        phase = 0; phi0 = 0;
+        saw_dma = 0; saw_addr = 0;
+        control_write('hC8, 32'h65D3_0001);
+        @(negedge clk);
+        if (card.gs_probe_armed_q !== b1)
+            $fatal(1, "IIgs probe arm state wrong B1=%b", b1);
+        control_write('hC9, 32'h8002_0800);
+        repeat (14) begin
+            address = 16'h1234; rw = 1;
+            repeat (130) begin
+                @(negedge clk);
+                phase++;
+                phi0 = (phase % 130) >= 65;
+                if (!b1_dma_n) saw_dma = 1;
+                if (dir_a) begin
+                    saw_addr = 1;
+                    if (bus_rw !== 1'b1 || b1_dma_n)
+                        $fatal(1, "IIgs probe drove a write or drove without /DMA");
+                end
+                if (dir_d || dma_drive || inh_drive || !b1_inh_n)
+                    $fatal(1, "IIgs probe opened a data, A3 /DMA or INH driver B1=%b", b1);
+            end
+        end
+        control_write('hC8, 32'h65D3_0000);
+        @(negedge clk);
+        if (b1 && (foreign_dma || !incoming_grant)) begin
+            // Another card holds /DMA or the grant: give up, drive nothing.
+            if (saw_dma || saw_addr || card.gs_probe_error != 3'd2)
+                $fatal(1, "IIgs probe did not yield to another master");
+        end else if (b1) begin
+            if (!saw_dma || !saw_addr || !card.gs_probe_done ||
+                card.gs_probe_error != 3'd0 || card.gs_probe_done_count != 6'd2)
+                $fatal(1, "IIgs probe did not read on B1, error %0d", card.gs_probe_error);
+        end else if (saw_dma || saw_addr || card.gs_probe_error != 3'd1) begin
+            $fatal(1, "an A3 took or tried to take the IIgs bus");
+        end
+        if (card.gs_probe_armed_q !== 1'b0 || dir_a || !b1_dma_n)
+            $fatal(1, "IIgs probe left armed or driving");
     endtask
     task automatic read_byte(input logic [15:0] a, input logic [7:0] value);
         cycle(a, 1, value, 1);
@@ -203,10 +248,11 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             control_write('h70, 'h403);
             repeat (4) @(negedge clk);
             if (!card.vtw_ctrl_q[10] || card.vtw_core_top_i.cpu_65c02 !== 1'b0 ||
-                card.vtw_core_top_i.cpu_65c02_q !== 1'b0 ||
+                card.vtw_core_top_i.legacy_cpu_q !== 1'b0 ||
                 card.vtw_enable_eff !== 1'b0 || card.vtw_core_run_eff !== 1'b0)
                 $fatal(1, "physical GS accepted a CPU override or takeover B1=%b", b1);
             control_write('h70, 0);
+            gs_probe(b1);
         end
         read_byte('hC700, 'hC9);
         read_byte('hC701, 'h20); read_byte('hC703, 'h00);

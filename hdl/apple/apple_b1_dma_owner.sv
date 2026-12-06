@@ -10,6 +10,13 @@ module apple_b1_dma_owner #(
     input  logic permitted,
     input  logic phi0_edge,
     input  logic drive_point,
+    /* IIgs timing. A IIgs wants /DMA low within 100 ns of PHI0 falling
+     * (Technical Note 68; the Hardware Reference allows 120 ns). The
+     * legacy drive point is later than that. With gs_early the outgoing
+     * grant is blocked as soon as the request is seen, and /DMA asserts
+     * at assert_point, the first clock that sees PHI0 low. */
+    input  logic gs_early = 1'b0,
+    input  logic assert_point = 1'b0,
     input  logic grant_raw,
     input  logic grant_sample,
     input  logic dma_n_sample,
@@ -72,7 +79,7 @@ module apple_b1_dma_owner #(
 
         case (state)
             IDLE: begin
-                if (drive_point && request && can_drive &&
+                if ((drive_point || gs_early) && request && can_drive &&
                     dma_n_sample && !require_new_request) begin
                     state <= BLOCK;
                     settle <= '0;
@@ -84,7 +91,10 @@ module apple_b1_dma_owner #(
                 if (!request || !can_drive || !dma_n_sample) begin
                     state <= IDLE;
                 end else if (settle == 3'd3) begin
-                    state <= ASSERT_DMA;
+                    // The block has lasted 30 ns. A IIgs then waits here,
+                    // grant still blocked, for the start of a cycle.
+                    if (!gs_early || assert_point)
+                        state <= ASSERT_DMA;
                 end else begin
                     settle <= settle + 1'b1;
                 end

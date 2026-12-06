@@ -7,6 +7,7 @@
 #include "card_control_regs.h"
 #include "onee_service.h"
 
+#include "../lib/board_revision.h"
 #include "../lib/common.h"
 #include "../lib/uart.h"
 
@@ -656,6 +657,13 @@ uint8_t boot_menu_service_host_bus_master_allowed(void)
     return (g_machine_identity_fault == 0U &&
             (mode == CARD_MACHINE_MODE_IIPLUS ||
              mode == CARD_MACHINE_MODE_IIE)) ? 1U : 0U;
+}
+
+uint8_t boot_menu_service_gs_probe_allowed(void)
+{
+    return (board_revision_current() == BOARD_REV_B1 &&
+            g_machine_identity_fault == 0U &&
+            boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS) ? 1U : 0U;
 }
 
 static uint8_t machine_slot_allowed(uint8_t slot, uint8_t iigs_mask)

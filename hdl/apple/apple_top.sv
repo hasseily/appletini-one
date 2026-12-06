@@ -1359,6 +1359,67 @@ module apple_top(
             machine_inh_allowed_wrapper_q <= machine_inh_allowed;
         end
     end
+
+    /* IIgs read probe (apple_gs_dma_probe). Its permission is separate
+     * from machine_inh_allowed and opens /DMA and the address drivers for
+     * that one client. It needs a validated B1, a confirmed IIgs with no
+     * identity or slot-policy fault, and an arm word from the ARM. The
+     * ARM cannot supply the first two facts through this register: the
+     * board ID has its own keyed handshake and the host comes from the
+     * boot ROM report. Any reset, fault, park or ONE//e start disarms. */
+    localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_CTRL = 8'hC8;
+    localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_CMD  = 8'hC9;
+    localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_DATA = 8'hCA;
+    localparam logic [15:0] GS_PROBE_ARM_KEY = 16'h65D3;
+    logic        gs_probe_armed_q;
+    logic        gs_probe_go_q;
+    logic [15:0] gs_probe_addr_q;
+    logic [5:0]  gs_probe_count_q;
+    logic [4:0]  gs_probe_index_q;
+    wire         gs_probe_busy, gs_probe_done;
+    wire [2:0]   gs_probe_error;
+    wire [5:0]   gs_probe_done_count;
+    wire [9:0]   gs_probe_sample;
+    globals::AppleBus_write gs_probe_ab_write;
+    logic physical_data_tick;
+    wire gs_probe_host_ok = machine_identity_iigs && !machine_identity_fault &&
+                            board_b1_valid && !onee_enable_effective &&
+                            !physical_bus_output_isolate;
+    wire gs_probe_allowed = gs_probe_host_ok && gs_probe_armed_q;
+    (* DONT_TOUCH = "TRUE" *) logic gs_probe_allowed_wrapper_q;
+    wire gs_probe_ps_write = as_client.awvalid && (&as_common.wstrb);
+    always_ff @(posedge clk) begin
+        gs_probe_go_q <= 1'b0;
+        if (!rstn[1] || !rstn[2] || !gs_probe_host_ok) begin
+            gs_probe_armed_q <= 1'b0;
+            gs_probe_allowed_wrapper_q <= 1'b0;
+        end else begin
+            gs_probe_allowed_wrapper_q <= gs_probe_allowed;
+            if (gs_probe_ps_write && as_common.awaddr == CARD_CTRL_REG_GS_PROBE_CTRL &&
+                as_common.wdata[31:16] == GS_PROBE_ARM_KEY)
+                gs_probe_armed_q <= as_common.wdata[0];
+        end
+        // A command without permission still runs, so that the probe can
+        // report it as denied. The probe drives nothing in that case.
+        if (rstn[1] && gs_probe_ps_write &&
+            as_common.awaddr == CARD_CTRL_REG_GS_PROBE_CMD &&
+            as_common.wdata[31] && !gs_probe_busy) begin
+            gs_probe_addr_q <= as_common.wdata[15:0];
+            gs_probe_count_q <= as_common.wdata[21:16];
+            gs_probe_go_q <= 1'b1;
+        end
+        if (gs_probe_ps_write && as_common.awaddr == CARD_CTRL_REG_GS_PROBE_DATA)
+            gs_probe_index_q <= as_common.wdata[4:0];
+    end
+    apple_gs_dma_probe apple_gs_dma_probe_i (
+        .clk(clk), .rstn(rstn[1]), .allowed(gs_probe_allowed),
+        .ab_read(physical_ab_read), .data_tick(physical_data_tick),
+        .ab_write(gs_probe_ab_write),
+        .go(gs_probe_go_q), .start_addr(gs_probe_addr_q), .count(gs_probe_count_q),
+        .busy(gs_probe_busy), .done(gs_probe_done), .error(gs_probe_error),
+        .done_count(gs_probe_done_count),
+        .read_index(gs_probe_index_q), .read_sample(gs_probe_sample)
+    );
     logic [31:0] sdd_stat_producer_ptr;
     logic [31:0] sdd_stat_records_written;
     logic [31:0] sdd_stat_gap_markers;
@@ -1488,7 +1549,6 @@ module apple_top(
     globals::AppleBus_write no_slot_clock_ab_write;
     globals::AppleBus_write supersprite_ab_write;
     logic signed [15:0] ss_psg_audio;   // SuperSprite AY-3-8910 output
-    logic physical_data_tick;
     logic signed [15:0] mb1_audio_l;    // mockingboard pre-mix (SS PSG summed in)
     logic signed [15:0] mb1_audio_r;
     // SuperSprite sound chip bus: the chip is the fifth slot of the bank in mb1.
@@ -1532,6 +1592,7 @@ module apple_top(
         .rstn(rstn[1]),
         .physical_bus_isolate(physical_bus_output_isolate),
         .inh_allowed(machine_inh_allowed_wrapper_q && machine_inh_allowed),
+        .gs_master_allowed(gs_probe_allowed_wrapper_q && gs_probe_allowed),
         .physical_slave_select_ok(physical_slave_select_ok),
         .physical_irq_allowed(physical_irq_allowed),
         .gs_m2_qualify(machine_gs_m2_qualify),
@@ -2779,9 +2840,13 @@ module apple_top(
     // both drive address/RW, but applicard_card blocks AD8088 whenever vTW or
     // the stand-alone motherboard is enabled.
     localparam int APPLE_BUS_CLIENT_COUNT = 13;
-    globals::AppleBus_write [APPLE_BUS_CLIENT_COUNT-1:0]
+    // The physical bus has one more client, above the rest: the IIgs read
+    // probe. The private ONE//e bus keeps the 13.
+    localparam int PHYSICAL_BUS_CLIENT_COUNT = APPLE_BUS_CLIENT_COUNT + 1;
+    localparam int GS_PROBE_CLIENT = APPLE_BUS_CLIENT_COUNT;
+    globals::AppleBus_write [PHYSICAL_BUS_CLIENT_COUNT-1:0]
         policy_gated_client_writes;
-    logic [APPLE_BUS_CLIENT_COUNT-1:0] client_write_enable;
+    logic [PHYSICAL_BUS_CLIENT_COUNT-1:0] client_write_enable;
 
     // Slot 1 is shared. Only the Uthernet data registers at C094-C097
     // can return an Ethernet byte. All other slot-1 replies belong to SSC.
@@ -2812,6 +2877,7 @@ module apple_top(
      * an IRQ pending. Gate every output tuple with the same direct slot fact
      * so a C02D/identity fault releases shared lines in the same cycle. */
     assign client_write_enable = {
+        gs_probe_allowed,
         onee_enable_effective,
         (machine_inh_allowed || onee_enable_effective),
         (machine_inh_allowed || onee_enable_effective),
@@ -2830,10 +2896,11 @@ module apple_top(
     };
 
     apple_bus_client_policy_gate #(
-        .NUM_CLIENTS(APPLE_BUS_CLIENT_COUNT)
+        .NUM_CLIENTS(PHYSICAL_BUS_CLIENT_COUNT)
     ) apple_bus_client_policy_gate_i (
         .client_enable(client_write_enable),
         .client_writes({
+            gs_probe_ab_write,
             onee_motherboard_ab_write,
             vtw_ab_write,
             brain_transplant_write,
@@ -2883,14 +2950,16 @@ module apple_top(
     );
 
     apple_bus_write_arbiter #(
-        .NUM_CLIENTS(APPLE_BUS_CLIENT_COUNT),
+        .NUM_CLIENTS(PHYSICAL_BUS_CLIENT_COUNT),
         .FAST_DATA_CLIENT(2),
-        .FAST_ADDR_CLIENT(11)
+        .FAST_ADDR_CLIENT(11),
+        .GS_MASTER_CLIENT(GS_PROBE_CLIENT)
     )
     apple_bus_write_arbiter_i(
         // Virtual ownership uses the separate raw arbiter above. Physical
         // clients require the host grant even while ONE//e is selected.
         .inh_allowed(machine_inh_allowed),
+        .gs_master_allowed(gs_probe_allowed),
         .client_writes(policy_gated_client_writes),
         .ab_write(ab_write_arb)
     );
@@ -3322,6 +3391,14 @@ module apple_top(
 
             case (as_common.araddr)
                 8'hC6: as_client_rdata_q <= board_status;
+                CARD_CTRL_REG_GS_PROBE_CTRL: as_client_rdata_q <=
+                    {27'd0, gs_probe_allowed, machine_identity_fault,
+                     board_b1_valid, machine_identity_iigs, gs_probe_armed_q};
+                CARD_CTRL_REG_GS_PROBE_CMD: as_client_rdata_q <=
+                    {gs_probe_busy, gs_probe_done, 3'd0, gs_probe_error,
+                     2'd0, gs_probe_done_count, 16'd0};
+                CARD_CTRL_REG_GS_PROBE_DATA: as_client_rdata_q <=
+                    {11'd0, gs_probe_index_q, 6'd0, gs_probe_sample};
                 CARD_CTRL_REG_SLOT_ENABLE_MASK:   as_client_rdata_q <= card_slot_enable_mask_q;
                 CARD_CTRL_REG_FEATURE_ENABLE_MASK: as_client_rdata_q <= card_feature_enable_mask_q;
                 CARD_CTRL_REG_SOFTSW_STATE:        as_client_rdata_q <= {10'h000, current_softswitch_state};

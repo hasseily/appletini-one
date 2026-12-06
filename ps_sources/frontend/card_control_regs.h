@@ -497,4 +497,26 @@
 #define CARD_CTRL_SOFTSW_RAMWORKS_BANK_SHIFT  14U
 #define CARD_CTRL_SOFTSW_RAMWORKS_BANK_MASK   0xFFU
 
+/* IIgs read probe (hdl/apple/apple_gs_dma_probe.sv). B1 boards only.
+ * CTRL write: key in 31:16, bit 0 arms. The FPGA arms only on a valid B1
+ *   with a confirmed IIgs and no fault, and disarms when any of those go.
+ * CTRL read:  4 allowed, 3 identity fault, 2 valid B1, 1 IIgs, 0 armed.
+ * CMD write:  31 go, 21:16 count (1 to 32), 15:0 first address.
+ * CMD read:   31 busy, 30 done, 26:24 error, 21:16 bytes read.
+ * DATA write: sample index. DATA read: 9 M2B0, 8 /M2SEL, 7:0 byte. */
+#define CARD_CTRL_GS_PROBE_CTRL_REG        CARD_CTRL_REG_ADDR(0xC8U)
+#define CARD_CTRL_GS_PROBE_CMD_REG         CARD_CTRL_REG_ADDR(0xC9U)
+#define CARD_CTRL_GS_PROBE_DATA_REG        CARD_CTRL_REG_ADDR(0xCAU)
+#define CARD_CTRL_GS_PROBE_ARM_KEY         0x65D30000UL
+#define CARD_CTRL_GS_PROBE_ARM_BIT         (1UL << 0)
+#define CARD_CTRL_GS_PROBE_ALLOWED_BIT     (1UL << 4)
+#define CARD_CTRL_GS_PROBE_GO_BIT          (1UL << 31)
+#define CARD_CTRL_GS_PROBE_BUSY_BIT        (1UL << 31)
+#define CARD_CTRL_GS_PROBE_DONE_BIT        (1UL << 30)
+#define CARD_CTRL_GS_PROBE_ERROR_SHIFT     24U
+#define CARD_CTRL_GS_PROBE_ERROR_MASK      0x7U
+#define CARD_CTRL_GS_PROBE_COUNT_SHIFT     16U
+#define CARD_CTRL_GS_PROBE_COUNT_MASK      0x3FU
+#define CARD_CTRL_GS_PROBE_MAX_BYTES       32U
+
 #endif

@@ -747,6 +747,63 @@ static void uart_control_dump_bytes(uint32_t uart_base,
     }
 }
 
+/* IIgs read probe, B1 only. The probe is armed for one transfer and
+ * disarmed again, so the FPGA permission is closed between commands.
+ * Returns the byte count, or a negative probe error code. */
+static int gs_probe_read(uint16_t addr, uint32_t count, uint16_t *samples)
+{
+    uint32_t status = 0U;
+    uint32_t tries;
+    uint32_t i;
+    uint32_t got;
+    int result;
+
+    if (boot_menu_service_gs_probe_allowed() == 0U ||
+        count == 0U || count > CARD_CTRL_GS_PROBE_MAX_BYTES) {
+        return -1;
+    }
+    REG_WRITE(CARD_CTRL_GS_PROBE_CTRL_REG,
+              CARD_CTRL_GS_PROBE_ARM_KEY | CARD_CTRL_GS_PROBE_ARM_BIT);
+    if ((REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG) &
+         CARD_CTRL_GS_PROBE_ALLOWED_BIT) == 0U) {
+        REG_WRITE(CARD_CTRL_GS_PROBE_CTRL_REG, CARD_CTRL_GS_PROBE_ARM_KEY);
+        return -1;
+    }
+    REG_WRITE(CARD_CTRL_GS_PROBE_CMD_REG,
+              CARD_CTRL_GS_PROBE_GO_BIT |
+              (count << CARD_CTRL_GS_PROBE_COUNT_SHIFT) | addr);
+    /* A full transfer lasts about 50 Apple cycles, the grant wait included. */
+    for (tries = 0U; tries < 200000U; tries++) {
+        status = REG_READ(CARD_CTRL_GS_PROBE_CMD_REG);
+        if ((status & CARD_CTRL_GS_PROBE_DONE_BIT) != 0U) {
+            break;
+        }
+    }
+    REG_WRITE(CARD_CTRL_GS_PROBE_CTRL_REG, CARD_CTRL_GS_PROBE_ARM_KEY);
+    if ((status & CARD_CTRL_GS_PROBE_DONE_BIT) == 0U) {
+        return -7;
+    }
+    result = (int)((status >> CARD_CTRL_GS_PROBE_ERROR_SHIFT) &
+                   CARD_CTRL_GS_PROBE_ERROR_MASK);
+    got = (status >> CARD_CTRL_GS_PROBE_COUNT_SHIFT) & CARD_CTRL_GS_PROBE_COUNT_MASK;
+    for (i = 0U; i < got && i < CARD_CTRL_GS_PROBE_MAX_BYTES; i++) {
+        REG_WRITE(CARD_CTRL_GS_PROBE_DATA_REG, i);
+        samples[i] = (uint16_t)(REG_READ(CARD_CTRL_GS_PROBE_DATA_REG) & 0x3FFU);
+    }
+    return (result != 0) ? -result : (int)got;
+}
+
+static const char *gs_probe_error_text(int code)
+{
+    switch (code) {
+    case -1: return "not allowed (needs a B1 board in a confirmed IIgs)";
+    case -2: return "no grant: DMA IN stayed low or another card holds /DMA";
+    case -3: return "aborted: grant lost, reset or PHI0 stopped";
+    case -4: return "bad count";
+    default: return "no answer from the FPGA";
+    }
+}
+
 static void dma_hold_set(uint8_t enable)
 {
     uint32_t ctrl;
@@ -1735,6 +1792,7 @@ void uart_control_print_help(const uart_control_t *control, const uart_control_o
         "  dma hold <on|off> | dma status | dma blocks | dma tail | dma reset\r\n"
         "  dma dump <mcaddr24> [count<=56] | dma peek <addr> [count]\r\n"
         "  dma probe [addr] [pattern] [count] | dma write <addr> [verify]\r\n"
+        "  dma gs status | dma gs read <addr16> [count<=32]  (IIgs on B1)\r\n"
         "  dma trace [status|off|clear]\r\n"
         "  dma trace arm [addr|release|resume [addr]]\r\n"
         "  dma trace dump [start] [count]\r\n"
@@ -3582,7 +3640,59 @@ static uart_control_event_t process_command(
     if (str_ieq(argv[0], "dma")) {
         if (argc < 2) {
             uart_puts(control->control_uart_base,
-                      "usage: dma <hold on|hold off|status|blocks|tail|peek|reset|probe|trace>\r\n");
+                      "usage: dma <hold on|hold off|status|blocks|tail|peek|reset|probe|trace|gs>\r\n");
+            return event;
+        }
+
+        if (str_ieq(argv[1], "gs")) {
+            uint16_t samples[CARD_CTRL_GS_PROBE_MAX_BYTES];
+            uint32_t addr = 0U;
+            uint32_t count = 1U;
+            char line[96];
+            int got;
+            int i;
+
+            if (argc >= 3 && str_ieq(argv[2], "status")) {
+                const uint32_t ctrl = REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG);
+
+                snprintf(line, sizeof(line),
+                         "dma gs: fw_allowed=%u b1=%lu iigs=%lu fault=%lu armed=%lu\r\n",
+                         (unsigned)boot_menu_service_gs_probe_allowed(),
+                         (unsigned long)((ctrl >> 2) & 1U),
+                         (unsigned long)((ctrl >> 1) & 1U),
+                         (unsigned long)((ctrl >> 3) & 1U),
+                         (unsigned long)(ctrl & 1U));
+                uart_puts(control->control_uart_base, line);
+                return event;
+            }
+            if (argc < 4 || !str_ieq(argv[2], "read") ||
+                parse_u32(argv[3], &addr) != 0 || addr > 0xFFFFU ||
+                (argc >= 5 && parse_u32(argv[4], &count) != 0) ||
+                count == 0U || count > CARD_CTRL_GS_PROBE_MAX_BYTES) {
+                uart_puts(control->control_uart_base,
+                          "usage: dma gs status | dma gs read <addr16> [count<=32]\r\n");
+                return event;
+            }
+            if (boot_menu_service_gs_probe_allowed() == 0U) {
+                uart_puts(control->control_uart_base,
+                          "dma gs: BLOCKED, needs a B1 board in a confirmed IIgs\r\n");
+                return event;
+            }
+            got = gs_probe_read((uint16_t)addr, count, samples);
+            if (got < 0) {
+                snprintf(line, sizeof(line), "dma gs: %s\r\n", gs_probe_error_text(got));
+                uart_puts(control->control_uart_base, line);
+                return event;
+            }
+            /* The bank is the one the IIgs holds at $C037. */
+            for (i = 0; i < got; i++) {
+                snprintf(line, sizeof(line), "%04lX: %02X  m2sel_n=%u m2b0=%u\r\n",
+                         (unsigned long)((addr + (uint32_t)i) & 0xFFFFU),
+                         (unsigned)(samples[i] & 0xFFU),
+                         (unsigned)((samples[i] >> 8) & 1U),
+                         (unsigned)((samples[i] >> 9) & 1U));
+                uart_puts(control->control_uart_base, line);
+            }
             return event;
         }
 
@@ -4290,7 +4400,7 @@ static uart_control_event_t process_command(
         }
 
         uart_puts(control->control_uart_base,
-                  "usage: dma <hold on|hold off|status|blocks|tail|peek|reset|probe|trace>\r\n");
+                  "usage: dma <hold on|hold off|status|blocks|tail|peek|reset|probe|trace|gs>\r\n");
         return event;
     }
 

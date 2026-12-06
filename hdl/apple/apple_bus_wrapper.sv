@@ -49,6 +49,9 @@ module apple_bus_wrapper #(
      * assert a bus-contention event. vTW bus takeover is supported on both
      * identified //e and II/II+ hosts. */
     input  logic                  inh_allowed,
+    /* Separate permission for the IIgs read probe on a B1. It opens /DMA
+     * and the address and R/W drivers only: never INH, never data. */
+    input  logic                  gs_master_allowed = 1'b0,
     /* Final physical-pad policy. The upstream physical arbiter already
      * filters each card, but these direct facts keep stale or merged records
      * from enabling GS data or IRQ drive. */
@@ -316,7 +319,9 @@ module apple_bus_wrapper #(
         apple_b1_dma_owner dma_owner (
             .clk(clk), .board_b1_valid(board_b1),
             .request(ab_write.assert_dma),
-            .permitted(rstn && !physical_bus_isolate && res_clean && inh_allowed),
+            .permitted(rstn && !physical_bus_isolate && res_clean &&
+                       (inh_allowed || gs_master_allowed)),
+            .gs_early(gs_master_allowed), .assert_point(phi0_fall),
             // Both requesters launch at TAP_DRIVE_ADDR. Allow their request
             // registers to reach the arbiter before sampling this PHI1 tap.
             .phi0_edge(phi0_rise || phi0_fall),
@@ -376,7 +381,8 @@ module apple_bus_wrapper #(
      * every existing data-enable truth-table entry unchanged when inactive. */
     // Address and R/W drive only while an arbiter client explicitly requests
     // ownership; otherwise both buses remain tri-stated.
-    wire addr_rw_requested = ab_write.wr_addr_rw_en && inh_allowed &&
+    wire addr_rw_requested = ab_write.wr_addr_rw_en &&
+                             (inh_allowed || (gs_master_allowed && board_b1)) &&
                              !physical_bus_isolate;
     wire apple_addr_rw_enable = addr_rw_requested &&
                                 (!board_b1 || (res_clean && b1_dma_owned));

@@ -132,6 +132,23 @@ def static_checks() -> None:
         and "machine_inh_allowed = machine_identity_legacy;" in policy,
         "physical controls must use the direct ROM policy and immediate fault isolation",
     )
+    probe = source("hdl/apple/apple_gs_dma_probe.sv")
+    require(
+        "own_allowed = inh_allowed ||" in arbiter
+        and "(i == GS_MASTER_CLIENT && gs_master_allowed)" in arbiter
+        and "gated_writes[i].assert_inh = inh_allowed && client_writes[i].assert_inh;" in arbiter
+        and "gated_writes[i].wr_dma_data_en = inh_allowed && client_writes[i].wr_dma_data_en;" in arbiter
+        and "(inh_allowed || (gs_master_allowed && board_b1))" in wrapper
+        and "ab_write.assert_dma && inh_allowed;" in wrapper
+        and "wire gs_probe_host_ok = machine_identity_iigs && !machine_identity_fault &&" in top
+        and "board_b1_valid && !onee_enable_effective &&" in top
+        and ".GS_MASTER_CLIENT(GS_PROBE_CLIENT)" in top
+        and "ab_write.wr_rw = 1'b1;" in probe
+        and "wr_data" not in probe
+        and "assert_inh" not in probe,
+        "the IIgs permission must reach one read-only client on a valid B1, "
+        "and never the A3 /DMA pad, INH or the data drivers",
+    )
     require(
         top.count("apple_bus_write_arbiter #(") == 2
         and "apple_virtual_bus_write_arbiter_i" in top

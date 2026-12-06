@@ -103,6 +103,7 @@ apple/apple_video_standard_detect.sv
 apple/apple_cycle_capture_pkg.sv
 apple/apple_cycle_capture.sv
 apple/apple_cycle_egress.sv
+apple/apple_gs_dma_probe.sv
 apple/sdd_bus_tap.sv
 apple/apple2e_video_rom.sv
 axisimple/axisimple_wrapper.sv

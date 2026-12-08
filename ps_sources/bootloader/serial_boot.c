@@ -634,7 +634,6 @@ static serial_boot_action_t run_golden_self_update_from_memory(uint32_t uart_bas
 
 static serial_boot_action_t select_firmware_command(int argc, char **argv)
 {
-    const mb_flash_t *flash;
     uint32_t product, golden_offset;
     int rc;
 
@@ -648,18 +647,7 @@ static serial_boot_action_t select_firmware_command(int argc, char **argv)
         return SERIAL_BOOT_ACTION_NONE;
     }
     product = str_ieq(argv[1], "appletini") ? MB_PRODUCT_APPLETINI : MB_PRODUCT_MULTITINI;
-    if (board_revision_current() != BOARD_REV_A3) {
-        if (board_revision_current() == BOARD_REV_B1 && product == MB_PRODUCT_APPLETINI)
-            return SERIAL_BOOT_ACTION_BOOT_FIRMWARE;
-        serial_puts_both("[SER] Product unavailable on this board\r\n");
-        return SERIAL_BOOT_ACTION_NONE;
-    }
-    flash = mb_platform_flash();
-    if (flash == NULL) {
-        serial_puts_both("[SER] Firmware selection failed: flash unavailable\r\n");
-        return SERIAL_BOOT_ACTION_NONE;
-    }
-    rc = mb_prepare_request(flash, product, &golden_offset);
+    rc = mb_platform_prepare_request(product, &golden_offset);
     if (rc != MB_OK) {
         serial_logf("[SER] Firmware selection failed rc=%d; staying in monitor\r\n", rc);
         return SERIAL_BOOT_ACTION_NONE;

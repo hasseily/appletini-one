@@ -1,7 +1,7 @@
 # One temporary optimization margin for the build process and its run hooks.
 # Final signoff always restores zero user uncertainty and nominal board limits.
 namespace eval appletini_timing_margin {
-    variable pad_names {a2fpga_dir_a a2fpga_dir_d a2fpga_oe_n a2fpga_oe_n_aux a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n}
+    variable pad_names {a2fpga_dir_a a2fpga_dir_d a2fpga_oe_n a2fpga_oe_n_aux a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n a2fpga_rdy_n a2ctrl_rdy_n}
 }
 
 proc appletini_timing_margin::value {} {

@@ -23,6 +23,14 @@ def need(condition, message):
 
 
 def main():
+    # The audited release folder is a build product and is not in git.
+    # Its auditor is the thing under test, so nothing can stand in for it.
+    missing = [name for name in ("TIMING_MANIFEST.txt", "audit_firmware.py")
+               if not (BASELINE / name).is_file()]
+    if missing:
+        print(f"SKIP multiboot hardware run: {BASELINE.relative_to(ROOT).as_posix()} "
+              f"lacks {', '.join(missing)}")
+        return 0
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="test-hardware-run-", dir=ROOT / "build") as temporary:
         root = Path(temporary)

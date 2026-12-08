@@ -50,6 +50,7 @@ module apple_top(
     output logic apple_irq_drive_low,
     output logic apple_dma_drive_low,
     output logic apple_inh_drive_low,
+    output logic apple_rdy_drive_low,
     output logic b1_irq_drive_low,
     output logic b1_dma_drive_low,
     output logic b1_dmao_enable,
@@ -164,6 +165,7 @@ module apple_top(
     iigs_bus_permissions_t iigs_bus_permissions;
     logic ramworks_en_q;  // RamWorks expansion, card-control register 0x62 bit 0
     logic ramworks_16mb_q; // 16 MB (255 banks) in place of 8 MB, register 0x62 bit 1
+    logic ramworks_private_q; // bit 2 arms only the physical //e accelerator
 
     wire       onee_usb_keyboard_event_valid;
     wire [6:0] onee_usb_keyboard_event_code;
@@ -1526,6 +1528,7 @@ module apple_top(
     globals::AppleBus_write applicard_ab_write;
     globals::AppleBus_write pct_ab_write;
     logic pct_mode;
+    wire physical_rdy_n, physical_rdy_fall_n;
     // Register the Transporter's own enable. It keeps the slot policy decode
     // off the card's reply-drive path. apple_bus_client_policy_gate still
     // removes every slot 5 output in the same clock when policy disables it.
@@ -1594,6 +1597,8 @@ module apple_top(
         .inh_allowed(machine_inh_allowed_wrapper_q && machine_inh_allowed),
         .gs_master_allowed(gs_probe_allowed_wrapper_q && gs_probe_allowed),
         .physical_slave_select_ok(physical_slave_select_ok),
+        .sampled_rdy_n(physical_rdy_n),
+        .sampled_rdy_fall_n(physical_rdy_fall_n),
         .physical_irq_allowed(physical_irq_allowed),
         .gs_m2_qualify(machine_gs_m2_qualify),
         .m2sel_active_high(machine_m2sel_active_high_safe),
@@ -1998,12 +2003,32 @@ module apple_top(
         .pc_transporter_mode(pct_mode)
     );
 
+    // Any II-family motherboard CPU: the II, II+ and //e all honor RDY on
+    // a read. The card asserts it for reads only.
+    wire native_pct_wait_allowed = !physical_bus_output_isolate && !onee_enable_effective &&
+                                   machine_identity_legacy &&
+                                   card_slot5_bus_enable && pct_mode && !vtw_bus_owned;
+    // Keep slot decoding and the host, slot and DMA permissions out of the
+    // pad path: they act one fabric clock later, in PHI1. Isolation alone
+    // stays live, as on the other control pads, and the board stage adds
+    // its own drive enable.
+    logic pct_rdy_low_q = 1'b0;
+    always_ff @(posedge clk)
+        pct_rdy_low_q <= native_pct_wait_allowed && physical_ab_read.res &&
+                         physical_ab_read.dma && pct_ab_write.assert_rdy;
+    assign apple_rdy_drive_low = pct_rdy_low_q && !physical_bus_output_isolate;
+
     pc_transporter_card pc_transporter_card_i (
         .clk(clk),
         .rstn(rstn[2]),
         .ab_read(gate_slot_ab(slot_data_phase_ab_read, pct_bus_enable, 8'h20, iigs_bus_permissions)),
         .sss(slot_sss),
         .card_enabled(pct_bus_enable),
+        .native_wait_allowed(native_pct_wait_allowed),
+        .native_rdy_n(physical_rdy_n),
+        .native_phi0(physical_ab_read.phi0),
+        .native_rdy_fall_n(physical_rdy_fall_n),
+        .native_serve_tick(physical_ab_read.serve_en),
         .virtual_bus(onee_enable_effective),
         .own_bus_master(vtw_bus_owned),
         .slot_assign(3'h5),
@@ -2532,6 +2557,18 @@ module apple_top(
     wire vtw_host_is_iiplus_eff =
         !onee_enable_effective && vtw_host_is_iiplus_q;
     wire vtw_core_run_eff = vtw_enable_eff && vtw_ctrl_q[1];
+    // Mode terms that change only between sessions. Register them, so the
+    // host and identity decode stays out of the accelerator's cache paths.
+    // The core flushes its caches when either output changes.
+    logic vtw_private_banks = 1'b0;
+    logic vtw_ramworks_enabled = 1'b0;
+    wire vtw_private_banks_d = ramworks_private_q && vtw_enable_eff &&
+                               !onee_enable_effective && !vtw_host_is_iiplus_q &&
+                               !machine_identity_iigs && !machine_identity_fault;
+    always_ff @(posedge clk) begin
+        vtw_private_banks    <= vtw_private_banks_d;
+        vtw_ramworks_enabled <= ramworks_en_q || vtw_private_banks_d;
+    end
 
     // The first slot-ROM handoff read needs the live gate. Normal Disk II I/O,
     // timing, and vTW can take it one fabric clock later, cutting the slot-7
@@ -2738,8 +2775,9 @@ module apple_top(
         .d2_time_ready(vtw_d2_time_ready),
         .d2_cache_time_ready(!vtw_bus_owned || !vtw_disk2_policy_q || vtw_d2_cache_time_ready),
         .d2_write_timing_active(vtw_d2_write_timing_active),
-        .ramworks_en(ramworks_en_q),
+        .ramworks_en(vtw_ramworks_enabled),
         .ramworks_16mb(ramworks_16mb_q),
+        .private_ramworks(vtw_private_banks),
         .video_vbl(vtw_video_vbl),
         .post_main_wide(post_main_wide_q),
         .video_record_valid(vtw_video_record_valid),
@@ -3054,6 +3092,7 @@ module apple_top(
             psram_dcount_q                  <= 5'd0;
             ramworks_en_q                   <= 1'b0;
             ramworks_16mb_q                 <= 1'b0;
+            ramworks_private_q              <= 1'b0;
             post_main_wide_q                <= 1'b0;
             psram_dcount_edge_q             <= 1'b0;
             psram_dcount_wr_pulse_q         <= 1'b0;
@@ -3311,6 +3350,7 @@ module apple_top(
                     8'h62: begin
                         ramworks_en_q   <= as_common.wdata[0];
                         ramworks_16mb_q <= as_common.wdata[1];
+                        ramworks_private_q <= as_common.wdata[2];
                     end
                     8'h63: begin
                         psram_dcount_q          <= as_common.wdata[4:0];
@@ -3530,7 +3570,9 @@ module apple_top(
                                                machine_m2sel_active_high_safe,
                                                machine_mode_effective};
                 8'h61:   as_client_rdata_q <= {31'b0, aux_provide_en_q};
-                8'h62:   as_client_rdata_q <= {30'b0, ramworks_16mb_q, ramworks_en_q};
+                // Bit 0 reports the RAM available to SmartPort and the memory API.
+                8'h62:   as_client_rdata_q <= {29'b0, ramworks_private_q,
+                                               ramworks_16mb_q, vtw_ramworks_enabled};
                 8'h63:   as_client_rdata_q <= {26'b0,
                                                psram_dcount_edge_q,
                                                psram_dcount_q};

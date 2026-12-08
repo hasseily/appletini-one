@@ -4,7 +4,8 @@ The comparison point is F1.3.11 at `d225b7512e7b1fdf7162a1d90a55e4ef2927ad9d`.
 That release shipped with Golden B2.0.6. The B1 drawings and
 `AppleTini ONE.NET` define the B1 connections. Karl's firmware note used
 F1.3.6 as its starting point. Both boards use one application bitstream
-and one F1.4.0dev2 firmware package. B1 requires Golden B2.0.7.
+and one F1.4.0dev2 firmware package. Golden B2.0.7 introduced B1 support
+for Appletini. Golden B2.0.8 also boots B1-qualified Multitini firmware.
 
 ## F1.4.0dev2 review candidate
 
@@ -250,12 +251,14 @@ seven connectors. See the [slot tests and bench procedure](README_SLOT_DECODE_PL
   switches to OFF for normal QSPI boot. B1's SD connection supports the
   Golden updater after QSPI startup. The Zynq BootROM cannot boot
   directly from that SD connection.
-- **Provisioned B1.** Use compatible Golden to install or recover
-  Appletini firmware. Golden checks the application marker and the
-  bitstream's AXSS ID before selecting a PL image. B1 requires a
-  compatible Appletini image in its firmware slot. Legacy recovery
-  images and the Multitini slot are for A3. B1 Golden self-update
-  requires a compatible, PL-free Golden and a verified B1 fallback.
+- **Provisioned B1.** B2.0.8 installs either tagged product in its own
+  slot. It verifies the complete image, the loaded ARM capability marker
+  and the bitstream's AXSS ID before boot. A one-time choice takes
+  precedence over the saved startup choice. If that image fails a check,
+  Golden tries the other qualified slot. B1 self-update requires a
+  PL-free Golden and a verified fallback that the replacement can boot.
+  B2.0.7 can recover through Appletini. B2.0.8 can recover through
+  either product. A3 also supports the existing legacy recovery path.
 
 The Golden image contains no PL, and the FSBL can load the common
 application bitstream before the board handshake because the FPGA
@@ -380,6 +383,57 @@ check that T22 stays released and DMA OUT follows DMA IN.
    phase and RGB output to F1.3.11. Test white, black and each primary
    color. Repeat after a warm restart and a firmware-controlled restart.
 
+### Physical B1 in an Apple //e, 2026-12-08
+
+The board reported B1 straps `00`, host ID 2 (//e), Golden B2.0.7 and
+F1.4.0dev12. With host vTW off, the AD8088 bus master accessed the
+physical Apple bus. The IIgs probe reported `fw_allowed=0` and
+`armed=0` on this host.
+
+| Check | Result |
+| --- | --- |
+| Single-byte and burst DMA reads | Both read `6C 36 00 48` at `$FDED` and reset vector `$FA62` at `$FFFC`. |
+| DMA writes | Twelve cases exercised one- through four-byte writes at `$0420–$0423`. Readback matched each pattern. Both adjacent four-byte words kept their values. The test restored and reread the original screen bytes. |
+| Repeated acquisition and release | All 260 four-byte reads in `$F800–$FFFF` matched the Enhanced //e ROM reference. Two bursts crossed a page boundary. The eight-bit completion sequence wrapped. Both sample streams gave CRC32 `E7A277C1`. |
+| Motherboard write, card read | The operator entered `B1 5A C3 3C` at `$0430` in the Apple monitor. Four single-byte DMA reads, one burst read and the main-memory write shadow all returned the same four bytes. |
+| Card write, motherboard read after handback | The card saved four bytes at `$0360` and wrote `27 D9 4B 85` by DMA. The operator independently read the same four bytes in the Apple monitor. The card restored and verified the original `FF FF FF FF`. |
+| Storage | SmartPort reread 165 logged blocks with zero CRC mismatches. The Disk II file scan found 16 address and 16 data fields on each of 35 tracks. Card-side DMA read distinct PSRAM words at `$000000`, `$7FFFF8`, `$800000` and `$FFFFF8`. |
+| USB and RTC | The Saitek mouse delivered at least 613 HID reports with zero interrupt-transfer errors. The RTC reported voltage-low status `0x01` and supplied no valid time. |
+
+The bus debug counters showed zero ghost writes and zero short PHI0 edges
+before and after the DMA run. One missing data strobe and one read-sample
+mismatch predated it. The read mismatch count stayed at one through the
+260 ROM bursts, then reached three during the interactive checks and
+restart. Both later snapshots identified `$C000`. The write mismatch
+count stayed at zero.
+
+Use scratch RAM for a monitor readback. The first card-to-motherboard
+check used `$0430`, which is on the text screen. The monitor displayed a
+different value, and a later DMA read found four screen blanks there.
+The independent readback at `$0360` avoided screen writes.
+
+The UART command `dma peek` timed out on dev12.
+Its old probe registers have no handler in the current SmartPort register
+map. For the transfers above, the bench used the AD8088 bus command,
+checked the completion sequence and error flags, and restored the prior
+slot mask and processor selection. With logical slot 5 disabled again,
+the engine rejected a read request and reported the error with BUSY clear.
+The final status confirmed the original slot mask `0x94` and host vTW
+running at TURBO with bus ownership.
+
+On the physical 50 Hz //e, Speedo 1.02 and F1.4.0dev13 read a fixed
+`00:00:00` from slot 4 while the PCF8563 reported voltage-low status
+`0x01`. Speedo had completed its mixed-code test at 99.98 MHz. Its
+clock test allows 262,144 frames for the first tick, about 87 minutes
+on this host. Setting the B1 RTC to Paris time let the same run finish
+without a restart. Speedo counted 200 frames in four seconds, displayed
+`ENVIRONMENT X1.00` and completed the workload rows.
+
+Dev14 sets the DS1216 oscillator-off bit at startup. The first valid
+time from the RTC or USB clears it. Speedo 1.02 skips the clock and
+continues to the workloads with that bit set in the //e simulation.
+[DS1216 day register](https://www.analog.com/media/en/technical-documentation/data-sheets/DS1216-DS1216H.pdf#page=6)
+
 ### B1 bench procedure
 
 1. Cold boot from the compatible images. Observe the 3.3 V rail, Apple
@@ -462,6 +516,7 @@ The Disk II suite passed its seven timing benches, including physical
 bus access, WOZ read/write and the TURBO speed matrix. All 20 standard
 disk image checks and 66 WOZ checks passed.
 
-The bench steps above are pending on physical A3 and B1 boards.
-The simulation gives no measurement of the B1 supervisor delay, bus
-turnaround, electrical contention or /DMA rise time.
+The physical //e results above cover functional DMA on B1. Supervisor
+delay, bus turnaround, electrical contention and /DMA rise time still
+need scope measurements. The blocked incoming-grant test needs a second
+bus master or a grant fixture.

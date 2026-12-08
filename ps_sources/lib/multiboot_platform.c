@@ -12,6 +12,7 @@ static mb_flash_t flash;
 static int opened;
 static int golden_cached;
 static int golden_cached_available;
+static int golden_cached_b1_multiboot;
 static int golden_cached_version_status = MB_E_UNAVAILABLE;
 static char golden_cached_version[32];
 
@@ -60,6 +61,7 @@ const mb_flash_t *mb_platform_flash(void)
 
 int mb_platform_status(uint32_t current_product, mb_platform_status_t *status)
 {
+    const board_revision_t board = board_revision_current();
     mb_metadata_t metadata;
     mb_selection_t selection;
     uint32_t golden_offset;
@@ -67,18 +69,22 @@ int mb_platform_status(uint32_t current_product, mb_platform_status_t *status)
     memset(status, 0, sizeof(*status));
     if (mb_platform_open() != MB_OK) return MB_E_READ;
     status->golden_available = golden_available(&golden_offset) == MB_OK;
-    if (board_revision_current() == BOARD_REV_B1) {
-        status->appletini_present = mb_select_b1(&flash, &selection) == MB_OK;
-        status->default_product = MB_PRODUCT_APPLETINI;
-        return MB_OK;
+    if (board == BOARD_REV_B1) {
+        status->appletini_present = mb_slot_verify_b1(&flash, MB_PRODUCT_APPLETINI, NULL) == MB_OK;
+        status->multitini_present = mb_golden_multiboot_b1(&flash, NULL) == MB_OK &&
+            mb_slot_verify_b1(&flash, MB_PRODUCT_MULTITINI, NULL) == MB_OK;
+    } else if (board == BOARD_REV_A3) {
+        status->appletini_present = mb_slot_verify(&flash, MB_PRODUCT_APPLETINI, NULL) == MB_OK;
+        status->multitini_present = mb_slot_verify(&flash, MB_PRODUCT_MULTITINI, NULL) == MB_OK;
+    } else {
+        return MB_E_UNAVAILABLE;
     }
-    status->appletini_present = mb_slot_verify(&flash, MB_PRODUCT_APPLETINI, NULL) == MB_OK;
-    status->multitini_present = mb_slot_verify(&flash, MB_PRODUCT_MULTITINI, NULL) == MB_OK;
     if (mb_metadata_load(&flash, &metadata) == MB_OK) {
         status->default_product = metadata.default_product;
         status->request_product = metadata.request_product;
     }
-    if (mb_select(&flash, MB_PRODUCT_NONE, &selection) == MB_OK) {
+    if ((board == BOARD_REV_B1 ? mb_select_b1(&flash, &selection) :
+         mb_select(&flash, MB_PRODUCT_NONE, &selection)) == MB_OK) {
         status->legacy_present = selection.legacy != 0U;
         if (status->default_product == MB_PRODUCT_NONE && selection.product != MB_PRODUCT_NONE)
             status->default_product = selection.product;
@@ -96,6 +102,8 @@ static int cache_golden_identity(void)
     if (golden_cached) return MB_OK;
     if (mb_platform_open() != MB_OK) return MB_E_READ;
     golden_cached_available = golden_available(NULL) == MB_OK;
+    golden_cached_b1_multiboot = board_revision_current() == BOARD_REV_B1 &&
+        mb_golden_multiboot_b1(&flash, NULL) == MB_OK;
     golden_cached_version_status = mb_golden_installed_version(&flash,
         golden_cached_version, (uint32_t)sizeof(golden_cached_version), NULL);
     /* Flash writes and boot decisions still validate live images. A successful
@@ -119,25 +127,29 @@ int mb_platform_golden_version_cached(char *version, uint32_t capacity)
 
 int mb_platform_status_ui(uint32_t current_product, mb_platform_status_t *status)
 {
+    const board_revision_t board = board_revision_current();
     mb_metadata_t metadata;
     int rc;
     if (status == NULL) return MB_E_ARGUMENT;
     memset(status, 0, sizeof(*status));
     if (cache_golden_identity() != MB_OK) return MB_E_READ;
     status->golden_available = golden_cached_available;
-    if (board_revision_current() == BOARD_REV_B1) {
-        status->appletini_present = mb_slot_probe(&flash, MB_PRODUCT_APPLETINI, NULL) == MB_OK;
-        status->default_product = MB_PRODUCT_APPLETINI;
-        return MB_OK;
-    }
     rc = mb_metadata_load(&flash, &metadata);
     if (rc == MB_E_READ) return rc;
     if (rc == MB_OK) {
         status->default_product = metadata.default_product;
         status->request_product = metadata.request_product;
     }
-    status->appletini_present = mb_slot_probe(&flash, MB_PRODUCT_APPLETINI, NULL) == MB_OK;
-    status->multitini_present = mb_slot_probe(&flash, MB_PRODUCT_MULTITINI, NULL) == MB_OK;
+    if (board == BOARD_REV_B1) {
+        status->appletini_present = mb_slot_probe_b1(&flash, MB_PRODUCT_APPLETINI, NULL) == MB_OK;
+        status->multitini_present = golden_cached_b1_multiboot &&
+            mb_slot_probe_b1(&flash, MB_PRODUCT_MULTITINI, NULL) == MB_OK;
+    } else if (board == BOARD_REV_A3) {
+        status->appletini_present = mb_slot_probe(&flash, MB_PRODUCT_APPLETINI, NULL) == MB_OK;
+        status->multitini_present = mb_slot_probe(&flash, MB_PRODUCT_MULTITINI, NULL) == MB_OK;
+    } else {
+        return MB_E_UNAVAILABLE;
+    }
     if (status->default_product == MB_PRODUCT_NONE) {
         if (status->appletini_present) status->default_product = MB_PRODUCT_APPLETINI;
         else if (status->multitini_present) status->default_product = MB_PRODUCT_MULTITINI;
@@ -148,28 +160,28 @@ int mb_platform_status_ui(uint32_t current_product, mb_platform_status_t *status
 
 int mb_platform_set_default(uint32_t product)
 {
+    if (mb_platform_open() != MB_OK) return MB_E_READ;
     if (board_revision_current() == BOARD_REV_B1)
-        return product == MB_PRODUCT_APPLETINI ? MB_OK : MB_E_UNAVAILABLE;
-    return mb_platform_open() == MB_OK ? mb_set_default(&flash, product) : MB_E_READ;
+        return mb_set_choice_b1(&flash, product, 0, NULL);
+    return board_revision_current() == BOARD_REV_A3 ? mb_set_default(&flash, product) : MB_E_UNAVAILABLE;
 }
 
 int mb_platform_request(uint32_t product)
 {
-    if (board_revision_current() == BOARD_REV_B1)
-        return product == MB_PRODUCT_APPLETINI ? MB_OK : MB_E_UNAVAILABLE;
-    return mb_platform_open() == MB_OK ? mb_set_request(&flash, product) : MB_E_READ;
+    uint32_t offset;
+    return mb_platform_prepare_request(product, &offset);
 }
 
 int mb_platform_prepare_request(uint32_t product, uint32_t *golden_offset)
 {
     if (golden_offset == NULL) return MB_E_ARGUMENT;
     *golden_offset = UINT32_MAX;
-    if (board_revision_current() == BOARD_REV_B1) {
-        if (product != MB_PRODUCT_APPLETINI) return MB_E_UNAVAILABLE;
-        return mb_platform_golden_offset(golden_offset);
+    if (mb_platform_open() != MB_OK) return MB_E_READ;
+    switch (board_revision_current()) {
+    case BOARD_REV_B1: return mb_set_choice_b1(&flash, product, 1, golden_offset);
+    case BOARD_REV_A3: return mb_prepare_request(&flash, product, golden_offset);
+    default: return MB_E_UNAVAILABLE;
     }
-    return mb_platform_open() == MB_OK ?
-        mb_prepare_request(&flash, product, golden_offset) : MB_E_READ;
 }
 
 int mb_platform_read_report(char *text, uint32_t capacity)

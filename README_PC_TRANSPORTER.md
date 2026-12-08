@@ -24,6 +24,66 @@ The ProDOS hard disk file must contain a bootable DOS volume. Use a copy for tes
 | 15:8 and 23:16 | Acknowledgment and reset sequence numbers |
 | 31:24 | Guest interrupt request sequence number |
 
+## PC Transporter launch on a physical Apple //e
+
+The owner reports that A3 fails to recognize the Transporter inside a physical //e and works in ONE//e mode. On 2026-12-08, a B1 running Golden B2.0.7 and F1.4.0dev12 reproduced the option 1 launch failure with the motherboard CPU, virtual TransWarp off and PC Transporter in slot 5. The Apple monitor read `AE 50 43 54` at `$C5F5–$C5F8`, the expected slot signature. The measurements below come from the B1. [Issue #10](https://github.com/hasseily/appletini-one/issues/10)
+
+| Point in the cold-boot test | Late Apple reads | Dropped writes | DDR errors | V30 slices |
+| --- | ---: | ---: | ---: | ---: |
+| Launcher menu, before pressing 1 | 8 | 0 | 0 | 0 |
+| After pressing 1, at the Apple monitor | 261 | 0 | 0 | 0 |
+
+The first misses occurred during the `AEPC.DISKS` slot scan. The physical CPU selected `$C5A0`, executed `BIT $CF03` at `$20AB`, and compared the low pointer byte at `$CF00` with X. That loop checks the pointer increment even when the RAM byte arrives late. The FPGA records the missed deadline before the menu appears.
+
+The Apple monitor reported `5DDD- A=00 X=00 Y=82 P=37 S=F7`. The user read zeros throughout `$5DC8–$5DE8`. All 8,192 bytes at Transporter RAM `$AE000–$AFFFF` matched `AEPCBIOS` on the mounted `/AEPC` volume (SHA-256 `94eb92649fdbd331887f3661585f9db5655053d4b6da80b37edbf0f37d289797`). The V30 stayed at `FFFF:0000`.
+
+The FPGA counts a miss when a shared-RAM read reaches its deadline without a reply. The first miss sets the memory-fault status bit. The ARM then latches the fault and stops V30 execution, including across guest resets. On dev12, ONE//e could hold a pending read for extra clocks. The physical //e had to get the byte in the current bus cycle. [FPGA read deadline](hdl/apple/pc_transporter_card.sv) · [ARM fault handling](ps_sources/frontend/pc_transporter_service.c)
+
+For a direct read test, the Apple executed `BIT $CFFF`, `BIT $C5F5`, saved the two CE page registers, set them to `0A FF`, read `$CEF0` and restored the registers. The monitor reported `A=05`. The BIOS byte at Transporter RAM `$AFFF0` was `EA`. The late count stayed at 261. In a separate test, reads entered as individual monitor commands returned all 16 bytes of the enhanced //e internal ROM at `$CEF0–$CEFF`. Identifying which device drove the byte in the uninterrupted test requires a trace of that read.
+
+On another launch, option 1 froze with a blank screen. The physical bus trace captured the Apple executing this loop from the mounted `AEPC.SYSTEM`.
+
+```asm
+5DD1  2C 27 CF   BIT $CF27
+5DD4  10 FB      BPL $5DD1
+```
+
+Every captured read of `$CF27` returned `00`, so bit 7 stayed clear. This register normally serves the TransDrive handshake. The disk's option 1 launches `STARTAEPC` with `/AEPC/MSDOSVOL` as the hard disk. On this run the late count rose from 272 to 634, with zero dropped writes, DDR errors and V30 slices. [Controller register map](docs/PC_TRANSPORTER_REVIEW.md#transdrive-retain-the-ism-model-and-specify-its-side-effects)
+
+Three B1 traces identified how the hard-disk launcher reached the floppy code.
+
+1. The Apple selected slot 5, then called the enhanced //e screen-clear routine at `$FC58`. The motherboard switched on internal ROM at `$C007`, fetched instructions from internal `$C1xx` and `$C2xx`, then restored slot ROM at `$C006`. There was no `$CFFF` release during that call. The B1 decoder discarded the slot owner on an internal instruction fetch. The driver resumed at `$6ECA` expecting slot 5 to remain selected.
+2. The uploader copied from Apple address `$7397` through the card's auto-increment port `$CF03`, starting at card RAM `$A0000`. All 2,549 writes in the captured tail matched the bytes on disk. A direct read of card RAM after the upload still showed old data.
+3. Before starting the guest, the launcher exchanged `$1D82` bytes between card RAM `$A0000` and Apple RAM `$49C0`, then called `$5DDB`. The replacement code should begin there with `20 D4 5E` (`JSR $5ED4`). The Apple instead fetched `F5` from the old code and branched to the `$CF27` loop. On the cold boot, the same address held a zero (BRK).
+
+In dev13 the B1 slot decoder keeps the peripheral owner through internal ROM fetches. Both board revisions retry a qualified early RAM read when an older transaction clears the port. Dev13 accepts a physical //e reply for up to 32 fabric clocks after the final address sample. A missed deadline still stops the guest. The UART command `pct status` also reports the first missed Apple address and its card RAM offset. [B1 slot decoder](hdl/apple/apple_b1_slot_decode.sv) · [RAM bridge](hdl/apple/pc_transporter_card.sv)
+
+In the pin-level simulation, both revisions drove the expected byte at the //e data pins when RAM replied on clock 32. The pins released at the falling edge of PHI0. A reply one clock later left the pins released and incremented the fault counter once. The test selects slot 5 and runs through the same internal-ROM switch sequence as the traced launcher. [Physical bus test](hdl/sim/tb_pc_transporter_physical.sv)
+
+The mounted `/AEPC/MSDOSVOL` has a FreeDOS FAT12 boot sector at sector 17. Its root contains `KERNEL.SYS` and `COMMAND.COM`. Its `AUTOEXEC.BAT` runs `APLCLOCK.EXE` and then `PCTMENU.BAT`, so a completed boot on this disk should display the speed, EMS and CGA tests menu.
+
+For unattended runs, the bench changes only the menu input in a volatile copy of the first `STARTUP` block. The physical 65C02 runs the original option 1 branch and the original `STARTAEPC`. The bench then evicts that block and verifies the copy reread from disk. On dev12, two runs at normal DDR priority added 242 and 244 late reads after the menu. With DDR port 2 reads temporarily marked urgent, two runs added 180 and 219. All four runs used the same mounted disk and recorded zero SmartPort writes. The bench restored the original priority after each trial.
+
+The B1 booted F1.4.0dev13 through Golden B2.0.8. Golden verified the application flash CRC as `5A151D74`. The full FPGA build met setup by 0.051 ns and hold by 0.044 ns. After the update the physical Apple warm-started at BASIC. At that prompt the board reported machine ID 0 and exposed only slot 7. Type `PR#7` at BASIC to execute the slot firmware and start the mounted disk.
+
+On the dev13 B1, option 1 reached the SSC LPT1 handler warning. The late-read count rose from 56 at the menu to 90 after launch. Dropped writes, DDR errors and V30 slices stayed at zero. A second bus trace showed the Apple fetching the expected `JSR` opcode at `$5DDB`. Of 1,497 captured overlay reads at `$CF04`, 12 returned the wrong byte. The first recorded miss was an issued prefetch at `$CF03` for card RAM `$00062`.
+
+Dev14 uses slot pin 21 (RDY) for shared-RAM reads by the motherboard CPU of a II, II+ or //e. Both the 6502 and the 65C02 honor RDY on a read, and the card asserts it on reads only. The FPGA asserts RDY during PHI1, checks the pin and final slot selection, and keeps the address until RAM replies or the backend times out. Once every card releases RDY, the Transporter commits that read once. On A3 it pulls the bidirectional V22 lane low. On B1 it uses U21 to drive the open-drain buffer and V22 to sense the bus. The two-board pin simulation covers a 190-clock RAM delay, another card holding RDY, and a 600-clock response that exceeds the timeout. The B1 test also withdraws IOSTRB after the early address and checks that the card releases RDY before the CPU samples it. [Physical bus test](hdl/sim/tb_pc_transporter_physical.sv)
+
+The card takes a held read when the CPU does: RDY high at the PHI0 fall. The bus wrapper keeps the RDY sample from the synchronizer clock that first shows PHI0 low, 0 to 7.5 ns after the slot edge. PHI0 and RDY pass through the same synchronizer, so the pair is one instant. The card waits for three clocks of steady PHI0 low after the data tap, then commits the read if that sample is high. An earlier version read RDY at the data tap, a fixed time after the PHI0 rise. On the long cycle that is about 140 ns before the fall, and a card that released RDY in between cost one `$CF03` increment. The 6502 and 6502A want RDY steady for the last 200 ns of PHI2, which trails PHI0 by up to 70 ns; the W65C02S wants 10 ns each side of the fall. The sample lies inside both windows, so a release outside the window reads the same to the CPU and the card. The skew between the CPU's clock and slot PHI0, and the B1 sense buffer, are not measured. The pin simulation checks one increment for each read the CPU accepts, at six FPGA clock phases, with a 490 ns and a 630 ns PHI0, and with another card releasing RDY just outside each CPU's window: 202 ns before and 72 ns after the fall for Apple's rule on both hosts, 12 ns each side for a W65C02S in a //e. It fails if the card itself moves RDY inside the window. For the early release it sweeps the RAM reply across the cutoff one clock at a time: a reply on the early side must finish in one cycle with RDY high at the FPGA pin 300 ns before the fall, the next clock must repeat the cycle, and each must take one byte, also with another card holding RDY. [Bus wrapper](hdl/apple/apple_bus_wrapper.sv)
+
+The card pulls RDY in PHI1 before it knows whether RAM will reply in time. If the byte is in hand at the late address sample, about 130 ns after the PHI0 rise, the card lets go at once and the CPU finishes in that cycle. Otherwise it holds RDY through the fall and lets go in a later PHI1, so the read takes two cycles or more. Apple IIe Technical Note #4 gives 200 ns as the time RDY must be steady before the end of PHI2 on the II+ and the original //e, on release as well as on assert. The early release leaves about 145 ns for the FPGA pad, the board driver and the pull-up to bring the line high before that window opens; none of the three is measured. A read without the hold (RDY not allowed, or not seen low on the pin) uses one fixed window of 24 clocks after the late address sample, the same on every host. Apple asks for the byte at the slot 117 ns before PHI0 falls on a II+ and 62 ns on a //e. In the pin simulation the last reply the window accepts is valid at the FPGA pins 169 ns before the fall; the output delay and the level translator are not measured. Earlier builds gave the //e 32 clocks (109 ns at the pins, too late for a II+) and the II+ 12. The pin simulation checks the byte 137 ns before the fall on both hosts and both boards.
+
+Three counters record reply timing for shared-RAM reads from the physical bus, and the UART status prints them: `ram_reads` (all), `ready_at_serve` (reply in hand at the late address sample) and `late_band` (reply on clocks 25 to 32, which a 32-clock window would take and the 24-clock one does not). No card run has recorded them yet.
+
+The last completed Transporter-only route missed the 10 ns RDY limit by
+0.302 ns on B1. The combined dev14 sources include both RDY pads in the
+placement and timing checks and take the held-read comparison out of the
+register-write path. The pin simulation passes on both boards. The combined
+image routes with 0.061 ns of setup slack and 0.040 ns of hold slack, and
+every pad bound passes (timing run `20261208T192026Z-76f7f9c4-full`). It
+still needs a physical option 1 boot, on a //e and on a II+.
+
 ## Implementation choices
 
 - The FPGA uses the existing C8 ownership and slot isolation logic. The pointer and page windows address the reserved DDR section at `0x3F900000`. The ARM maps this section without caching.

@@ -90,6 +90,7 @@ static uint8_t  g_slug_enabled;
 /* Persisted compatibility override: discard all core writes to $C074.
  * Menu and USB speed controls still rewrite VTW_CTRL normally. */
 static uint8_t  g_ignore_c074;
+static uint8_t  g_iiplus_buttons_real;
 /* Persisted compatibility option: keep Disk II on the original physical
  * 1 MHz path instead of using vTW's private read shortcut. */
 static uint8_t  g_disable_disk2_accel;
@@ -182,11 +183,12 @@ static uint32_t vtw_ctrl_value(uint8_t enable, uint8_t core_run,
          << CARD_CTRL_VTW_CTRL_SPEED_SHIFT;
     v |= ((uint32_t)(g_boot_menu_speed_hold != 0U ? 0U :
                     vtw_eff_divider())) << CARD_CTRL_VTW_CTRL_DIVIDER_SHIFT;
-    if (boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIPLUS) {
+    if (boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIPLUS &&
+        g_iiplus_buttons_real == 0U) {
         /* Controller-less II/II+ game-connector buttons float "pressed";
          * serve the //e Apple-key reads ($C061-$C063) as not-pressed
-         * inside the core. Clear via a ctrl-reg write for hosts with a
-         * real controller attached. */
+         * inside the core. The TransWarp tab setting turns this off for a
+         * host with a joystick plugged in. */
         v |= CARD_CTRL_VTW_CTRL_IIPLUS_BTNS_BIT;
     }
     if (g_ignore_c074 != 0U) {
@@ -554,6 +556,12 @@ void vtw_service_set_ignore_c074(uint8_t ignore)
     /* Apply it live. The PL clears any old $C074 latch as soon as the bit
      * rises; turning it off starts from fast state until software writes a
      * new value. */
+    vtw_apply_ctrl_options_live();
+}
+
+void vtw_service_set_iiplus_buttons(uint8_t use_real)
+{
+    g_iiplus_buttons_real = (use_real != 0U) ? 1U : 0U;
     vtw_apply_ctrl_options_live();
 }
 

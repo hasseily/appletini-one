@@ -378,13 +378,29 @@ void pc_transporter_service_uart_status(uint32_t uart_base)
     pc_transporter_cga_capture_get_stats(&captured, &incomplete);
     (void)snprintf(line, sizeof(line),
         "PC Transporter: status=%08lx transfer=%08lx pc=%04x:%04x fault=%u\r\n"
-        "late=%lu write_drops=%lu ddr_errors=%lu key_drops=%lu illegal=%lu\r\n"
-        "guest_slices=%lu max_slice_us=%lu max_slice_gap_us=%lu\r\n",
+        "late=%lu write_drops=%lu ddr_errors=%lu key_drops=%lu illegal=%lu\r\n",
         (unsigned long)status, (unsigned long)transfer,
         (unsigned)machine.cpu.segregs[regcs], (unsigned)machine.cpu.ip,
         (unsigned)(opcode_failed || memory_failed),
         (unsigned long)late, (unsigned long)drops, (unsigned long)errors,
-        (unsigned long)key_drops, (unsigned long)machine.illegal_instructions,
+        (unsigned long)key_drops, (unsigned long)machine.illegal_instructions);
+    uart_puts(uart_base, line);
+    if (late != 0U) {
+        uint32_t miss = REG_READ(PCT_FIRST_MISS);
+        (void)snprintf(line, sizeof(line),
+            "first_late_apple=%04x ram=%05lx issued=%u prefetch=%u\r\n",
+            0xCC00U | (unsigned)((miss >> 20) & 0x3FFU), (unsigned long)(miss & 0xFFFFFU),
+            (unsigned)(miss >> 31), (unsigned)((miss >> 30) & 1U));
+        uart_puts(uart_base, line);
+    }
+    (void)snprintf(line, sizeof(line),
+        "ram_reads=%lu ready_at_serve=%lu late_band=%lu\r\n",
+        (unsigned long)REG_READ(PCT_RAM_READS),
+        (unsigned long)REG_READ(PCT_READY_READS),
+        (unsigned long)REG_READ(PCT_BAND_READS));
+    uart_puts(uart_base, line);
+    (void)snprintf(line, sizeof(line),
+        "guest_slices=%lu max_slice_us=%lu max_slice_gap_us=%lu\r\n",
         (unsigned long)guest_slices,
         (unsigned long)(max_slice_ticks * 1000000ULL / (COUNTS_PER_SECOND)),
         (unsigned long)(max_gap_ticks * 1000000ULL / (COUNTS_PER_SECOND)));

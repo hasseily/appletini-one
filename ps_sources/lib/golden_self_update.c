@@ -619,10 +619,12 @@ static int fallback_flash_read(void *context, uint32_t offset, void *dst, uint32
 
 static int fallback_preflight(qspi_nor_t *nor,
                               uint32_t flash_capacity,
+                              const image_reader_t *target,
                               golden_self_update_result_t *out)
 {
     mb_flash_t flash;
     mb_selection_t selected;
+    const mb_reader_t reader = {(void *)target, target_multiboot_read, target->size};
     if (flash_capacity < MB_FLASH_SIZE) {
         result_error(out, GSU_E_FALLBACK_IMAGE, "flash does not cover the multiboot layout");
         return XST_FAILURE;
@@ -631,7 +633,7 @@ static int fallback_preflight(qspi_nor_t *nor,
     flash.context = nor;
     flash.read = fallback_flash_read;
     flash.capacity = MB_FLASH_SIZE;
-    if ((board_revision_current() == BOARD_REV_B1 ? mb_select_b1(&flash, &selected) :
+    if ((board_revision_current() == BOARD_REV_B1 ? mb_select_b1_recovery(&flash, &reader, &selected) :
          mb_select(&flash, MB_PRODUCT_NONE, &selected)) != MB_OK ||
         (selected.product == MB_PRODUCT_NONE && selected.legacy == 0U)) {
         result_error(out, GSU_E_FALLBACK_IMAGE,
@@ -924,7 +926,7 @@ static int golden_self_update_common(const image_reader_t *reader,
         return XST_FAILURE;
     }
     log_puts("[GSU] Validating recovery firmware fallback...\r\n");
-    if (fallback_preflight(&nor, capacity, out) != XST_SUCCESS) {
+    if (fallback_preflight(&nor, capacity, reader, out) != XST_SUCCESS) {
         return XST_FAILURE;
     }
 
@@ -1007,7 +1009,7 @@ int golden_self_update_repair_primary(uint32_t current_multiboot_offset,
         return XST_FAILURE;
     }
     log_puts("[GSU] Validating recovery firmware fallback before primary repair...\r\n");
-    if (fallback_preflight(&nor, capacity, out) != XST_SUCCESS) {
+    if (fallback_preflight(&nor, capacity, &trial_image_reader, out) != XST_SUCCESS) {
         return XST_FAILURE;
     }
 

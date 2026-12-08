@@ -562,9 +562,12 @@ def test_ntsc_core_implements_modes_and_mono_tints() -> None:
             "case APPLE_VIDEO_MONO_GREEN:" in source and
             "case APPLE_VIDEO_MONO_WHITE:" in source,
             "NTSC mono lookup must tint white, green, and amber")
-    require("return (s_video_mono_enable != 0U) ?\n"
-            "        atn_pack_bgra(atn_tint_mono(v)) :\n"
-            "        atn_pack_bgra(v);" in source,
+    # The tint is now a table, built once for each change of the colour.
+    require("    if (s_video_mono_enable != 0U) {\n"
+            "        return s_mono_tint_table[g_nSignalBitsNTSC];\n"
+            "    }\n"
+            "    return atn_pack_bgra(" in source and
+            "atn_pack_bgra(atn_tint_mono(g_aBnWMonitor[s]));" in source,
             "mono tint color must only affect forced monochrome mode")
     require("if (!atn_get_color_burst() || s_video_mono_enable != 0U) {" in source,
             "forced monochrome must override colorburst rendering")

@@ -424,6 +424,7 @@ static uint8_t machine_mode_from_id(uint8_t id)
 extern uint8_t appletini_config_ram_enabled(void);
 extern uint8_t appletini_config_ramworks_enabled(void);
 extern uint8_t appletini_config_ramworks_16mb(void);
+extern uint8_t appletini_config_vtw_private_ram(void);
 /* From vtw_service.c: a virtual-TransWarp session owns the machine. */
 extern uint8_t vtw_service_session_active(void);
 
@@ -440,23 +441,27 @@ static void machine_refresh_aux_policy(void)
          g_machine_mode_applied == CARD_MACHINE_MODE_IIE &&
          g_aux_card_present == 0U &&
          appletini_config_ram_enabled() != 0U) ? 1U : 0U;
-    /* RamWorks banking requires the Appletini to own base aux: with a
-     * physical card providing bank 0 we must never serve banks >0
-     * (the real card answers every aux cycle regardless of bank).
-     * In a vTW session the core's aux and RamWorks banks live in the
-     * shadow/PSRAM and never touch the host bus, so the //e-only rule
-     * does not apply: an accelerated II+ gets the same 8 MB. The
-     * physical-card exclusion stays -- posted aux writes echo to the
-     * real bus, and a real card folds every bank into its bank 0. */
+    /* A physical AUX card owns all native AUX cycles. Its boot probe
+     * can arm a separate bank selector used only by the accelerated //e. */
+    const uint8_t private_banks =
+        g_aux_probe_seen && g_aux_card_present &&
+        g_machine_mode_applied == CARD_MACHINE_MODE_IIE &&
+        boot_menu_service_host_bus_master_allowed() &&
+        !onee_service_isolation_confirmed() && appletini_config_vtw_private_ram();
     const uint8_t vtw_owns_aux =
         ((boot_menu_service_host_bus_master_allowed() != 0U ||
           onee_service_isolation_confirmed() != 0U) &&
          vtw_service_session_active() != 0U &&
          g_aux_card_present == 0U) ? 1U : 0U;
-    const uint8_t rw_want =
-        ((want != 0U || vtw_owns_aux != 0U) &&
-         appletini_config_ramworks_enabled() != 0U) ?
-        (appletini_config_ramworks_16mb() != 0U ? 3U : 1U) : 0U;
+    uint8_t rw_want = 0U;
+    if (private_banks) {
+        rw_want = 4U;
+    } else if ((want || vtw_owns_aux) && appletini_config_ramworks_enabled()) {
+        rw_want = 1U;
+    }
+    if (rw_want && appletini_config_ramworks_16mb()) {
+        rw_want |= 2U;
+    }
     if (want != g_aux_provide_applied) {
         g_aux_provide_applied = want;
         REG_WRITE(CARD_CTRL_AUX_PROVIDE_REG, (uint32_t)want);
@@ -466,7 +471,8 @@ static void machine_refresh_aux_policy(void)
     if (rw_want != g_ramworks_applied) {
         g_ramworks_applied = rw_want;
         REG_WRITE(CARD_CTRL_RAMWORKS_EN_REG, (uint32_t)rw_want);
-        uart_puts(UART0_BASE, rw_want == 3U ? "machine: ramworks 16MB ON\r\n" :
+        uart_puts(UART0_BASE, private_banks ? "machine: private vTW RamWorks armed\r\n" :
+                              rw_want == 3U ? "machine: ramworks 16MB ON\r\n" :
                               rw_want ? "machine: ramworks 8MB ON\r\n"
                                       : "machine: ramworks OFF\r\n");
     }

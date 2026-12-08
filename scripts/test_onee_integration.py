@@ -182,7 +182,8 @@ def static_checks() -> None:
     )
 
     for contract in (
-        "ab_write.wr_addr_rw_en && inh_allowed &&\n"
+        "ab_write.wr_addr_rw_en &&\n"
+        "                             (inh_allowed || (gs_master_allowed && board_b1)) &&\n"
         "                             !physical_bus_isolate;",
         "pad_drive_allowed = !physical_bus_isolate && !b1_drive_without_grant;",
         ".I0(bus_emit_state)",

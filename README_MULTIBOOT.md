@@ -26,6 +26,24 @@ installed recovery updater, and links a new multiboot capability marker.
 
 ## Startup and menus
 
+On B1, use Golden B2.0.8 and a B1-qualified image for each product.
+The first qualified Multitini ARM build is `M0.9.0-devA3B1`. Its SD
+cores also need the B1 build. The Appletini menu in F1.4.0dev12 offers
+only Appletini on B1. With that firmware installed, use the B2.0.8
+serial monitor command `boot multitini` to select Multitini once.
+F1.4.0dev13 adds both products to the Appletini menu on B1.
+
+On 2026-12-08 a physical B1 in an Apple //e installed B2.0.8 over USB
+serial. The trial copy verified the Appletini fallback, repaired primary
+and rebooted from offset zero. The named SD update
+`FIRMWARE-MULTITINI.BIN` installed 5,723,052 bytes at `0x00800000`.
+Golden renamed the file to `FIRMWARE-MULTITINI.OK` and reported zero
+failures. A one-time MultiTini boot reported ARM build `4D00A3B1` and
+supervisor FPGA build `4D009946`. All 15 release SD variants matched
+their payload hashes. The Vectrex core loaded 4,045,568 bytes with CRC32
+`48E8C3AD` and reported core ID `56454358` with zero error. An ordinary
+reboot returned to Appletini at `0x00200000`.
+
 Golden checks the full image in flash before every boot. It tries a one-shot
 menu request, then the saved startup choice, then the other verified firmware.
 A missing, damaged, wrong-product or stale image record never authorizes a

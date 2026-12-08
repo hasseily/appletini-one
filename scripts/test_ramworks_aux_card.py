@@ -53,12 +53,21 @@ def test_ramworks_bank_select_reaches_16mb() -> None:
     require("TranslateState turbo_mapping;" in vtw_core and
             "wire [18:0] turbo_mapping" not in vtw_core and
             "TranslateState turbo_mapping_q;" in vtw_core and
-            "turbo_mapping_changed_q <= turbo_mapping != turbo_mapping_q;" in vtw_core and
-            re.search(r"\bwire turbo_remap\s*=[^;]*\bturbo_mapping_changed_q\b", vtw_core) is not None,
+            "turbo_mapping_q <= turbo_mapping;" in vtw_core and
+            "MAP_GROUPS = ($bits(TranslateState) + 2) / 3;" in vtw_core and
+            "current_map = (3*MAP_GROUPS)'(turbo_mapping);" in vtw_core and
+            "previous_map = (3*MAP_GROUPS)'(turbo_mapping_q);" in vtw_core and
+            "mapping_changed[i] = current_map[3*i +: 3] != previous_map[3*i +: 3];" in vtw_core and
+            re.search(r"\bwire turbo_remap\s*=[^;]*\(\|mapping_changed\)", vtw_core) is not None,
             "the TURBO cache must compare the complete translation state")
     require("ramworks_16mb_q <= as_common.wdata[1];" in apple_top and
             apple_top.count(".ramworks_16mb(ramworks_16mb_q),") == 2,
             "register 0x62 bit 1 must select 16 MB for both switch managers")
+    require(apple_top.count(".ramworks_en(ramworks_en_q),") == 1 and
+            ".ramworks_en(vtw_ramworks_enabled)," in apple_top and
+            ".private_ramworks(vtw_private_banks)," in apple_top and
+            ".aux_provide_en(aux_provide_en_q)," in apple_top,
+            "private vTW banks must leave native AUX routing independent")
     # translate_apple_addr moved to globals.sv (shared with the virtual
     # TransWarp's private switch copy); the manager feeds it xlate_st.
     require("q_aux_bank_full = st.sw_ramworks_bank + 8'd1;" in globals_sv and

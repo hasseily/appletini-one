@@ -57,7 +57,10 @@ def prepare_core(source: str, oracle: str, directory: Path,
     if remove_pause:
         assignment = re.search(r"assign\s+turbo_shadow_write\s*=([^;]+);", source)
         require(assignment is not None, "Cannot locate the write permission for negative test")
-        body, count = re.subn(r"!pause\s*&&\s*", "", assignment.group(1))
+        # The pause guard reaches this write through core_hold. Keep the
+        # RamWorks hold and drop only the pause term.
+        body, count = re.subn(r"!core_hold\s*&&\s*", "!(rw_hold_q && !acc_drain) && ",
+                              assignment.group(1))
         require(count == 1, "Negative test expects one direct pause guard; update mutation for new RTL")
         source = source[:assignment.start(1)] + body + source[assignment.end(1):]
     require(len(re.findall(r"\bendmodule\b", source)) == 1,

@@ -29,6 +29,7 @@
 #define MB_MULTITINI_MARKER       "MULTITINI-MULTIBOOT-V1"
 #define MB_RECOVERY_MARKER        "APPLETINI-GOLDEN-RECOVERY-V1"
 #define MB_GOLDEN_MARKER          "APPLETINI-MULTIBOOT-GOLDEN-V1"
+#define MB_B1_GOLDEN_SUFFIX       "-MULTIBOOT"
 
 enum {
     MB_OK = 0, MB_E_ARGUMENT = 1, MB_E_READ = 2, MB_E_IMAGE = 3,
@@ -106,6 +107,9 @@ int mb_slot_verify(const mb_flash_t *flash, uint32_t product, mb_image_t *out);
 int mb_slot_probe(const mb_flash_t *flash, uint32_t product, mb_image_t *out);
 int mb_golden_available(const mb_flash_t *flash, uint32_t *boot_offset_out);
 int mb_golden_available_b1(const mb_flash_t *flash, uint32_t *boot_offset_out);
+int mb_golden_multiboot_b1(const mb_flash_t *flash, uint32_t *boot_offset_out);
+int mb_slot_verify_b1(const mb_flash_t *flash, uint32_t product, mb_image_t *out);
+int mb_slot_probe_b1(const mb_flash_t *flash, uint32_t product, mb_image_t *out);
 /* Discover the linked version in the installed Golden executable, preferring
  * the primary copy and falling back to trial only on validation/read failure.
  * Manifest images require their complete payload CRC and Golden identity.
@@ -121,6 +125,10 @@ int mb_golden_installed_version(const mb_flash_t *flash, char *version,
  * committed legacy record, plus a complete live recovery-capable v1 image. */
 int mb_select(const mb_flash_t *flash, uint32_t requested, mb_selection_t *out);
 int mb_select_b1(const mb_flash_t *flash, mb_selection_t *out);
+int mb_select_b1_recovery(const mb_flash_t *flash, const mb_reader_t *target_golden,
+                          mb_selection_t *out);
+int mb_set_choice_b1(const mb_flash_t *flash, uint32_t product, int one_shot,
+                     uint32_t *golden_offset);
 int mb_set_default(const mb_flash_t *flash, uint32_t product);
 int mb_set_request(const mb_flash_t *flash, uint32_t product);
 /* Validate Golden live, probe committed target eligibility/headers/footer,

@@ -54,6 +54,11 @@ uint8_t vtw_service_turbo_enabled(void);
  * Enabling it live clears any value that software latched earlier. */
 void vtw_service_set_ignore_c074(uint8_t ignore);
 
+/* II/II+ host: read the real game-port buttons at $C061-$C063 under vTW.
+ * Off (the default) reads them as not pressed, because they float high
+ * with no joystick. Other hosts ignore the setting. Applies live. */
+void vtw_service_set_iiplus_buttons(uint8_t use_real);
+
 /* Force virtual Disk II accesses through the original physical 1 MHz path. */
 void vtw_service_set_disk2_accel_disabled(uint8_t disable);
 /* Fused fetch of the TURBO core, for tests. Not saved. */

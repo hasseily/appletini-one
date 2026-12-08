@@ -765,6 +765,7 @@ module appletini_yarz_top (
     wire b1_irq_drive_low;
     wire b1_dma_drive_low;
     wire apple_inh_drive_low;
+    wire apple_rdy_drive_low;
 
     apple_bus_board apple_bus_board_i (
         .clk(fclk_clk0),
@@ -784,11 +785,14 @@ module appletini_yarz_top (
         .b1_irq_drive_low(b1_irq_drive_low),
         .b1_dma_drive_low(b1_dma_drive_low),
         .inh_drive_low(apple_inh_drive_low),
+        .rdy_drive_low(apple_rdy_drive_low),
         .main_enable_pad(a2fpga_oe_n),
         .aux_enable_pad(a2fpga_oe_n_aux),
         .sense_u22(a2fpga_dma_n),
         .sense_v19(a2fpga_irq_n),
         .sense_w21(a2fpga_inh_n),
+        .sense_v22(a2fpga_rdy_n),
+        .b1_rdy_drv_n(a2ctrl_rdy_n),
         .b1_irq_drv_n(a2ctrl_irq_n),
         .b1_dma_drv_n(a2ctrl_dma_n),
         .b1_inh_drv_n(a2ctrl_inh_n)
@@ -796,7 +800,6 @@ module appletini_yarz_top (
 
     // W20 holds RESET on both boards. The sense lane only reads RESET#.
     assign a2ctrl_nmi_n = 1'b1;
-    assign a2ctrl_rdy_n = 1'b1;
     assign a2ctrl_reset_n = apple_reset_n_out;
     wire [3:0] psram_oe;
     wire [3:0] psram_a_i;
@@ -851,6 +854,7 @@ module appletini_yarz_top (
         .b1_irq_drive_low(b1_irq_drive_low),
         .b1_dma_drive_low(b1_dma_drive_low),
         .apple_inh_drive_low(apple_inh_drive_low),
+        .apple_rdy_drive_low(apple_rdy_drive_low),
         .tini_aux_oe_pin(a3_aux_enable),
         .b1_dmao_enable(b1_dmao_enable),
         .tini_addr_dir_pin(a2fpga_dir_a),

@@ -435,14 +435,15 @@ static int pl_b1_header(const mb_reader_t *r, uint32_t start, uint32_t size)
     return MB_E_MARKER;
 }
 
-int mb_require_b1_capability(const mb_reader_t *r, int golden)
+static int b1_capability(const mb_reader_t *r, int golden, int both_products)
 {
     static const uint8_t encoded[] = {
         0xE4,0xF5,0xF5,0xE9,0xE0,0xF1,0xEC,0xEB,0xEC,0x88,0xE4,0x96,
         0xE7,0x94,0x88,0xE6,0xEA,0xE8,0xF5,0xE4,0xF1,0x88,0xF3,0x94
     };
     uint8_t h[0xa0], iht[64], pht[64], buf[IO_SIZE];
-    char marker[sizeof encoded + 1U];
+    char marker[sizeof encoded + sizeof MB_B1_GOLDEN_SUFFIX];
+    uint32_t marker_length = sizeof encoded;
     uint32_t payload_size, po, count, previous_end = FRONTEND_EXEC_ADDRESS;
     int rc = bootgen_validate(r, &payload_size);
     int executed = 0, found = 0, pl_found = 0;
@@ -453,6 +454,10 @@ int mb_require_b1_capability(const mb_reader_t *r, int golden)
     po = le32(h + 0x9c);
     count = le32(iht + 4);
     marker_decode(marker, encoded, sizeof encoded);
+    if (both_products) {
+        memcpy(marker + marker_length, MB_B1_GOLDEN_SUFFIX, sizeof MB_B1_GOLDEN_SUFFIX);
+        marker_length += sizeof MB_B1_GOLDEN_SUFFIX - 1U;
+    }
     for (uint32_t i = 1U; i < count; ++i) {
         uint32_t attr, load, exec, start, size, matched = 0;
         if (read_at(r, po + i * 64U, pht, sizeof pht) != MB_OK) return MB_E_READ;
@@ -480,12 +485,17 @@ int mb_require_b1_capability(const mb_reader_t *r, int golden)
             if (read_at(r, start + off, buf, n) != MB_OK) return MB_E_READ;
             for (uint32_t j = 0; j < n && !found; ++j) {
                 matched = marker_step(marker, matched, buf[j]);
-                found = matched == sizeof encoded;
+                found = matched == marker_length;
             }
             off += n;
         }
     }
     return executed && found ? MB_OK : MB_E_MARKER;
+}
+
+int mb_require_b1_capability(const mb_reader_t *r, int golden)
+{
+    return b1_capability(r, golden, 0);
 }
 
 static int flash_image(const mb_flash_t *f, uint32_t offset, uint32_t capacity,
@@ -796,27 +806,71 @@ int mb_golden_available(const mb_flash_t *f, uint32_t *offset_out)
     return MB_E_UNAVAILABLE;
 }
 
-int mb_select_b1(const mb_flash_t *f, mb_selection_t *out)
+static int b1_slot(const mb_flash_t *f, uint32_t product, mb_image_t *out, int probe)
 {
     mb_image_t image;
     flash_reader_t context;
     mb_reader_t reader;
-    int rc;
-    if (!out) return MB_E_ARGUMENT;
-    memset(out, 0, sizeof *out);
-    rc = mb_slot_verify(f, MB_PRODUCT_APPLETINI, &image);
+    int rc = probe ? mb_slot_probe(f, product, &image) : mb_slot_verify(f, product, &image);
     if (rc != MB_OK) return rc;
     if (image.version != 2U) return MB_E_UNAVAILABLE;
-    reader = slot_reader(f, MB_APPLETINI_OFFSET, image.image_size, &context);
+    reader = slot_reader(f, mb_product_offset(product), image.image_size, &context);
     rc = mb_require_b1_capability(&reader, 0);
-    if (rc != MB_OK) return rc;
-    out->product = MB_PRODUCT_APPLETINI;
-    out->boot_offset = MB_APPLETINI_OFFSET;
-    out->image = image;
-    return MB_OK;
+    if (rc == MB_OK && out) *out = image;
+    return rc;
 }
 
-int mb_golden_available_b1(const mb_flash_t *f, uint32_t *offset_out)
+int mb_slot_verify_b1(const mb_flash_t *f, uint32_t product, mb_image_t *out)
+{
+    return b1_slot(f, product, out, 0);
+}
+
+int mb_slot_probe_b1(const mb_flash_t *f, uint32_t product, mb_image_t *out)
+{
+    return b1_slot(f, product, out, 1);
+}
+
+static int select_b1(const mb_flash_t *f, mb_selection_t *out, unsigned products)
+{
+    mb_metadata_t metadata;
+    uint32_t first = MB_PRODUCT_APPLETINI;
+    int first_error = MB_E_UNAVAILABLE;
+    if (!out || !flash_valid(f, 0)) return MB_E_ARGUMENT;
+    memset(out, 0, sizeof *out);
+    int rc = mb_metadata_load(f, &metadata);
+    if (rc == MB_OK) {
+        uint32_t choice = metadata.request_product ? metadata.request_product : metadata.default_product;
+        if (products == 2U && product_valid(choice)) first = choice;
+    } else if (rc != MB_E_METADATA) return rc;
+    uint32_t order[2] = {first, first == MB_PRODUCT_APPLETINI ? MB_PRODUCT_MULTITINI : MB_PRODUCT_APPLETINI};
+    for (unsigned i = 0; i < products; ++i) {
+        rc = mb_slot_verify_b1(f, order[i], &out->image);
+        if (rc == MB_OK) {
+            out->product = order[i];
+            out->boot_offset = mb_product_offset(order[i]);
+            return MB_OK;
+        }
+        if (!i) first_error = rc;
+    }
+    return first_error;
+}
+
+int mb_select_b1(const mb_flash_t *f, mb_selection_t *out)
+{
+    return select_b1(f, out, 2U);
+}
+
+int mb_select_b1_recovery(const mb_flash_t *f, const mb_reader_t *golden, mb_selection_t *out)
+{
+    /* A B2.0.7 downgrade can recover through Appletini only. */
+    int rc = b1_capability(golden, 1, 1);
+    if (rc == MB_OK) return mb_select_b1(f, out);
+    if (rc != MB_E_MARKER) return rc;
+    rc = mb_require_b1_capability(golden, 1);
+    return rc == MB_OK ? select_b1(f, out, 1U) : rc;
+}
+
+static int b1_golden(const mb_flash_t *f, uint32_t *offset_out, int both_products)
 {
     if (!flash_valid(f, 0)) return MB_E_ARGUMENT;
     for (uint32_t offset = MB_GOLDEN_OFFSET; offset <= MB_GOLDEN_TRIAL_OFFSET;
@@ -827,11 +881,21 @@ int mb_golden_available_b1(const mb_flash_t *f, uint32_t *offset_out)
         if (flash_image(f, offset, MB_GOLDEN_SIZE, 0, 1, 1U, 1, &image) != MB_OK)
             continue;
         reader = slot_reader(f, offset, image.image_size, &context);
-        if (mb_require_b1_capability(&reader, 1) != MB_OK) continue;
+        if (b1_capability(&reader, 1, both_products) != MB_OK) continue;
         if (offset_out) *offset_out = offset;
         return MB_OK;
     }
     return MB_E_UNAVAILABLE;
+}
+
+int mb_golden_available_b1(const mb_flash_t *f, uint32_t *offset_out)
+{
+    return b1_golden(f, offset_out, 0);
+}
+
+int mb_golden_multiboot_b1(const mb_flash_t *f, uint32_t *offset_out)
+{
+    return b1_golden(f, offset_out, 1);
 }
 
 #define GOLDEN_VERSION_SIZE 64U
@@ -1098,13 +1162,20 @@ static int metadata_adopt(const mb_flash_t *f, mb_metadata_t *m,
     return MB_OK;
 }
 static int set_choice(const mb_flash_t *f, uint32_t product, int request,
-                       uint32_t *golden_offset)
+                      uint32_t *golden_offset, int require_b1)
 {
     mb_metadata_t m; mb_image_t image; uint32_t offset; int rc;
     if (golden_offset) *golden_offset=UINT32_MAX;
     if (!flash_valid(f,1) || !product_valid(product)) return MB_E_ARGUMENT;
-    if (mb_golden_available(f,&offset)!=MB_OK) return MB_E_UNAVAILABLE;
-    if (request) {
+    if (require_b1) {
+        rc = b1_golden(f, &offset, product == MB_PRODUCT_MULTITINI);
+        if (rc != MB_OK) return rc;
+        rc = mb_slot_verify_b1(f, product, &image);
+        if (rc != MB_OK) return rc;
+        rc = metadata_adopt(f, &m, &image);
+        if (rc != MB_OK) return rc;
+    } else if (mb_golden_available(f,&offset)!=MB_OK) return MB_E_UNAVAILABLE;
+    else if (request) {
         rc=mb_metadata_load(f,&m);
         if (rc==MB_OK) {
             /* Switching delegates full payload integrity to Golden after
@@ -1141,16 +1212,21 @@ static int set_choice(const mb_flash_t *f, uint32_t product, int request,
 }
 int mb_set_default(const mb_flash_t *f, uint32_t product)
 {
-    return set_choice(f,product,0,NULL);
+    return set_choice(f,product,0,NULL,0);
 }
 int mb_set_request(const mb_flash_t *f, uint32_t product)
 {
-    return set_choice(f,product,1,NULL);
+    return set_choice(f,product,1,NULL,0);
 }
 int mb_prepare_request(const mb_flash_t *f, uint32_t product, uint32_t *golden_offset)
 {
     if (!golden_offset) return MB_E_ARGUMENT;
-    return set_choice(f,product,1,golden_offset);
+    return set_choice(f,product,1,golden_offset,0);
+}
+int mb_set_choice_b1(const mb_flash_t *f, uint32_t product, int one_shot,
+                     uint32_t *golden_offset)
+{
+    return set_choice(f, product, one_shot, golden_offset, 1);
 }
 int mb_clear_request(const mb_flash_t *f)
 {
@@ -1218,7 +1294,7 @@ static int install(const mb_flash_t *f, const mb_reader_t *source, mb_image_t *o
     memset(out,0,sizeof *out);
     rc=mb_firmware_validate(source,&image); if (rc!=MB_OK) return rc;
     if (require_b1) {
-        if (image.product!=MB_PRODUCT_APPLETINI || image.version!=2U) return MB_E_UNAVAILABLE;
+        if (!product_valid(image.product) || image.version!=2U) return MB_E_UNAVAILABLE;
         rc=mb_require_b1_capability(source,0); if (rc!=MB_OK) return rc;
     }
     capacity=mb_product_capacity(image.product); base=mb_product_offset(image.product);

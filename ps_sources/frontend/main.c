@@ -227,6 +227,11 @@ uint8_t appletini_config_ramworks_enabled(void)
          : (g_config_menu_state->ramworks_enabled != 0U) ? 1U : 0U;
 }
 
+uint8_t appletini_config_vtw_private_ram(void)
+{
+    return g_config_menu_state != NULL && g_config_menu_state->vtw_private_ram != 0U;
+}
+
 /* RamWorks size: 16 MB (255 banks) in place of 8 MB. Defaults OFF. */
 uint8_t appletini_config_ramworks_16mb(void)
 {
@@ -2009,6 +2014,12 @@ static void control_set_vtw_slug_key_enabled(void *ctx, uint8_t enable)
 {
     (void)ctx;
     vtw_service_set_slug_enabled(enable);
+}
+
+static void control_set_vtw_iiplus_buttons(void *ctx, uint8_t use_real)
+{
+    (void)ctx;
+    vtw_service_set_iiplus_buttons(use_real);
 }
 
 static void control_set_vtw_slowdown(void *ctx, uint16_t region_mask,
@@ -4966,6 +4977,7 @@ int main(void)
         menu_platform.set_vtw_speed = control_set_vtw_speed;
         menu_platform.set_vtw_turbo_enabled = control_set_vtw_turbo_enabled;
         menu_platform.set_vtw_slug_key_enabled = control_set_vtw_slug_key_enabled;
+        menu_platform.set_vtw_iiplus_buttons = control_set_vtw_iiplus_buttons;
         menu_platform.set_vtw_slowdown = control_set_vtw_slowdown;
         menu_platform.refresh_usb1 = control_refresh_usb1;
         menu_platform.get_multiboot_status = menu_platform_get_multiboot_status;

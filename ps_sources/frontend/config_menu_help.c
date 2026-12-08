@@ -593,6 +593,12 @@ HELP(transwarp_ignore_c074,
     "$C074 and keeps the speed chosen here or by USB. This can break copy protection, disk",
     "access, sound, serial I/O, and other code that uses $C074 to protect timed operations.");
 
+HELP(transwarp_iiplus_buttons,
+    "For a II or II+ host only. Where the //e has its Apple keys, a II+ has game port buttons,",
+    "and with no joystick plugged in they read as pressed. vTW runs //e software, so it reads",
+    "them as not pressed. Check this box if a joystick is plugged into the II+ and you want its",
+    "buttons. USB controller buttons work either way.");
+
 HELP(transwarp_disable_disk2_accel,
     "Disables vTW's private fast-read path for the virtual Disk II card. Every Disk II access",
     "then uses the original physical 1 MHz path. Use this if a WOZ or copy-protected disk",
@@ -648,6 +654,7 @@ static const help_override_t transwarp_overrides[] = {
     OVERRIDE(CONFIG_TRANSWARP_ITEM_SLOT_FIRST + 5U, transwarp_slowdown_slots),
     OVERRIDE(CONFIG_TRANSWARP_ITEM_SLOT_LAST, transwarp_slowdown_slots),
     OVERRIDE(CONFIG_TRANSWARP_ITEM_WINDOW, transwarp_slowdown_window),
+    OVERRIDE(CONFIG_TRANSWARP_ITEM_IIPLUS_BUTTONS, transwarp_iiplus_buttons),
 };
 
 /* ======================================================================== */
@@ -671,9 +678,9 @@ HELP(ram_provide,
     "Appletini serves 64K auxiliary memory plus a RamWorks III compatible 8MB expansion.",
     "Change this only from BOOT mode (press 'A' during boot);",
     "The boot ROM probes the aux slot at every boot: if a physical extended 80-column card is found,",
-    "Appletini RAM stays off automatically and this switch is ignored.",
+    "the motherboard CPU keeps using that card for AUX RAM.",
     "With TransWarp acceleration on, 128K is built into the accelerator and the 8MB RamWorks",
-    "is served from PSRAM at accelerator speed (a physical aux card disables both, as always).");
+    "is served from PSRAM at accelerator speed. With physical AUX, use the private vTW option.");
 
 HELP(ram_16mb,
     "Gives the RamWorks expansion 255 banks (16MB) in place of 128 banks (8MB).",
@@ -681,9 +688,15 @@ HELP(ram_16mb,
     "Leave it off if a program fails to find its memory:",
     "some programs accept bank numbers up to 127 only.");
 
+HELP(ram_private,
+    "Adds the selected RamWorks size while TransWarp runs on a //e with an AUX card.",
+    "Bank zero keeps its usual video writes. Higher banks live in Appletini RAM.",
+    "The motherboard CPU keeps its own AUX card when TransWarp stops.");
+
 static const help_override_t ram_overrides[] = {
     OVERRIDE(0, ram_provide),
     OVERRIDE(1, ram_16mb),
+    OVERRIDE(2, ram_private),
 };
 
 /* ======================================================================== */

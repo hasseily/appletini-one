@@ -9,6 +9,7 @@ static unsigned draws, saves, requests;
 static const char *cpu_label;
 static vtw_cpu_t g_requested_cpu, g_active_cpu;
 static uint8_t g_boot_menu_speed_hold, g_ignore_c074, g_disable_fuse;
+static uint8_t g_iiplus_buttons_real;
 static uint8_t g_disable_disk2_accel, g_onee_pause_requested;
 static uint8_t boot_menu_service_machine_mode(void) { return host; }
 static unsigned vtw_eff_mode(void) { return 0; }

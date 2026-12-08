@@ -159,7 +159,7 @@ which also means our own snooping paths observe our cycles perfectly.
 | $C000–$CFFF | Real bus cycles, one per access, synchronized to PHI0, except for the Appletini's private SmartPort path and safe even reads of its virtual Disk II switches. Normal bus accesses stall the core for sync plus one Apple cycle. Disk II odd reads and all Disk II writes stay on this path; Q7 write mode also holds the whole core at 1 MHz. |
 | Writes to $0400–$0BFF and $2000–$5FFF | Written through to motherboard RAM as posted bus writes (keeps a CRT/composite display live, matching AAL's documented TW behavior), for main (bank 0) AND base aux (bank 1): the bus cycle carries only the Apple address, and the motherboard's own switch state — which mirrors the core's, since it tracks the same $C0xx cycles — steers it into the right bank. A bank-steer flush rule (sync write to $C000–$C007 or any $C054–$C057 access flushes the posted queue) keeps queued writes retiring under the switch regime they were issued in; without it the capture shadow's aux banks never update and 80-col/DHGR render empty. Posted queue drains on idle bus cycles; the core does not stall unless the queue fills. |
 | All other memory traffic | Invisible. Reads and writes hit the BRAM shadow only; motherboard RAM is deliberately stale outside the video windows (manual: "The Apple's memory is used only for video display"). |
-| RamWorks banks (aux beyond base 64K) | When the Appletini provides aux memory (RAM tab on, no physical aux card — the same gate as the motherboard-side serving), the vTW serves all 8 MB from PSRAM **at accelerator speed**: the private translator emits bank-qualified addresses from its own $C071/$C073 tracking, and a single-line (8-byte) write-allocate cache turns sequential traffic into one PSRAM line op per 8 bytes, admitted through `psram_simple`'s existing bounded background window (priority above PS-DMA, below the Apple write queue — serve-deadline analysis unchanged). Dirty lines are written back on eviction and whenever the core drops into reset, so RamWorks contents survive CTRL-RESET and handback; the cache invalidates between sessions. While the vTW owns the bus, `psram_simple` suppresses INH read-serving (parked aux-routed replays would otherwise consume every background-admission slot and starve this port — the accelerator's real aux traffic never uses the bus), and the boot ROM's aux-slot probe report is ignored during a session (the probe reads back the shadow, not the slot). With a physical aux card (or RAM tab off) the translator never leaves banks 0/1: banked software sees clean 64K-card aliasing and correctly sizes the machine as having no RamWorks. This is better than the physical TW, which passes all aux traffic to the bus at 1 MHz. |
+| RamWorks banks (aux beyond base 64K) | When Appletini supplies AUX, vTW serves the selected 8 or 16 MB from PSRAM. On a physical //e with an AUX card, the boot menu also offers **Private vTW RamWorks with physical AUX**. It defaults off. When enabled, vTW keeps its usual base AUX shadow and video writes. Higher banks live in PSRAM, including their screen addresses. Writes to $C071/$C073 select a private bank and strobe the motherboard paddles at $C070. The physical AUX card keeps its bank selection. Returning to the motherboard CPU restores the native RAM map. |
 | Idle cycles | Bus actively parked: last real address re-driven with R/W = 1 (I/O-page addresses sanitized to $FFFF so read side effects are never replayed). No floating, no decay. |
 | $C074 | Decoded by the vTW (motherboard-space register, same as the real card): write 0 = full speed, 1 = cycle-locked 1 MHz, 3 = off-until-reset. RocketChip-compatible software expects this. The optional `Ignore $C074 Speed Switch` setting discards every value and clears any value latched before it was enabled. This keeps the chosen menu or USB speed in force, but can break timed I/O and copy protection. |
 | RES# | Filtered RES# resets the core through the shadow's reset vector (autostart ROM). **The bus is released for the entire reset window** — /DMA deasserted, nothing driven — **and the motherboard 6502 then runs 80 stock cycles after RES# rises before the bus is re-taken.** Both halves are required by the //e MMU: it does not process a reset while a DMA master holds the bus, and its soft-switch clear is only completed by the 6502's own post-reset activity (reset sequence + $FFFC/$FFFD vector fetch). 80 cycles covers the vector fetch and INIT's display-mode switches (snooped by the tracker) while ending well before the reset handler's first MMU write (the $FA77 trampoline's `STA $C007`, ~cycle 160); the 6502's remaining traffic is zero-page/stack writes to real RAM, which is stale under the vTW anyway. The vTW core boots from shadow in parallel and stalls on its first $C0xx sync access until the engine re-owns the bus. CTRL-RESET with vTW disabled simply never re-takes: the machine returns to the motherboard 6502 cold. |
@@ -345,8 +345,15 @@ card's PALs do.
 ## 7. Controls and accelerated I/O
 
 1. **RamWorks at accelerator speed** (see the §2 RamWorks
-   row). 8 MB from PSRAM through the vTW line cache when the Appletini
-   provides aux; clean 64K semantics otherwise.
+   row). Select 8 or 16 MB under **RAM**. When the boot ROM detects a
+   physical AUX card in a //e, **Private vTW RamWorks with physical AUX**
+   enables the extra banks for the accelerator. The saved setting is
+   `ram.vtw_private`. The physical IIgs keeps its existing memory map.
+   The vTW bus simulation copies a byte from main RAM to the last private
+   bank, reads it back, and checks distinct bytes in expansion bank 1
+   and base AUX at the same screen address. It checks all four bank-select
+   writes on the simulated connector. Each issues one paddle strobe at
+   `$C070`. The test covers 8 MB at MAX and 16 MB at TURBO.
 2. **Speed controls: config menu + assignable USB keymap actions.**
    $C074 stays the only decoded register (TW contract; claiming more I/O addresses
    risks colliding with 40 years of software). Four assignable keyboard
@@ -434,3 +441,26 @@ disable acceleration).
 
 Do not enable vTW with a physical TransWarp or FastChip installed: both
 devices would try to control the Apple bus.
+
+## 9. Game port buttons on a II or II+
+
+vTW runs the Enhanced //e ROM on every host. That ROM and much //e software
+read the Apple keys at `$C061` and `$C062`. A II+ has no Apple keys; those
+addresses are game port buttons 0 and 1, and with no joystick plugged in
+they read as pressed. Left alone, each accelerated reset would enter the ROM
+self-test or force a cold start, and programs would see both Apple keys held.
+
+Two things guard against this on a II or II+ host:
+
+- The firmware patches the two reset-time reads in its //e ROM copy to load
+  zero.
+- The core answers every read of `$C061` to `$C063` with zero and keeps the
+  read off the bus.
+
+The second also hides a real joystick's buttons. The TransWarp tab has
+**Use II+ joystick buttons** for that case. It is saved as
+`vtw.iiplus.buttons`, defaults to off, and takes effect at once. With it
+checked the core reads the game port, so leave it off when no joystick is
+plugged in. The ROM patch stays either way. The row is dimmed on every other
+host, under ONE//e, and before the boot ROM has named the host. USB
+controller buttons work with either setting.

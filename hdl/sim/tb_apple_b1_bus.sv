@@ -164,8 +164,15 @@ module tb_apple_b1_bus;
         virtual_slots[6] = 1;
         access(16'hC600, 1); // Configured virtual slot, after host ID.
         expansion_claim[6] = 1;
+        // Enhanced //e HOME switches in motherboard firmware with C007,
+        // fetches code in C1xx/C2xx, then switches it out with C006.
+        // There is no slot select or CFFF access in this sequence.
+        internal_cn = 1;
         internal_c8 = 1;
+        access(16'hC100, 0);
+        access(16'hC200, 0);
         access(16'hC800, 0);
+        internal_cn = 0;
         internal_c8 = 0;
         access(16'hC800, 1);
         if (selected_claim[7] || !selected_claim[6])

@@ -822,10 +822,28 @@ void config_menu_draw_transwarp(uint16_t *fb,
                        (menu->vtw_slowdown_cycles == 0U)
                            ? "%u cyc (disabled)" : "%u cyc",
                        (unsigned)menu->vtw_slowdown_cycles);
-        hgr_draw_value_item(fb, x, y + (7 * row_h), w,
+        hgr_draw_value_item(fb, x, y + (7 * row_h), option_w,
                             (uint8_t)(menu->item_focus ==
                                       CONFIG_TRANSWARP_ITEM_WINDOW),
                             "Slowdown window:", win_val);
+    }
+    /* A II/II+ has game-port buttons where the //e has its Apple keys, and
+     * with no joystick they float and read pressed. vTW reads them as not
+     * pressed unless this is checked. No other host has the fault, so the
+     * row is dimmed there and before the boot ROM names the host. */
+    if (onee_running == 0U &&
+        boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIPLUS) {
+        hgr_draw_check_item(fb, option_x2, y + (7 * row_h), option_w2,
+                            (uint8_t)(menu->item_focus ==
+                                      CONFIG_TRANSWARP_ITEM_IIPLUS_BUTTONS),
+                            menu->vtw_iiplus_buttons,
+                            "Use II+ joystick buttons");
+    } else {
+        hgr_draw_check_item_dimmed(fb, option_x2, y + (7 * row_h), option_w2,
+                                   (uint8_t)(menu->item_focus ==
+                                             CONFIG_TRANSWARP_ITEM_IIPLUS_BUTTONS),
+                                   menu->vtw_iiplus_buttons,
+                                   "Use II+ joystick buttons");
     }
 }
 
@@ -856,7 +874,7 @@ void config_menu_draw_ram(uint16_t *fb,
                                    "Provide 64K aux + 8MB RamWorks");
     } else if (boot_menu_service_aux_card_present() != 0U) {
         hgr_draw_check_item_dimmed(fb, x, y, w, focused,
-                                   0U, "Physical aux card detected (Appletini RAM off)");
+                                   0U, "Physical AUX card supplies native AUX RAM");
     } else {
         hgr_draw_check_item(fb, x, y, w, focused,
                             menu->ram_enabled,
@@ -864,14 +882,20 @@ void config_menu_draw_ram(uint16_t *fb,
     }
     hgr_draw_check_item(fb, x, y + row_h, w, (uint8_t)(menu->item_focus == 1U),
                         menu->ramworks_16mb, "RamWorks 16MB in place of 8MB");
-    if (menu->vtw_enabled != 0U && physical_iigs == 0U) {
-        /* Informational only (not a focusable item): the accelerated
-         * machine always has 128K from shadow memory; with Appletini
-         * RAM enabled (no physical aux card) the accelerator serves the
-         * full 8MB RamWorks from PSRAM at speed. */
-        hgr_draw_item_dimmed(fb, x, y + (3 * row_h), w, 0U,
-                             menu->ram_enabled != 0U
-                                 ? "TransWarp on: 128K + RamWorks, accelerated"
-                                 : "TransWarp on: 128K built in");
+    const char *private_label = "Private vTW RamWorks with physical AUX";
+    if (menu->usb_owned || boot_menu_service_machine_mode() != CARD_MACHINE_MODE_IIE ||
+        menu->onee_mode_state == CONFIG_MENU_ONEE_MODE_RUNNING) {
+        hgr_draw_check_item_dimmed(fb, x, y + 2 * row_h, w, menu->item_focus == 2U,
+                                   menu->vtw_private_ram, private_label);
+    } else {
+        hgr_draw_check_item(fb, x, y + 2 * row_h, w, menu->item_focus == 2U,
+                            menu->vtw_private_ram, private_label);
+    }
+    if (menu->vtw_enabled && !physical_iigs) {
+        const uint8_t expanded = boot_menu_service_aux_card_present()
+            ? menu->vtw_private_ram : menu->ram_enabled;
+        hgr_draw_item_dimmed(fb, x, y + 3 * row_h, w, 0U,
+                             expanded ? "TransWarp on: 128K + RamWorks, accelerated"
+                                      : "TransWarp on: 128K built in");
     }
 }

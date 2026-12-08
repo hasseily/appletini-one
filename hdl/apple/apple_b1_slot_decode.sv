@@ -65,11 +65,14 @@ module apple_b1_slot_decode (
         if (!enabled || !apple_reset_n || (sample_en && address == 16'hCFFF)) begin
             expansion_owner <= '0;
             foreign_claim <= 1'b0;
-        end else if (sample_en && cn) begin
+        end else if (sample_en && cn && !internal_cn) begin
+            // C007 temporarily maps motherboard firmware into Cn. Its
+            // instruction fetches never assert slot IOSEL and must leave
+            // the peripheral latch intact when C006 restores slot ROM.
             expansion_owner <= cn_selected ? cn_slot_mask[7:1] : '0;
             // An unselected slot may have latched C8. The global IOSTRB
             // cannot identify that owner. Wait for CFFF before serving C8.
-            if (!cn_selected && !internal_cn)
+            if (!cn_selected)
                 foreign_claim <= 1'b1;
         end
     end

@@ -337,7 +337,7 @@ def test_preflight_and_ab_commit_order() -> None:
     stage_order = [
         "target_preflight(reader, &target, out)",
         "primary_bootgen_preflight(&nor, out)",
-        "fallback_preflight(&nor, capacity, out)",
+        "fallback_preflight(&nor, capacity, reader, out)",
         "install_slot_image(&nor, TRIAL_FLASH_OFFSET, reader, &target,",
         "out->boot_offset = TRIAL_FLASH_OFFSET;",
     ]
@@ -355,7 +355,7 @@ def test_preflight_and_ab_commit_order() -> None:
     )
     repair_order = [
         "flash_golden_preflight(&nor, TRIAL_FLASH_OFFSET, &trial,",
-        "fallback_preflight(&nor, capacity, out)",
+        "fallback_preflight(&nor, capacity, &trial_image_reader, out)",
         "install_slot_image(&nor, PRIMARY_FLASH_OFFSET,",
     ]
     repair_positions = [repair.find(item) for item in repair_order]
@@ -401,7 +401,7 @@ def test_preflight_and_ab_commit_order() -> None:
     fallback = section(source, "static int fallback_preflight(",
                        "static int program_target_except_ident(")
     require("mb_select(&flash, MB_PRODUCT_NONE, &selected)" in fallback and
-            "board_revision_current() == BOARD_REV_B1 ? mb_select_b1(&flash, &selected)" in fallback and
+            "board_revision_current() == BOARD_REV_B1 ? mb_select_b1_recovery(&flash, &reader, &selected)" in fallback and
             "selected.product == MB_PRODUCT_NONE && selected.legacy == 0U" in fallback and
             "no live verified recovery firmware in either slot" in fallback,
             "fallback preflight must prove a valid recovery firmware before any golden write")

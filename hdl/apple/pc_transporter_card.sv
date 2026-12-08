@@ -4,7 +4,11 @@
 // There is one request in flight. Each accepted request gets one response,
 // including writes. The backend and bridge must share the fabric reset.
 module pc_transporter_card #(
-    parameter int READ_WAIT_CYCLES = 12,
+    // Fixed reply window for a physical read with no RDY hold. A reply on
+    // the last clock is valid at the FPGA pins about 169 ns before PHI0
+    // falls. The II+ needs 117 ns at the slot and the //e 62 ns, so one
+    // window set for the II+ serves both.
+    parameter int READ_WAIT_CYCLES = 24,
     parameter int VIRTUAL_READ_WAIT_CYCLES = 561
 ) (
     input  logic                     clk,
@@ -13,6 +17,12 @@ module pc_transporter_card #(
     input  globals::SoftSwitchState  sss,
     input  logic                     card_enabled,
     input  logic                     virtual_bus,
+    input  logic                     native_wait_allowed = 1'b0,
+    input  logic                     native_rdy_n = 1'b1,
+    // The physical PHI0 level, and RDY as sampled where PHI0 fell.
+    input  logic                     native_phi0 = 1'b0,
+    input  logic                     native_rdy_fall_n = 1'b1,
+    input  logic                     native_serve_tick = 1'b0,
     // The vTW engine drives the physical address lines. It sets a new
     // address early in PHI1, so the early sample is that cycle's address.
     input  logic                     own_bus_master = 1'b0,
@@ -51,6 +61,10 @@ module pc_transporter_card #(
     localparam logic [7:0] REG_HOLD_MAX  = 8'h0F;
     localparam logic [7:0] REG_CGA_GEOMETRY = 8'h10;
     localparam logic [7:0] REG_CGA_RASTER = 8'h11;
+    localparam logic [7:0] REG_FIRST_MISS = 8'h12;
+    localparam logic [7:0] REG_RAM_READS  = 8'h13;
+    localparam logic [7:0] REG_READY_READS = 8'h14;
+    localparam logic [7:0] REG_BAND_READS = 8'h15;
 
     localparam logic [24:0] RAM_BYTES = 25'h0C0000;
     localparam logic [14:0] PORT_RAM_TAG = 15'h02FC; // $BF000 through $BF3FF
@@ -162,7 +176,7 @@ module pc_transporter_card #(
     logic        mem_prefetch_q;
     logic [2:0]  mem_read_lane_q;
     logic        early_valid_q;
-    logic        virtual_prefetch_pending_q;
+    logic        prefetch_pending_q;
     logic [15:0] early_apple_addr_q;
     logic        early_result_q;
     logic        early_error_q;
@@ -171,14 +185,21 @@ module pc_transporter_card #(
     logic        read_sent_q;
     logic [WAIT_WIDTH-1:0] read_cycles_q;
     logic [31:0] read_misses_q;
+    logic [31:0] first_miss_q;
+    // Reply timing census for shared-RAM reads from the physical bus:
+    // all reads, replies ready at serve, and replies that came after the
+    // 24-clock window but inside a 32-clock one.
+    logic [31:0] ram_reads_q;
+    logic [31:0] ready_reads_q;
+    logic [31:0] band_reads_q;
+    logic [5:0]  reply_age_q;
     logic [31:0] write_drops_q;
     logic [31:0] mem_errors_q;
     logic [31:0] virtual_holds_q;
     logic [WAIT_WIDTH-1:0] virtual_hold_cycles_q;
     logic [WAIT_WIDTH-1:0] virtual_max_hold_q;
 
-    // The physical bus cannot wait. ONE//e captures only after the pending
-    // read has registered its reply or reached the bounded timeout.
+    // ONE//e waits at capture. A motherboard CPU uses the physical RDY pin.
     assign virtual_data_hold = virtual_bus_q && read_wait_q;
 
     initial begin
@@ -209,10 +230,46 @@ module pc_transporter_card #(
                              (ab_read.addr[7:0] == 8'h04));
     wire ram_hit = cc_hit || ce_hit || pointer_data_hit;
     wire ctrl_hit = c8_hit && (ab_read.addr[15:6] == 10'h33C);
-    wire apple_serve = bus_cycle_active && ab_read.cycle_valid && ab_read.serve_en;
+    typedef enum logic [1:0] {NW_IDLE, NW_FIRST, NW_WAIT, NW_RELEASE} native_wait_t;
+    native_wait_t native_wait_q;
+    // The pad has its own live interlock. Sample the mode here so a change
+    // in the board's output enable does not feed every register write.
+    logic native_wait_allowed_q = 1'b0;
+    always_ff @(posedge clk) native_wait_allowed_q <= native_wait_allowed;
+    wire native_selected = native_wait_allowed_q && !virtual_bus &&
+                           !own_bus_master && ab_read.dma && c8_selected && ab_read.cycle_valid;
+    wire native_repeat = native_wait_q == NW_WAIT || native_wait_q == NW_RELEASE;
+    wire native_denied = native_serve_tick && !ab_read.serve_en && native_wait_q != NW_IDLE;
+    wire native_cancel = native_wait_q != NW_IDLE && (!native_selected || native_denied);
+    // RDY repeats one read on successive PHI0 cycles. Deliver a single
+    // address, serve and commit to the card, including the CF03 increment.
+    wire same_early = ab_read.rw_early && ab_read.addr_early == apple_addr_q;
+    wire same_late = ab_read.rw && ab_read.addr == apple_addr_q;
+    wire new_address = ab_read.addr_en && !(native_repeat && same_early);
+    wire serve_address = ab_read.serve_en && !(native_repeat && same_late);
+    // The CPU takes a held read when RDY is high at the PHI0 fall, not at
+    // the data tap, which comes a fixed time after the rise. After the tap,
+    // wait for PHI0 to stay low for three clocks, then use the RDY sample
+    // taken at that fall. The data tap still commits all other cycles.
+    logic       native_fall_armed_q = 1'b0;
+    logic [1:0] native_phi0_low_q = 2'b00;
+    wire native_fall = native_fall_armed_q && !native_phi0 && (&native_phi0_low_q);
+    always_ff @(posedge clk) begin
+        native_phi0_low_q <= {native_phi0_low_q[0], !native_phi0};
+        if (!rstn || native_wait_q != NW_RELEASE || native_fall)
+            native_fall_armed_q <= 1'b0;
+        else if (ab_read.data_en)
+            native_fall_armed_q <= 1'b1;
+    end
+    wire data_commit = (ab_read.data_en && (!ab_read.rw || !native_repeat)) ||
+                       (native_fall && same_late && native_rdy_fall_n);
+    wire apple_serve = bus_cycle_active && ab_read.cycle_valid && serve_address;
     wire apple_commit = active && c8_selected && ab_read.cycle_valid &&
-                        ab_read.data_en && apple_cycle_q;
-    wire apple_write = apple_commit && !ab_read.rw;
+                        data_commit && apple_cycle_q;
+    /* RDY repeats reads only. A write uses the captured slot selection
+     * and data phase without comparing the current and held addresses. */
+    wire apple_write = active && c8_selected && ab_read.cycle_valid &&
+                       ab_read.data_en && apple_cycle_q && !ab_read.rw;
     assign serve_window = window_index(ab_read.addr);
     wire ram_in_range = window_in_range_q[serve_window];
     wire port_ram_address = is_ram_window(ab_read.addr) &&
@@ -670,37 +727,38 @@ module pc_transporter_card #(
         end
     end
 
-    wire cycle_closed = !c8_selected || ab_read.addr_en || ab_read.data_en;
-    wire reply_boundary = cycle_closed || ab_read.serve_en;
+    wire cycle_closed = !c8_selected || new_address || data_commit || native_cancel;
+    wire reply_boundary = cycle_closed || serve_address;
     // A foreign physical DMA master can leave an old address in the early
     // sample. The vTW engine as physical master does not: /DMA is low for
     // all its cycles, so without this exception no RAM read could start
     // early in an accelerated host. The virtual bus captures its owner,
     // address and R/W before addr_en, including vTW DMA cycles. Only the
     // later sample can drive data.
-    wire early_candidate = c8_selected && ab_read.cycle_valid && ab_read.addr_en &&
+    wire early_candidate = c8_selected && ab_read.cycle_valid && new_address &&
                            ab_read.rw_early &&
                            (ab_read.dma || virtual_bus_q || own_bus_master) &&
                            !ab_read.serve_en &&
                            is_ram_window(ab_read.addr_early) &&
                            window_in_range_q[window_index(ab_read.addr_early)] &&
                            !window_port_tag_q[window_index(ab_read.addr_early)];
-    // ONE//e holds the early address through serve_en. If an older RAM
-    // transaction blocks addr_en, keep the read eligible until serve_en.
-    wire retry_virtual_prefetch = virtual_prefetch_pending_q && virtual_bus_q &&
-                                  c8_selected && ab_read.cycle_valid && !reply_boundary;
+    // Both bus wrappers latch addr_early until the next addr_en. Keep a
+    // qualified early read if an older transaction occupies the port.
+    // serve_en still checks the authoritative address before driving data.
+    wire retry_prefetch = prefetch_pending_q && c8_selected &&
+                          ab_read.cycle_valid && !reply_boundary;
     wire mem_idle = !mem_req_valid && !mem_inflight_q;
-    wire prefetch_start = (early_candidate || retry_virtual_prefetch) &&
-                          (write_count_q == '0) && (!virtual_bus_q || mem_idle);
+    wire prefetch_start = (early_candidate || retry_prefetch) &&
+                          (write_count_q == '0) && mem_idle;
 
     always_ff @(posedge clk) begin
-        if (!rstn || !virtual_bus_q || !c8_selected || !ab_read.cycle_valid ||
-            ab_read.serve_en || ab_read.data_en) begin
-            virtual_prefetch_pending_q <= 1'b0;
-        end else if (ab_read.addr_en) begin
-            virtual_prefetch_pending_q <= early_candidate && !prefetch_start;
+        if (!rstn || !c8_selected || !ab_read.cycle_valid ||
+            serve_address || data_commit || native_cancel) begin
+            prefetch_pending_q <= 1'b0;
+        end else if (new_address) begin
+            prefetch_pending_q <= early_candidate && !prefetch_start;
         end else if (prefetch_start) begin
-            virtual_prefetch_pending_q <= 1'b0;
+            prefetch_pending_q <= 1'b0;
         end
     end
     // A data commit or a closed cycle clears early_valid_q. The window
@@ -710,7 +768,7 @@ module pc_transporter_card #(
                        (ab_read.addr == early_apple_addr_q);
     wire early_return = mem_complete && mem_prefetch_q && mem_read_live_q &&
                         early_valid_q && !cycle_closed &&
-                        (!ab_read.serve_en || early_match);
+                        (!serve_address || early_match);
     wire early_reply = early_match && ((early_result_q && !early_error_q) ||
                                       (early_return && !mem_rsp_error));
     wire early_error = early_match && ((early_result_q && early_error_q) ||
@@ -719,9 +777,56 @@ module pc_transporter_card #(
     wire read_on_time = mem_complete && !mem_req_write && mem_read_live_q &&
                         read_wait_q && !reply_boundary;
     wire read_miss = read_wait_q && active && c8_selected &&
-                     ((ab_read.data_en && ab_read.cycle_valid) ||
+                     ((data_commit && ab_read.cycle_valid) ||
                       (!reply_boundary && (read_cycles_q == WAIT_WIDTH'(1)) &&
                        !read_on_time));
+
+    // A shared-RAM read from the physical bus, at its one serve.
+    wire census_read = apple_serve && !virtual_bus_q && ab_read.rw && ram_hit && ram_in_range &&
+                       !(port_hit || cga_read || port_ram_read);
+    // Clocks the fixed window would have used: one more for each clock the
+    // card waits, counted the same way under an RDY hold.
+    always_ff @(posedge clk) begin
+        if (!read_wait_q) reply_age_q <= 6'd1;
+        else if (reply_age_q != 6'd63) reply_age_q <= reply_age_q + 6'd1;
+    end
+
+    wire native_ready = census_read && (forwarding_hit || early_reply);
+    wire native_confirm = native_selected && !native_rdy_n && native_wait_q == NW_FIRST &&
+                          ab_read.rw && ab_read.addr == ab_read.addr_early &&
+                          ram_hit && ram_in_range && !port_ram_address;
+    always_ff @(posedge clk) begin
+        if (!rstn || !native_selected || native_denied) begin
+            native_wait_q <= NW_IDLE;
+        end else if (new_address) begin
+            native_wait_q <= early_candidate ? NW_FIRST : NW_IDLE;
+        end else begin
+            case (native_wait_q)
+                NW_FIRST: begin
+                    // With the byte in hand at the late address sample, let
+                    // go of RDY now: the CPU can finish in this cycle. Apple
+                    // wants RDY steady for the last 200 ns of PHI2. This
+                    // sample is about 130 ns after the PHI0 rise, which
+                    // leaves about 145 ns for the pad, the board driver and
+                    // the pull-up to bring the line high. A later reply
+                    // keeps RDY low through the fall, as before.
+                    if (ab_read.serve_en)
+                        native_wait_q <= !native_confirm ? NW_IDLE :
+                                         native_ready ? NW_RELEASE : NW_WAIT;
+                    else if (ab_read.drive_en)
+                        native_wait_q <= NW_IDLE; // Physical IO select denied the read.
+                end
+                NW_WAIT: begin
+                    if (serve_address)
+                        native_wait_q <= NW_IDLE;
+                    else if (ab_read.drive_en && !read_wait_q)
+                        native_wait_q <= NW_RELEASE;
+                end
+                NW_RELEASE: if (data_commit || serve_address) native_wait_q <= NW_IDLE;
+                default: native_wait_q <= NW_IDLE;
+            endcase
+        end
+    end
 
     // Scan from the oldest queued write. The last matching byte is newest.
     // Only the low address byte is compared at serve time.
@@ -778,7 +883,7 @@ module pc_transporter_card #(
                 write_count_q <= drained_count + (queue_write ? append_count : '0);
             end
 
-            if (cycle_closed || (ab_read.serve_en && !early_match) ||
+            if (cycle_closed || (serve_address && !early_match) ||
                 read_miss || mem_complete) begin
                 mem_read_live_q <= 1'b0;
             end
@@ -844,7 +949,7 @@ module pc_transporter_card #(
         end else begin
             virtual_bus_q <= virtual_bus;
             if (!bus_cycle_active || (apple_cycle_q && !c8_selected) ||
-                ab_read.addr_en || ab_read.serve_en || ab_read.data_en) begin
+                new_address || serve_address || data_commit || native_cancel) begin
                 apple_cycle_q   <= 1'b0;
                 port_response_q <= 1'b0;
                 reply_valid_q   <= 1'b0;
@@ -865,7 +970,7 @@ module pc_transporter_card #(
                 early_valid_q      <= 1'b1;
                 early_apple_addr_q <= ab_read.addr_early;
             end
-            if (early_return && !ab_read.serve_en) begin
+            if (early_return && !serve_address) begin
                 early_result_q <= 1'b1;
                 early_error_q  <= mem_rsp_error;
                 early_data_q   <= mem_rsp_rdata[8*mem_read_lane_q +: 8];
@@ -897,11 +1002,13 @@ module pc_transporter_card #(
                         end else if (!early_error) begin
                             read_wait_q   <= 1'b1;
                             read_sent_q   <= early_pending;
-                            // ONE//e can wait up to about 4 us past normal
-                            // capture. Physical reads keep their fixed window.
-                            read_cycles_q <= virtual_bus_q ?
-                                WAIT_WIDTH'(VIRTUAL_READ_WAIT_CYCLES) :
-                                WAIT_WIDTH'(READ_WAIT_CYCLES);
+                            // A confirmed RDY hold or a virtual capture can
+                            // wait across bus cycles. Other physical reads
+                            // must publish the byte before the next data tap.
+                            if (virtual_bus_q || native_confirm)
+                                read_cycles_q <= WAIT_WIDTH'(VIRTUAL_READ_WAIT_CYCLES);
+                            else
+                                read_cycles_q <= WAIT_WIDTH'(READ_WAIT_CYCLES);
                         end
                     end else begin
                         reply_valid_q <= 1'b1;
@@ -1041,13 +1148,28 @@ module pc_transporter_card #(
         end
         if (!rstn || (ps_diag_write && as_common.wdata[0])) begin
             read_misses_q <= '0;
+            first_miss_q <= '0;
+            ram_reads_q   <= '0;
+            ready_reads_q <= '0;
+            band_reads_q  <= '0;
             write_drops_q <= '0;
             mem_errors_q  <= '0;
             virtual_holds_q <= '0;
             virtual_hold_cycles_q <= '0;
             virtual_max_hold_q <= '0;
         end else begin
-            if (read_miss) read_misses_q <= read_misses_q + 1'b1;
+            if (read_miss) begin
+                if (read_misses_q == '0)
+                    first_miss_q <= {read_sent_q, mem_prefetch_q, apple_addr_q[9:0],
+                                     apple_ram_addr_q};
+                read_misses_q <= read_misses_q + 1'b1;
+            end
+            if (census_read) ram_reads_q <= ram_reads_q + 1'b1;
+            if (native_ready)
+                ready_reads_q <= ready_reads_q + 1'b1;
+            if (read_on_time && !virtual_bus_q &&
+                (reply_age_q > 6'(READ_WAIT_CYCLES)) && (reply_age_q <= 6'd32))
+                band_reads_q <= band_reads_q + 1'b1;
             if (ram_write && !queue_write) write_drops_q <= write_drops_q + 1'b1;
             if (early_error || (mem_complete && mem_rsp_error &&
                 (mem_req_write || read_on_time))) mem_errors_q <= mem_errors_q + 1'b1;
@@ -1081,6 +1203,10 @@ module pc_transporter_card #(
                 end
             end
             REG_MISSES: as_client.rdata = read_misses_q;
+            REG_FIRST_MISS: as_client.rdata = first_miss_q;
+            REG_RAM_READS: as_client.rdata = ram_reads_q;
+            REG_READY_READS: as_client.rdata = ready_reads_q;
+            REG_BAND_READS: as_client.rdata = band_reads_q;
             REG_DROPS: as_client.rdata = write_drops_q;
             REG_ERRORS: as_client.rdata = mem_errors_q;
             REG_HOLDS: as_client.rdata = virtual_holds_q;
@@ -1101,6 +1227,12 @@ module pc_transporter_card #(
 
     always_comb begin
         ab_write = '0;
+        // Assert in PHI1 on a motherboard CPU read. Release at the late
+        // address sample if the byte is ready, else in a later PHI1 after
+        // the reply or bounded backend timeout. Either way the shared RDY
+        // pin at the PHI0 fall decides whether the CPU took the byte.
+        ab_write.assert_rdy = rstn && native_selected &&
+                              (native_wait_q == NW_FIRST || native_wait_q == NW_WAIT);
         ab_write.assert_irq = rstn && active && irq_enable_q && apple_irq_pending;
         ab_write.wr_data = port_response_q ? apple_port_reply_q : reply_data_q;
         ab_write.wr_data_en = rstn && bus_cycle_active && ab_read.cycle_valid && ab_read.rw &&

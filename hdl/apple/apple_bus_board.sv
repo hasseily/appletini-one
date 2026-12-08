@@ -19,12 +19,15 @@ module apple_bus_board (
     input  logic        b1_irq_drive_low,
     input  logic        b1_dma_drive_low,
     input  logic        inh_drive_low,
+    input  logic        rdy_drive_low = 1'b0,
 
     output wire         main_enable_pad, // V18: A3 OE#, B1 OE_EN
     output wire         aux_enable_pad,  // Y20: A3 OE_AUX, B1 DMAO_EN
     inout  wire         sense_u22,       // A3 DMA#, B1 IRQ#
     inout  wire         sense_v19,       // A3 IRQ#, B1 DMA#
     inout  wire         sense_w21,       // INH# on both boards
+    inout  wire         sense_v22,       // RDY on both boards
+    output logic        b1_rdy_drv_n,    // U21 to U334
     output logic        b1_irq_drv_n,    // U19 to U334
     output logic        b1_dma_drv_n,    // T22 to U334
     output logic        b1_inh_drv_n     // W22 to U334
@@ -92,6 +95,8 @@ module apple_bus_board (
     assign sense_u22 = a3_drive_enabled && dma_drive_low ? 1'b0 : 1'bz;
     assign sense_v19 = a3_drive_enabled && irq_drive_low ? 1'b0 : 1'bz;
     assign sense_w21 = a3_drive_enabled && inh_drive_low ? 1'b0 : 1'bz;
+    assign sense_v22 = a3_drive_enabled && rdy_drive_low ? 1'b0 : 1'bz;
+    assign b1_rdy_drv_n = !(b1_drive_enabled && rdy_drive_low);
     assign b1_irq_drv_n = !(b1_drive_enabled && b1_irq_drive_low);
     assign b1_dma_drv_n = !(b1_drive_enabled && b1_dma_drive_low);
     assign b1_inh_drv_n = !(b1_drive_enabled && inh_drive_low);

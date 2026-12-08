@@ -20,6 +20,8 @@ module tb_apple_bus_board;
     tri1 u22;
     tri1 v19;
     tri1 w21;
+    tri1 v22;
+    wire b1_rdy_drv_n;
     wire main_enable;
     wire aux_enable;
     wire b1_irq_drv_n;
@@ -49,6 +51,7 @@ module tb_apple_bus_board;
         .b1_irq_drive_low(b1_irq_drive), .b1_dma_drive_low(b1_dma_drive),
         .main_enable_pad(main_enable), .aux_enable_pad(aux_enable),
         .sense_u22(u22), .sense_v19(v19), .sense_w21(w21),
+        .rdy_drive_low(inh_drive), .sense_v22(v22), .b1_rdy_drv_n(b1_rdy_drv_n),
         .b1_irq_drv_n(b1_irq_drv_n), .b1_dma_drv_n(b1_dma_drv_n),
         .b1_inh_drv_n(b1_inh_drv_n)
     );
@@ -63,7 +66,7 @@ module tb_apple_bus_board;
     endtask
 
     task automatic check_invalid;
-        if (board_valid !== 1'b0 ||
+        if (board_valid !== 1'b0 || {v22, b1_rdy_drv_n} !== 2'b11 ||
             main_enable !== 1'bz || aux_enable !== 1'bz ||
             {b1_irq_drv_n, b1_dma_drv_n, b1_inh_drv_n} !== 3'b111 ||
             {u22, v19, w21} !== {!u22_external_low, !v19_external_low, 1'b1})
@@ -96,7 +99,7 @@ module tb_apple_bus_board;
         @(negedge clk);
         if (status !== 32'hB01D_0007 || b1 !== 1'b0 ||
             {main_enable, aux_enable} !== 2'b01 ||
-            {u22, v19, w21} !== 3'b000 ||
+            {u22, v19, w21} !== 3'b000 || {v22, b1_rdy_drv_n} !== 2'b01 ||
             {b1_irq_drv_n, b1_dma_drv_n, b1_inh_drv_n} !== 3'b111)
             $fatal(1, "A3 assertion pads or enable polarity");
         irq_drive = 1'b0;
@@ -105,14 +108,14 @@ module tb_apple_bus_board;
         a3_aux_enable = 1'b0;
         u22_external_low = 1'b1;
         #1;
-        if ({u22, v19, w21} !== 3'b011 ||
+        if ({u22, v19, w21} !== 3'b011 || {v22, b1_rdy_drv_n} !== 2'b11 ||
             {main_enable, aux_enable} !== 2'b00)
             $fatal(1, "A3 sense routing or ONE//e isolation");
         write_command(32'hB01D_0004);
         if (status !== 32'hB01D_0007 || main_enable !== 1'b0)
             $fatal(1, "A valid A3 identity must stay latched");
         write_command(32'hB01D_000F);
-        if (!park_request || status !== 32'hB01D_0007 ||
+        if (!park_request || status !== 32'hB01D_0007 || {v22, b1_rdy_drv_n} !== 2'b11 ||
             {main_enable, aux_enable} !== 2'b10)
             $fatal(1, "A3 park must disable both translators");
         park_ack = 1'b1;
@@ -149,12 +152,12 @@ module tb_apple_bus_board;
         b1_dma_drive = 1'b1;
         inh_drive = 1'b1;
         #1;
-        if ({u22, v19, w21} !== 3'b101 ||
+        if ({u22, v19, w21} !== 3'b101 || {v22, b1_rdy_drv_n} !== 2'b10 ||
             {b1_irq_drv_n, b1_dma_drv_n, b1_inh_drv_n} !== 3'b000 ||
             aux_enable !== 1'b0)
             $fatal(1, "B1 sense pins must remain inputs while U334 asserts");
         write_command(32'hB01D_000C);
-        if (!park_request || {main_enable, aux_enable} !== 2'b00 ||
+        if (!park_request || {main_enable, aux_enable} !== 2'b00 || {v22, b1_rdy_drv_n} !== 2'b11 ||
             {b1_irq_drv_n, b1_dma_drv_n, b1_inh_drv_n} !== 3'b111 ||
             v19 !== 1'b0 || status !== 32'hB01D_0004)
             $fatal(1, "B1 park must release drivers and keep DMA sense live");

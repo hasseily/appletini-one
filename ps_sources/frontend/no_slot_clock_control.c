@@ -12,6 +12,7 @@
 #define CARD_CTRL_NSC_WRITE_SEQ_REG  (APPLE_DEBUG_BASE + 0x18U)
 
 #define CARD_CTRL_FEATURE_NO_SLOT_CLOCK_BIT (1UL << 0)
+#define NSC_DAY_OSCILLATOR_OFF              (1UL << 5)
 
 static uint32_t g_feature_enable_mask = 0U;
 static uint32_t g_seen_write_seq = 0U;
@@ -106,6 +107,10 @@ void no_slot_clock_control_init(void)
 {
     sync_feature_mask_from_hw();
     g_seen_write_seq = REG_READ(CARD_CTRL_NSC_WRITE_SEQ_REG);
+    // The FPGA holds a fixed date until the RTC or USB supplies a time.
+    // DS1216 day bit 5 lets Apple software skip a clock that cannot tick.
+    uint32_t high = REG_READ(CARD_CTRL_NSC_TIME_HI_REG);
+    REG_WRITE(CARD_CTRL_NSC_TIME_HI_REG, high | NSC_DAY_OSCILLATOR_OFF);
 }
 
 void no_slot_clock_control_set_enabled(uint8_t enable)

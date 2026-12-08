@@ -126,7 +126,7 @@ int main(void)
     /* Linked proof that golden validates both product slots. */
     uart_puts(UART0_BASE, MB_GOLDEN_MARKER "\r\n");
     uart_puts(UART1_BASE, MB_GOLDEN_MARKER "\r\n");
-    uart_puts(UART0_BASE, BOARD_REV_COMPAT_MARKER "\r\n");
+    uart_puts(UART0_BASE, BOARD_REV_COMPAT_MARKER MB_B1_GOLDEN_SUFFIX "\r\n");
 
     if (current_boot_offset == GOLDEN_SELF_UPDATE_TRIAL_OFFSET) {
         uart_puts(UART0_BASE, "[GOLDEN] Running golden trial; repairing primary now\r\n");

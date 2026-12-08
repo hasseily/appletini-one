@@ -67,14 +67,18 @@ def rtl_tests(out):
     sources = ["globals.sv", "apple/soft_switch_manager.sv", "apple/apple_slot7_devsel_guard.sv",
                "apple/pc_transporter_pit.sv",
                "apple/pc_transporter_card.sv", "apple/apple_virtual_bus.sv", "apple/disk2_ddr_bridge.sv",
+               "cdc_bit_sync.sv", "cdc_bus_sampled.sv", "apple/apple_b1_dma_owner.sv",
+               "apple/apple_b1_slot_decode.sv", "apple/apple_bus_board.sv", "apple/apple_bus_wrapper.sv",
+               "apple/apple_bus_write_arbiter.sv", "sim/tb_pc_transporter_physical.sv",
                "sim/tb_pc_transporter_card.sv", "sim/tb_disk2_ddr_bridge_shared.sv"]
     run([vivado_tool("xvlog"), "--sv", *(hdl / src for src in sources),
          extract_top_routing(out)], out)
     for name, success in (("tb_pc_transporter_card", "PC TRANSPORTER CARD PASS"),
+                          ("tb_pc_transporter_physical", "PC TRANSPORTER PHYSICAL A3 AND B1 PASS"),
                           ("tb_disk2_ddr_bridge_shared", "DISK II AND TRANSPORTER DDR PASS")):
         snapshot = f"{name}_snap"
         log = f"{name}.log"
-        run([vivado_tool("xelab"), name, "-s", snapshot], out)
+        run([vivado_tool("xelab"), name, "-s", snapshot, "-L", "unisims_ver"], out)
         run([vivado_tool("xsim"), snapshot, "--runall", "--log", log], out)
         if success not in (out / log).read_text(encoding="utf-8", errors="replace"):
             raise RuntimeError(f"{name} did not pass. See {out / log}")

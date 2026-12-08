@@ -167,6 +167,8 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     bit check_video_banks = 0;
     logic ramworks_en = 1'b0;
     logic ramworks_16mb = 1'b0;
+    logic private_ramworks = 1'b0;
+    integer private_paddle_strobes = 0;
     logic rw_req_valid, rw_req_rw, rw_req_ready = 1'b0;
     logic rw_resp_valid = 1'b0;
     logic [23:0] rw_req_addr;
@@ -239,7 +241,8 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         .d2_time_ready(disk2_time_ready),
         .d2_cache_time_ready(disk2_time_ready),
         .d2_write_timing_active(disk2_write_timing_active),
-        .ramworks_en(ramworks_en), .ramworks_16mb(ramworks_16mb), .video_vbl(1'b0),
+        .ramworks_en(ramworks_en), .ramworks_16mb(ramworks_16mb),
+        .private_ramworks(private_ramworks), .video_vbl(1'b0),
         .post_main_wide(post_main_wide),
         .video_record_enable(video_record_enable),
         .video_record_valid(video_record_valid),
@@ -427,6 +430,13 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
                 endcase
             end
             if (ab_read.data_en && !ab_read.rw) begin
+                if (private_ramworks) begin
+                    check(ab_read.addr != 16'hC071 && ab_read.addr != 16'hC073,
+                          "private bank selection reached the physical AUX card");
+                    if (ab_read.addr == 16'hC070) private_paddle_strobes++;
+                    if (ab_read.addr == 16'h0458)
+                        check(ab_read.data == 8'hB0, "upper bank store reached physical video RAM");
+                end
                 if (ab_read.addr == 16'hC000) mb_80store <= 1'b0;
                 if (ab_read.addr == 16'hC001) mb_80store <= 1'b1;
                 if (ab_read.addr == 16'hC005) begin
@@ -556,6 +566,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         disk2_active = 1'b0;
         disk2_motor_active = 1'b0;
         ramworks_en = 1'b0;
+        private_ramworks = 1'b0;
         video_record_enable = 1'b0;
         video_record_ready = 1'b1;
         video_no_mirror = 1'b0;
@@ -606,6 +617,50 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
                  request_65c02 ? "65C02" : "65816", mode, divider, got_ns, want_ns);
         check(got_ns > want_ns * 0.995 && got_ns < want_ns * 1.005,
               "guest cycle time does not match the speed setting");
+    endtask
+
+    task automatic private_aux_program(input logic [1:0] mode, input bit large_ram);
+        logic [7:0] high_bank;
+        integer first_strobe;
+        begin_program(mode);
+        ramworks_en = 1'b1;
+        ramworks_16mb = large_ram;
+        private_ramworks = 1'b1;
+        first_strobe = private_paddle_strobes;
+        high_bank = large_ram ? 8'hFE : 8'h7F;
+        sh_write(18'h00458, 8'h4D);
+        absolute(8'h8D, 16'hC005);  // Read MAIN, write AUX.
+        immediate(8'hA9, 8'hB0);
+        absolute(8'h8D, 16'h0458);
+        immediate(8'hA9, high_bank);
+        absolute(8'h8D, 16'hC071);
+        absolute(8'hAD, 16'h0458);  // Copy MAIN to the last expansion bank.
+        absolute(8'h8D, 16'h0458);
+        immediate(8'hA9, 8'h01);
+        absolute(8'h8D, 16'hC073);
+        immediate(8'hA9, 8'hA1);
+        absolute(8'h8D, 16'h0458);
+        absolute(8'h8D, 16'hC004);  // Read AUX, write MAIN.
+        absolute(8'h8D, 16'hC003);
+        absolute(8'hAD, 16'h0458);
+        absolute(8'h8D, 16'hA100);
+        immediate(8'hA9, high_bank);
+        absolute(8'h8D, 16'hC073);
+        absolute(8'hAD, 16'h0458);
+        absolute(8'h8D, 16'hA101);
+        immediate(8'hA9, 8'h00);
+        absolute(8'h8D, 16'hC071);
+        absolute(8'hAD, 16'h0458);
+        absolute(8'h8D, 16'hA102);
+        absolute(8'h4C, 16'hF000 + 16'(code_pos));
+        start_program();
+        wait_marker(2, 1);
+        check(marker_value[0] == 8'hA1 && marker_value[1] == 8'h4D &&
+              marker_value[2] == 8'hB0 && mb_aux[16'h0458] === 8'hB0,
+              "private AUX copies aliased main, physical video or an expansion bank");
+        check(private_paddle_strobes == first_strobe + 4, "lost physical paddle strobe");
+        freeze_core();
+        ramworks_16mb = 1'b0;
     endtask
 
     task automatic ramworks_program;
@@ -2481,6 +2536,8 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         end
         bank_program();
         ramworks_program();
+        private_aux_program(2'd0, 0);
+        private_aux_program(2'd3, 1);
         selfmod_program();
         intcxrom_program();
         physical_program();

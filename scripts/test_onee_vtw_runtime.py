@@ -923,6 +923,7 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
             g_ovr_div = 0U;
             g_slug_enabled = 0U;
             g_ignore_c074 = 0U;
+            g_iiplus_buttons_real = 0U;
             g_disable_disk2_accel = 0U;
             memset(g_last_action_text, 0, sizeof(g_last_action_text));
             g_slowdown_mask = 0U;
@@ -996,6 +997,21 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
             if (!check(write_count == before + 1U &&
                        (ctrl_value() & CARD_CTRL_VTW_CTRL_IGNORE_C074_BIT) != 0U,
                        "host option did not use the live writer")) {
+                return 0;
+            }
+
+            /* The II+ buttons setting clears the forced-zero bit live and
+             * the default puts it back. */
+            before = write_count;
+            vtw_service_set_iiplus_buttons(1U);
+            if (!check(write_count == before + 1U &&
+                       (ctrl_value() & CARD_CTRL_VTW_CTRL_IIPLUS_BTNS_BIT) == 0U,
+                       "II+ buttons setting left the forced-zero bit set")) {
+                return 0;
+            }
+            vtw_service_set_iiplus_buttons(0U);
+            if (!check((ctrl_value() & CARD_CTRL_VTW_CTRL_IIPLUS_BTNS_BIT) != 0U,
+                       "II+ buttons default did not restore the forced-zero bit")) {
                 return 0;
             }
             return 1;

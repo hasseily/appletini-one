@@ -82,6 +82,7 @@
 #define CONFIG_DEFAULT_VTW_DISABLE_D2_ACCEL 0U
 #define CONFIG_DEFAULT_VTW_TURBO_ENABLED 0U  /* TURBO requires opt-in */
 #define CONFIG_DEFAULT_VTW_SLUG_KEY 0U       /* slug USB key disarmed */
+#define CONFIG_DEFAULT_VTW_IIPLUS_BUTTONS 0U /* II/II+ buttons read not pressed */
 #define CONFIG_DEFAULT_VTW_SLOWDOWN_MASK 0U     /* all regions full speed */
 #define CONFIG_DEFAULT_VTW_SLOWDOWN_CYCLES 512U /* 1 MHz window per access */
 /* Per-region slowdown mask bits (mirror card_control_regs.h). */
@@ -3614,6 +3615,10 @@ static void config_menu_apply_runtime_internal(config_menu_t *menu,
         menu->platform.set_vtw_slug_key_enabled(menu->platform.ctx,
                                                 menu->vtw_slug_key_enabled);
     }
+    if (menu->platform.set_vtw_iiplus_buttons != NULL) {
+        menu->platform.set_vtw_iiplus_buttons(menu->platform.ctx,
+                                              menu->vtw_iiplus_buttons);
+    }
     config_menu_apply_vtw_slowdown(menu, 0U);
     if (menu->platform.set_supersprite_enabled != NULL) {
         menu->platform.set_supersprite_enabled(menu->platform.ctx,
@@ -3909,6 +3914,8 @@ static void config_menu_parse_key_value(config_menu_t *menu, const char *key, co
         menu->vtw_turbo_enabled = config_menu_bool_text(value);
     } else if (strcmp(key, "vtw.slug.key") == 0) {
         menu->vtw_slug_key_enabled = config_menu_bool_text(value);
+    } else if (strcmp(key, "vtw.iiplus.buttons") == 0) {
+        menu->vtw_iiplus_buttons = config_menu_bool_text(value);
     } else if (strcmp(key, "vtw.slowdown.mask") == 0) {
         menu->vtw_slowdown_mask =
             (uint16_t)(strtoul(value, NULL, 0) & 0x3FFUL);
@@ -3988,6 +3995,8 @@ static void config_menu_parse_key_value(config_menu_t *menu, const char *key, co
         menu->ramworks_enabled = menu->ram_enabled;
     } else if (strcmp(key, "ram.ramworks16mb") == 0) {
         menu->ramworks_16mb = config_menu_bool_text(value);
+    } else if (strcmp(key, "ram.vtw_private") == 0) {
+        menu->vtw_private_ram = config_menu_bool_text(value);
     } else if (strcmp(key, "smartport.ram32.enabled") == 0) {
         menu->sp_ramdisk_enabled = config_menu_bool_text(value);
     }
@@ -4174,6 +4183,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                "vtw.65816.speed.mode=%u\n"
                "vtw.65816.pace.divider=%u\n"
                "vtw.slug.key=%s\n"
+               "vtw.iiplus.buttons=%s\n"
                "vtw.slowdown.mask=0x%X\n"
                "vtw.slowdown.cycles=%u\n",
                config_menu_on_off(menu->slot2_card == SLOT2_CARD_MOUSE),
@@ -4194,6 +4204,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                (unsigned)menu->vtw_65816_speed.mode,
                (unsigned)menu->vtw_65816_speed.divider,
                config_menu_on_off(menu->vtw_slug_key_enabled),
+               config_menu_on_off(menu->vtw_iiplus_buttons),
                (unsigned)menu->vtw_slowdown_mask,
                (unsigned)menu->vtw_slowdown_cycles);
 
@@ -4232,7 +4243,8 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                "ethernet.dns=%s\n"
                "clock.enabled=%s\n"
                "ram.enabled=%s\n"
-               "ram.ramworks16mb=%s\n",
+               "ram.ramworks16mb=%s\n"
+               "ram.vtw_private=%s\n",
                config_menu_on_off(menu->sp_ramdisk_enabled),
                config_menu_on_off(menu->supersprite_enabled),
                config_menu_on_off(menu->sdd_stream_enabled),
@@ -4247,7 +4259,8 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                ethernet_dns,
                config_menu_on_off(menu->clock_enabled),
                config_menu_on_off(menu->ram_enabled),
-               config_menu_on_off(menu->ramworks_16mb));
+               config_menu_on_off(menu->ramworks_16mb),
+               config_menu_on_off(menu->vtw_private_ram));
 
 #undef APPEND_CFG
 
@@ -5054,6 +5067,7 @@ static void config_menu_reset_settings_only(config_menu_t *menu)
     menu->vtw_ignore_c074 = CONFIG_DEFAULT_VTW_IGNORE_C074;
     menu->vtw_disable_disk2_accel = CONFIG_DEFAULT_VTW_DISABLE_D2_ACCEL;
     menu->vtw_slug_key_enabled = CONFIG_DEFAULT_VTW_SLUG_KEY;
+    menu->vtw_iiplus_buttons = CONFIG_DEFAULT_VTW_IIPLUS_BUTTONS;
     menu->vtw_slowdown_mask = CONFIG_DEFAULT_VTW_SLOWDOWN_MASK;
     menu->vtw_slowdown_cycles = CONFIG_DEFAULT_VTW_SLOWDOWN_CYCLES;
     menu->disk2_activity_visible = CONFIG_DEFAULT_DISK2_ACTIVITY_VISIBLE;
@@ -5083,6 +5097,7 @@ static void config_menu_reset_settings_only(config_menu_t *menu)
     menu->ram_enabled = CONFIG_DEFAULT_RAM_ENABLED;
     menu->ramworks_enabled = menu->ram_enabled;
     menu->ramworks_16mb = 0U;
+    menu->vtw_private_ram = 0U;
     menu->sp_ramdisk_enabled = CONFIG_DEFAULT_SP_RAMDISK_ENABLED;
     config_menu_usb_bindings_set_defaults(menu);
     onee_input_service_default_joystick_config(&menu->joystick_config);
@@ -5878,7 +5893,7 @@ static uint32_t config_menu_tab_item_count(const config_menu_t *menu)
     case CONFIG_TAB_TRANSWARP:
         return CONFIG_TRANSWARP_ITEM_COUNT;
     case CONFIG_TAB_RAM:
-        return 2U;
+        return 3U;
     case CONFIG_TAB_PRINTING:
         return CONFIG_PRINTING_ITEM_COUNT;
     case CONFIG_TAB_ABOUT:
@@ -8245,6 +8260,16 @@ static void config_menu_activate_item(config_menu_t *menu)
             config_menu_save_settings(menu);
             break;
         }
+        if (menu->item_focus == 2U) {
+            if (boot_menu_service_machine_mode() != CARD_MACHINE_MODE_IIE ||
+                menu->onee_mode_state == CONFIG_MENU_ONEE_MODE_RUNNING) {
+                config_menu_set_status(menu, 1U, "PRIVATE RAM REQUIRES A PHYSICAL //e");
+                break;
+            }
+            menu->vtw_private_ram ^= 1U;
+            config_menu_save_settings(menu);
+            break;
+        }
         if (boot_menu_service_aux_card_present() != 0U) {
             config_menu_set_status(menu, 1U,
                 "PHYSICAL AUX CARD DETECTED - APPLETINI RAM STAYS OFF");
@@ -8323,6 +8348,24 @@ static void config_menu_activate_item(config_menu_t *menu)
             config_menu_set_status(menu, 0U, menu->vtw_slug_key_enabled
                 ? "SLUG DEBUG KEY ARMED"
                 : "SLUG DEBUG KEY DISABLED");
+            config_menu_save_settings(menu);
+        } else if (menu->item_focus == CONFIG_TRANSWARP_ITEM_IIPLUS_BUTTONS) {
+            /* Only a II/II+ has game-port buttons where the //e has its
+             * Apple keys. ONE//e and every other host ignore the setting. */
+            if (menu->onee_mode_state == CONFIG_MENU_ONEE_MODE_RUNNING ||
+                boot_menu_service_machine_mode() != CARD_MACHINE_MODE_IIPLUS) {
+                config_menu_set_status(menu, 1U,
+                    "ONLY A II OR II+ HOST USES THIS SETTING");
+                break;
+            }
+            menu->vtw_iiplus_buttons = menu->vtw_iiplus_buttons ? 0U : 1U;
+            if (menu->platform.set_vtw_iiplus_buttons != NULL) {
+                menu->platform.set_vtw_iiplus_buttons(
+                    menu->platform.ctx, menu->vtw_iiplus_buttons);
+            }
+            config_menu_set_status(menu, 0U, menu->vtw_iiplus_buttons
+                ? "GAME PORT BUTTONS READ FROM THE II+"
+                : "GAME PORT BUTTONS READ NOT PRESSED");
             config_menu_save_settings(menu);
         } else if (menu->item_focus == CONFIG_TRANSWARP_ITEM_FLOATBUS) {
             config_menu_vtw_toggle_slowdown_region(menu, VTW_SLOW_FLOATBUS_BIT,
@@ -8465,6 +8508,7 @@ void config_menu_init(config_menu_t *menu)
     menu->vtw_ignore_c074 = CONFIG_DEFAULT_VTW_IGNORE_C074;
     menu->vtw_disable_disk2_accel = CONFIG_DEFAULT_VTW_DISABLE_D2_ACCEL;
     menu->vtw_slug_key_enabled = CONFIG_DEFAULT_VTW_SLUG_KEY;
+    menu->vtw_iiplus_buttons = CONFIG_DEFAULT_VTW_IIPLUS_BUTTONS;
     menu->vtw_slowdown_mask = CONFIG_DEFAULT_VTW_SLOWDOWN_MASK;
     menu->vtw_slowdown_cycles = CONFIG_DEFAULT_VTW_SLOWDOWN_CYCLES;
     menu->disk2_activity_visible = CONFIG_DEFAULT_DISK2_ACTIVITY_VISIBLE;
@@ -8493,6 +8537,7 @@ void config_menu_init(config_menu_t *menu)
     menu->ram_enabled = CONFIG_DEFAULT_RAM_ENABLED;
     menu->ramworks_enabled = menu->ram_enabled;
     menu->ramworks_16mb = 0U;
+    menu->vtw_private_ram = 0U;
     menu->sp_ramdisk_enabled = CONFIG_DEFAULT_SP_RAMDISK_ENABLED;
     config_menu_clock_default(menu);
     config_menu_profiles_init(menu);

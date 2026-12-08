@@ -153,6 +153,8 @@ typedef struct {
     void (*set_vtw_speed)(void *ctx, vtw_cpu_t cpu, vtw_speed_t speed, uint8_t force);
     void (*set_vtw_turbo_enabled)(void *ctx, uint8_t enable);
     void (*set_vtw_slug_key_enabled)(void *ctx, uint8_t enable);
+    /* II/II+ host only: read the real game-port buttons under vTW. */
+    void (*set_vtw_iiplus_buttons)(void *ctx, uint8_t use_real);
     /* Per-region slowdown (TransWarp DIP block 2): region enable mask +
      * 1 MHz window duration in Apple cycles. */
     void (*set_vtw_slowdown)(void *ctx, uint16_t region_mask, uint16_t cycles);
@@ -285,6 +287,7 @@ typedef struct {
     uint8_t vtw_ignore_c074;         /* ignore every $C074 speed-switch write */
     uint8_t vtw_disable_disk2_accel; /* force Disk II onto physical 1MHz path */
     uint8_t vtw_slug_key_enabled;    /* arm the 0.05 MHz slug USB key (def off) */
+    uint8_t vtw_iiplus_buttons;      /* II/II+: read real game-port buttons (def off) */
     uint16_t vtw_slowdown_mask;      /* per-region 1MHz: [6:0] slots, [7] float/video, [8] paddle */
     uint16_t vtw_slowdown_cycles;    /* 1 MHz window per region access (0 = off) */
     uint8_t supersprite_enabled;   /* SuperSprite VDP in slot 7 (excl. SmartPort) */
@@ -318,6 +321,7 @@ typedef struct {
     uint8_t clock_enabled;
     uint8_t ram_enabled;
     uint8_t ramworks_enabled;
+    uint8_t vtw_private_ram;
     uint8_t ramworks_16mb;          /* 255 banks in place of 127 */
     uint8_t sp_ramdisk_enabled;
     uint8_t settings_loaded;

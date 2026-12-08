@@ -117,6 +117,7 @@ module vtw_core_top (
     input  logic                    ramworks_en,
     /* With ramworks_en: also accept bank values 128..254 (16 MB). */
     input  logic                    ramworks_16mb,
+    input  logic                    private_ramworks = 1'b0,
 
     /* Vertical-blank level from the video timing generator (same fabric
      * clock as this core -- no CDC). Feeds the synthesized $C019 RDVBLBAR
@@ -714,6 +715,12 @@ module vtw_core_top (
 
     wire xl_is_bus   = (xl_route == APPLE_ROUTE_BUS);
     wire xl_is_write = !cycle_rw_q;
+    // Both bank-select addresses also strobe the //e paddle timers.
+    // Preserve that side effect at $C070 without selecting a real AUX bank.
+    wire private_bank_write = private_ramworks && xl_is_write &&
+                              (cycle_addr_q == 16'hC071 || cycle_addr_q == 16'hC073);
+    wire [15:0] core_bus_addr = {cycle_addr_q[15:2],
+                                 private_bank_write ? 2'b00 : cycle_addr_q[1:0]};
     wire xl_is_aux   = (xl_decoded[23:16] == 8'd1);
     /* Paged SHR control lives in aux $9DF8. Track it at the private shadow
      * write, before the posted copy reaches the physical bus. Waiting for
@@ -962,7 +969,7 @@ module vtw_core_top (
           (!video_full_flush || (!arm_owns_bus && fsm_req_valid))));
     assign video_sync_req_ready = video_sync_active && !req_inflight_q && eng_req_ready;
     assign eng_req_addr = video_sync_active ? video_sync_req_addr :
-                          arm_owns_bus ? arm_addr_q : cycle_addr_q;
+                          arm_owns_bus ? arm_addr_q : core_bus_addr;
     assign eng_req_rw = video_sync_active ? video_sync_req_rw :
                         arm_owns_bus ? arm_rw_q : cycle_rw_q;
     assign eng_req_wdata = video_sync_active ? video_sync_req_wdata :
@@ -1457,11 +1464,20 @@ module vtw_core_top (
     // actual translation state discards RAM data; polling I/O remains live.
     // External shadow writes and changes to write-through policy invalidate
     // both caches. No physical I/O, PSRAM, or card response is ever cached.
+    // Three bit pairs fit in one LUT6. Keep these partial comparisons
+    // so the synthesis tool does not put a carry chain on cache invalidation.
+    localparam int MAP_GROUPS = ($bits(TranslateState) + 2) / 3;
+    wire [3*MAP_GROUPS-1:0] current_map = (3*MAP_GROUPS)'(turbo_mapping);
+    wire [3*MAP_GROUPS-1:0] previous_map = (3*MAP_GROUPS)'(turbo_mapping_q);
+    (* KEEP = "TRUE" *) wire [MAP_GROUPS-1:0] mapping_changed;
+    for (genvar i = 0; i < MAP_GROUPS; i++) begin : g_map_compare
+        assign mapping_changed[i] = current_map[3*i +: 3] != previous_map[3*i +: 3];
+    end
     wire turbo_remap = !core_res_n ||
         (run_mode != turbo_mode_q) || (ramworks_en != turbo_ramworks_q) ||
         (post_main_wide_eff != turbo_post_wide_q) ||
         (overlay_capture_armed != turbo_overlay_q) ||
-        (turbo_mapping != turbo_mapping_q);
+        (|mapping_changed);
     /* A write from outside the CPU (ARM port, copy engine). Below $C000 of
      * the two RAM banks the physical offset is the Apple address, and no
      * other address reaches that byte. The caches then drop only the word
@@ -1855,7 +1871,7 @@ module vtw_core_top (
            (cycle_addr_q[3:1] == 3'd4))) ||
          // With USB paddles, this bank write also reloads their timers
          // at physical SERVE. The next paddle read must wait for it.
-         (cycle_addr_q == 16'hC073 && !usb_joystick_enabled));
+         (cycle_addr_q == 16'hC073 && !usb_joystick_enabled && !private_ramworks));
     wire sw_post_req = core_active && (xstate_q == X_ROUTE) && xl_sw_post;
     wire sw_post_accept = sw_post_req && !eng_post_full &&
                           !video_mirror_mode_q;
@@ -2137,7 +2153,7 @@ module vtw_core_top (
         (((xstate_q == X_DEAD) && cycle_usb_trigger_q && core_en_dead) ||
          ((xstate_q == X_BUS) && cycle_addr_q[15:4] == 12'hC07 &&
           cycle_addr_q[3:0] != 4'h0 && ab_read.serve_en &&
-          ab_read.cycle_valid && ab_read.addr == cycle_addr_q));
+          ab_read.cycle_valid && ab_read.addr == core_bus_addr));
     always_ff @(posedge clk) begin
         if (!rstn || !usb_joystick_enabled) begin
             for (int i = 0; i < 4; i++) usb_paddle_count_q[i] <= 12'd0;

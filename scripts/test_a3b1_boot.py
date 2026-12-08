@@ -18,10 +18,13 @@ CAPABILITY = b"APPLETINI-A3B1-COMPAT-V1"
 GOLDEN = b"APPLETINI-MULTIBOOT-GOLDEN-V1"
 
 
-def image(golden=False, *, product=manifest.PRODUCT_APPLETINI, linked=True, marked_pl=True):
+def image(golden=False, *, product=manifest.PRODUCT_APPLETINI, linked=True, marked_pl=True,
+          both_products=False):
     ps = manifest.RECOVERY_MARKER + (GOLDEN if golden else manifest.PRODUCT_MARKER[product])
     if linked:
         ps += CAPABILITY
+        if both_products:
+            ps += b"-MULTIBOOT"
     ps += b"\x00" * (-len(ps) % 4)
     partitions = [(b"\x00" * 64, 0x10, 0, 0)]
     if not golden:
@@ -94,10 +97,10 @@ int main(int argc, char **argv)
     mb_selection_t selection;
     mb_image_t installed;
     uint32_t offset;
-    uint8_t update[4096];
+    static uint8_t update[MB_MULTITINI_CAPACITY];
     mb_reader_t reader = {update, read_bytes, 0};
     memset(flash, 0xff, sizeof flash);
-    if (argc == 3 || (argc == 4 && strcmp(argv[3], "legacy") == 0)) {
+    if (argc == 3 || argc == 4) {
         char version[32];
         load(argv[1], flash + MB_GOLDEN_OFFSET, MB_GOLDEN_SIZE);
         load(argv[2], flash + MB_APPLETINI_OFFSET, MB_APPLETINI_CAPACITY);
@@ -105,7 +108,7 @@ int main(int argc, char **argv)
         assert(offset == MB_GOLDEN_OFFSET);
         assert(mb_select(&nor, 0, &selection) == MB_OK &&
                selection.boot_offset == MB_APPLETINI_OFFSET);
-        if (argc == 4) {
+        if (argc == 4 && strcmp(argv[3], "legacy") == 0) {
             assert(mb_golden_available_b1(&nor, &offset) == MB_E_UNAVAILABLE);
             assert(mb_select_b1(&nor, &selection) == MB_E_MARKER);
             printf("PASS: A3 accepts released Golden %s and firmware; B1 rejects both\n", version);
@@ -114,10 +117,26 @@ int main(int argc, char **argv)
             assert(mb_select_b1(&nor, &selection) == MB_OK &&
                    selection.boot_offset == MB_APPLETINI_OFFSET);
             printf("PASS: A3 and B1 accept candidate Golden %s and firmware\n", version);
+            if (argc == 4) {
+                reader.size = load(argv[3], update, sizeof update);
+                assert(mb_install_b1(&nor, &reader, &installed) == MB_OK &&
+                       installed.product == MB_PRODUCT_MULTITINI);
+                assert(!memcmp(update, flash + MB_MULTITINI_OFFSET, reader.size));
+                assert(mb_select_b1(&nor, &selection) == MB_OK &&
+                       selection.product == MB_PRODUCT_APPLETINI);
+                assert(mb_set_choice_b1(&nor, MB_PRODUCT_MULTITINI, 1, &offset) == MB_OK &&
+                       offset == MB_GOLDEN_OFFSET);
+                assert(mb_select_b1(&nor, &selection) == MB_OK &&
+                       selection.boot_offset == MB_MULTITINI_OFFSET);
+                assert(mb_clear_request(&nor) == MB_OK);
+                assert(mb_select_b1(&nor, &selection) == MB_OK &&
+                       selection.boot_offset == MB_APPLETINI_OFFSET);
+                puts("PASS: actual B1 Multitini package installed, selected once, returned to Appletini");
+            }
         }
         return 0;
     }
-    assert(argc == 7);
+    assert(argc == 10);
     load(argv[1], flash + MB_GOLDEN_OFFSET, MB_GOLDEN_SIZE);
     load(argv[2], flash + MB_GOLDEN_TRIAL_OFFSET, MB_GOLDEN_SIZE);
     load(argv[3], flash + MB_APPLETINI_OFFSET, MB_APPLETINI_CAPACITY);
@@ -138,6 +157,38 @@ int main(int argc, char **argv)
     assert(mb_set_request(&nor, MB_PRODUCT_MULTITINI) == MB_OK);
     assert(mb_select(&nor, 0, &selection) == MB_OK && selection.product == MB_PRODUCT_MULTITINI);
     assert(mb_select_b1(&nor, &selection) == MB_OK && selection.boot_offset == MB_APPLETINI_OFFSET);
+    unsigned before = writes;
+    reader.size = load(argv[8], update, sizeof update);
+    assert(mb_install_b1(&nor, &reader, &installed) == MB_E_MARKER && writes == before);
+    reader.size = load(argv[7], update, sizeof update);
+    assert(mb_install_b1(&nor, &reader, &installed) == MB_OK);
+    before = writes;
+    assert(mb_set_choice_b1(&nor, MB_PRODUCT_MULTITINI, 1, &offset) == MB_E_UNAVAILABLE);
+    assert(offset == UINT32_MAX && writes == before);
+    load(argv[9], flash + MB_GOLDEN_TRIAL_OFFSET, MB_GOLDEN_SIZE);
+    assert(mb_set_choice_b1(&nor, MB_PRODUCT_MULTITINI, 1, &offset) == MB_OK &&
+           offset == MB_GOLDEN_TRIAL_OFFSET);
+    assert(mb_select_b1(&nor, &selection) == MB_OK && selection.boot_offset == MB_MULTITINI_OFFSET);
+    reader.size = load(argv[2], update, sizeof update);
+    assert(mb_select_b1_recovery(&nor, &reader, &selection) == MB_OK &&
+           selection.boot_offset == MB_APPLETINI_OFFSET);
+    /* Only the qualified MultiTini slot remains during this simulated repair. */
+    flash[MB_APPLETINI_OFFSET + 0x450] ^= 1U;
+    assert(mb_select_b1_recovery(&nor, &reader, &selection) != MB_OK);
+    reader.size = load(argv[9], update, sizeof update);
+    assert(mb_select_b1_recovery(&nor, &reader, &selection) == MB_OK &&
+           selection.boot_offset == MB_MULTITINI_OFFSET);
+    flash[MB_APPLETINI_OFFSET + 0x450] ^= 1U;
+    assert(mb_set_choice_b1(&nor, MB_PRODUCT_MULTITINI, 0, NULL) == MB_OK);
+    assert(mb_set_choice_b1(&nor, MB_PRODUCT_APPLETINI, 1, &offset) == MB_OK);
+    assert(mb_select_b1(&nor, &selection) == MB_OK && selection.boot_offset == MB_APPLETINI_OFFSET);
+    assert(mb_clear_request(&nor) == MB_OK);
+    assert(mb_select_b1(&nor, &selection) == MB_OK && selection.boot_offset == MB_MULTITINI_OFFSET);
+    flash[MB_MULTITINI_OFFSET + 0x450] ^= 1U;
+    assert(mb_select_b1(&nor, &selection) == MB_OK && selection.boot_offset == MB_APPLETINI_OFFSET);
+    before = writes;
+    assert(mb_set_choice_b1(&nor, MB_PRODUCT_MULTITINI, 1, &offset) != MB_OK && writes == before);
+    reader.size = load(argv[6], update, sizeof update);
     change_source_on_erase = update;
     assert(mb_install_b1(&nor, &reader, &installed) == MB_E_VERIFY);
     assert(!memcmp(flash + MB_APPLETINI_OFFSET + 0x24, "\xff\xff\xff\xff", 4));
@@ -247,7 +298,10 @@ def main():
                         help="also check actual packages with the production validators")
     parser.add_argument("--legacy-images", nargs=2, type=Path, metavar=("BOOT.BIN", "FIRMWARE.BIN"),
                         help="also verify A3 accepts and B1 rejects a published A3-only release")
+    parser.add_argument("--multitini", type=Path, help="test installing and switching this package with --images")
     args = parser.parse_args()
+    if args.multitini and not args.images:
+        parser.error("--multitini requires --images")
     compiler = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
     if not compiler:
         raise RuntimeError("Run with GCC or Clang on PATH")
@@ -258,7 +312,10 @@ def main():
         harness.write_text(HARNESS)
         images = [image(golden=True, linked=False), image(golden=True),
                   image(marked_pl=False), image(linked=False),
-                  image(product=manifest.PRODUCT_MULTITINI), image()]
+                  image(product=manifest.PRODUCT_MULTITINI, linked=False), image(),
+                  image(product=manifest.PRODUCT_MULTITINI),
+                  image(product=manifest.PRODUCT_MULTITINI, marked_pl=False),
+                  image(golden=True, both_products=True)]
         paths = []
         for i, contents in enumerate(images):
             path = work / f"{i}.bin"
@@ -270,7 +327,8 @@ def main():
                         str(lib / "crc32.c"), "-o", str(binary)], check=True)
         subprocess.run([str(binary), *map(str, paths)], check=True)
         if args.images:
-            subprocess.run([str(binary), *map(str, args.images)], check=True)
+            subprocess.run([str(binary), *map(str, args.images),
+                            *([str(args.multitini)] if args.multitini else [])], check=True)
         if args.legacy_images:
             subprocess.run([str(binary), *map(str, args.legacy_images), "legacy"], check=True)
         harness.write_text(STRAPS)

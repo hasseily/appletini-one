@@ -346,7 +346,9 @@ typedef struct { ui_key_t key; uint8_t pressed,ascii; } ui_input_t;
 board_revision_t board_revision_current(void) { return BOARD_REV_A3; }
 #include "../../ps_sources/frontend/vtw_service.c"
 const uint8_t apple2e_cpu_rom[16384] = {0};
-uint8_t appletini_config_ramworks_16mb(void) { return 0; }
+static uint8_t private_ram, large_ram;
+uint8_t appletini_config_vtw_private_ram(void) { return private_ram; }
+uint8_t appletini_config_ramworks_16mb(void) { return large_ram; }
 uint8_t smartport_service_has_pending(void) { return 0; }
 void smartport_service_poll(void) {}
 void apple_fb_load_get(apple_fb_load_t *load) { *load = (apple_fb_load_t){0}; }
@@ -436,6 +438,7 @@ static void fixture(unsigned target) {
     first_core_ctrl=first_core_target=slot7_hidden=restore_before_echo=0;
     begin_scan=trace_gate_cleared=0;
     configured_ram=isolated=0;aux_write_sticks=1U;
+    private_ram=large_ram=0;
     expect_native_c3_before_release=0;
     g_machine_id_raw=g_aux_card_present=g_aux_probe_seen=g_machine_forced=0;
     g_iigs_seen=g_machine_identity_fault=g_iigs_policy_fault_seen=0;
@@ -620,6 +623,20 @@ static void native_policy(void) {
         boot_regs[0]=((0x20U+id)<<24)|(id<<12)|BOOT_MENU_STATUS_BOOT_ELIGIBLE;
         boot_menu_service_refresh_machine_policy();
         assert(g_aux_card_present&&!g_native_boot_policy_pending);
+        assert(!card_regs[reg_index(CARD_CTRL_RAMWORKS_EN_REG)]);
+        private_ram=1;
+        boot_menu_service_refresh_machine_policy();
+        assert(card_regs[reg_index(CARD_CTRL_RAMWORKS_EN_REG)]==4);
+        large_ram=1;
+        boot_menu_service_refresh_machine_policy();
+        assert(card_regs[reg_index(CARD_CTRL_RAMWORKS_EN_REG)]==6);
+        isolated=1;
+        machine_refresh_aux_policy();
+        assert(!card_regs[reg_index(CARD_CTRL_RAMWORKS_EN_REG)]);
+        isolated=0;
+        g_machine_mode_applied=CARD_MACHINE_MODE_IIGS;
+        machine_refresh_aux_policy();
+        assert(!card_regs[reg_index(CARD_CTRL_RAMWORKS_EN_REG)]);
         assert(!c8_rom[BOOT_MENU_NATIVE_C3_OFFSET]&&!c8_rom[BOOT_MENU_VTW_C8_GATE_OFFSET]);
         assert(!card_regs[reg_index(CARD_CTRL_AUX_PROVIDE_REG)]);
         native_fixture(0);report(id,0);

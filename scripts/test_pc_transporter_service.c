@@ -23,14 +23,14 @@ static uint16_t ems_words[PCT_EMS_BYTES / 2U];
 #undef PCT_EMS_DDR_BASE
 #define PCT_EMS_DDR_BASE ((uintptr_t)ems_words)
 
-static uint32_t registers[18];
+static uint32_t registers[(PCT_BAND_READS - PCT_MMIO_BASE) / 4U + 1U];
 static unsigned cancel_count, clear_count, opcode_logs, memory_logs;
 static char status_line[256];
 static XTime ticks;
 
 static uint32_t *reg_ptr(uint32_t address)
 {
-    assert(address >= PCT_MMIO_BASE && address <= PCT_CGA_RASTER);
+    assert(address >= PCT_MMIO_BASE && address <= PCT_BAND_READS);
     assert((address & 3U) == 0U);
     return &registers[(address - PCT_MMIO_BASE) / 4U];
 }

@@ -537,6 +537,18 @@ def test_transwarp_slot_slowdown_rows() -> None:
         require(re.search(rf"#define CONFIG_TRANSWARP_ITEM_{item}\s+{index}U\b",
                           internal) is not None,
                 f"TransWarp focus index for {item} must match the compact layout")
+    require(re.search(r"#define CONFIG_TRANSWARP_ITEM_IIPLUS_BUTTONS \\\n"
+                      r"\s+\(CONFIG_TRANSWARP_ITEM_WINDOW \+ 1U\)", internal) is not None and
+            "OVERRIDE(CONFIG_TRANSWARP_ITEM_IIPLUS_BUTTONS, transwarp_iiplus_buttons)" in help_source and
+            '"vtw.iiplus.buttons=%s\\n"' in source and
+            'strcmp(key, "vtw.iiplus.buttons") == 0' in source,
+            "the II+ buttons setting must follow the window item and be saved")
+    buttons_row = device_tabs[device_tabs.find("CONFIG_TRANSWARP_ITEM_WINDOW),"):]
+    require("boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIPLUS" in buttons_row and
+            buttons_row.count('"Use II+ joystick buttons"') == 2 and
+            "hgr_draw_check_item_dimmed(fb, option_x2, y + (7 * row_h), option_w2," in buttons_row and
+            '"ONLY A II OR II+ HOST USES THIS SETTING"' in source,
+            "the II+ buttons row must be dimmed and refused on any other host")
     require("#define CONFIG_TRANSWARP_SLOT_COUNT        7U" in internal and
             "#define CONFIG_TRANSWARP_ITEM_COUNT" in internal,
             "TransWarp layout must retain all seven physical slots")

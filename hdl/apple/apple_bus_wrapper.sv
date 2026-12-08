@@ -87,6 +87,10 @@ module apple_bus_wrapper #(
     output logic                  sampled_iosel_n,
     output logic                  sampled_iostrb_n,
     output logic                  sampled_devsel_n,
+    output logic                  sampled_rdy_n,
+    // RDY from the synchronizer sample that first shows PHI0 low: the pin
+    // 0 to 7.5 ns after the slot edge, inside the 65C02's hold time.
+    output logic                  sampled_rdy_fall_n,
 
     // Apple II edge connector
     inout  wire  [7:0]            apple_data_pin,
@@ -633,6 +637,15 @@ module apple_bus_wrapper #(
     assign sampled_iosel_n = iosel_n_clean;
     assign sampled_iostrb_n = iostrb_n_clean;
     assign sampled_devsel_n = devsel_n_clean;
+    assign sampled_rdy_n = rdy_clean;
+    // PHI0 and RDY share one synchronizer, so the two samples are of the
+    // same instant. A later glitch on PHI0 can only replace this sample
+    // with a newer one; the user waits for a steady low before reading it.
+    logic rdy_fall_q = 1'b1;
+    always_ff @(posedge clk) begin
+        if (phi0_clean_q && !phi0_clean) rdy_fall_q <= rdy_clean;
+    end
+    assign sampled_rdy_fall_n = rdy_fall_q;
 
     // ------------------------------------------------------------------
     // Sequential

@@ -34,7 +34,7 @@ set_property IOSTANDARD LVCMOS33 [get_ports a2ctrl_inh_n]
 
 # These FPGA outputs feed local LVC07A inputs on B1. U334 supplies the
 # open-drain edge on the slot side. Use the same FPGA slew as DIR_A/D.
-set_property SLEW FAST [get_ports {a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n}]
+set_property SLEW FAST [get_ports {a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n a2ctrl_rdy_n}]
 
 set_property PACKAGE_PIN W20 [get_ports a2ctrl_reset_n]
 set_property IOSTANDARD LVCMOS33 [get_ports a2ctrl_reset_n]
@@ -600,6 +600,8 @@ set_max_delay -datapath_only 10.0 \
 # it, 3.6 ns through the open-drain driver and 5.4 ns through the sense buffer.
 # The physical open-drain release also depends on the host pull-up and load.
 set_max_delay 10.0 -to [get_ports {a2fpga_dir_a a2fpga_dir_d}]
+# RDY changes during PHI1. Bound the low-drive and release paths on each board.
+set_max_delay 10.0 -to [get_ports {a2fpga_rdy_n a2ctrl_rdy_n}]
 set_max_delay 10.0 -to [get_ports {a2fpga_oe_n a2fpga_oe_n_aux \
     a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n}]
 

@@ -115,7 +115,9 @@ def main():
     harness.write_text(generated, encoding='utf-8')
     command = [str(compiler), '-std=c11', '-Wall', '-Wextra', '-Werror',
                '-Wno-unused-function', '-Wno-unused-variable', '-Wno-unused-parameter',
-               '-I', str(includes), '-I', str(FRONT), str(harness), '-o', str(exe)]
+               '-I', str(includes), '-I', str(FRONT), str(harness),
+               # The profile writer formats saved controller identities.
+               str(FRONT / 'usb_controller_identity.c'), '-o', str(exe)]
     if 'mingw' in str(compiler).lower():
         command.insert(1, '-static')
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding='utf-8')

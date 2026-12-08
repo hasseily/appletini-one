@@ -22,6 +22,10 @@
 #define PCT_VIRTUAL_HOLD_MAX PCT_REG(15U)
 #define PCT_CGA_GEOMETRY    PCT_REG(16U)
 #define PCT_CGA_RASTER      PCT_REG(17U)
+#define PCT_FIRST_MISS      PCT_REG(18U)
+#define PCT_RAM_READS       PCT_REG(19U)
+#define PCT_READY_READS     PCT_REG(20U)
+#define PCT_BAND_READS      PCT_REG(21U)
 
 #define PCT_CGA_TEXT_80COL   (1U << 0)
 #define PCT_CGA_GRAPHICS     (1U << 1)

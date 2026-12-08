@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 
 module tb_pc_transporter_card;
-    localparam int READ_WAIT = 12;
+    localparam int READ_WAIT = 24;
     localparam int VIRTUAL_READ_WAIT = 561;
     localparam int RAM_LINES = 98304;
 
@@ -675,7 +675,16 @@ module tb_pc_transporter_card;
         start_cycle(16'hCF30, 1'b1, 1'b1);
         expect_quiet(4);
         finish_cycle('0);
+        // On the A3 logical slot path, HOME leaves the selected Transporter
+        // port accessible after the motherboard restores peripheral ROM.
+        expect_read(16'hC5F5, 8'hAE);
         apple_write(16'hC007, 8'h00);
+        start_cycle(16'hC100, 1'b1, 1'b1);
+        expect_quiet(4);
+        finish_cycle('0);
+        start_cycle(16'hC213, 1'b1, 1'b1);
+        expect_quiet(4);
+        finish_cycle('0);
         start_cycle(16'hC500, 1'b1, 1'b1);
         expect_quiet(4);
         finish_cycle('0);
@@ -683,6 +692,21 @@ module tb_pc_transporter_card;
         expect_quiet(4);
         finish_cycle('0);
         apple_write(16'hC006, 8'h00);
+        expect_read(16'hC822, 8'h4A);
+        // The launcher uploads the JSR at $5DDB here, then swaps the
+        // resident bytes back through CF03 as it reads the overlay via CF04.
+        pointer(24'h0A141B);
+        apple_write(16'hCF03, 8'h20);
+        apple_write(16'hCF03, 8'hD4);
+        apple_write(16'hCF03, 8'h5E);
+        pointer(24'h0A141B);
+        expect_read(16'hCF04, 8'h20);
+        apple_write(16'hCF03, 8'hF5);
+        expect_read(16'hCF04, 8'hD4);
+        apple_write(16'hCF03, 8'hCE);
+        expect_read(16'hCF04, 8'h5E);
+        apple_write(16'hCF03, 8'h08);
+        pointer(24'd0);
         start_cycle(16'hC300, 1'b1, 1'b1);
         expect_quiet(4);
         finish_cycle('0);
@@ -730,6 +754,7 @@ module tb_pc_transporter_card;
         expect_read(16'hCD00, 8'hFF);
 
         pointer(24'h000001);
+        alias_writes_before = write_count;
         backend_blocked = 1'b1;
         apple_write(16'hCF04, 8'h5C);
         apple_write(16'hCF04, 8'hC5);
@@ -738,7 +763,7 @@ module tb_pc_transporter_card;
         backend_blocked = 1'b0;
         repeat (25) @(negedge clk);
         expect_axi(8'h01, 32'h40, 32'h40);
-        if (backing[0][15:0] !== 16'hC511 || write_count != 2) begin
+        if (backing[0][15:0] !== 16'hC511 || write_count != alias_writes_before + 2) begin
             $fatal(1, "Queued writes did not drain in order or touched the wrong lane");
         end
         expect_read(16'hCF04, 8'hC5);
@@ -753,6 +778,38 @@ module tb_pc_transporter_card;
             $fatal(1, "Matching early read was not available at serve_en");
         end
         finish_cycle('0);
+
+        // A pending write occupies the port at addr_en. When the write drains
+        // the native read must start before serve_en and return the latest byte.
+        backend_latency = 8;
+        apple_write(16'hCF04, 8'hC5);
+        alias_reads_before = read_count;
+        start_early_read(16'hCF04, 1'b1);
+        expect_quiet(25);
+        if (read_count != alias_reads_before + 1)
+            $fatal(1, "Native early read did not retry after the write drained");
+        confirm_early_read(16'hCF04);
+        if (!ab_write.wr_data_en || ab_write.wr_data != 8'hC5)
+            $fatal(1, "Retried native early read missed serve_en");
+        finish_cycle('0);
+
+        // Two clocks launch and accept the request, then one clock stages
+        // the backend response. Exercise the last legal clock and the next.
+        backend_latency = READ_WAIT - 3;
+        start_cycle(16'hCF04, 1'b1, 1'b1);
+        expect_quiet(READ_WAIT);
+        if (!ab_write.wr_data_en || ab_write.wr_data != 8'hC5)
+            $fatal(1, "Timely physical response missed its deadline");
+        finish_cycle('0);
+        expect_axi(8'h05, 32'd0);
+        backend_latency = READ_WAIT - 2;
+        start_cycle(16'hCF04, 1'b1, 1'b1);
+        expect_quiet(READ_WAIT + 4);
+        finish_cycle('0);
+        expect_axi(8'h05, 32'd1);
+        expect_axi(8'h12, {2'b10, 10'h304, 20'h00001});
+        axi_write(8'h08, 32'd1);
+        expect_axi(8'h12, 32'd0);
 
         // The two registers map the same RAM byte. The card must compare the
         // Apple address as well. The early CF03 sample must not increment it.

@@ -134,6 +134,15 @@ def static_checks() -> None:
     )
     probe = source("hdl/apple/apple_gs_dma_probe.sv")
     require(
+        "native_pct_wait_allowed = !physical_bus_output_isolate && !onee_enable_effective &&" in top
+        and "machine_identity_legacy &&\n"
+            "                                   card_slot5_bus_enable && pct_mode && !vtw_bus_owned;" in top
+        and "pct_rdy_low_q <= native_pct_wait_allowed && physical_ab_read.res &&" in top
+        and "physical_ab_read.dma && pct_ab_write.assert_rdy;" in top
+        and "apple_rdy_drive_low = pct_rdy_low_q && !physical_bus_output_isolate;" in top,
+        "only a II-family motherboard read may hold the physical RDY line",
+    )
+    require(
         "own_allowed = inh_allowed ||" in arbiter
         and "(i == GS_MASTER_CLIENT && gs_master_allowed)" in arbiter
         and "gated_writes[i].assert_inh = inh_allowed && client_writes[i].assert_inh;" in arbiter

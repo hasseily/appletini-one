@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Source checks for the shared exFAT BSP and 64-bit FatFs sizes."""
 
+import re
 from pathlib import Path
 
 
@@ -61,9 +62,9 @@ def main() -> int:
     ):
         require(guard in build, f"missing FatFs media guard: {guard}")
 
-    check = updater.index("sd_file_size > (FSIZE_t)layout->firmware.size")
-    cast = updater.index("file_size = (uint32_t)sd_file_size", check)
-    require("static int file_size_of(const char *path, FSIZE_t *size_out)" in updater,
+    check = updater.index("size > (FSIZE_t)MB_MULTITINI_CAPACITY || size > (FSIZE_t)UINT32_MAX")
+    cast = updater.index("source.size = (uint32_t)size", check)
+    require("    FSIZE_t size;\n" in updater and "size = f_size(&file);" in updater,
             "golden updater must keep FatFs file sizes wide")
     require(check < cast,
             "golden updater must reject an oversized image before narrowing")
@@ -87,7 +88,9 @@ def main() -> int:
     require(ftp.count("(unsigned long long)") >= 2,
             "FTP SIZE and LIST must pass a wide size value")
 
-    require('"B1.2.0"' in versions and '"F1.1.0"' in versions,
+    # This used to pin the versions of the first exFAT build. Check the form.
+    require(re.search(r'VERSION_SHORT\s+"B\d+\.\d+\.\d+"', versions) is not None and
+            re.search(r'VERSION_SHORT\s+"F\d+\.\d+\.\d+(dev\d+)?"', versions) is not None,
             "both image versions must identify this firmware build")
 
     print("exFAT support source checks passed")

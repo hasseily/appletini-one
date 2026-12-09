@@ -259,6 +259,79 @@ returns to the monitor. After the `$E0` test we pressed Space and wrote
 Connector timing, contention, grant loss, reset during DMA, a second
 master, the A3 block and ROM 3 still need hardware checks.
 
+### ROM 01 Fast mode and expansion RAM
+
+On the same B1 and dev14 firmware, we changed the loop with
+`00/0304:09 80` to set the Fast bit. We kept `$C037` at `00` and read
+only fast RAM. All 46 reads (555 bytes) completed. The code at `$0300`
+matched at every length from 1 to 32. The loop reported `$80` at
+`$0320`, its counter advanced, and Space returned to the monitor with
+the code intact. The loop polls the keyboard, so the CPU also runs slow
+cycles. We did not measure the CPU clock at the start of each transfer.
+
+During that sweep the dev14 `busdbg` ghost count rose from zero to one
+at `$010E`. Its counter checks a DMA request before the arbiter confirms
+ownership. In simulation a CPU write to `$010E` during that wait triggered
+the same warning while the motherboard still drove the bus. The UART
+log alone cannot tell whether the hardware event was a CPU write or an
+unintended write. Repeat the test with the updated counter and check
+`/DMA`, R/W and address direction at the connector.
+
+The B1 counter in `apple_bus_wrapper.sv` now waits for the arbiter to
+confirm ownership. `scripts/test_gs_dma_probe.py` checks delayed and
+denied grants, then injects two owned cycles with R/W low and no master
+driving the address. Both must count. This change affects diagnostics
+only. The board still ran dev14 for these tests.
+
+For expansion RAM we restored the Normal loop with `00/0304:29 7F`.
+The monitor showed distinct bytes at `02/0000.001F` and `3F/0000.001F`.
+We selected each bank at `$C037` and ran `300G` from bank zero. Seven
+reads per bank (107 bytes each, including overlapping reads) matched
+those dumps. `/M2SEL` stayed high. M2B0 read 0 in `$02` and 1 in `$3F`.
+The ghost count stayed at one. The PHI0 ringing count rose from one to
+two during the `$3F` run, with zero short edges. These checks cover only
+the sampled addresses on this RAM card.
+
+### Dev15 counter check
+
+F1.4.0dev15 includes the B1 ownership check. Full build
+`20261209T193010Z-f5f1bbc9-full` passed the development timing checks
+with +0.005 ns setup, +0.063 ns hold and +0.265 ns pulse-width slack.
+The tightest setup path runs from `sh_oe_tape_reg[31]` to
+`psram_oe_reg[0]` in the PSRAM driver. The image audit verified the
+bitstream, both ARM images and the Appletini firmware manifest.
+
+On the ROM 01 with B1, UART reported F1.4.0dev15 and Golden B2.0.8.
+We ran the dev14 Fast sequence five times in bank `$00`. Each run used
+the same 46 reads (555 bytes), including all lengths from 1 to 32 at
+`$0300`. We checked `busdbg` after every read.
+
+- All 230 reads (2,775 bytes) completed with the requested counts, no
+  DMA errors and the probe disarmed. All fixed bytes matched. Every
+  sample had `/M2SEL=1` and `M2B0=0`.
+- All 65 speed samples read `80`. The 60 counter samples showed CPU
+  progress throughout the runs. Space returned to the BASIC prompt.
+- The ghost count, PHI0 ringing, short edges, extra strobes and write
+  mismatches stayed at zero. Missing strobes and read mismatches had
+  already saturated before the first read.
+
+The dev14 warning did not recur. UART cannot establish whether the CPU
+or an undriven bus caused that earlier event, or measure the timing at
+the connector.
+
+To avoid typing the loop, we placed a 60-byte ProDOS BIN file named
+`FAST` on the empty, volatile SmartPort volume `RAM32`. From BASIC,
+`BRUN /RAM32/FAST` loads it at `$2000`. The first 28 bytes save `$C037`,
+select bank zero, copy the Fast loop to `$0300`, call it and restore
+the bank on return. The remaining bytes match the dev14 Fast loop.
+
+```text
+2000: AD 37 C0 48 A9 00 8D 37 C0 A2 1F BD 1C 20 9D 00
+2010: 03 CA 10 F7 20 00 03 68 8D 37 C0 60 AD 36 C0 48
+2020: 09 80 8D 36 C0 AD 36 C0 8D 20 03 EE 21 03 AD 00
+2030: C0 10 F2 2C 10 C0 68 8D 36 C0 60 EA
+```
+
 ### Probe registers
 
 | Word index | Address | Access | Fields |

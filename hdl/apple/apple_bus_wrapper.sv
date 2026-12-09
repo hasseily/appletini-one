@@ -37,9 +37,8 @@ module apple_bus_wrapper #(
     output logic [31:0]           dbg_tap_last,
     /*   dbg_ghost_write  {ghost writes[15:0], last ghost addr[15:0]}:
      *   owned-bus cycles (a master holds /DMA without driving address/R-W)
-     *   whose R/W still sampled LOW at the production data tap. Each count
-     *   is a cycle the motherboard decoded as a WRITE no master issued --
-     *   floating-bus residue matured into a rogue write. Must stay 0. */
+     *   whose R/W still sampled LOW at the production data tap. This
+     *   flags a possible write. It cannot show whether RAM changed. */
     output logic [31:0]           dbg_ghost_write,
     input  logic                  dbg_clear,
 
@@ -835,6 +834,9 @@ module apple_bus_wrapper #(
         {2'b0, phi0_maj_hist[2] ^ phi0_maj_hist[1]} +
         {2'b0, phi0_maj_hist[1] ^ phi0_maj_hist[0]};
     wire dbg_ringing = (dbg_hist_trans >= 3'd2);
+    // On B1 the request can precede /DMA by whole CPU cycles. Count
+    // only after the arbiter sees /DMA low and grants the client the bus.
+    wire dbg_dma_owned = board_b1 ? b1_client_owned : ab_write.assert_dma;
 
     logic        dbg_ring_prev_q;
     logic [15:0] dbg_ring_cnt_q;
@@ -879,7 +881,7 @@ module apple_bus_wrapper #(
              * residue only decays downward on this bus, so a low sample
              * here covers every possible low at the earlier DRAM CAS
              * decision point. */
-            if (data_phase_snap_bus && ab_write.assert_dma &&
+            if (data_phase_snap_bus && dbg_dma_owned &&
                 !ab_write.wr_addr_rw_en && !rw_clean) begin
                 if (dbg_ghost_cnt_q != 16'hFFFF) begin
                     dbg_ghost_cnt_q <= dbg_ghost_cnt_q + 16'd1;

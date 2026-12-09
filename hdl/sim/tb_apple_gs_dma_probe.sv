@@ -38,8 +38,10 @@ module tb_apple_gs_dma_probe;
     logic mb_drive = 1;
     always @(dma_n) if (!dma_n) mb_drive <= #30 1'b0; else mb_drive <= #1 1'b1;
     logic [15:0] cpu_addr = 16'h1234;
-    assign addr = mb_drive ? cpu_addr : 16'hzzzz;
-    assign rw = mb_drive ? 1'b1 : 1'bz;
+    logic cpu_rw = 1, inject_float = 0;
+    wire [31:0] ghost;
+    assign addr = mb_drive ? cpu_addr : (inject_float ? 16'h0123 : 16'hzzzz);
+    assign rw = mb_drive ? cpu_rw : (inject_float ? 1'b0 : 1'bz);
     logic data_drive = 0;
     always @(posedge phi0) data_drive <= #365 1'b1;
     always @(negedge phi0) data_drive <= #30 1'b0;
@@ -48,7 +50,12 @@ module tb_apple_gs_dma_probe;
     wire m2sel_n = !(addr[15:12] == 4'hC);
 
     globals::AppleBus_read ab_read;
-    globals::AppleBus_write probe_write, legacy_write, merged_write;
+    globals::AppleBus_write probe_write, legacy_write, merged_write, test_write;
+    // Model a faulty master that holds /DMA but fails to park the bus.
+    always_comb begin
+        test_write = probe_write;
+        if (inject_float) test_write.assert_dma = 1;
+    end
     apple_gs_dma_probe probe (
         .clk(clk), .rstn(rstn), .allowed(gs_allowed), .ab_read(ab_read),
         .data_tick(data_tick), .ab_write(probe_write), .go(go),
@@ -58,11 +65,11 @@ module tb_apple_gs_dma_probe;
     );
     apple_bus_write_arbiter #(.NUM_CLIENTS(2), .GS_MASTER_CLIENT(1)) arbiter (
         .inh_allowed(inh_allowed), .gs_master_allowed(gs_allowed),
-        .client_writes({probe_write, legacy_write}), .ab_write(merged_write)
+        .client_writes({test_write, legacy_write}), .ab_write(merged_write)
     );
     apple_bus_wrapper #(.EXTERNAL_BOARD_PADS(1'b1)) wrapper (
         .clk(clk), .rstn(rstn), .physical_bus_isolate(1'b0), .dbg_clear(1'b0),
-        .data_tick_out(data_tick),
+        .data_tick_out(data_tick), .dbg_ghost_write(ghost),
         .inh_allowed(inh_allowed), .gs_master_allowed(gs_allowed),
         .physical_slave_select_ok(1'b1), .physical_irq_allowed(1'b0),
         .gs_m2_qualify(1'b1), .m2sel_active_high(1'b0), .host_is_iiplus(1'b0),
@@ -216,11 +223,28 @@ module tb_apple_gs_dma_probe;
         if (error != 3'd4) $fatal(1, "a count of 33 must be refused");
         quiet("after counts");
 
-        // 4. No grant: the probe gives up without driving anything.
+        // 4. A CPU stack write while the probe waits for a grant belongs
+        // to the CPU, even if the request later succeeds.
+        cpu_addr = 16'h010E;
+        cpu_rw = 0;
+        grant = 0;
+        start(16'h0300, 6'd2);
+        repeat (3) @(negedge phi0);
+        if (!probe_write.assert_dma || dma_low || addr_dir || !mb_drive)
+            $fatal(1, "expected the CPU to own the bus while the probe waited");
+        grant = 1;
+        finish();
+        if (error != 0 || done_count != 2 || ghost !== 0)
+            $fatal(1, "delayed grant: error=%0d count=%0d ghost=%h", error, done_count, ghost);
+        quiet("delayed grant");
+
+        // No grant: the probe gives up without driving anything.
         grant = 0;
         start(16'h0800, 6'd2);
         finish();
         if (error != 3'd2) $fatal(1, "missing grant must time out, error %0d", error);
+        if (ghost !== 0) $fatal(1, "CPU write counted without grant: %h", ghost);
+        cpu_rw = 1;
         grant = 1;
         quiet("no grant");
 
@@ -265,6 +289,19 @@ module tb_apple_gs_dma_probe;
         gs_allowed = 0;
         finish();
         b1_valid = 1;
+
+        // 8. Keep the positive check: two owned cycles with undriven
+        // address/RW and residual R/W low must still trip the meter.
+        gs_allowed = 1;
+        repeat (4) @(posedge phi0);
+        if (ghost !== 0) $fatal(1, "unexpected ghost count before injection");
+        inject_float = 1;
+        repeat (2) @(posedge phi0);
+        @(negedge phi0);
+        #30 inject_float = 0;
+        quiet("after unparked cycles");
+        if (ghost !== 32'h0002_0123)
+            $fatal(1, "missed owned cycles with R/W low: %h", ghost);
 
         $display("TIMING dma_low=%0.1f dma_high=%0.1f addr_on=%0.1f addr_setup=%0.1f",
                  worst_dma_low, worst_dma_high, worst_addr_on, least_setup);

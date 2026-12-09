@@ -96,7 +96,8 @@ arbiter stays separate.
 One master may take a physical IIgs bus: the read probe in
 `hdl/apple/apple_gs_dma_probe.sv`. It exists to prove the B1 grant chain
 and `/DMA` timing at the connector before any other IIgs master is built.
-**It has not run on a IIgs.** The timings below come from simulation.
+The [ROM 01 bench run](#rom-01-bench-run) checked reads over UART.
+The timings below still come from simulation.
 
 The probe takes the bus, reads 1 to 32 bytes at consecutive addresses and
 gives the bus back. It drives `/DMA`, the address and R/W. R/W stays high.
@@ -190,16 +191,18 @@ after U434, `/DMA` at the connector, DIR_A, DIR_D and XCVR_OE#.
 
 1. Boot the IIgs to the monitor with the B1 card alone. `dma gs status`
    must show `fw_allowed=1 b1=1 iigs=1 fault=0 armed=0`.
-2. From the monitor set 1 MHz, write `00` to `$C037`, and store a known
-   pattern at `$0800`.
+2. From the monitor write `00` to `$C037` and store a known pattern at
+   `$0800`. Run the [test loop](#rom-01-bench-run) to hold 1 MHz.
 3. `dma gs read 0x0800 4`. Check the four bytes. On the scope check each
    row of the table above at the connector, that DIR_D never changes, and
    that the outgoing grant drops before `/DMA` and returns after `/DMA`
    is high again.
 4. Check that the address bus shows no contention where the card's
    drivers come on and where they go off.
-5. Write `E0` to `$C037` and read `$0400`. `/M2SEL` must read low for
-   these cycles, and the bytes must match the text screen.
+5. Tap Space to exit the loop. Write `E0` to `$C037`, restart the loop
+   with `300G` and read `$0400` over UART. `/M2SEL` must read low for
+   these cycles, and the bytes must match the text screen. Exit the
+   loop and restore the original DMA bank after the test.
 6. Repeat reads in a loop while the IIgs runs a program. It must carry on
    unharmed.
 7. Hold the incoming grant low, or put a DMA card in a lower slot and keep
@@ -212,6 +215,49 @@ after U434, `/DMA` at the connector, DIR_A, DIR_D and XCVR_OE#.
     `/DMA` and DIR_A must stay quiet.
 
 Repeat on a ROM 01 and a ROM 3 machine.
+
+### ROM 01 bench run
+
+On 2026-12-09 a B1 running F1.4.0dev14 completed 99 UART DMA reads
+(1,560 bytes) on a physical IIgs ROM 01. Each transfer reported the
+requested count, no error and `armed=0` afterward.
+
+| DMA bank | Reads | Bytes | `/M2SEL` | M2B0 | Check |
+|---|---:|---:|---:|---:|---|
+| `$00` | 50 | 592 | 1 | 0 | The pattern at `$0800` matched. Reads at `$0300` matched the monitor dump for every length from 1 to 32. |
+| `$E0` | 49 | 968 | 0 | 0 | The first eight bytes at `$0400`, then all 24 rows of 40 bytes, matched the Appletini text mirror. |
+
+The CPU counter at `$0321` changed between reads (`7F 4B 54 8C 3C`).
+The speed byte at `$0320` stayed at `00`. During the full screen check
+`busdbg` counted one PHI0 ringing event. Short edges, extra strobes,
+write mismatches and ghost writes stayed at zero. Missing strobes and
+read mismatches already stood at 65535 before the first transfer, so
+those counters could not show any change.
+
+The monitor showed `80 00` at `$C036.C037` even after `00/C036:00`.
+We used this loop from the ProDOS BASIC monitor (`CALL -151`) with
+scratch RAM at `$0300-$0321` and `$0800-$0807`. Record the original
+DMA bank first. Check the dump against the three lines before `300G`.
+
+```text
+00/C036.C037
+00/C037:00
+00/0800:5A A5 3C C3 00 FF 96 69
+300:AD 36 C0 48 29 7F 8D 36 C0 AD 36 C0
+30C:8D 20 03 EE 21 03 AD 00 C0 10 F2
+317:2C 10 C0 68 8D 36 C0 60 EA
+300.31F
+300G
+```
+
+The loop saves `$C036`, clears bit 7, copies the live speed register to
+`$0320` and increments `$0321`. Run `dma gs read 0x0320 2` several times
+while bank `$00` is selected. A keypress restores the saved speed and
+returns to the monitor. After the `$E0` test we pressed Space and wrote
+`00/C037:00`. The monitor again showed `80 00` at `$C036.C037`.
+
+Connector timing, contention, grant loss, reset during DMA, a second
+master, the A3 block and ROM 3 still need hardware checks.
 
 ### Probe registers
 

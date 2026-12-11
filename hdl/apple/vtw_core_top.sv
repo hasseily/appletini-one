@@ -426,7 +426,14 @@ module vtw_core_top (
     /* Interrupt merge: our own virtual cards' asserts reach the core
      * directly; the sampled physical line keeps real slot cards working.
      * ab_read.irq is the filtered LINE level (1 = released). */
-    wire core_irq_n = ab_read.irq & ~irq_assert_in;
+    /* Register the merged level. The card asserts pass the bus reset and
+     * permission gates first; unregistered, that chain ran on into the
+     * CPU's flag and state logic. An interrupt level may lag one clock. */
+    wire raw_core_irq_n = ab_read.irq & ~irq_assert_in;
+    logic core_irq_n = 1'b1;
+    always_ff @(posedge clk) begin
+        core_irq_n <= !rstn || raw_core_irq_n;
+    end
 
     // Select the CPU while both cores are in reset. A live control-register
     // write cannot change the running instruction.
@@ -495,7 +502,7 @@ module vtw_core_top (
     logic [7:0] acc_fast_wbyte_q, acc_fast_lbyte_q;
     logic acc_fast_valid_q, acc_fast_lvalid_q;
     logic acc_fast_low_q, acc_fast_region_q, acc_fast_stable_q;
-    logic [9:0] acc_fast_lphys_q;
+    logic acc_fast_laux_q;
     wire [7:0] acc_fast_data = acc_fast_low_q ? acc_fast_lbyte_q : acc_fast_wbyte_q;
     // The whole sampled words, offered to the CPU's own cache.
     logic [31:0] acc_fast_word_q, acc_fast_lword_q;
@@ -1186,6 +1193,7 @@ module vtw_core_top (
     logic       shadow_a_en;
     logic       shadow_a_we;
     logic       shadow_write_intent;
+    wire [3:0]  shadow_main_we, shadow_aux_we;
     logic [17:0] shadow_a_addr;
     logic [7:0] shadow_a_rdata;
     logic [31:0] shadow_a_rdata32;
@@ -1198,7 +1206,8 @@ module vtw_core_top (
         .clk(clk),
         .a_en(shadow_a_en),
         .a_addr(shadow_a_addr),
-        .a_we(shadow_write_intent),
+        .a_main_we(shadow_main_we),
+        .a_aux_we(shadow_aux_we),
         .a_wdata(shadow_wdata),
         .a_rdata(shadow_a_rdata),
         .a_rdata32(shadow_a_rdata32),
@@ -1669,7 +1678,7 @@ module vtw_core_top (
     wire [31:0] lane_word_data, lane_low_data;
     wire lane_word_valid, lane_low_valid, lane_map_valid;
     wire [25-TURBO_BYTE_INDEX_BITS:0] lane_word_tag;
-    wire [9:0] lane_low_phys;
+    wire lane_low_aux;
     wire [18:0] lane_map_entry;
     logic [25-TURBO_BYTE_INDEX_BITS:0] acc_fast_tag_q;
     wire cache_byte_fill = turbo_byte_fill || ra_fill_q || (ira_return_q && !rw_hold_q);
@@ -1681,7 +1690,7 @@ module vtw_core_top (
             acc_fast_lword_q <= lane_low_data;
             acc_fast_lbyte_q <= lane_low_byte;
             acc_fast_tag_q <= lane_word_tag;
-            acc_fast_lphys_q <= lane_low_phys;
+            acc_fast_laux_q <= lane_low_aux;
             acc_fast_map_q <= lane_map_entry;
             acc_fast_low_q <= acc_pin_addr[15:9] == 7'd0;
             acc_fast_region_q <= acc_pin_addr[23:16] == 8'h00;
@@ -1699,7 +1708,12 @@ module vtw_core_top (
     wire acc_snoop_hit = !acc_fast_low_q && acc_fast_valid_q &&
         acc_fast_tag_q == {acc_addr_q[15:TURBO_BYTE_INDEX_BITS], acc_fast_map_q[9:0]};
     wire acc_snoop_low_hit = acc_fast_low_q && acc_fast_lvalid_q &&
-        acc_fast_lphys_q == acc_fast_map_q[9:0];
+        acc_fast_laux_q == acc_fast_map_q[8];
+    wire turbo_write_address = (xstate_q == X_TURBO_DONE) && !cycle_rw_q;
+    // The full translation still authorizes the store. Start the low
+    // bank comparison without waiting for the bank 0/1 validity check.
+    wire legacy_write_aux = turbo_write_address ? turbo_write_phys_q[16] :
+                                                 cycle_xl_decoded_q[16];
     vtw_turbo_cache #(.BYTE_INDEX_BITS(TURBO_BYTE_INDEX_BITS)) turbo_cache_i (
         .clk(clk), .rstn(rstn), .invalidate(turbo_flush_all),
         .drop(cache_drop), .drop_addr(sh_addr[15:0]),
@@ -1728,13 +1742,14 @@ module vtw_core_top (
         .snoop_phys(shadow_write_addr),
         .snoop_data(shadow_wdata),
         .snoop_hit_addr(cycle_addr_q), .snoop_hit_page(legacy_write_addr[17:8]),
+        .snoop_hit_aux(legacy_write_aux),
         .snoop_pre(acc_store_port), .snoop_pre_hit(acc_snoop_hit),
         .snoop_pre_low_hit(acc_snoop_low_hit),
         .lane_addr(acc_pin_addr[15:0]),
         .lane_word_byte(lane_word_byte), .lane_word_data(lane_word_data),
         .lane_low_data(lane_low_data), .lane_word_valid(lane_word_valid),
         .lane_word_tag(lane_word_tag), .lane_low_byte(lane_low_byte),
-        .lane_low_valid(lane_low_valid), .lane_low_phys(lane_low_phys),
+        .lane_low_valid(lane_low_valid), .lane_low_aux(lane_low_aux),
         .lane_map_entry(lane_map_entry), .lane_map_valid(lane_map_valid)
     );
     /* The hold handshake needs the core parked in a completed memory
@@ -1832,7 +1847,6 @@ module vtw_core_top (
                           ra_issue || ira_issue;
     // Address selection depends only on the captured request. Completion
     // permission gates the write enable, not the RAM address or snoop tag.
-    wire turbo_write_address = (xstate_q == X_TURBO_DONE) && !cycle_rw_q;
     // A CPU store is never a scanner read or a read-ahead. The cache snoop
     // takes this address, without the three read sources in front of it.
     assign legacy_write_addr = turbo_write_address ? turbo_write_phys_q : xl_shadow_phys;
@@ -1850,13 +1864,27 @@ module vtw_core_top (
     // Decode the lane write strobes from the earlier request instead of
     // putting the same late invalidation on EN and every RAMB36 WE pin.
     // A read-ahead can borrow the waiting store's port before retirement.
+    // On that phase a store cannot commit, regardless of the tag hit.
     assign shadow_write_intent = !floating_scan_issue &&
-        (acc_store_port || (turbo_write_address && !ira_store_wait) ||
+        (acc_store_port || (turbo_write_address && retire_phase) ||
          (xstate_q == X_ROUTE && xl_is_write));
+    // Decode the store without the scan/read-ahead address mux. The
+    // translation of a shadow RAM store preserves its low byte.
+    wire [1:0] store_lane = acc_store_port ? acc_addr_q[1:0] : cycle_addr_q[1:0];
+    wire [3:0] store_mask = 4'b0001 << store_lane;
+    wire store_aux = acc_store_port ? acc_fast_map_q[8] : legacy_write_aux;
+    wire store_ram = shadow_write_intent && !shadow_write_addr[17];
+    assign shadow_main_we = store_ram && !store_aux ? store_mask : 4'b0;
+    assign shadow_aux_we  = store_ram &&  store_aux ? store_mask : 4'b0;
 `ifndef SYNTHESIS
-    always @(posedge clk) if (rstn && shadow_a_en)
+    always @(posedge clk) if (rstn && shadow_a_en) begin
         assert (shadow_write_intent === shadow_a_we)
             else $fatal(1, "Shadow write intent disagrees with retired request");
+        assert ({shadow_aux_we, shadow_main_we} ===
+                ((shadow_a_we && !shadow_a_addr[17]) ?
+                 (8'b1 << {shadow_a_addr[16], shadow_a_addr[1:0]}) : 8'b0))
+            else $fatal(1, "Shadow write mask disagrees with retired address");
+    end
 `endif
 
     always_ff @(posedge clk) begin

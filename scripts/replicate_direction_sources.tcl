@@ -10,8 +10,8 @@
 # a direction pad and also has loads outside that logic, it adds a twin
 # flip-flop of the same type with the same D, CE, reset and clock nets and the
 # same INIT. The twin has the same value as the original in every clock cycle.
-# Only the load pins inside the direction-pad logic move to the twin. The
-# placer can then put the twin beside the pads.
+# Only move a load if all of its paths end at Apple pads. A LUT in the
+# direction path may also drive thousands of internal register inputs.
 #
 # No logic function, state or bus phase changes. This is the replication that
 # phys_opt_design does after placement, done before placement.
@@ -41,6 +41,18 @@ namespace eval appletini_dir_twins {
         return 0
     }
 
+    proc only_apple_pads {pin} {
+        set ends [all_fanout -quiet -flat -endpoints_only -from $pin]
+        if {[llength $ends] == 0} {return 0}
+        foreach end $ends {
+            if {[get_property CLASS $end] ne "port" ||
+                ![regexp {^a2(fpga|ctrl)_} [get_property NAME $end]]} {
+                return 0
+            }
+        }
+        return 1
+    }
+
     proc run {} {
         variable ports
         variable ff_types
@@ -54,7 +66,7 @@ namespace eval appletini_dir_twins {
             error "Direction-source twins already exist."
         }
 
-        # Every pin on a path to the two pads.
+        # Membership alone does not exclude shared downstream LUTs.
         array set in_cone {}
         foreach pin [all_fanin -flat $pads] {
             set in_cone($pin) 1
@@ -80,7 +92,7 @@ namespace eval appletini_dir_twins {
             set other_loads 0
             foreach load [get_pins -quiet -leaf -of_objects $q_net \
                     -filter {DIRECTION == IN}] {
-                if {[info exists in_cone($load)]} {
+                if {[info exists in_cone($load)] && [only_apple_pads $load]} {
                     lappend cone_loads $load
                 } else {
                     incr other_loads
@@ -150,6 +162,9 @@ namespace eval appletini_dir_twins {
             if {[lsort $twin_loads] ne [lsort $cone_loads]} {
                 error "Twin loads differ from the moved loads: $twin"
             }
+            if {![only_apple_pads [get_pins $twin/Q]]} {
+                error "Direction-source twin reaches internal logic: $twin"
+            }
             foreach load $twin_loads {
                 if {![info exists in_cone($load)]} {
                     error "Twin drives a pin outside the direction logic: $load"
@@ -184,6 +199,16 @@ namespace eval appletini_dir_twins {
         resize_pblock $area -add {SLICE_X98Y20:SLICE_X113Y36}
         add_cells_to_pblock $area $twins
         puts "Direction-source twins in pblock_dir_twins: [llength $twins]"
+
+        # The soft pblock let the slot 5 enable follow its AXI inputs to
+        # X83Y41, missing DIR_A by 66 ps. Fix only its pad copy at the
+        # AXI-facing edge of the region. Leave the FF choice to the placer.
+        set slot5 [get_cells -quiet {apple_top_i/card_slot_enable_mask_q_reg[5]_dirtwin}]
+        if {[llength $slot5] != 1 || [lsearch -exact $twins $slot5] < 0} {
+            error "Expected one slot 5 enable twin for DIR_A."
+        }
+        set_property LOC SLICE_X98Y34 $slot5
+        puts "Slot 5 direction twin: $slot5 at [get_property LOC $slot5]"
     }
 }
 appletini_dir_twins::run

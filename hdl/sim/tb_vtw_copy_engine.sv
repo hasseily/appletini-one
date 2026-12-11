@@ -39,12 +39,15 @@ module tb_vtw_copy_engine;
 
     vtw_copy_engine dut (.*);
     vtw_shadow shadow (
-        .clk(clk), .a_en(1'b0), .a_addr(18'd0), .a_we(1'b0),
+        .clk(clk), .a_en(1'b0), .a_addr(18'd0), .a_main_we(4'b0), .a_aux_we(4'b0),
         .a_wdata(8'd0), .a_rdata(), .a_rdata32(),
         .b_en(sh_en), .b_addr(sh_addr), .b_we(sh_we),
         .b_wdata(sh_wdata[7:0]), .b_rdata(), .b_rdata32(sh_rdata),
         .b_word_we(sh_word_we), .b_wdata32(sh_wdata)
     );
+    always @(posedge clk) if (rstn && busy)
+        assert (sh_we === (dut.state_q == dut.SH_WRITE && !dut.cancelled))
+            else $fatal(1, "Copy write event changed its cancellation edge");
 
     initial begin
         #10000000;

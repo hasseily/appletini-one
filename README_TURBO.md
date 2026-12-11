@@ -37,15 +37,19 @@ second route stage. The shared fabric clock stays at about 133 MHz.
 - A 512-byte direct store holds zero page and the stack (pages 0 and 1)
   as 128 four-byte words in distributed RAM. The address itself selects
   the word, so these pages never evict each other and no longer compete
-  with code and data for the word cache. Each word keeps the physical
-  page of its fill, so a write updates only the bank the word was read
-  from; this keeps main and auxiliary pages apart under ALTZP. The store
-  has valid bits and invalidation rules like the word cache's. Code in
-  these pages gets no prefetch.
+  with code and data for the word cache. The index includes page bit 8.
+  Translation preserves the offset, so each word needs just one bank bit
+  to distinguish main from auxiliary RAM under ALTZP. Higher RamWorks
+  banks bypass shadow RAM. The store uses the word cache's invalidation
+  rules. Code in these pages gets no prefetch.
 
 A cache hit takes two fabric clocks: lookup captures the byte or write
 mapping and its tag, then execute checks the tag and completes the CPU
 cycle. A writable address hit commits its byte to shadow BRAM on that edge.
+The captured store selects the bank and byte lane early. The BRAM enable
+waits for retirement, so a pause, remap or host write can still block the
+store on that edge. The copy engine checks permission as it enters its
+shadow write state and uses the same event for the write and invalidation.
 Video and overlay writes use the direct renderer path described below.
 The word cache snoops every CPU shadow write. It updates a byte only
 when its physical read page matches the write page; this preserves distinct
@@ -117,6 +121,19 @@ at fabric speed. Renderer backpressure remains lossless. A separate BRAM
 mirror retains the latest byte for each dirty motherboard address and drains
 through the existing physical bus engine. Repeated writes may coalesce on
 the motherboard; Appletini's renderer receives every accepted write.
+
+The mirror accepts one byte per clock and holds it for one clock before
+writing the BRAM. Drain checks include both the new byte and the held byte.
+Each page has separate writer and scanner bits in distributed RAM. A
+difference marks the page dirty. The scanner clears the flag on selection
+unless a simultaneous write sets it again. The active flag follows the
+same rule for active writes only. Counters track dirty pages per bank and
+active pages across both banks.
+
+`scripts/test_vtw_video_path.py` matched the reference for 1,338,990
+clocks, including all 512 pages dirty at once. Standalone Vivado 2025.2
+synthesis used 265 LUTs and 121 registers, down from 3,027 and 1,162
+with the same input register. Both versions used 36 BRAM tiles.
 
 On ONE//e and physical //e hosts, TURBO now separates renderer capture from
 physical mirror urgency. Text/lores and MAIN HGR pages that the current

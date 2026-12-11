@@ -71,10 +71,11 @@ module vtw_turbo_cache #(
     input  logic [15:0] snoop_addr,
     input  logic [17:0] snoop_phys,
     input  logic [7:0]  snoop_data,
-    // The 65C02 store looks up its own hit from these two. They stay
-    // apart from snoop_addr so the 65816 address is not on that lookup.
+    // The 65C02 uses its own address for the hit lookup. Zero page and
+    // stack use the early bank bit, other pages use the full mapping.
     input  logic [15:0] snoop_hit_addr,
     input  logic [9:0]  snoop_hit_page,
+    input  logic        snoop_hit_aux,
     // A 65816 store brings hits it worked out from its lane sample.
     input  logic        snoop_pre,
     input  logic        snoop_pre_hit,
@@ -92,7 +93,7 @@ module vtw_turbo_cache #(
     output logic [25-BYTE_INDEX_BITS:0] lane_word_tag,
     output logic [7:0]  lane_low_byte,
     output logic        lane_low_valid,
-    output logic [9:0]  lane_low_phys,
+    output logic        lane_low_aux,
     output logic [18:0] lane_map_entry,
     output logic        lane_map_valid
 );
@@ -110,12 +111,12 @@ module vtw_turbo_cache #(
      * 6502 code, and in the shared word cache they both miss often and push
      * code out. Here each word of the two pages has its own place: 128
      * words, addressed directly, with no eviction. The valid bits and the
-     * invalidation are the same as for the word cache. The physical page of
-     * the fill is kept, so that a write snoops only the bank it was read
-     * from. Code in these pages gets no prefetch. */
+     * invalidation are the same as for the word cache. A shadow-backed
+     * access here preserves bits 15:0. The index includes page bit 8,
+     * leaving only the main/aux bit to distinguish physical words. */
     localparam int LOW_INDEX_BITS = 7;
     localparam int LOW_COUNT = 1 << LOW_INDEX_BITS;
-    (* ram_style = "distributed" *) logic [9:0] low_phys_mem [0:LOW_COUNT-1];
+    (* ram_style = "distributed" *) logic low_aux_mem [0:LOW_COUNT-1];
     logic [LOW_COUNT-1:0] low_valid_q;
     wire [31:0] low_word;
     wire low_page = (addr[15:9] == 7'd0);
@@ -127,12 +128,25 @@ module vtw_turbo_cache #(
     wire [LOW_INDEX_BITS-1:0] low_snoop_index = snoop_addr[8:2];
     wire [LOW_INDEX_BITS-1:0] low_hit_index = snoop_hit_addr[8:2];
     wire low_own_hit = snoop_hit_low && low_valid_q[low_hit_index] &&
-        low_phys_mem[low_hit_index] == snoop_hit_page;
+        low_aux_mem[low_hit_index] == snoop_hit_aux;
     wire low_snoop_hit = snoop_pre ? snoop_pre_low_hit : low_own_hit;
     wire low_fill = byte_fill && !snoop_select && fill_low;
 `ifndef SYNTHESIS
-    always @(posedge clk) if (rstn && snoop_write)
-        assert (snoop_select) else $fatal(1, "CPU cache store has no selected port");
+    always @(posedge clk) if (rstn) begin
+        if (low_fill && !hold)
+            assert (byte_phys[17] == 0 && byte_phys[15:8] == byte_addr[15:8])
+                else $fatal(1, "Low cache fill changed physical page");
+        if (snoop_write) begin
+            assert (snoop_select) else $fatal(1, "CPU cache store has no selected port");
+            if (snoop_low) begin
+                assert (snoop_phys[17] == 0 && snoop_phys[15:0] == snoop_addr)
+                    else $fatal(1, "Low store changed physical offset");
+                if (!snoop_pre)
+                    assert (snoop_hit_aux == snoop_phys[16] && snoop_hit_addr == snoop_addr)
+                        else $fatal(1, "Wrong low store bank or address");
+            end
+        end
+    end
 `endif
     logic [MAP_COUNT-1:0] map_valid_q;
     wire block = hold;
@@ -228,7 +242,7 @@ module vtw_turbo_cache #(
     assign lane_word_tag = word_tag_mem[lane_index];
     assign lane_low_byte = lane_low_word[8*lane_addr[1:0] +: 8];
     assign lane_low_valid = low_valid_q[lane_addr[8:2]];
-    assign lane_low_phys = low_phys_mem[lane_addr[8:2]];
+    assign lane_low_aux = low_aux_mem[lane_addr[8:2]];
     assign lane_map_entry = map_mem[lane_map_index];
     assign lane_map_valid = map_valid_q[lane_map_index];
 
@@ -242,7 +256,7 @@ module vtw_turbo_cache #(
             if (byte_fill && !snoop_select && !fill_low)
                 word_tag_mem[fill_index] <= {byte_addr[15:BYTE_INDEX_BITS], byte_phys[17:8]};
             if (low_fill)
-                low_phys_mem[low_fill_index] <= byte_phys[17:8];
+                low_aux_mem[low_fill_index] <= byte_phys[16];
         end
     end
 

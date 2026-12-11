@@ -1,0 +1,74 @@
+; ProDOS BIN, $2000. Launches a new boot. Exit with a motherboard reset.
+; E0 always has I/O. The boot master protects this 32-byte loop in aux RAM.
+    .setcpu "65816"
+    .a8
+    .i8
+    .code
+.ifdef SLOT_BOOT
+    ; Copy out of slot ROM before changing INTCXROM. The startup code runs
+    ; immediately below the protected loop and falls through into it.
+    sei
+    sep #$30
+    ldx #resident_end-setup-1
+copy_slot:
+    lda f:setup,x
+    sta f:$01BFE0-(loop-setup),x
+    dex
+    bpl copy_slot
+    jml $01BFE0-(loop-setup)
+.endif
+setup:
+    sei
+    sep #$30
+    lda f:$E0C036
+    and #$7F
+    sta f:$E0C036
+    lda f:$E0C035
+    and #$BF
+    sta f:$E0C035
+    sta f:$E0C002                 ; main reads
+    sta f:$E0C004                 ; main writes
+    sta f:$E0C000                 ; 80STORE off
+    sta f:$E0C008                 ; main zero page and stack
+    sta f:$E0C007                 ; reset-state internal Cx ROM
+    lda f:$E0C082                 ; ROM reads, language-card writes disabled
+.ifdef SLOT_BOOT
+    ; A menu handoff starts the selected disk. Invalidate the warm vector
+    ; checksum before the guest enters RESET (IIgs Technical Note 49).
+    lda f:$0003F3
+    sta f:$0003F4
+.endif
+.ifndef SLOT_BOOT
+    ldx #31
+copy:
+    lda loop,x
+    sta f:$01BFE0,x
+    dex
+    bpl copy
+.endif
+    lda #$E0
+    pha
+    plb                           ; all absolute I/O uses bank E0
+.ifndef SLOT_BOOT
+    jml $01BFE0
+.endif
+loop:
+    lda #$E0
+    sta a:$C037
+    lda a:$BFD4
+    lda a:$BFD5
+    ldx #0                        ; FPGA writes register number + 1 here
+command = *-1
+    dex
+    cpx #4
+    bcs loop                      ; zero means idle, only 1 through 4 can write
+    lda #0                        ; FPGA writes the value before the command
+payload = *-1
+    sta f:$E0C03C,x               ; long indexed store has no dummy I/O read
+    lda #0
+    sta f:$01BFE0+(command-loop)   ; consume once before the next handshake
+    bra loop
+resident_end:
+    .assert command-loop = 12, error, "wrong Sound GLU command offset"
+    .assert payload-loop = 19, error, "wrong Sound GLU data offset"
+    .assert *-loop = 32, error, "bank handoff loop must fit the protected window"

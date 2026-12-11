@@ -352,8 +352,8 @@ uint8_t appletini_config_ramworks_16mb(void) { return large_ram; }
 uint8_t smartport_service_has_pending(void) { return 0; }
 void smartport_service_poll(void) {}
 void apple_fb_load_get(apple_fb_load_t *load) { *load = (apple_fb_load_t){0}; }
-static uint32_t card_regs[256], boot_regs[8];
-static uint8_t c8_rom[512];
+static uint32_t card_regs[256], boot_regs[9];
+static uint8_t c8_rom[512], gs_rom[128];
 static XTime now_ticks, enabled_at;
 static unsigned ctrl_sticks,core_echo,core_writes,reset_writes,shadow_writes;
 static unsigned first_core_ctrl,first_core_target,slot7_hidden,restore_before_echo;
@@ -362,7 +362,7 @@ static uint8_t configured_ram, aux_write_sticks = 1U, isolated;
 static uint8_t expect_native_c3_before_release;
 static uint32_t reg_index(uint32_t address) { return (address-APPLE_DEBUG_BASE)/4U; }
 static uint32_t test_reg_read(uint32_t address) {
-    if(address>=BOOT_MENU_MMIO_BASE&&address<=BOOT_MENU_REG_C8_PATCH)
+    if(address>=BOOT_MENU_MMIO_BASE&&address<=BOOT_MENU_REG_GS_VTW)
         return boot_regs[(address-BOOT_MENU_MMIO_BASE)/4U];
     assert(reg_index(address)<256U);
     if(address==CARD_CTRL_VTW_STATUS_REG) {
@@ -380,7 +380,15 @@ static uint32_t test_reg_read(uint32_t address) {
     return card_regs[reg_index(address)];
 }
 static void test_reg_write(uint32_t address,uint32_t value) {
+    if(address==BOOT_MENU_REG_GS_VTW) {
+        boot_regs[8]=(boot_regs[8]&~1U)|(value&1U);
+        return;
+    }
     if(address==BOOT_MENU_REG_C8_PATCH) {
+        if(value & 0x20000U) {
+            gs_rom[(value>>8)&127U]=(uint8_t)value;
+            return;
+        }
         if(((value>>8)&511U)==BOOT_MENU_VTW_C8_GATE_OFFSET && !(value&255U) &&
            expect_native_c3_before_release)
             assert(c8_rom[BOOT_MENU_NATIVE_C3_OFFSET]==1);
@@ -433,6 +441,7 @@ uint8_t onee_service_isolation_confirmed(void) { return isolated; }
 void disk2_service_set_enabled(uint8_t enabled) { (void)enabled; }
 static void fixture(unsigned target) {
     memset(card_regs,0,sizeof(card_regs));memset(boot_regs,0,sizeof(boot_regs));
+    boot_regs[8]=BOOT_MENU_GS_VTW_SIGNATURE;
     memset(c8_rom,0,sizeof(c8_rom));now_ticks=enabled_at=0;
     ctrl_sticks=core_echo=1;core_writes=reset_writes=shadow_writes=0;
     first_core_ctrl=first_core_target=slot7_hidden=restore_before_echo=0;
@@ -452,6 +461,7 @@ static void fixture(unsigned target) {
     boot_menu_service_init();boot_regs[4]=target;
     vtw_service_init(0);vtw_service_set_enabled(1);
     vtw_service_prepare_boot_start();
+    assert((boot_regs[8]&1U) && memcmp(gs_rom,gs_vtw_slot_rom,sizeof(gs_vtw_slot_rom))==0);
     assert(g_vtw_boot_gate_armed && c8_rom[BOOT_MENU_VTW_C8_GATE_OFFSET]==1);
 }
 static void report(unsigned id,unsigned timeout) {
@@ -684,7 +694,20 @@ static void native_policy(void) {
     assert(!c8_rom[BOOT_MENU_NATIVE_C3_OFFSET]);
     puts("PASS production native C3 policy: fresh probe, delayed MMIO, physical aux, RAM off, warm repeats, vTW rollback, II+/GS/ONEe safety");
 }
-int main(void) { single_boot();failures();safety();native_policy();return 0; }
+static void gs_boot(void) {
+    fixture(1);
+    report(4,0);
+    boot_regs[8]|=4U;
+    vtw_service_poll();
+    assert(boot_menu_service_gs_vtw_available() && (boot_regs[8]&1U));
+    assert(g_state==VTW_ST_IDLE && !core_writes && !shadow_writes);
+    card_regs[reg_index(CARD_CTRL_GS_BOOT_REG)]=0x19000009U;
+    assert(vtw_service_session_active());
+    vtw_service_set_enabled(0);
+    assert(!(boot_regs[8]&1U) && card_regs[reg_index(CARD_CTRL_GS_BOOT_REG)]==CARD_CTRL_GS_BOOT_STOP);
+    puts("PASS B1 GS menu intent, ROM upload, GS session status and stop");
+}
+int main(void) { single_boot();failures();safety();native_policy();gs_boot();return 0; }
 '''
 
 

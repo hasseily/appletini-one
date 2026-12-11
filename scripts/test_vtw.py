@@ -631,12 +631,13 @@ def static_checks() -> None:
             "TransWarp tab must have help text")
     transwarp_draw = tabs_c[tabs_c.index("void config_menu_draw_transwarp"):]
     onee_row = transwarp_draw.find("if (onee_running != 0U) {")
-    iigs_row = transwarp_draw.find("} else if (machine_blocks != 0U) {")
+    iigs_row = transwarp_draw.find("} else if (iigs != 0U && !boot_menu_service_gs_vtw_available()) {")
     transwarp_toggle = menu_c[menu_c.index(
         "if (menu->item_focus == CONFIG_TRANSWARP_ITEM_ENABLE) {"):]
     require("(menu->onee_mode_state == CONFIG_MENU_ONEE_MODE_RUNNING)" in transwarp_draw and
             0 <= onee_row < iigs_row and
             '1U, "Accelerate the Apple II (ONE//e)"' in transwarp_draw and
+            '"Accelerate the Apple IIgs"' in transwarp_draw and
             transwarp_toggle.find('"ONE//e ALWAYS ENABLES TRANSWARP"') <
             transwarp_toggle.find("if (menu->usb_owned != 0U) {"),
             "ONE//e must show acceleration checked and locked, ahead of the "
@@ -812,6 +813,11 @@ def static_checks() -> None:
     require("vtw: trace=" in service and "vtw: io trail" in service and
             "vtw: pc trail" in service,
             "vtw status must print an event-frozen CPU and I/O trail")
+    require("localparam bit VTW_TRACE_HISTORY = 1'b0;" in top and
+            "VTW_TRACE_HISTORY ? vtw_pc_history : '0" in top and
+            "VTW_TRACE_HISTORY ? vtw_io_history : '0" in top and
+            "CARD_CTRL_VTW_TRACE_OMITTED_BIT" in service,
+            "the normal card image must omit the two large histories and report it")
     require("vtw: slowdown mask=" in service,
             "vtw status must surface the slowdown configuration")
     bmc = read("hdl/apple/boot_menu_card.sv")

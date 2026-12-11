@@ -14,7 +14,8 @@ and `AddSubBCD.sv` come from `hdl/core/apple_iigs/ports`. `AddrGen.sv` and
 
 Appletini makes three changes to `P65C816.sv`. It exposes the PC
 (`DEBUG_PC`) and the WAI/STP state (`BUS_ACTIVE`) to its bus controller.
-It samples NMI on each processor clock, including while a bus access stalls.
+It samples NMI on each processor clock, including while a bus access stalls,
+and retains the edge until the interrupt sequencer accepts it.
 
 Appletini makes one change to `mcode.sv`. `state_minus_one` was a net
 declared with an initial expression. With `SPLIT_READ=0` Vivado left it

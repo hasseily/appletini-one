@@ -1362,7 +1362,7 @@ module apple_top(
         end
     end
 
-    /* IIgs read probe (apple_gs_dma_probe). Its permission is separate
+    /* IIgs DMA probe (apple_gs_dma_probe). Its permission is separate
      * from machine_inh_allowed and opens /DMA and the address drivers for
      * that one client. It needs a validated B1, a confirmed IIgs with no
      * identity or slot-policy fault, and an arm word from the ARM. The
@@ -1372,9 +1372,24 @@ module apple_top(
     localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_CTRL = 8'hC8;
     localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_CMD  = 8'hC9;
     localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_DATA = 8'hCA;
+    localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_FAIL = 8'hCB;
+    localparam logic [7:0] GS_BOOT_CTRL = 8'hCC, GS_BOOT_FETCH = 8'hCD, GS_BOOT_COUNT = 8'hCE;
     localparam logic [15:0] GS_PROBE_ARM_KEY = 16'h65D3;
     logic        gs_probe_armed_q;
     logic        gs_probe_go_q;
+    logic [2:0]  gs_probe_mode_q;
+    wire [2:0]   gs_command_mode, gs_active_mode;
+    wire         gs_command_valid;
+    wire [7:0]   gs_scratch_data, gs_cpu_reads;
+    wire         gs_cpu_run, gs_cpu_valid, gs_cpu_rw, gs_cpu_vpa, gs_cpu_vda;
+    wire         gs_cpu_active, gs_cpu_ack;
+    wire [23:0]  gs_cpu_addr;
+    wire [7:0]   gs_cpu_wdata, gs_cpu_rdata;
+    wire [1:0]   gs_fail_reason;
+    gs_probe_command gs_command_i (
+        .word(as_common.wdata), .valid(gs_command_valid), .mode(gs_command_mode)
+    );
+    wire         gs_scratch_cycle, gs_write_attempted;
     logic [15:0] gs_probe_addr_q;
     logic [5:0]  gs_probe_count_q;
     logic [4:0]  gs_probe_index_q;
@@ -1383,6 +1398,11 @@ module apple_top(
     wire [5:0]   gs_probe_done_count;
     wire [9:0]   gs_probe_sample;
     globals::AppleBus_write gs_probe_ab_write;
+    globals::AppleBus_write gs_boot_bus;
+    wire gs_boot_busy, gs_boot_run, gs_boot_ack, gs_boot_write, gs_boot_finished, gs_vector_n;
+    wire [7:0] gs_boot_rdata, gs_boot_wdata;
+    wire [31:0] gs_boot_status, gs_boot_fetch, gs_boot_count;
+    wire gs_master_write = gs_boot_busy ? gs_boot_write : gs_scratch_cycle;
     logic physical_data_tick;
     wire gs_probe_host_ok = machine_identity_iigs && !machine_identity_fault &&
                             board_b1_valid && !onee_enable_effective &&
@@ -1390,9 +1410,20 @@ module apple_top(
     wire gs_probe_allowed = gs_probe_host_ok && gs_probe_armed_q;
     (* DONT_TOUCH = "TRUE" *) logic gs_probe_allowed_wrapper_q;
     wire gs_probe_ps_write = as_client.awvalid && (&as_common.wstrb);
+    wire gs_menu_launch;
+    logic gs_menu_start_q;
+    wire gs_menu_trigger = gs_menu_launch && gs_probe_host_ok && !gs_boot_busy &&
+                           !gs_probe_busy && !gs_probe_go_q && physical_ab_read.serve_en &&
+                           !physical_ab_read.m2sel && physical_ab_read.rw &&
+                           physical_ab_read.addr == 16'hBFD4;
+    wire gs_boot_command = gs_probe_ps_write && as_common.awaddr == GS_BOOT_CTRL;
+    wire gs_boot_start = gs_menu_start_q || (gs_boot_command && as_common.wdata == 32'h4753_1901 &&
+                         !gs_probe_busy && !gs_probe_go_q);
+    wire gs_boot_stop = gs_boot_command && as_common.wdata == 32'h4753_1900;
     always_ff @(posedge clk) begin
         gs_probe_go_q <= 1'b0;
-        if (!rstn[1] || !rstn[2] || !gs_probe_host_ok) begin
+        gs_menu_start_q <= 1'b0;
+        if (!rstn[1] || !rstn[2] || !physical_ab_read.res || !gs_probe_host_ok) begin
             gs_probe_armed_q <= 1'b0;
             gs_probe_allowed_wrapper_q <= 1'b0;
         end else begin
@@ -1400,27 +1431,56 @@ module apple_top(
             if (gs_probe_ps_write && as_common.awaddr == CARD_CTRL_REG_GS_PROBE_CTRL &&
                 as_common.wdata[31:16] == GS_PROBE_ARM_KEY)
                 gs_probe_armed_q <= as_common.wdata[0];
+            if (gs_boot_finished) gs_probe_armed_q <= 0;
+            if (gs_menu_trigger) begin
+                gs_probe_armed_q <= 1;
+                gs_menu_start_q <= 1;
+            end
         end
         // A command without permission still runs, so that the probe can
         // report it as denied. The probe drives nothing in that case.
         if (rstn[1] && gs_probe_ps_write &&
             as_common.awaddr == CARD_CTRL_REG_GS_PROBE_CMD &&
-            as_common.wdata[31] && !gs_probe_busy) begin
+            !gs_menu_trigger && !gs_menu_start_q &&
+            !gs_boot_busy && !gs_probe_busy && !gs_probe_go_q && gs_command_valid) begin
             gs_probe_addr_q <= as_common.wdata[15:0];
             gs_probe_count_q <= as_common.wdata[21:16];
+            gs_probe_mode_q <= gs_command_mode;
             gs_probe_go_q <= 1'b1;
         end
         if (gs_probe_ps_write && as_common.awaddr == CARD_CTRL_REG_GS_PROBE_DATA)
             gs_probe_index_q <= as_common.wdata[4:0];
     end
+    apple_gs_boot_master gs_boot_master_i (
+        .clk(clk), .rstn(rstn[1]), .start(gs_boot_start), .stop(gs_boot_stop),
+        .allowed(gs_probe_allowed && !vtw_enable_eff), .bus_in(physical_ab_read),
+        .data_tick(physical_data_tick),
+        .slot_reply(physical_slave_select_ok && ab_write_arb.wr_data_en),
+        .slot_data(ab_write_arb.wr_data),
+        .bus_out(gs_boot_bus), .write_cycle(gs_boot_write), .write_data(gs_boot_wdata),
+        .valid(gs_cpu_valid), .active(gs_cpu_active), .rw(gs_cpu_rw),
+        .vpa(gs_cpu_vpa), .vda(gs_cpu_vda), .vector_n(gs_vector_n),
+        .address(gs_cpu_addr), .wdata(gs_cpu_wdata), .run(gs_boot_run),
+        .ack(gs_boot_ack), .busy(gs_boot_busy), .finished(gs_boot_finished),
+        .rdata(gs_boot_rdata), .status(gs_boot_status),
+        .last_fetch(gs_boot_fetch), .transfers(gs_boot_count)
+    );
     apple_gs_dma_probe apple_gs_dma_probe_i (
         .clk(clk), .rstn(rstn[1]), .allowed(gs_probe_allowed),
         .ab_read(physical_ab_read), .data_tick(physical_data_tick),
         .ab_write(gs_probe_ab_write),
         .go(gs_probe_go_q), .start_addr(gs_probe_addr_q), .count(gs_probe_count_q),
+        .mode(gs_probe_mode_q), .active_mode(gs_active_mode),
+        .scratch_cycle(gs_scratch_cycle), .scratch_data(gs_scratch_data),
+        .cpu_run(gs_cpu_run), .cpu_valid(gs_cpu_valid), .cpu_rw(gs_cpu_rw),
+        .cpu_vpa(gs_cpu_vpa), .cpu_vda(gs_cpu_vda), .cpu_active(gs_cpu_active),
+        .cpu_addr(gs_cpu_addr), .cpu_wdata(gs_cpu_wdata), .cpu_ack(gs_cpu_ack),
+        .cpu_rdata(gs_cpu_rdata), .cpu_reads(gs_cpu_reads),
+        .write_attempted(gs_write_attempted),
         .busy(gs_probe_busy), .done(gs_probe_done), .error(gs_probe_error),
         .done_count(gs_probe_done_count),
-        .read_index(gs_probe_index_q), .read_sample(gs_probe_sample)
+        .read_index(gs_probe_index_q), .read_sample(gs_probe_sample),
+        .fail_reason(gs_fail_reason)
     );
     logic [31:0] sdd_stat_producer_ptr;
     logic [31:0] sdd_stat_records_written;
@@ -1595,7 +1655,14 @@ module apple_top(
         .rstn(rstn[1]),
         .physical_bus_isolate(physical_bus_output_isolate),
         .inh_allowed(machine_inh_allowed_wrapper_q && machine_inh_allowed),
-        .gs_master_allowed(gs_probe_allowed_wrapper_q && gs_probe_allowed),
+        // Fault, park, reset and ONE//e cut the pads through the direct
+        // isolate input. Keep that decode out of the permission path.
+        .gs_master_allowed(gs_probe_allowed_wrapper_q && gs_probe_armed_q &&
+                           machine_identity_iigs && !onee_enable_effective),
+        .gs_scratch_cycle(gs_master_write),
+        .gs_boot_write(gs_boot_busy && gs_boot_run && gs_boot_write),
+        .gs_scratch_data(gs_boot_busy ? gs_boot_wdata : gs_scratch_data),
+        .gs_mode(gs_boot_busy ? 3'd7 : gs_active_mode),
         .physical_slave_select_ok(physical_slave_select_ok),
         .sampled_rdy_n(physical_rdy_n),
         .sampled_rdy_fall_n(physical_rdy_fall_n),
@@ -2352,6 +2419,8 @@ module apple_top(
     end
 
     boot_menu_card boot_menu_card_i (
+        .gs_vtw_available(gs_probe_host_ok), .gs_vtw_busy(gs_boot_busy),
+        .gs_vtw_launch(gs_menu_launch),
         .accelerator_owns_bus(vtw_bus_owned && !onee_enable_effective),
         .clk(clk),
         .rstn(rstn[2]),
@@ -2471,9 +2540,15 @@ module apple_top(
     logic [15:0] vtw_dbg_sync_write_addr;
     logic [31:0] vtw_dbg_c000_context;
     logic [31:0] vtw_dbg_c000_counts;
-    logic [16*16-1:0] vtw_dbg_pc_trace;
-    logic [16*32-1:0] vtw_dbg_io_trace;
-    logic [31:0] vtw_dbg_trace_status;
+    // The full histories served the II+ keyboard investigation. With no
+    // register reader, synthesis removes both shift chains and the PC taps.
+    localparam bit VTW_TRACE_HISTORY = 1'b0;
+    wire [255:0] vtw_pc_history, vtw_dbg_pc_trace;
+    wire [511:0] vtw_io_history, vtw_dbg_io_trace;
+    wire [31:0] vtw_history_status, vtw_dbg_trace_status;
+    assign vtw_dbg_pc_trace = VTW_TRACE_HISTORY ? vtw_pc_history : '0;
+    assign vtw_dbg_io_trace = VTW_TRACE_HISTORY ? vtw_io_history : '0;
+    assign vtw_dbg_trace_status = VTW_TRACE_HISTORY ? vtw_history_status : 32'h8000_0000;
     logic [31:0] vtw_dbg_bus_faults;
 
     wire vtw_sh_addr_set = as_client.awvalid &&
@@ -2737,6 +2812,13 @@ module apple_top(
     );
 
     vtw_core_top vtw_core_top_i (
+        .gs_test_run((gs_cpu_run || gs_boot_run) && gs_probe_allowed && !vtw_enable_eff),
+        .gs_boot_run(gs_boot_run), .gs_vector_n(gs_vector_n),
+        .gs_test_valid(gs_cpu_valid), .gs_test_rw(gs_cpu_rw),
+        .gs_test_vpa(gs_cpu_vpa), .gs_test_vda(gs_cpu_vda), .gs_test_active(gs_cpu_active),
+        .gs_test_addr(gs_cpu_addr), .gs_test_wdata(gs_cpu_wdata),
+        .gs_test_ack(gs_boot_busy ? gs_boot_ack : gs_cpu_ack),
+        .gs_test_rdata(gs_boot_busy ? gs_boot_rdata : gs_cpu_rdata),
         .clk(clk),
         .rstn(rstn[1]),
         .enable(vtw_enable_eff),
@@ -2866,9 +2948,9 @@ module apple_top(
         .dbg_sync_write_addr(vtw_dbg_sync_write_addr),
         .dbg_c000_context(vtw_dbg_c000_context),
         .dbg_c000_counts(vtw_dbg_c000_counts),
-        .dbg_pc_trace(vtw_dbg_pc_trace),
-        .dbg_io_trace(vtw_dbg_io_trace),
-        .dbg_trace_status(vtw_dbg_trace_status),
+        .dbg_pc_trace(vtw_pc_history),
+        .dbg_io_trace(vtw_io_history),
+        .dbg_trace_status(vtw_history_status),
         .dbg_bus_faults(vtw_dbg_bus_faults)
     );
 
@@ -2938,7 +3020,7 @@ module apple_top(
     ) apple_bus_client_policy_gate_i (
         .client_enable(client_write_enable),
         .client_writes({
-            gs_probe_ab_write,
+            (gs_boot_busy ? gs_boot_bus : gs_probe_ab_write),
             onee_motherboard_ab_write,
             vtw_ab_write,
             brain_transplant_write,
@@ -2998,6 +3080,7 @@ module apple_top(
         // clients require the host grant even while ONE//e is selected.
         .inh_allowed(machine_inh_allowed),
         .gs_master_allowed(gs_probe_allowed),
+        .gs_scratch_cycle(gs_master_write),
         .client_writes(policy_gated_client_writes),
         .ab_write(ab_write_arb)
     );
@@ -3432,11 +3515,16 @@ module apple_top(
             case (as_common.araddr)
                 8'hC6: as_client_rdata_q <= board_status;
                 CARD_CTRL_REG_GS_PROBE_CTRL: as_client_rdata_q <=
-                    {27'd0, gs_probe_allowed, machine_identity_fault,
+                    {24'd0, 3'b111, gs_probe_allowed, machine_identity_fault,
                      board_b1_valid, machine_identity_iigs, gs_probe_armed_q};
                 CARD_CTRL_REG_GS_PROBE_CMD: as_client_rdata_q <=
-                    {gs_probe_busy, gs_probe_done, 3'd0, gs_probe_error,
-                     2'd0, gs_probe_done_count, 16'd0};
+                    {gs_probe_busy || gs_probe_go_q, gs_probe_done && !gs_probe_go_q,
+                     gs_write_attempted, gs_fail_reason, gs_probe_error,
+                     2'b00, gs_probe_done_count, 5'd0, gs_active_mode, gs_cpu_reads};
+                CARD_CTRL_REG_GS_PROBE_FAIL: as_client_rdata_q <= 32'd0;
+                GS_BOOT_CTRL: as_client_rdata_q <= gs_boot_status;
+                GS_BOOT_FETCH: as_client_rdata_q <= gs_boot_fetch;
+                GS_BOOT_COUNT: as_client_rdata_q <= gs_boot_count;
                 CARD_CTRL_REG_GS_PROBE_DATA: as_client_rdata_q <=
                     {11'd0, gs_probe_index_q, 6'd0, gs_probe_sample};
                 CARD_CTRL_REG_SLOT_ENABLE_MASK:   as_client_rdata_q <= card_slot_enable_mask_q;

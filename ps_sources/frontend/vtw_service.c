@@ -450,8 +450,13 @@ void vtw_service_set_disk2_config_enabled(uint8_t enable)
 
 void vtw_service_set_enabled(uint8_t enable)
 {
+    uint8_t was_enabled = g_intent_enabled;
     g_intent_enabled = (enable != 0U) ? 1U : 0U;
+    boot_menu_service_set_gs_vtw(g_intent_enabled);
     if (g_intent_enabled == 0U) {
+        if (was_enabled && boot_menu_service_gs_vtw_available() &&
+            (REG_READ(CARD_CTRL_GS_BOOT_REG) & 0x1FU))
+            REG_WRITE(CARD_CTRL_GS_BOOT_REG, CARD_CTRL_GS_BOOT_STOP);
         boot_menu_service_release_vtw_boot_gate();
         if (g_state != VTW_ST_IDLE) {
             vtw_session_stop("disabled");
@@ -831,7 +836,8 @@ uint8_t vtw_service_pace_divider(void)
 
 uint8_t vtw_service_session_active(void)
 {
-    return (g_state == VTW_ST_RUN || g_onee_running != 0U) ? 1U : 0U;
+    return g_state == VTW_ST_RUN || g_onee_running != 0U ||
+           (boot_menu_service_gs_vtw_available() && (REG_READ(CARD_CTRL_GS_BOOT_REG) & 1U));
 }
 
 static void vtw_onee_shutdown(uint8_t clear_speed_override)
@@ -1092,7 +1098,8 @@ void vtw_service_poll(void)
     if (boot_menu_service_host_bus_master_allowed() == 0U) {
         if (g_state != VTW_ST_IDLE) {
             vtw_session_stop("machine safety policy");
-        } else if (g_intent_enabled != 0U && g_announced_wait == 0U) {
+        } else if (g_intent_enabled != 0U && g_announced_wait == 0U &&
+                   !boot_menu_service_gs_vtw_available()) {
             uart_puts(g_uart_base,
                       "vtw: saved request blocked by host machine policy\r\n");
             g_announced_wait = 1U;
@@ -1394,6 +1401,20 @@ void vtw_service_uart_status(uint32_t uart_base)
         "none", "reserved", "C000-bit7", "internal-C600"
     };
 
+    if (boot_menu_service_gs_vtw_available()) {
+        uint32_t gs = REG_READ(CARD_CTRL_GS_BOOT_REG);
+        snprintf(line, sizeof(line),
+                 "vtw: IIgs 65816 %s, boot setting=%s, state=%lu error=%lu\r\n",
+                 (gs & 1U) ? "running" : "idle", g_intent_enabled ? "on" : "off",
+                 (unsigned long)((gs >> 1) & 15U), (unsigned long)((gs >> 5) & 7U));
+        vtw_status_puts(uart_base, line);
+        snprintf(line, sizeof(line), "vtw: last fetch=$%06lX physical transfers=%lu\r\n",
+                 (unsigned long)REG_READ(CARD_CTRL_GS_BOOT_FETCH_REG),
+                 (unsigned long)REG_READ(CARD_CTRL_GS_BOOT_COUNT_REG));
+        vtw_status_puts(uart_base, line);
+        return;
+    }
+
     snprintf(line, sizeof(line),
              "vtw: %s, session=%s, host-intent=%s, machine=%s\r\n",
              vtw_state_name(g_state),
@@ -1404,6 +1425,7 @@ void vtw_service_uart_status(uint32_t uart_base)
     vtw_status_puts(uart_base, line);
     snprintf(line, sizeof(line),
              "vtw: trace=%s reason=%s faults addr=%lu selfdata=%lu dmahigh=%lu\r\n",
+             (trace & CARD_CTRL_VTW_TRACE_OMITTED_BIT) ? "off" :
              (trace & CARD_CTRL_VTW_TRACE_FROZEN_BIT) ? "frozen" : "armed",
              trace_reason[(trace >> CARD_CTRL_VTW_TRACE_REASON_SHIFT) &
                           CARD_CTRL_VTW_TRACE_REASON_MASK],

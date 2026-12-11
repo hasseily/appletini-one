@@ -250,6 +250,7 @@
  * PC_TRACE packs two 16-bit instruction-fetch PCs per register, newest in
  * the low half of register 0. */
 #define CARD_CTRL_VTW_TRACE_STATUS_REG      CARD_CTRL_REG_ADDR(0x80U)
+#define CARD_CTRL_VTW_TRACE_OMITTED_BIT     (1UL << 31)
 #define CARD_CTRL_VTW_BUS_FAULTS_REG        CARD_CTRL_REG_ADDR(0x81U)
 #define CARD_CTRL_VTW_IO_TRACE_REG(n)       CARD_CTRL_REG_ADDR(0x82U + (n))
 #define CARD_CTRL_VTW_PC_TRACE_REG(n)       CARD_CTRL_REG_ADDR(0x92U + (n))
@@ -497,19 +498,39 @@
 #define CARD_CTRL_SOFTSW_RAMWORKS_BANK_SHIFT  14U
 #define CARD_CTRL_SOFTSW_RAMWORKS_BANK_MASK   0xFFU
 
-/* IIgs read probe (hdl/apple/apple_gs_dma_probe.sv). B1 boards only.
+/* IIgs DMA probe (hdl/apple/apple_gs_dma_probe.sv). B1 boards only.
  * CTRL write: key in 31:16, bit 0 arms. The FPGA arms only on a valid B1
  *   with a confirmed IIgs and no fault, and disarms when any of those go.
- * CTRL read:  4 allowed, 3 identity fault, 2 valid B1, 1 IIgs, 0 armed.
- * CMD write:  31 go, 21:16 count (1 to 32), 15:0 first address.
- * CMD read:   31 busy, 30 done, 26:24 error, 21:16 bytes read.
+ * CTRL read:  7 banked CPU, 6 extended, 5 scratch, 4 allowed, 3 fault, 2 B1, 1 IIgs, 0 armed.
+ * CMD write:  31 go, 30:22 zero for reads, 21:16 count, 15:0 address.
+ *             Diagnostics require an exact command word.
+ * CMD read:   31 busy, 30 done, 29 write attempted, 26:24 error, 21:16 count.
+ *             10:8 accepted mode, 7:0 uncached CPU read count.
  * DATA write: sample index. DATA read: 9 M2B0, 8 /M2SEL, 7:0 byte. */
+enum gs_probe_mode {
+    GS_PEEK, GS_SCRATCH, GS_BLOCK, GS_BANK, GS_HANDOFF, GS_CPU, GS_BANKCPU
+};
 #define CARD_CTRL_GS_PROBE_CTRL_REG        CARD_CTRL_REG_ADDR(0xC8U)
 #define CARD_CTRL_GS_PROBE_CMD_REG         CARD_CTRL_REG_ADDR(0xC9U)
 #define CARD_CTRL_GS_PROBE_DATA_REG        CARD_CTRL_REG_ADDR(0xCAU)
 #define CARD_CTRL_GS_PROBE_ARM_KEY         0x65D30000UL
 #define CARD_CTRL_GS_PROBE_ARM_BIT         (1UL << 0)
 #define CARD_CTRL_GS_PROBE_ALLOWED_BIT     (1UL << 4)
+#define CARD_CTRL_GS_PROBE_SCRATCH_CAP     (1UL << 5)
+#define CARD_CTRL_GS_PROBE_SCRATCH_CMD     0xED090340UL
+#define CARD_CTRL_GS_PROBE_EXTENDED_CAP    (1UL << 6)
+#define CARD_CTRL_GS_PROBE_BLOCK_CMD       0xD11822F8UL
+#define CARD_CTRL_GS_PROBE_BANK_CMD        0xD2090340UL
+#define CARD_CTRL_GS_PROBE_HANDOFF_CMD     0xD31822F8UL
+#define CARD_CTRL_GS_PROBE_CPU_CMD         0xD41822F8UL
+#define CARD_CTRL_GS_PROBE_BANKCPU_CAP     (1UL << 7)
+#define CARD_CTRL_GS_PROBE_BANKCPU_CMD     0xD51822F8UL
+#define CARD_CTRL_GS_BOOT_REG              CARD_CTRL_REG_ADDR(0xCCU)
+#define CARD_CTRL_GS_BOOT_FETCH_REG        CARD_CTRL_REG_ADDR(0xCDU)
+#define CARD_CTRL_GS_BOOT_COUNT_REG        CARD_CTRL_REG_ADDR(0xCEU)
+#define CARD_CTRL_GS_BOOT_START            0x47531901UL
+#define CARD_CTRL_GS_BOOT_STOP             0x47531900UL
+#define CARD_CTRL_GS_PROBE_ATTEMPTED_BIT   (1UL << 29)
 #define CARD_CTRL_GS_PROBE_GO_BIT          (1UL << 31)
 #define CARD_CTRL_GS_PROBE_BUSY_BIT        (1UL << 31)
 #define CARD_CTRL_GS_PROBE_DONE_BIT        (1UL << 30)

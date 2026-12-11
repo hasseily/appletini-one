@@ -5467,6 +5467,12 @@ void config_menu_set_vtw_enabled(config_menu_t *menu, uint8_t enable)
         return;
     }
     enable = enable ? 1U : 0U;
+    if (enable && menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
+        boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS &&
+        !boot_menu_service_gs_vtw_available()) {
+        config_menu_set_status(menu, 1U, "IIgs acceleration requires a confirmed B1");
+        return;
+    }
     if (enable != 0U && config_menu_ad8088_active(menu)) {
         config_menu_set_status(menu, 1U,
             "DISABLE SLOT 5 AD8088 BEFORE TRANSWARP");
@@ -5482,7 +5488,7 @@ void config_menu_set_vtw_enabled(config_menu_t *menu, uint8_t enable)
     config_menu_save_settings(menu);
     config_menu_set_status(menu, menu->vtw_enabled,
                            menu->vtw_enabled != 0U ?
-                               "TRANSWARP ON - //E ACCELERATED" :
+                               "TRANSWARP ENABLED FOR BOOT" :
                                "TRANSWARP OFF - CTRL-RESET TO RESUME");
 }
 
@@ -5891,6 +5897,9 @@ static uint32_t config_menu_tab_item_count(const config_menu_t *menu)
     case CONFIG_TAB_APPLICARD:
         return 3U;
     case CONFIG_TAB_TRANSWARP:
+        if (boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS &&
+            menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING)
+            return 1U;
         return CONFIG_TRANSWARP_ITEM_COUNT;
     case CONFIG_TAB_RAM:
         return 3U;

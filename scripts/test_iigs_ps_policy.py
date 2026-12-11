@@ -58,10 +58,15 @@ def test_machine_policy_is_fail_closed() -> None:
             "CARD_MACHINE_MODE_IIGS" in probe,
             "the IIgs probe needs a B1 board, a IIgs and valid identity")
     uart = read("uart_control.c")
-    gs_read = function(uart, "gs_probe_read")
-    require("boot_menu_service_gs_probe_allowed() == 0U" in gs_read and
-            gs_read.count("CARD_CTRL_GS_PROBE_ARM_KEY") >= 3,
-            "the UART probe must check the B1 gate and disarm after each read")
+    transfer = function(uart, "gs_probe_transfer")
+    require("boot_menu_service_gs_probe_allowed() == 0U" in transfer and
+            transfer.count("CARD_CTRL_GS_PROBE_ARM_KEY") >= 3 and
+            "CARD_CTRL_GS_PROBE_SCRATCH_CAP" in transfer and
+            "CARD_CTRL_GS_PROBE_ATTEMPTED_BIT" in transfer and
+            "if (argc == 3) {" in uart and
+            'if (str_ieq(argv[2], "scratch")) mode = GS_SCRATCH;' in uart and
+            "CARD_CTRL_GS_PROBE_EXTENDED_CAP" in transfer,
+            "the B1 probe must disarm per command and accept no scratch arguments")
     observe = function(source, "machine_observe_status")
     require("CARD_CTRL_IIGS_PROFILE_ID_FAULT_BIT" in observe and
             "BOOT_MENU_MACHINE_ID_FAULT" in observe,
@@ -231,6 +236,134 @@ def test_automatic_policy_before_reset_release() -> None:
             and main.index("vtw_service_prepare_boot_start();") <
                 main.index("card_control_mark_cpu0_ready();"),
             "prepare the ROM before releasing the CPU")
+
+
+def test_native_scratch_probe() -> None:
+    compiler = Path(os.environ["CC"]) if "CC" in os.environ else find_native_c_compiler()
+    require(compiler is not None, "set CC to a native C compiler to run the probe test")
+    uart = read("uart_control.c")
+    code = r"""
+#include <assert.h>
+#include "card_control_regs.h"
+static unsigned armed, index_q, attempts, commands, fault, test_mode;
+static uint32_t status;
+static unsigned boot_menu_service_gs_probe_allowed(void) { return fault != 1; }
+static uint32_t REG_READ(uint32_t reg)
+{
+    if (reg == CARD_CTRL_GS_BOOT_REG) return fault == 15 ? 0x19000009U : 0x19000000U;
+    static const uint8_t seed[] = {0xD3,0x6C,0x96,0x39,0x5A,0xC6,0x69,0x93,0x2C};
+    static const uint8_t program[] = {
+        0xD3,0x6C,0x96,0xB0,0x18,0xFB,0xAF,0x0B,0x23,0,0x49,0xFF,
+        0x8F,0x0B,0x23,0,0xEA,0x80,0xFE,0x5A,0xC6,0x69,0x93,0x2C
+    };
+    if (reg == CARD_CTRL_GS_PROBE_CTRL_REG)
+        return (fault == 2 ? 32 : fault == 13 ? 96 : 224) | (armed && fault != 3 ? 16 : 0);
+    if (reg == CARD_CTRL_GS_PROBE_CMD_REG) return status;
+    if (test_mode > 1) {
+        assert(reg == CARD_CTRL_GS_PROBE_DATA_REG && !armed && index_q < 24);
+        if (test_mode == GS_BANK) {
+            if (index_q >= 9) return 0x1E0U + index_q + (attempts && fault == 11);
+            return 0x100 | (index_q == 4 ? 0xB1 : seed[index_q]);
+        }
+        uint32_t b = program[index_q];
+        if (test_mode == GS_BANKCPU) {
+            if (index_q == 3) b = 0xB6;
+            if (index_q == 20) b = attempts ? 0xA5 : 0x5A;
+            if (index_q == 7) b = (attempts && fault == 14) ? 0 : 0xFA;
+            return 0x100 | b;
+        }
+        if (index_q == 3) b = test_mode == GS_CPU ? 0x16 : test_mode == GS_HANDOFF ? 0x48 : 0xB0;
+        if (attempts && ((test_mode == GS_CPU && index_q == 19) ||
+            (test_mode == GS_BLOCK && index_q >= 4 && index_q < 20))) b ^= 0xFF;
+        return 0x100 | b;
+    }
+    assert(reg == CARD_CTRL_GS_PROBE_DATA_REG && !armed && index_q < 9);
+    if (fault == 4 && index_q == 8) return 0x100;
+    if (fault == 5 && index_q == 1) return seed[index_q];
+    if (fault == 6 && attempts && index_q == 0) return 0x100;
+    return 0x100 | (attempts && index_q == 4 ? 0xA5 : seed[index_q]);
+}
+static void REG_WRITE(uint32_t reg, uint32_t value)
+{
+    if (reg == CARD_CTRL_GS_PROBE_CTRL_REG) {
+        assert((value & ~1U) == 0x65D30000U);
+        assert(armed != (value & 1U));
+        armed = value & 1U;
+    } else if (reg == CARD_CTRL_GS_PROBE_CMD_REG) {
+        assert(armed && ++commands <= 2);
+        if (test_mode > 1) {
+            static const uint32_t words[] = {0,0,0xD11822F8U,0xD2090340U,0xD31822F8U,0xD41822F8U,0xD51822F8U};
+            status = test_mode == GS_BANK ? 0x40120000U : 0x40180000U;
+            if (commands == 1) {
+                assert(value == (test_mode == GS_BANK ? 0x80120340U : 0x801822F8U));
+            } else {
+                assert(value == words[test_mode] && ++attempts == 1);
+                status |= test_mode << 8;
+                if (test_mode != GS_HANDOFF) status |= 0x20000000U;
+                if (test_mode == GS_CPU) status |= fault == 12 ? 12U : 13U;
+                if (test_mode == GS_BANKCPU) status |= 28U;
+            }
+        } else if (commands == 1) {
+            assert(value == 0x80090340U);
+            status = 0x40090000U;
+        } else {
+            assert(value == 0xED090340U && ++attempts == 1);
+            status = 0x60090100U;
+            if (fault == 7) status = 0x40090000U; /* stale read */
+            if (fault == 8) status = 0x80000000U; /* timeout */
+            if (fault == 9) status = 0x45090000U; /* changed marker */
+            if (fault == 10) status = 0x63000000U; /* grant lost */
+        }
+    } else {
+        assert(reg == CARD_CTRL_GS_PROBE_DATA_REG && !armed);
+        index_q = value;
+    }
+}
+"""
+    code += function(uart, "gs_probe_transfer") + function(uart, "gs_probe_diagnostic")
+    code += r"""
+int main(void)
+{
+    static const int expected[] = {9,-1,-1,-1,-5,-5,-6,-8,-8,-5,-3};
+    uint16_t samples[32];
+    for (fault = 0; fault < sizeof(expected)/sizeof(*expected); fault++) {
+        status = attempts = commands = 0;
+        assert(gs_probe_diagnostic(GS_SCRATCH, samples) == expected[fault]);
+        assert(!armed && attempts == (fault == 0 || fault >= 6));
+    }
+    status = 0;
+    commands = 0;
+    assert(gs_probe_transfer(0x0341, 9, samples, 1) == -1);
+    assert(gs_probe_transfer(0x0340, 8, samples, 1) == -1);
+    assert(!armed && !commands);
+    for (test_mode = GS_BLOCK; test_mode <= GS_BANKCPU; test_mode++) {
+        fault = commands = attempts = status = 0;
+        assert(gs_probe_diagnostic(test_mode, samples) == (test_mode == GS_BANK ? 18 : 24));
+        assert(!armed && commands == 2 && attempts == 1);
+    }
+    test_mode = GS_BANK;
+    fault = 11;
+    commands = attempts = 0;
+    assert(gs_probe_diagnostic(test_mode, samples) == -6);
+    test_mode = GS_CPU;
+    fault = 12;
+    commands = attempts = 0;
+    assert(gs_probe_diagnostic(test_mode, samples) == -7);
+    assert(!armed);
+    test_mode = GS_BANKCPU;
+    fault = 13;
+    commands = attempts = status = 0;
+    assert(gs_probe_diagnostic(test_mode, samples) == -1 && !armed && !commands);
+    fault = 14;
+    assert(gs_probe_diagnostic(test_mode, samples) == -6 && !armed);
+    fault = 15;  /* Independent reads must not disarm a running cache-off boot. */
+    attempts = commands = 0;
+    armed = 1;
+    assert(gs_probe_transfer(0x800, 1, samples, GS_PEEK) == -1 && armed && !commands);
+    return 0;
+}
+"""
+    run_native_test(compiler, code, "gs_probe")
 
 
 def test_native_slot_policy() -> None:
@@ -439,9 +572,13 @@ int main(void)
     return 0;
 }
 """
+    run_native_test(compiler, code, "iigs_policy")
+
+
+def run_native_test(compiler: Path, code: str, name: str) -> None:
     with TemporaryDirectory() as tmp:
-        source = Path(tmp) / "iigs_policy.c"
-        executable = Path(tmp) / "iigs_policy.exe"
+        source = Path(tmp) / (name + ".c")
+        executable = Path(tmp) / (name + ".exe")
         source.write_text(code, encoding="utf-8")
         env = dict(os.environ, PATH=str(compiler.parent) + os.pathsep + os.environ.get("PATH", ""))
         subprocess.run([str(compiler), "-std=c11", "-Wall", "-Wextra", "-Werror",
@@ -458,6 +595,7 @@ TESTS = [
     test_vtw_and_ad8088_recheck_policy_while_running,
     test_onee_bypass_requires_full_isolation,
     test_automatic_policy_before_reset_release,
+    test_native_scratch_probe,
     test_native_slot_policy,
 ]
 

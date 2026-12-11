@@ -48,9 +48,13 @@ module apple_bus_wrapper #(
      * assert a bus-contention event. vTW bus takeover is supported on both
      * identified //e and II/II+ hosts. */
     input  logic                  inh_allowed,
-    /* Separate permission for the IIgs read probe on a B1. It opens /DMA
-     * and the address and R/W drivers only: never INH, never data. */
+    /* The IIgs probe has no INH or general data permission. Only
+     * the bounded B1 diagnostic cycles below may drive data. */
     input  logic                  gs_master_allowed = 1'b0,
+    input  logic                  gs_scratch_cycle = 1'b0,
+    input  logic                  gs_boot_write = 1'b0,
+    input  logic [7:0]            gs_scratch_data = 8'd0,
+    input  logic [2:0]            gs_mode = 3'd0,
     /* Final physical-pad policy. The upstream physical arbiter already
      * filters each card, but these direct facts keep stale or merged records
      * from enabling GS data or IRQ drive. */
@@ -380,6 +384,7 @@ module apple_bus_wrapper #(
      * Sparse AD8088 motherboard-RAM writes are different: the IIe DRAM
      * captures them at CAS, before the ordinary card-response window opens.
      * wr_dma_data_en therefore arms a dedicated window entirely inside PH0.
+     * The B1 scratch write shares that start and holds through PH0 fall.
      * It shares the final LUT override input with the II+ read hold, leaving
      * every existing data-enable truth-table entry unchanged when inactive. */
     // Address and R/W drive only while an arbiter client explicitly requests
@@ -436,9 +441,8 @@ module apple_bus_wrapper #(
         end
     end
 
-    /* A GS-qualified cycle always needs the current slot select. Only legacy
-     * hosts can own physical DMA, and their grant gates emit and override
-     * below. Keep the grant FSM off the GS reply-select path to DIR_D. */
+    /* A GS slot reply always needs the current slot select. The scratch
+     * write uses the DMA window and never uses the reply path. */
     wire physical_data_en_safe =
         physical_data_en_q &&
         (!physical_ownership_dependent_q || inh_allowed) &&
@@ -458,15 +462,33 @@ module apple_bus_wrapper #(
     logic [5:0] dma_write_phase_q;
 
     wire phi0_clean_rise = phi0_clean && !phi0_clean_q;
-    wire dma_write_request = ab_write.wr_dma_data_en && addr_rw_requested &&
-                             (!board_b1 || b1_client_owned) && !ab_write.wr_rw;
+    // Independent address and data limits at the final physical wrapper.
+    // No CPU or UART payload reaches this path unchecked.
+    wire gs_target_ok =
+        (gs_mode == 7 && gs_boot_write) ||
+        (gs_mode == 1 && ab_write.wr_addr == 16'h0344 && gs_scratch_data == 8'hA5) ||
+        (gs_mode == 2 && ab_write.wr_addr >= 16'h22FC && ab_write.wr_addr <= 16'h230B) ||
+        (gs_mode == 3 && ab_write.wr_addr == 16'hC037 && gs_scratch_data[7:1] == 0) ||
+        (gs_mode == 5 && ab_write.wr_addr == 16'h230B && gs_scratch_data == 8'hA5) ||
+        (gs_mode == 6 && ((ab_write.wr_addr == 16'hC037 && gs_scratch_data[7:1] == 0) ||
+                          ab_write.wr_addr == 16'h230B ||
+                          (ab_write.wr_addr == 16'h230C && gs_scratch_data == 8'hA5)));
+    wire gs_scratch_request = gs_scratch_cycle && gs_master_allowed &&
+        board_b1 && !inh_allowed && ab_write.assert_dma &&
+        ab_write.wr_addr_rw_en && !ab_write.wr_rw && gs_target_ok;
+    wire dma_write_request = (ab_write.wr_dma_data_en || gs_scratch_request) &&
+                             addr_rw_requested && (!board_b1 || b1_client_owned) &&
+                             !ab_write.wr_rw;
 
     /* At 133.333 MHz, the IOB + two synchronizer flops make phi0_clean_rise
      * visible 22.5..30 ns after the slot edge. Eighteen more clocks plus the
      * output path put data at the slot about 159..174 ns after PH0 rises:
      * later than the 155 ns bus-turnaround floor and before the 210 ns CAS
-     * setup deadline. Releasing at clock 40 lands around 333..345 ns, safely
-     * after CAS+55 ns and well before PH0 falls, including the long cycle.
+     * setup deadline. The II+/IIe release at clock 40 lands around 333..345 ns,
+     * after CAS+55 ns and before PH0 falls. IIgs Table 8-11 allows the
+     * same start (100 ns minimum) but requires 10 ns hold after PH0 falls.
+     * On IIgs, stop the counter at 40 and release on synchronized fall,
+     * including on stretched cycles. The raw grant still kills the pads.
      *
      * The same final-LUT input retains the established II+ saved-byte read
      * hold. The two uses cannot overlap: a DMA write owns address/R-W while a
@@ -499,8 +521,10 @@ module apple_bus_wrapper #(
                         data_override_q <= 1'b1;
                     end
                     if (dma_write_phase_q == 6'(DMA_WRITE_END_CLKS)) begin
-                        dma_write_phase_q <= 6'd0;
-                        data_override_q   <= 1'b0;
+                        if (!gs_scratch_cycle || !phi0_clean) begin
+                            dma_write_phase_q <= 6'd0;
+                            data_override_q   <= 1'b0;
+                        end
                     end else begin
                         dma_write_phase_q <= dma_write_phase_q + 6'd1;
                     end
@@ -536,9 +560,10 @@ module apple_bus_wrapper #(
     wire iiplus_read_hold_active =
         host_is_iiplus && data_override_q && data_override_saved_q &&
         iiplus_read_hold_allowed;
-    wire data_override_safe =
-        data_override_q &&
-        (data_override_saved_q ? iiplus_read_hold_allowed : inh_allowed);
+    wire gs_write_enable = gs_scratch_cycle && gs_master_allowed &&
+                           board_b1 && rstn && phi0_clean;
+    wire data_override_safe = data_override_q &&
+        (data_override_saved_q ? iiplus_read_hold_allowed : (inh_allowed || gs_write_enable));
 
     /* The direction-output route is bounded in the XDC so the asynchronous
      * raw-PHI0 release remains placement-independent. Keep this one gate at
@@ -565,6 +590,7 @@ module apple_bus_wrapper #(
         .O(apple_data_enable)
     );
     wire [7:0] apple_data_out =
+        gs_scratch_cycle ? gs_scratch_data :
         iiplus_read_hold_active ? iiplus_read_data_q : physical_data_q;
     wire dbg_data_enable = !physical_bus_isolate &&
         (!board_b1 || !physical_addr_rw_en_q || b1_client_owned) &&
@@ -573,7 +599,8 @@ module apple_bus_wrapper #(
 
     assign apple_data_pin = apple_data_enable ? apple_data_out : 8'hzz;
     assign apple_addr_pin = apple_addr_rw_enable ? ab_write.wr_addr : 16'hzzzz;
-    assign apple_rw_pin   = apple_addr_rw_enable ? ab_write.wr_rw   : 1'hz;
+    assign apple_rw_pin   = apple_addr_rw_enable ?
+        (inh_allowed ? ab_write.wr_rw : !gs_scratch_request) : 1'hz;
 
     /* The production board has no dedicated IRQ assertion transistor: U19
      * (the planned A2CTRL.IRQ pin) is physically unconnected, so IRQ uses the

@@ -81,7 +81,7 @@ It grants no SmartPort ROM/FIFO access or boot commands.
 
 The GS policy blocks `/INH`, `/DMA`, address/RW drive, host-memory
 replacement, RamWorks, vTW/TURBO, AD8088 host-memory access, and PS host-memory
-DMA. The one exception is the read probe on a B1 board, described
+DMA. The one exception is the DMA probe on a B1 board, described
 below. RDY and `/NMI` remain released. The dedicated open-collector reset
 path retains the boot hold and reset behavior. Only a supported legacy ROM
 report can grant legacy host-memory rights. The PS cannot grant them.
@@ -93,15 +93,17 @@ arbiter stays separate.
 
 ## B1 read probe
 
-One master may take a physical IIgs bus: the read probe in
+Only the B1 DMA probe may take a physical IIgs bus. Its logic lives in
 `hdl/apple/apple_gs_dma_probe.sv`. It exists to prove the B1 grant chain
 and `/DMA` timing at the connector before any other IIgs master is built.
 The [ROM 01 bench run](#rom-01-bench-run) checked reads over UART.
 The timings below still come from simulation.
 
-The probe takes the bus, reads 1 to 32 bytes at consecutive addresses and
-gives the bus back. It drives `/DMA`, the address and R/W. R/W stays high.
-It cannot drive data or `/INH`.
+On a read, the probe takes the bus, reads 1 to 32 consecutive bytes and
+gives the bus back. It drives `/DMA` and the address, holds R/W high and
+leaves the data bus alone. The [scratch test](#guarded-scratch-write)
+and [dev17 tests](#dev17-bench-order) each have a separate command.
+None of these commands can assert `/INH`.
 
 Its permission is separate from the legacy one and needs all of:
 
@@ -157,8 +159,9 @@ to measure first.
 ### What the bank is
 
 A slot master gives 16 address bits. The IIgs adds the bank from its DMA
-bank register at `$C037`. The probe cannot set it. Set it from the IIgs
-before a read. Its value after reset is not documented.
+bank register at `$C037`. Set it from the IIgs before a read. Only
+the dev17 bank test tries to change it under grant. Its value after
+reset is not documented.
 
 Apple's rules for the IIgs side:
 
@@ -177,6 +180,11 @@ a probe read of the card's own slot ROM or registers returns no data.
 ```
 dma gs status
 dma gs read <addr16> [count<=32]
+dma gs scratch
+dma gs block
+dma gs bank
+dma gs handoff
+dma gs cpu
 ```
 
 `status` prints the firmware verdict and the FPGA's view: `b1`, `iigs`,
@@ -332,16 +340,710 @@ the bank on return. The remaining bytes match the dev14 Fast loop.
 2030: C0 10 F2 2C 10 C0 68 8D 36 C0 60 EA
 ```
 
+### Guarded scratch write
+
+The dev16 source adds one bench command, `dma gs scratch`. It accepts no
+arguments. **No dev16 image passed timing.** Use the procedure below
+only with a later timing-clean build that includes the command.
+Run the IIgs helper from a standalone
+BASIC.SYSTEM session with no other DMA master active. The slot cannot
+read back the bank or CPU speed. A matching marker alone cannot prove
+the bank, and a reset can leave old bytes in RAM.
+
+1. Run `python scripts/test_gs_dma_helper.py` with ca65, ld65 and py65.
+   Copy `build/gs_dma_probe/WRITE#062000` to an empty RAM32 as a ProDOS
+   BIN named `WRITE` with load address `$2000`.
+2. Check `dma gs status` for `fw_allowed=1 b1=1 iigs=1 fault=0 armed=0`.
+   Record `busdbg`. At the BASIC prompt run `BRUN /RAM32/WRITE`.
+   The helper saves the speed, bank and nine RAM bytes. It checks Normal
+   speed, bank zero and main RAM before it sets the marker. It masks
+   IRQs while it waits. A key cancels the test. It also times out.
+3. Read `dma gs read 0x0340 9`. Expect `D3 6C 96 39 5A C6 69 93 2C`
+   and `m2sel_n=1` throughout. Send `dma gs scratch` once. Firmware
+   first reads and checks all nine bytes. Under a new grant the FPGA
+   checks all nine again, parks at `$FFFF`, writes `$A5` to `$0344`
+   for one cycle, parks again and reads back all nine before handback.
+4. Require the UART verification, eight intact guards and `DMA OK` from
+   the IIgs CPU. The CPU checks RAM after handback and restores the
+   original bytes, bank and speed before printing the result. Check
+   `armed=0` and compare `busdbg` with the baseline. On an abort or
+   timeout, stop and inspect the machine. A write may have reached RAM.
+
+The shared counter opens the RAM write window 18 fabric clocks after the
+synchronized PHI0 rise. The release time depends on the host. All times
+below come from RTL simulation at the FPGA pads. Check the translator
+delays, timing and contention at the connector before broader use.
+
+| Host | Apple requirement | Simulated data drive |
+| --- | --- | --- |
+| II+ and IIe | Start 155–210 ns after rise. Hold until 55 ns after CAS falls, about 265 ns after rise. | 158.8–323.8 ns after rise on A3 and B1 |
+| IIgs | Start at least 100 ns after rise. Hold at least 10 ns after fall. | Earliest start 158.8 ns after rise. Hold 16.2–21.2 ns after fall, including stretched cycles. |
+
+See [Apple IIe Technical Note 2](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/misc/Apple%20IIe%20Technical%20Notes.pdf#page=10)
+and [IIgs Hardware Reference, Table 8-11](https://downloads.reactivemicro.com/Apple%20II%20Items/Documentation/Manuals/IIgs/IIgs%20Hardware%20Reference.pdf#page=112).
+`python scripts/test_gs_dma_probe.py` checks both release rules. It also
+checks each guard, a missing sample, a slow-bank read, a dropped write,
+replay, and loss of grant or permission during the write. The legacy
+models completed 6,197 A3 and 6,196 B1 sessions with zero ghost writes.
+
+#### Dev16 build result
+
+Vivado run `20261209T203322Z-ad52b073-full` failed final setup timing
+at 223 endpoints. Nominal slack reached −0.551 ns on the vTW RamWorks
+bank decode through cache invalidation to the auxiliary shadow RAM write
+enable. Routing took 6.149 ns of that path's 7.422 ns. Other failures
+included address direction (−0.476 ns), data direction (−0.415 ns) and
+`/DMA` (−0.334 ns). Hold, pulse width, bus skew and constraint checks
+passed. Vivado refused export. The board ran dev15 until the dev17 build.
+
+### Dev17 bench order
+
+Dev17 includes the dev16 scratch test. It decodes the shadow RAM write
+intent separately from the port enable. The port enable still checks
+invalidation and permissions. The pad logic uses the existing isolation
+input for faults, reset and ONE//e. It still checks the live grant.
+
+Use the same B1, standalone BASIC.SYSTEM and empty RAM32 setup as for
+[WRITE](#guarded-scratch-write). The helper build produces all six BIN
+files at `$2000`. Run each row separately. First type the BASIC command,
+then send the UART command once while the helper waits. Check the UART
+result, host result, disarm and `busdbg` after each row. Stop on any
+failure or new warning. Never repeat a command against an old marker.
+
+| BASIC.SYSTEM | UART | Expected result |
+|---|---|---|
+| `BRUN /RAM32/WRITE` | `dma gs scratch` | Normal speed. One write to `$0344`. Expect `DMA OK`. |
+| `BRUN /RAM32/BLOCK` | `dma gs block` | Normal speed. Invert 16 bytes at `$22FC–$230B` across the page boundary. Expect `DMA OK`. |
+| `BRUN /RAM32/FASTBLOCK` | `dma gs block` | Repeat the same transfer at Fast speed. Expect `DMA OK`. |
+| `BRUN /RAM32/BANK` | `dma gs bank` | Check the UART bank comparison. Tap Space after handback. Expect `DMA HOST OK`. |
+| `BRUN /RAM32/HANDOFF` | `dma gs handoff` | Check the marker and park for 16 more cycles without writing. Tap Space after handback. Expect `DMA HOST OK`. |
+| `BRUN /RAM32/CPU` | `dma gs cpu` | Check 13 uncached reads and one store of `$A5` at `$230B`. Expect `DMA OK`. |
+
+The helpers save the original RAM, speed and bank, mask IRQs and
+select bank zero. Only FASTBLOCK sets Fast speed. Firmware checks the
+marker before each diagnostic. The FPGA checks it again under grant.
+The four new modes wait for the slow keyboard read at `$C000` and give
+up if the grant misses that cycle. All write addresses and data come
+from the test logic. The UART accepts no arguments for these commands.
+
+BANK copies nine bytes from `$01/0340` to `$00/0349`. Firmware requires
+the snapshot to differ from the main marker. Under one grant the FPGA
+checks the main marker, writes `01` to `$C037`, reads the auxiliary bytes,
+writes `00` to `$C037` and rechecks the main marker. Firmware compares
+the DMA samples with the CPU snapshot. The test never writes auxiliary
+RAM. A grant loss can strand the bank at `01`. The helper checks for
+this on return and reports `DMA BANK ERROR`. After a reset or clock
+loss, check the bank and speed manually. A host pass alone cannot
+prove that the board accepted the switch.
+
+CPU borrows the idle vTW 65816 with caching and interrupts off. The
+probe supplies a local reset vector to `$22FC`. It serves instruction
+and data reads from the physical bus and checks each byte. The core
+executes `CLC / XCE / LDA.l $00230B / EOR #$FF / STA.l $00230B`.
+The probe stops the core at the one permitted store and checks all
+24 bytes before handback. This tests a short native sequence in bank
+zero. The normal vTW master, general writes and GS acceleration stay off.
+
+The B1 pad simulation passed all five commands with the production
+65816 core. It also caught a model that ignored the bank switch.
+The six helper tests cover damaged guards, timeouts, setup failures
+and restoration. They model the BANK helper's long load separately
+because py65 emulates a 65C02.
+
+#### Dev17 scratch write on ROM 01
+
+On 2026-12-10 a B1 running F1.4.0dev17 passed one guarded DMA write
+on the physical ROM 01 IIgs at Normal speed. The CPU ran `/RAM32/WRITE`
+from BASIC.SYSTEM. Its loop counter advanced from 1,179,528 to 1,187,842
+before the UART sent `dma gs scratch` once.
+
+| Bank `$00`, addresses `$0340–$0348` | Bytes |
+|---|---|
+| Before the write | `D3 6C 96 39 5A C6 69 93 2C` |
+| FPGA readback under grant | `D3 6C 96 39 A5 C6 69 93 2C` |
+
+The FPGA reported `$60090100` and disarmed. All nine samples had
+`/M2SEL=1` and `M2B0=0`. After handback, the IIgs checked the target
+and all eight guards, restored its saved state, printed `DMA OK` and
+returned to the BASIC prompt. The ghost-write, write-mismatch,
+short-edge and extra-data-enable counters read zero before and after.
+The read-mismatch and missing-data-enable counters already read 65,535
+at baseline and could not record further increments.
+
+With the IIgs waiting at the BASIC prompt and DMA disarmed, we recorded
+then cleared the counters. About 31 ms later, `missing data_en` read
+31,323 and `rd mismatch` read 19,437. Both reached 65,535 within
+about 0.21 s of the clear. Ghost writes and write mismatches stayed at zero.
+The strobe counter checks every PHI0 period, including periods when the
+IIgs holds `/M2SEL` high and the wrapper intentionally suppresses
+`data_en`. The DMA probe has a separate data tick for those cycles.
+The read counter compares the bus at taps 46 and 58, about 90 ns apart.
+It includes unselected reads when the card's data driver is off. A changed
+byte at those taps alone cannot establish what the CPU or DMA master read.
+
+#### Dev17 Normal-speed block write on ROM 01
+
+On 2026-12-10 the same B1 and IIgs passed one `dma gs block` command.
+The `/RAM32/BLOCK` helper selected and checked Normal speed and bank
+zero. The FPGA inverted all 16 bytes at `$22FC–$230B`. Its readback
+across the page boundary gave `$22FF=F4` and `$2300=DC`. All 24
+result bytes matched, including four guards on each side. The FPGA
+reported `$60180200` and disarmed. The IIgs independently checked the
+bytes, restored its saved state, printed `DMA OK` and returned to BASIC.
+Ghost writes, write mismatches, short edges and extra data strobes all
+read zero before and after the transfer.
+
+#### Dev17 Fast-speed block write on ROM 01
+
+On 2026-12-10 the same B1 and IIgs passed one `dma gs block` command
+with `/RAM32/FASTBLOCK`. The helper set and read back the Fast bit
+in `$C036` and selected DMA bank zero. The FPGA inverted all 16 bytes
+at `$22FC–$230B`. Its readback matched the Normal-speed run byte for
+byte, including `$22FF=F4`, `$2300=DC` and all eight guards.
+The FPGA reported `$60180200` and disarmed. The IIgs checked the bytes,
+restored its saved state, printed `DMA OK` and returned to BASIC.
+Ghost writes, write mismatches, short edges and extra data strobes
+read zero before and after. We confirmed the prompt with a second
+display read after the first capture included the cursor after `]`.
+
+#### Dev17 bank switching on ROM 01
+
+On 2026-12-10 the B1 switched the physical DMA bank from `$00` to
+`$01` and back under one grant on the ROM 01 IIgs at Normal speed.
+The FPGA wrote `$01` to `$C037`, read nine bytes, wrote `$00` to
+`$C037` and reread the main-bank marker before releasing the bus.
+
+| DMA read at `$0340–$0348` | Readback | M2B0 on all nine reads |
+|---|---|---|
+| Bank `$01` | `F9 60 C9 04 D0 04 A9 07 D0` | 1 |
+| Bank `$00` after the return | `D3 6C 96 39 B1 C6 69 93 2C` | 0 |
+
+All nine bank `$01` bytes matched the CPU's independent long reads.
+The FPGA reported `$60120300` and disarmed. The CPU checked both sets
+of bytes after handback, restored its saved state, printed
+`DMA HOST OK` and returned to BASIC. The ghost-write and write-mismatch
+counters read zero before and after the command.
+
+#### Dev17 bus handoff on ROM 01
+
+On 2026-12-10 a B1 running dev17 completed one read-only handoff on
+the ROM 01 IIgs at Normal speed. The probe took the bus during the
+helper's keyboard read at `$C000`, checked all 24 marker bytes at
+`$00/22F8–$00/230F`, then reported 16 additional parked cycles and
+released the bus. The status word was `$40180400` with the write-attempt
+bit clear. The probe disarmed.
+
+After Space, the motherboard CPU checked the same 24 bytes, restored
+its saved state, printed `DMA HOST OK` and returned to BASIC. Ghost
+writes, write mismatches, short edges and extra data strobes all read
+zero before and after the handoff.
+
+#### Dev17 vTW 65816 test on ROM 01
+
+On 2026-12-10 the B1 accepted one `dma gs cpu` command with the
+physical IIgs at Normal speed and DMA bank zero. Before the command,
+the helper's loop counter advanced and all 24 marker bytes matched,
+including `$5A` at `$00/230B`. The vTW 65816 completed two of the
+13 expected uncached physical reads. The probe then stopped with
+status `$47180502` (CPU mode, error 7, write-attempt bit clear) and
+disarmed. Error 7 covers a timeout, an unexpected core request, or a
+failed read check. The completion register does not distinguish them.
+
+The ghost-write and write-mismatch counters read zero before and after.
+After Space the motherboard CPU printed `DMA CANCELLED` and returned
+to BASIC. UART reported `machine=IIgs`, `session=off` and a persisted
+vTW setting of OFF. This UART diagnostic starts the idle 65816 directly.
+The helper sets the motherboard speed and bank itself.
+
+A second run with the same helper and image stopped after four reads
+(`$47180504`). The 24-byte marker passed again, the write-attempt bit
+stayed clear, and BASIC returned after Space. The stop position varies.
+The dev17 slot recorder captured 4,444 events during the test, including
+keyboard polls and writes to the helper's counter. It saw no accesses
+to `$22F8–230F`. The recorder uses the IIgs-qualified data strobe;
+the probe reads this RAM with `/M2SEL` high on a separate sampling strobe.
+The bytes in the probe's sample registers come from the marker scan.
+They cannot identify the failed instruction fetch.
+
+The routed dev17 checkpoint contains no integrated logic analyzer.
+To distinguish a timeout on the installed card, bracket the helper's
+keyboard poll with reads of the IIgs video counters and record them
+with the slot tap. A bench simulation with two accepted reads held the
+bus for 42 cycles when the third read returned a wrong byte, 41 when
+the probe rejected the next address, and 126 when the core stopped
+issuing requests. The hardware counter measures the poll overhead too.
+See [Apple IIgs Technical Note 39](https://apple2.gs/technotes/tn-iigs-039/)
+for the horizontal and vertical counts.
+
+On the ROM 01, `CPUTIME` bracketed the keyboard read with video-counter
+reads. Ordinary polls took 11 cycles. The following times come from the
+physical IIgs. The surrounding vertical and horizontal timestamps confirm
+that each interval includes every scanline it crossed.
+
+| Run | Accepted reads | Probe status | Poll cycles | Cycles added by CPU test |
+| --- | ---: | --- | ---: | ---: |
+| 1 | 2 | `$47180502` | 53 | 42 |
+| 2 | 4 | `$47180504` | 57 | 46 |
+| 3 | 1 | `$47180501` | 51 | 40 |
+| 4 | 2 | `$47180502` | 53 | 42 |
+
+In the last run, a separate poll immediately before the CPU test took
+37 cycles, consistent with the preliminary 24-byte marker read adding
+26 cycles. All four CPU tests stopped early, before the store. A simulated
+timeout took 125–128 owned cycles at these read counts. In a clock-phase
+sweep, after two accepted reads, a bad byte or a lost valid signal during
+the third read took 42–43 cycles. Rejecting the next request before the
+physical read took 41. With one accepted read, the machine took 40
+cycles and the simulated read check took 39. Allowing a one-cycle
+offset between the model and the machine also fits the rejected-request
+times across all four runs. The timing rules out the watchdog and
+leaves both early exits open.
+
+The marker scans and all 124 independent one-byte DMA reads of the same
+RAM region matched. The marker scan checks the same address, R/W,
+`/M2SEL` and data at the same sampling strobe as a core read. The
+one-byte reads also exercise the transition from the parked address to
+RAM and back. This makes a frequent RAM sampling fault less likely.
+The core's next request and whether `cpu_valid` holds through its
+acknowledgment remain the first signals to capture. The accepted-read
+counts place the stops before expected reads 3, 5, 2 and 3, respectively.
+The recorder cannot identify the actual next request.
+The ghost-write and write-mismatch counters stayed at zero. After Space,
+the helper printed `DMA CANCELLED` and returned to BASIC. To identify the
+exact fault in a future capture, latch the state and failure reason,
+requested address, R/W, VPA, VDA, active and write data, plus the sampled
+address, expected and sampled bytes, sampled R/W, `/M2SEL` and
+`cpu_valid` when error 7 occurs.
+
+#### Dev17 repeat with the 3 ps route
+
+On 2026-12-10 the same ROM 01 and B1 repeated the four timed tests after
+the operator installed the 3 ps image. Both routes report dev17 over
+UART. The 371-byte `CPUTIME` helper, Normal speed, DMA bank zero, and
+UART command matched the 41 ps test above.
+
+| Run | Accepted physical reads | Probe status | Poll cycles | Cycles above the 11-cycle baseline |
+| --- | ---: | --- | ---: | ---: |
+| 1 | 5 | `$47180505` | 60 | 49 |
+| 2 | 0 | `$47180500` | 47 | 36 |
+| 3 | 5 | `$47180505` | 60 | 49 |
+| 4 | 4 | `$47180504` | 58 | 47 |
+
+The slot recorder captured 2,107 ordinary 11-cycle polls and one extended
+poll per attempt. The surrounding vertical and horizontal counts confirm
+all four intervals. At four accepted reads, the 41 ps route added 46 cycles
+and the 3 ps route added 47. Simulated watchdog stops at zero, four and five
+accepted reads took 124, 128 and 129 cycles, respectively.
+
+All four 24-byte marker scans and all 124 standalone byte reads matched.
+Every attempt returned error 7 with the write-attempt bit clear and DMA
+disarmed. The ghost-write and write-mismatch counters stayed at zero.
+After Space the screen showed `DMA CANCELLED` and the BASIC prompt.
+
+Both routes reproduce the early stop. Run 2 reached it before the probe
+acknowledged any physical RAM byte to the core. The first opcode should
+come from `$00/22FC` after the probe supplies the reset vector locally.
+Capturing that first request and its read check would distinguish an
+unexpected request from a failed sample or loss of `cpu_valid`.
+
+#### Dev17 failure capture with the 77 ps route
+
+On 2026-12-10 the ROM 01 and B1 repeated the four `CPUTIME` attempts at
+Normal speed in bank zero. Before each CPU command, the host read sample
+slots 24–31. After each handback it read the status, failing request and all
+eight slots again. This distinguishes a fresh sample from a slot left by an
+earlier transfer.
+
+| Run | Accepted reads | Status | Failing request | Sample slot and word | Added poll cycles |
+| --- | ---: | --- | --- | --- | ---: |
+| 1 | 5 | `$5F980505` | `$0B002301` | 29, `$300` | 49 |
+| 2 | 0 | `$5F980500` | `$0F0022FC` | 24, `$318` | 36 |
+| 3 | 5 | `$5F980505` | `$0B002301` | 29, `$300` | 49 |
+| 4 | 0 | `$5F980500` | `$0F0022FC` | 24, `$318` | 37 |
+
+All four stops took the read-check branch with `cpu_valid=1` and
+`sampled_q=0`. The requests match the expected instruction sequence.
+Slot 24 changed from `$1AD` to `$318` on the first opcode fetch (`CLC`,
+`$18`). Slot 29 changed from `$12C` to `$300` on the bank operand
+(`$00`) of `LDA.l $00230B`. Both capture words have `sample_ok=1` and
+`/M2SEL=1`. All 124 standalone reads and four 24-byte marker scans
+matched. The four CPU commands disarmed before any store. The IIgs
+returned to BASIC after Space.
+
+The B1 pad simulation reproduced both sets of failure registers with the
+capture RTL unchanged. The bench swept only the PHI0 high time of the
+selected CPU read, from 452 to 494 ns in 2 ns steps. At 480 ns both
+addresses gave the same reason, flags, request and sample word as the
+card. At the failing fabric edge, `data_tick` and `phi0_fell` were both
+high. The probe wrote the correct sample and scheduled `sampled_q <= 1`,
+but the completion check saw the previous zero. At 490 ns both runs
+completed all 13 reads and the store. The card did not record the two
+strobes themselves, so the exact hardware edge spacing remains unmeasured.
+
+#### Dev18 CPU read completion
+
+When the data strobe and PHI0 fall reach the probe on the same fabric
+clock, `CPU_READ` checks the current address, R/W, `/M2SEL` and data.
+When the strobe arrives earlier, it uses the saved result. Both paths
+require `cpu_valid` at completion.
+
+The B1 pad simulation swept the PHI0 high time from 452 to 494 ns in
+2 ns steps on the first opcode fetch (`$0022FC`) and the sixth read
+(`$002301`). At 480 ns both reads sampled on the completion edge. At
+490 ns both sampled earlier. All four runs completed 13 reads and one
+verified store, changing `$00230B` from `$5A` to `$A5`. Reads with
+no sample by completion still stopped with reason 3. Seven runs with
+a corrupted opcode also stopped before the store, including three
+that sampled on the completion edge.
+
+The first dev18 build used fresh synthesis and the 77 ps capture
+checkpoint for incremental placement and routing. At nominal constraints,
+794 endpoints missed setup. Worst setup slack was −0.522 ns on the vTW
+core data input to decimal-result path. Worst hold slack was +0.029 ns.
+The build stopped before firmware packaging.
+
+The ROM 01 and B1 then ran dev18 with the +24 ps setup, +60 ps hold
+bitstream. At the ProDOS BASIC prompt, the operator loaded the same
+371-byte `CPUTIME` helper and called it four times. Each call selected
+Normal speed and DMA bank zero. Before each vTW attempt, all 31
+standalone byte reads and the full 24-byte marker matched.
+
+All four attempts completed 13 physical reads. Each bus trace showed
+one `W 230B A5` during the keyboard poll. The probe returned
+`$6018050D` with the other 23 bytes intact. The IIgs independently
+printed `DMA OK` four times and returned to BASIC. The card reported
+`armed=0`, zero ghost writes and zero write mismatches after handback.
+
+| Run | Poll containing the store (IIgs cycles) | Cycles above the 11-cycle baseline |
+| --- | ---: | ---: |
+| 1 | 101 | 90 |
+| 2 | 102 | 91 |
+| 3 | 100 | 89 |
+| 4 | 101 | 90 |
+
+The horizontal and vertical raster reads bracketed the store in all
+four traces. All 2,837 ordinary polls took 11 cycles. These counts
+measure the stall the IIgs saw during this bounded test at Normal speed.
+
+On the same ROM 01 and dev18 B1, all four Fast-speed tests also passed.
+`CPUFAST` differs from `CPUTIME` by three bytes. It sets bit 7 of
+`$C036` and checks that bit before publishing the marker in bank zero.
+Each vTW command accepted 13 physical reads, stored `$A5` at
+`$00/230B`, verified the other 23 bytes and returned `$6018050D`.
+All 31 standalone byte reads preceding each completed command matched.
+The IIgs printed four new `DMA OK` lines and returned to BASIC. The
+card reported `armed=0`.
+
+| Fast run | Poll containing the store (raster cycles) | Cycles above the usual 7-cycle poll |
+| --- | ---: | ---: |
+| 1 | 96 | 89 |
+| 2 | 97 | 90 |
+| 3 | 98 | 91 |
+| 4 | 99 | 92 |
+
+Each trace contains one `W 230B A5` between the timed keyboard read and
+the next horizontal counter read. The surrounding vertical reads confirm
+all four intervals. Of 4,997 ordinary Fast polls, 4,942 took seven
+raster cycles and 55 took six.
+
+The raw PHI0 ringing counter rose from 0 to 7 during the control-read
+intervals. Three preliminary read sequences stopped before issuing a
+vTW command. The bench rechecked the counters with DMA disarmed before
+resuming. Immediately before and after the four vTW commands, the ring
+counts were 0/0, 1/1, 6/6 and 7/7. Filtered short edges, extra data
+strobes, ghost writes and write mismatches stayed at zero. The missing
+strobe and read-mismatch counters had already saturated before testing.
+
+### Banked vTW test after dev18
+
+The next B1 diagnostic runs a RAM program in banks `$00` and `$01`.
+The installed dev18 image supports the single-bank CPU test. Check bit
+7 of `0x40000320` before using the banked command on a later image.
+
+At the BASIC prompt use `BRUN /RAM32/BANKCPU` for Normal or
+`BRUN /RAM32/BANKFAST` for Fast. When the helper is polling, issue
+`dma gs bankcpu` over UART. The motherboard saves both 24-byte windows,
+selects DMA bank zero, and inhibits HGR page 1 and SHR shadow writes
+while the test uses fast RAM. It restores both windows, the shadow
+register, speed and the caller's DMA bank on exit. On success it prints
+`DMA OK` and returns to BASIC. Space cancels a waiting helper.
+
+The vTW 65816 enters native mode, reads `$3C` from `$01/230B`, stores
+`$C3` there and executes `JML $0122FC`. The routine in bank one loads
+the result and stores `$A5` at `$00/230C`. This program takes 28 physical
+CPU reads, six writes to `$C037` and two RAM stores in the pad simulation.
+The FPGA checks the physical bank tag at `$22FB` after each selector
+write. The motherboard checks every byte in both test windows. A live
+ROM 01 with a B1 passed at Normal and Fast on 2026-12-11 using
+`F1.4.0dev19` (setup WNS −25 ps). Each run reported `$6018061C`
+(28 CPU reads). The FPGA read back `$A5` at `$00/230C`. The native
+helper checked `$C3` at `$01/230B` and both windows' guard bytes,
+printed `DMA OK` and returned to BASIC. The probe disarmed after
+each run. Ghost writes and write mismatches stayed at zero. The
+read-mismatch and missing-strobe counters were saturated before either
+test. Connector timing measurements are still pending.
+
+The UART command can run other RAM programs inside the same windows.
+The FPGA bounds all CPU reads to `$22FC–230F` in banks zero and one.
+It allows an aux data store only at `$01/230B`. To complete, the core
+must have stored in aux RAM and fetched an opcode from bank one before
+storing `$A5` at `$00/230C`. A disallowed request leaves its address
+in the capture register. With grant held, the probe returns the selector
+to zero and checks its tag. On loss of grant, it releases the pads and
+leaves recovery to the motherboard helper.
+
+### Dev19 cache-off boot on B1
+
+`GSBOOT` starts a new boot from BASIC on a confirmed IIgs. Save work
+before running it. Boot code uses the motherboard's RAM and peripherals.
+This bench mode expects Appletini to be the only DMA master.
+
+1. Make `GSBOOT#062000` from `software/gs_dma_probe/gsboot.a65`
+   with `python scripts/test_gs_dma_probe.py`. Put it on the RAM disk
+   as a ProDOS BIN named `GSBOOT` with load address `$2000`. On the
+   test B1 an Open-Apple + Control + Reset emptied RAM32. Check the
+   directory after a reset and put the file back if needed.
+2. With the desired SmartPort boot disk mounted and slot 7 external,
+   enter `BRUN /RAM32/GSBOOT` at BASIC. The native CPU masks IRQ,
+   selects Normal speed, sets the startup memory switches and enters
+   a loop in auxiliary RAM. Use the helper built for the installed FPGA.
+   Dev19 uses a 16-byte loop. The Sound GLU revision uses 32 bytes and
+   a different pair of slow reads. The BASIC prompt disappears.
+3. Issue `dma gs boot start` over UART. Use `dma gs boot status` to
+   read the last opcode address and completed physical transfer count.
+   The expected first opcode on ROM 01 is `$00/FA62`. Look for slot 7,
+   then the ProDOS boot block at `$00/0801`. On the ROM 01 bench,
+   startup returned to a BASIC prompt with no new disk reads. Uppercase
+   `PR#7` at that prompt started the disk boot with the vTW still running.
+4. To end the session, issue `dma gs boot stop`. Check for state 0,
+   `run=0` and DMA disarmed. Use the motherboard Reset chord to
+   restart the native system. A board reset or lost grant also stops
+   the boot master.
+
+The FPGA issues uncached reads and writes to the GS. Its FPI and Mega II
+perform the actual RAM, language-card, video-shadow, ROM and slot
+decode. For an Appletini slot read the master takes the selected card
+reply internally while its slave data driver stays off. The vTW FIFO
+carries VPB with each request. When I/O and language-card mapping is
+enabled, vector pulls read the installed bank `$FF` ROM. The native
+CPU waits on a slow RAM read during takeover. IRQ and NMI feed the vTW
+core during boot.
+
+The native loop selects `$E0` through `$E0/C037` and performs two
+recognizable slow reads. From that bank the FPGA can select any new DMA
+bank. When it needs another bank it releases DMA for the native loop
+to repeat. Writing `$C037` while an expansion RAM bank is selected
+would write RAM there. The FPGA keeps the guest driver's DMA-bank byte
+separate. Guest writes to the native loop at `$01/BFE0–BFEF`, including
+bank-zero auxiliary aliases, use a 16-byte on-card store. This lets
+guest software use those addresses while the motherboard executes the
+loop. Shared operation with an independent DMA card belongs to the
+next design.
+
+The boot control/status register is at `0x40000330`. The start word is
+`0x47531901` and the stop word is `0x47531900`. The start also requires
+the keyed GS probe arm, a confirmed B1/IIgs and an idle diagnostic
+port. Bits 31–24 read `$19`, 23–16 give the current DMA bank and 15–8
+give the guest DMA bank. Bits 7–5 give the error (0 none, 1 native
+loop timeout, 2 no grant, 3 read mismatch, 4 reset or revocation).
+Bits 4–1 give the state and bit 0 reports the running vTW core.
+Read `0x40000334` for the last physical opcode fetch and `0x40000338`
+for the completed physical reads and writes. These registers retain
+their observations after a UART stop.
+
+The simulation runs separate motherboard and vTW 65816 cores. The
+motherboard executes the assembled `GSBOOT` helper. With the supplied
+ROM 01 the vTW fetched 15,000 opcodes, starting at `$00/FA62` and
+ending at `$FF/B670` in the clock/PRAM code. In a separate test, a
+small reset ROM exercises guest IRQ and NMI, cross-bank RAM, the
+language card, video shadowing and slot ROM selection. The production
+slot-7 firmware then reads all 512 bytes of the ProDOS 2.4.3 boot
+block through modeled SmartPort registers and starts it at `$00/0801`.
+The simulation holds the native CPU's NMI input inactive. Connector
+timing and native NMI during handback still need board testing.
+
+On the ROM 01 B1 with the −25 ps dev19 image, `PR#7` booted ProDOS
+2.4.3 into Bitsy Bye. Selecting `BASIC.SYSTEM` loaded ProDOS BASIC
+1.7, which printed `42` for `PRINT 19+23`. SmartPort reads went
+from 92 to 174 and writes stayed at zero. UART stop returned
+`state=0 run=0 err=0` and `armed=0` after 40,830,656 physical
+transfers. The bus counters matched their pre-boot values.
+
+On the same B1 the cache-off vTW stopped during System 6.0.4 startup
+from `System 6_0_4 and Free Games.hdv`. The first takeover after a
+media change timed out waiting for the native helper (`err=1`, zero
+transfers). After Control + Reset, the helper's 79 bytes still matched
+at `$2000`. With the image already mounted, `CALL 8192` restarted the
+helper and takeover succeeded. From the vTW BASIC prompt, `PR#7`
+started the disk boot. SmartPort completed 41 reads (261 to 302) and
+zero writes. The graphics page showed the System 6.0.4 Welcome screen.
+The text page showed `Unclaimed Sound Interrupt 08FF`.
+
+The vTW continued fetching ROM instructions after the message. A passive
+trace taken with the message on screen contained a write of `$E0` to
+`$C03E` and two reads of `$80` from `$C03D`. The trace starts after
+the error, so the first interrupt source is still unknown. UART stop
+gave `state=0 run=0 err=0`, 25,839,166 physical transfers and
+`armed=0`. Ghost writes and write mismatches stayed at zero. With
+the same image still mounted, Open-Apple + Control + Reset booted the
+motherboard 65816 into Finder.
+
+#### ROM 01 Sound GLU capture on dev19
+
+The motherboard 65816 also reached Finder after `PR#7` from the
+System 6.0.4 disk's own `BASIC.SYSTEM`. USB0 recorded 10,728 complete
+ROM sound polls around that boot. In each poll the ROM read `$C3`
+from `$C03D` twice and stored `$C3` at `$E1/00CC`. The tap paused
+six times on repeated bus addresses during the native recording.
+
+On the next cache-off vTW takeover the error appeared before `PR#7`.
+The trace from takeover through the first failing poll has no gaps or
+slot-7 accesses. ROM 01 wrote 32 copies of `$01` to `$C03D` after
+selecting the oscillator controls at `$A0` with auto-increment on.
+It then wrote `$05` to `$C03C` and `$E0` to `$C03E` before reading
+`$E1/C03D` 35 times. A separate native BASIC helper repeated those
+35 reads at Normal speed and checked the pointer and the poll result.
+It preserved the native oscillator settings. Both read sequences fit
+entirely in their respective captures.
+
+| Observation | Native helper | Cache-off vTW running ROM 01 |
+| --- | --- | --- |
+| 35 reads from the data port | `$C3` on all 35 | `$C3`, `$FF`, then 33 copies of `$00` |
+| Low pointer at the following check | `$E0` | `$22` |
+| Two reads after selecting `$E0` again | `$C3, $C3` | `$00, $01` |
+
+The native helper printed `A0E0C3` (pointer high, pointer low, final
+data byte). On the vTW, ROM stored `$01` at `$E1/00CC` and fetched
+`5C F4 3F FF` at `$E1/002C`. This jumps to the default sound handler
+at `$FF/3FF4`, which reports `08FF`. The guest's low pointer readback
+already differed before that dispatch. The capture leaves open when
+the pointer changed and which accesses the GLU itself accepted. UART
+stop returned `state=0 run=0 err=0` after 4,335,681 transfers, with
+`armed=0`.
+
+Two later recordings measured the pointer on the motherboard CPU after
+the vTW wrote it. The native loop read the pointer at each bank handoff.
+These reads leave the DOC data port alone. In the first recording the
+slot showed a write of `$05` to `$C03C`. The motherboard then read
+`$3F` from control, with auto-increment still set. The next slot write
+put `$E0` on `$C03E`. Before the first data read the motherboard read
+`$A0` twice from the pointer. The first and second vTW data reads
+advanced it to `$A1` and `$A2`. In the second recording the native
+loop cleared the Fast bit at each handoff. The pointer read `$66`
+immediately after the `$E0` write, then `$67` and `$68`.
+Both capture windows are continuous. This puts a wrong control or
+pointer value before the data reads. The slot trace cannot measure
+the data setup and hold times at the Sound GLU.
+
+### Dev20 GS accelerator on B1
+
+Turn on **Accelerate the Apple IIgs** in the Appletini boot menu and
+leave the menu with the boot disk mounted. A saved setting also applies
+at the next cold boot. The native slot ROM redirects the final handoff
+to a small program at `$CB00` after the B1 has identified the GS.
+It copies the startup code to fast auxiliary RAM, restores the initial
+bank mapping and invalidates the warm reset vector checksum. The FPGA
+takes the bus after observing the native helper. The slot ROM uses the
+documented power-up byte for a disk reboot. [Apple IIgs Technical Note 49](https://apple2.gs/technotes/tn-iigs-049/)
+
+The 65816 uses one GS controller. Its 1 KB direct-mapped cache holds
+individual bytes tagged by their full address. Reads from fixed ROM banks
+`$FE–FF` and onboard fast RAM at `$00–01/0200–BFDF` can hit the cache.
+Program fetches in expansion banks `$02–7F` can also hit. Expansion data
+reads, interrupt vectors, motherboard I/O and slow RAM always go to the
+GS. Stores reach their physical destination before the guest continues,
+apart from the existing private helper and DMA-bank overlays. RAM cache
+entries expire on stores, on accesses to mapped `$Cxxx` and on bus
+handback. On a long same-bank run the controller requests handback after
+128 PHI0 cycles. ROM cache entries can survive a handback. The single GS
+speed setting uses this path for both the menu and the UART bench entry.
+
+In the ROM 01 simulation the first 15,000 opcode fetches ended at
+`$FF/B670`. The cache served 23,020 ROM bytes, including operands.
+The controller completed 13,807 physical transfers and selected banks
+4,022 times. Dev19 selected banks 12,164 times through the same opcode.
+The RAM fixture also hit on code in expansion bank `$02`, observed a
+changed byte after releasing the bus, and ran through the periodic
+handback. These counts measure the model. Board speed and arbitration
+with a second physical DMA card still need measurement.
+The controller's synthesis test checks that Vivado implements the cache
+in one RAMB36E1. Run `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
+when changing its memory ports.
+
+On a physical read, the GS controller captures the slot reply, motherboard
+byte, slot select and address/R/W check together on `data_tick`. If the
+tick comes before PHI0 falls, the controller returns the byte on the fall.
+If both occur on the same fabric edge, it parks the bus on that edge and
+returns the byte one fabric clock later. The CPU and cache use the same
+registered sample. `tb_gs_boot_read_reply` checks both phases with the
+reply changing at the sampling edge.
+
+`vtw status` reports the GS run state, error, last fetch and physical
+transfer count. `dma gs boot stop` releases the bus. Use a motherboard
+reset to leave the native helper. The UART bench start still requires
+the matching `GSBOOT` BIN. The old 16-entry vTW instruction and I/O
+history buffers are disabled in this card build. Use the USB0 physical
+bus capture to check the Sound GLU sequence on the real machine.
+
+#### Sound GLU write handoff
+
+The revised boot master handles writes to mapped `$C03C–C03F` through
+the motherboard CPU. It writes the data byte at `$01/BFF3` and then
+the command byte at `$01/BFEC` before releasing DMA. The native
+helper accepts commands 1 through 4, writes that byte to the selected
+register in bank `$E0`, and clears the command. The master checks the
+address and data of the native write and waits for the helper's next
+`$E0/BFD4,BFD5` read pair. It completes the guest store when it
+regains the bus. A missing write times out with error 1. A wrong or
+duplicate observed write stops with error 5. Neither path retries.
+After a stop or loss of grant, a command already in native RAM can
+still execute once as the motherboard resumes. Restart the helper
+from BASIC before a new bench session.
+
+The 32-byte helper runs at `$01/BFE0–BFFF`. The guest can read and
+write those addresses and their auxiliary aliases through the boot
+master. The two command operands initially read as zero to the guest.
+Reads of the Sound GLU still use DMA. Flat low-bank RAM and expansion
+RAM at the same offsets use the usual memory path. The earlier helper
+polls `$E0/BFD0,BFD1`, so mixing the two revisions times out before
+the FPGA takes the bus.
+
+The two-core simulation drove all four registers through the native
+helper. Seven guest stores produced seven physical writes, including
+two identical data writes with auto-increment on. With auto-increment
+off, the model held the low pointer at `$E0` for 35 data reads. The
+test also injected a wrong write sample and a missing write sample.
+Each stopped the guest without a second physical write. The model
+checks register access order and pointer behavior. The System 6.0.4
+Finder boot on a ROM 01 B1 remains the hardware acceptance test.
+
 ### Probe registers
 
 | Word index | Address | Access | Fields |
 | --- | --- | --- | --- |
 | `0xC8` | `0x40000320` | Write | Bits 31:16 must be `0x65D3`. Bit 0 arms or disarms. A set bit takes effect only while the FPGA's own conditions hold. |
-| `0xC8` | `0x40000320` | Read | Bit 0 armed. Bit 1 confirmed IIgs. Bit 2 valid B1. Bit 3 identity fault. Bit 4 probe allowed. |
-| `0xC9` | `0x40000324` | Write | Bit 31 starts a read. Bits 21:16 hold the count, 1 to 32. Bits 15:0 hold the first address. |
-| `0xC9` | `0x40000324` | Read | Bit 31 busy. Bit 30 done. Bits 26:24 error: 0 none, 1 not allowed, 2 no grant, 3 aborted, 4 bad count. Bits 21:16 bytes read. |
+| `0xC8` | `0x40000320` | Read | Bit 0 armed. Bit 1 confirmed IIgs. Bit 2 valid B1. Bit 3 identity fault. Bit 4 probe allowed. Bit 5 scratch support. Bit 6 extended tests. Bit 7 banked CPU support. At idle on a confirmed IIgs B1, expect `0x66` on dev17/dev18 or `0xE6` with the banked diagnostic. |
+| `0xC9` | `0x40000324` | Write | For reads set bit 31 and clear bits 30:22. Bits 21:16 hold the count, 1 to 32. Bits 15:0 hold the first address. Exact diagnostic words are `0xED090340` scratch, `0xD11822F8` block, `0xD2090340` bank, `0xD31822F8` handoff, `0xD41822F8` CPU and `0xD51822F8` banked CPU. |
+| `0xC9` | `0x40000324` | Read | Bit 31 busy. Bit 30 done. Bit 29 write attempted (RAM store in banked CPU mode). Bits 26:24 give the error code. 0 none, 1 denied, 2 no grant, 3 aborted, 4 bad request, 5 guard failed, 6 verification failed, 7 CPU stopped. Bits 21:16 count result bytes. Bits 10:8 give the mode from 0 (read) through 6 (banked CPU) in command order. Bits 7:0 count CPU reads. |
 | `0xCA` | `0x40000328` | Write | Bits 4:0 select a sample. |
 | `0xCA` | `0x40000328` | Read | Bits 7:0 byte. Bit 8 `/M2SEL`. Bit 9 M2B0. Bits 20:16 the selected index. |
+
+The 77 ps capture image adds three fields to the status word for CPU error
+7. Bits 28:27 give the reason (1 watchdog, 2 disallowed request, 3 failed
+read check). Bit 23 holds `cpu_valid`. Bit 22 holds `sampled_q` for reason
+3. Word `0xCB` at `0x4000032C` holds the failing request, with active,
+VDA, VPA and R/W in bits 27 down to 24 and the address in bits 23:0.
+For CPU reads the probe writes slots 24–31 in rotation. Bit 9 there holds
+`sample_ok` for the CPU sample. After a reason-3 stop with N accepted
+reads, select slot `24 + (N mod 8)`. Read the capture before starting
+another DMA command.
+
+The Sound GLU revision retains the two-bit stop reason. It drops the
+saved FIFO request, the two sampled flags and the rotating CPU read
+capture used to diagnose dev17. Register `0x4000032C` and bits 23:22
+of the status word read zero. Ordinary probe reads still return all
+32 samples. USB0 can still record the actual slot bus for the Finder
+comparison.
 
 The GS video path captures M2B0 and replays video events in order. It requires confirmed GS identity and observed scanner phase.
 The 704x232 output carries text colors, native SHR, and captured borders.

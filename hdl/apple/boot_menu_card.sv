@@ -11,6 +11,9 @@ module boot_menu_card (
     input  logic                    rstn,
     input  logic                    end_physical_session,
     input  logic                    accelerator_owns_bus,
+    input  logic                    gs_vtw_available = 1'b0,
+    input  logic                    gs_vtw_busy = 1'b0,
+    output logic                    gs_vtw_launch,
     input  globals::AppleBus_read   ab_read,
     input  globals::SoftSwitchState sss,
     input  logic                    disk2_enabled,
@@ -93,6 +96,10 @@ module boot_menu_card (
     // its bus path alone so other code can use it as intended.
     localparam int unsigned C8_ROM_BYTES = 512;
     logic [7:0] slot_c8_rom [0:C8_ROM_BYTES-1];
+    localparam logic [7:0] BM_REG_GS_VTW = 8'h08;
+    logic [7:0] gs_slot_rom [0:127];
+    logic gs_enabled_q, gs_redirect_q, gs_takeover_q;
+    wire gs_selected = gs_enabled_q && gs_vtw_available && !gs_vtw_busy;
 
     // Scratch register file at $CA00-$CA0F (16 bytes). Backed by FPGA
     // FFs and only decoded while we own $C800, so the firmware can use
@@ -258,6 +265,11 @@ module boot_menu_card (
     assign c8_patch_write = as_client.awvalid &&
                             (as_common.awaddr == BM_REG_C8_PATCH) &&
                             as_common.wstrb[0] && as_common.wstrb[1];
+    wire gs_patch = as_common.wstrb[2] && as_common.wdata[17];
+    wire gs_slot_read = gs_redirect_q && handoff_pending_q && slot_resolved &&
+                        sss.io_select[resolved_slot] && !sss.sw_intcxrom &&
+                        !sss.c8_internal_rom && ab_read.addr[15:7] == 9'h196;
+    assign gs_vtw_launch = gs_takeover_q && gs_vtw_available && gs_enabled_q;
     assign push_key = slot_io_write_hit &&
                       (slot_io_reg_idx == APPLE_REG_KEY[3:0]) &&
                       boot_eligible_q &&
@@ -405,6 +417,9 @@ module boot_menu_card (
                     default:                  ab_write_d.wr_data = 8'h00;
                 endcase
                 ab_write_d.wr_data_en = 1'b1;
+            end else if (gs_slot_read && ab_read.rw) begin
+                ab_write_d.wr_data = gs_slot_rom[ab_read.addr[6:0]];
+                ab_write_d.wr_data_en = 1'b1;
             end else if (slot_c8_rom_read_hit) begin
                 ab_write_d.wr_data = slot_c8_rom[c8_rom_offset];
                 ab_write_d.wr_data_en = 1'b1;
@@ -412,7 +427,8 @@ module boot_menu_card (
                 if (handoff_pending_q && c8_ram_offset == 4'h2) begin
                     ab_write_d.wr_data = {4'hC, 1'b0, boot_target_slot};
                 end else if (handoff_pending_q && c8_ram_offset == 4'h1) begin
-                    ab_write_d.wr_data = {4'hC, 1'b0, boot_target_slot} - 8'h01;
+                    ab_write_d.wr_data = gs_selected ? 8'hCA :
+                                         {4'hC, 1'b0, boot_target_slot} - 8'h01;
                 end else begin
                     ab_write_d.wr_data = slot_c8_ram[c8_ram_offset];
                 end
@@ -472,6 +488,9 @@ module boot_menu_card (
             timer_q <= 32'd0;
             slot7_mode_q <= SLOT_MODE_BOOTMENU;
             handoff_mode_q <= SLOT7_HANDOFF_SMARTPORT;
+            gs_enabled_q <= 0;
+            gs_redirect_q <= 0;
+            gs_takeover_q <= 0;
             handoff_pending_q <= 1'b0;
             boot_slot_q <= 3'h0;
             boot_slot_valid_q <= 1'b0;
@@ -522,8 +541,20 @@ module boot_menu_card (
                 slot_c8_ram[c8_ram_offset] <= ab_read.data;
             end
 
-            if (c8_patch_write) begin
+            if (c8_patch_write && gs_patch) begin
+                gs_slot_rom[as_common.wdata[14:8]] <= as_common.wdata[7:0];
+            end else if (c8_patch_write) begin
                 slot_c8_rom[{as_common.wstrb[2] && as_common.wdata[16], as_common.wdata[15:8]}] <= as_common.wdata[7:0];
+            end
+            if (end_physical_session || !ab_read.res || !gs_vtw_available ||
+                gs_vtw_busy || !handoff_pending_q) begin
+                gs_redirect_q <= 0;
+                gs_takeover_q <= 0;
+            end else begin
+                if (slot_c8_ram_read_hit && c8_ram_offset == 1 && gs_selected)
+                    gs_redirect_q <= 1;
+                if (ab_read.serve_en && gs_slot_read && ab_read.rw && ab_read.addr[6:0] == 0)
+                    gs_takeover_q <= 1;
             end
 
             if (end_physical_session) begin
@@ -841,6 +872,7 @@ module boot_menu_card (
             // Apple in reset; otherwise cold-boot config writes are lost.
             if (as_client.awvalid) begin
                 case (as_common.awaddr)
+                    BM_REG_GS_VTW: if (as_common.wstrb[0]) gs_enabled_q <= as_common.wdata[0];
                     BM_REG_TIMEOUT_TICKS: begin
                         timeout_ticks_q <= globals::apply_wstrb(
                             timeout_ticks_q,
@@ -869,6 +901,7 @@ module boot_menu_card (
 
     always_comb begin
         case (axi_read_addr_q)
+            BM_REG_GS_VTW: as_client.rdata = {8'h47, 21'd0, gs_vtw_available, gs_vtw_busy, gs_enabled_q};
             BM_REG_STATUS:        as_client.rdata = status_word;
             BM_REG_TIMEOUT_TICKS: as_client.rdata = timeout_ticks_q;
             BM_REG_KEYDATA:       as_client.rdata = keydata_word;

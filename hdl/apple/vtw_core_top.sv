@@ -41,6 +41,17 @@ module vtw_core_top (
     input  logic                    cpu_clock_source,
     input  logic                    clk,
     input  logic                    rstn,
+    // A physical B1 probe may borrow the idle 65816. Its FIFO terminates
+    // in the probe, with the regular vTW controller still held in reset.
+    input  logic                    gs_test_run = 1'b0,
+    input  logic                    gs_boot_run = 1'b0,
+    output logic                    gs_vector_n,
+    input  logic                    gs_test_ack = 1'b0,
+    input  logic [7:0]              gs_test_rdata = 8'd0,
+    output logic                    gs_test_valid, gs_test_rw,
+    output logic                    gs_test_vpa, gs_test_vda, gs_test_active,
+    output logic [23:0]             gs_test_addr,
+    output logic [7:0]              gs_test_wdata,
 
     /* Session enable: vTW configured on AND the //e or II/II+ machine gate
      * satisfied. Must be asserted before Apple reset release. */
@@ -395,6 +406,7 @@ module vtw_core_top (
      * their conjunction before it drives the core's async-clear pins. */
     wire  core_reset_domain_n;
     logic core_res_n;
+    logic gs_test_q;
 
     reset_sync core_reset_sync_i (
         .clk(clk),
@@ -407,7 +419,7 @@ module vtw_core_top (
             core_res_n <= 1'b0;
         end
         else begin
-            core_res_n <= enable && core_run && ab_read.res;
+            core_res_n <= enable && core_run && ab_read.res && !gs_test_q;
         end
     end
 
@@ -459,7 +471,16 @@ module vtw_core_top (
     logic acc_phase = 1'b1;
     always_ff @(posedge clk)
         acc_phase <= !acc_phase;
-    wire island_ready, acc_locked, req_valid, req_respond;
+    wire island_ready, acc_locked, req_valid, req_respond, island_valid;
+    always_ff @(posedge clk)
+        gs_test_q <= rstn && gs_test_run && !enable && !core_res_n && !virtual_motherboard;
+    assign req_valid = island_valid && !gs_test_q;
+    assign gs_test_valid = gs_test_q && island_ready && island_valid && req_respond;
+    assign gs_test_addr = acc_pin_addr;
+    assign gs_test_wdata = acc_pin_wdata;
+    assign {gs_test_rw, gs_test_vpa, gs_test_vda, gs_test_active} =
+        {acc_pin_rw, acc_pin_vpa, acc_pin_vda, acc_pin_active};
+    wire gs_reply = gs_test_valid && gs_test_ack;
     wire [3:0] req_ticks;
     logic acc_respond_q;
     // A request that expects no reply is a cycle the CPU has already
@@ -518,19 +539,21 @@ module vtw_core_top (
     // which the CPU keeps. Every other reply carries the byte alone.
     assign acc_req_pop = core_en && !legacy_cpu_q;
     vtw_acc_island acc_island_i (
-        .cclk(cpu_clock_source), .clk(clk), .res_n(acc_res_n),
-        .nmi_n(ab_read.nmi), .irq_n(core_irq_n),
-        .permit(acc_permit), .locked(acc_locked), .ready(island_ready),
-        .pace_clocks(acc_pace_clocks),
-        .req_valid(req_valid), .req_respond(req_respond),
+        .cclk(cpu_clock_source), .clk(clk), .res_n(acc_res_n || gs_test_q),
+        .nmi_n((gs_test_q && !gs_boot_run) || ab_read.nmi),
+        .irq_n(gs_test_q ? (!gs_boot_run || ab_read.irq) : core_irq_n),
+        .permit(acc_permit && !gs_test_q), .locked(acc_locked), .ready(island_ready),
+        .pace_clocks(gs_test_q ? 4'd0 : acc_pace_clocks),
+        .req_valid(island_valid), .req_respond(req_respond),
         .req_addr(acc_pin_addr), .req_pc(acc_pin_pc), .req_wdata(acc_pin_wdata),
         .req_rw(acc_pin_rw), .req_vpa(acc_pin_vpa), .req_vda(acc_pin_vda),
-        .req_active(acc_pin_active), .req_ticks(req_ticks), .req_pop(acc_req_pop),
-        .reply_valid(acc_req_pop && acc_respond_q),
-        .reply_data(acc_fast_complete ? acc_fast_data : core_data_in),
-        .reply_fill(acc_fast_complete),
+        .req_active(acc_pin_active), .req_vector_n(gs_vector_n), .req_ticks(req_ticks),
+        .req_pop(gs_test_q ? gs_reply : acc_req_pop),
+        .reply_valid(gs_test_q ? gs_reply : (acc_req_pop && acc_respond_q)),
+        .reply_data(gs_test_q ? gs_test_rdata : (acc_fast_complete ? acc_fast_data : core_data_in)),
+        .reply_fill(!gs_test_q && acc_fast_complete),
         .reply_word(acc_fast_low_q ? acc_fast_lword_q : acc_fast_word_q),
-        .reply_writable(acc_reply_writable), .reply_free(acc_permit),
+        .reply_writable(acc_reply_writable), .reply_free(acc_permit && !gs_test_q),
         .invalidate(acc_invalidate)
     );
 
@@ -1162,6 +1185,7 @@ module vtw_core_top (
     // ------------------------------------------------------------------
     logic       shadow_a_en;
     logic       shadow_a_we;
+    logic       shadow_write_intent;
     logic [17:0] shadow_a_addr;
     logic [7:0] shadow_a_rdata;
     logic [31:0] shadow_a_rdata32;
@@ -1174,7 +1198,7 @@ module vtw_core_top (
         .clk(clk),
         .a_en(shadow_a_en),
         .a_addr(shadow_a_addr),
-        .a_we(shadow_a_we),
+        .a_we(shadow_write_intent),
         .a_wdata(shadow_wdata),
         .a_rdata(shadow_a_rdata),
         .a_rdata32(shadow_a_rdata32),
@@ -1822,6 +1846,18 @@ module vtw_core_top (
                          : (xstate_q == X_MEM_CAPTURE) ? {xl_shadow_phys[17:8], ra_off_q, 2'b00}
                          : shadow_write_addr;
     assign shadow_a_we   = (core_shadow_issue && xl_is_write) || turbo_shadow_write || acc_fast_store;
+    // BRAM EN already carries the complete retirement and remap checks.
+    // Decode the lane write strobes from the earlier request instead of
+    // putting the same late invalidation on EN and every RAMB36 WE pin.
+    // A read-ahead can borrow the waiting store's port before retirement.
+    assign shadow_write_intent = !floating_scan_issue &&
+        (acc_store_port || (turbo_write_address && !ira_store_wait) ||
+         (xstate_q == X_ROUTE && xl_is_write));
+`ifndef SYNTHESIS
+    always @(posedge clk) if (rstn && shadow_a_en)
+        assert (shadow_write_intent === shadow_a_we)
+            else $fatal(1, "Shadow write intent disagrees with retired request");
+`endif
 
     always_ff @(posedge clk) begin
         if (!rstn) begin

@@ -821,7 +821,9 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
          OLD_NMI_N <= NMI_N;
          if (!IsResetInterrupt && !NMI_N && OLD_NMI_N)
             NMI_SYNC <= 1'b1;
-         else if (LAST_CYCLE && EN)
+         // The last bus cycle can stall before NMI_ACTIVE samples the edge.
+         // Clear the pending edge only when the interrupt sequencer takes it.
+         else if (LAST_CYCLE && EN && !GotInterrupt && NMI_ACTIVE)
             NMI_SYNC <= 1'b0;
 
          if (RDY_IN && CE && !IsResetInterrupt)

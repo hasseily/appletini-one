@@ -1,5 +1,5 @@
 `timescale 1ns / 1ps
-/* IIgs read probe on a B1, checked at the pads against a model of the
+/* IIgs DMA probe on a B1, checked at the pads against a model of the
  * IIgs side: a 980 ns PHI0, a pulled-up /DMA line, motherboard address
  * buffers that float 30 ns after /DMA falls, and read data that turns up
  * 125 ns before PHI0 falls.
@@ -11,11 +11,33 @@ module tb_apple_gs_dma_probe;
     logic clk = 0;
     always #3.75 clk = !clk;
     logic phi0 = 0;
-    always #490 phi0 = !phi0;
+    tri1 rw;
+    logic stretch_write = 0;
 
     logic rstn = 0, b1_valid = 1, gs_allowed = 0, inh_allowed = 0;
     logic grant = 1;
     logic go = 0;
+    logic scratch = 0, drop_write = 0, slow_bank = 0, skip_sample = 0;
+    logic boot_mode = 0, boot_run = 0;
+    wire scratch_cycle, write_attempted;
+    logic [2:0] diag = 0;
+    wire [2:0] active_mode;
+    wire [7:0] scratch_data, cpu_reads;
+    logic [7:0] region [0:23];
+    logic [7:0] aux_region [0:23];
+    logic bank = 0, ignore_bank = 0, stop_cpu = 0, corrupt_fetch = 0;
+    logic cclk = 0;
+    always #5 cclk = !cclk;
+    wire cpu_run, cpu_valid, cpu_ack, cpu_rw, cpu_vpa, cpu_vda, cpu_active;
+    wire [23:0] cpu_bus_addr;
+    wire [7:0] cpu_wdata, cpu_rdata;
+    logic [31:0] command;
+    wire command_valid;
+    wire [2:0] command_mode;
+    gs_probe_command decoder (.word(command), .valid(command_valid), .mode(command_mode));
+    logic [7:0] marker [0:8];
+    int writes = 0, windows = 0;
+    realtime earliest_drive = 1000, shortest_hold = 1000, longest_hold = 0;
     logic [15:0] start_addr = 16'hBFFE;
     logic [5:0] count = 6'd4;
     logic [4:0] read_index = '0;
@@ -23,10 +45,21 @@ module tb_apple_gs_dma_probe;
     wire [2:0] error;
     wire [5:0] done_count;
     wire [9:0] read_sample;
+    wire [1:0] fail_reason;
+    int sweep_read = -1;
+    int read_high_ns = 490;
+    bit sampled_before_fall, sampled_on_fall;
+
+    always begin
+        #490 phi0 = 1;
+        if (stretch_write && !rw) #140;
+        if (sweep_read >= 0 && probe.state_q == probe.CPU_READ && int'(cpu_reads) == sweep_read)
+            #(read_high_ns) phi0 = 0;
+        else #490 phi0 = 0;
+    end
 
     tri1 [15:0] addr;
     tri1 [7:0] data;
-    tri1 rw;
     wire dma_low, dmao_en, a3_dma_low, inh_low, addr_dir, data_dir, data_tick;
     wire pin_inh, pin_res, pin_irq, pin_rdy, pin_dma, pin_nmi;
     pullup (pin_res);
@@ -38,18 +71,44 @@ module tb_apple_gs_dma_probe;
     logic mb_drive = 1;
     always @(dma_n) if (!dma_n) mb_drive <= #30 1'b0; else mb_drive <= #1 1'b1;
     logic [15:0] cpu_addr = 16'h1234;
-    logic cpu_rw = 1, inject_float = 0;
+    logic host_rw = 1, inject_float = 0;
     wire [31:0] ghost;
     assign addr = mb_drive ? cpu_addr : (inject_float ? 16'h0123 : 16'hzzzz);
-    assign rw = mb_drive ? cpu_rw : (inject_float ? 1'b0 : 1'bz);
+    assign rw = mb_drive ? host_rw : (inject_float ? 1'b0 : 1'bz);
     logic data_drive = 0;
-    always @(posedge phi0) data_drive <= #365 1'b1;
+    always @(posedge phi0) if (rw) data_drive <= #365 1'b1;
     always @(negedge phi0) data_drive <= #30 1'b0;
-    wire [7:0] mem_byte = addr[7:0] ^ addr[15:8] ^ 8'h5A;
+    wire in_marker = addr >= 16'h0340 && addr <= 16'h0348;
+    wire in_region = addr >= 16'h22F8 && addr <= 16'h230F;
+    wire [7:0] mem_byte = in_marker ? (bank ? (8'hE0 | addr[3:0]) : marker[addr[3:0]]) :
+        in_region ? ((bank ? aux_region[addr - 16'h22F8] : region[addr - 16'h22F8]) ^
+                     (corrupt_fetch && cpu_run ? 1 : 0)) :
+        addr[7:0] ^ addr[15:8] ^ 8'h5A;
     assign data = data_drive ? mem_byte : 8'hzz;
-    wire m2sel_n = !(addr[15:12] == 4'hC);
+    wire m2sel_n = !slow_bank && !(addr[15:12] == 4'hC);
 
     globals::AppleBus_read ab_read;
+    globals::AppleBus_write normal_write;
+    vtw_core_top accelerator (
+        .clk(clk), .rstn(rstn), .cpu_clock_source(cclk),
+        .enable(1'b0), .core_run(1'b0), .cpu_65c02(1'b0), .virtual_motherboard(1'b0),
+        .pause(1'b0), .assert_apple_res(1'b0), .host_is_iiplus(1'b0),
+        .ab_read(ab_read), .ab_write(normal_write),
+        .gs_test_run(cpu_run && gs_allowed && !stop_cpu),
+        .gs_test_valid(cpu_valid), .gs_test_addr(cpu_bus_addr), .gs_test_wdata(cpu_wdata),
+        .gs_test_rw(cpu_rw), .gs_test_vda(cpu_vda), .gs_test_vpa(cpu_vpa),
+        .gs_test_active(cpu_active), .gs_test_ack(cpu_ack), .gs_test_rdata(cpu_rdata)
+    );
+    always @(posedge clk) if (cpu_run) begin
+        if (probe.state_q == probe.CPU_READ && int'(cpu_reads) == sweep_read) begin
+            if (probe.phi0_fell) sampled_on_fall = data_tick;
+            else if (data_tick) sampled_before_fall = 1;
+        end
+        if (normal_write.assert_dma || normal_write.wr_addr_rw_en || normal_write.wr_dma_data_en)
+            $fatal(1, "regular vTW engine active during probe");
+        if (probe.phi0_fell && cpu_valid)
+            $display("CPU rw=%b vpa=%b vda=%b addr=%h data=%h", cpu_rw, cpu_vpa, cpu_vda, cpu_bus_addr, cpu_wdata);
+    end
     globals::AppleBus_write probe_write, legacy_write, merged_write, test_write;
     // Model a faulty master that holds /DMA but fails to park the bus.
     always_comb begin
@@ -58,16 +117,26 @@ module tb_apple_gs_dma_probe;
     end
     apple_gs_dma_probe probe (
         .clk(clk), .rstn(rstn), .allowed(gs_allowed), .ab_read(ab_read),
-        .data_tick(data_tick), .ab_write(probe_write), .go(go),
+        .data_tick(data_tick && !(skip_sample && addr == 16'h0347)),
+        .ab_write(probe_write), .go(go), .mode(scratch ? 3'd1 : diag),
+        .active_mode(active_mode), .scratch_data(scratch_data),
+        .cpu_run(cpu_run), .cpu_valid(cpu_valid), .cpu_rw(cpu_rw), .cpu_reads(cpu_reads),
+        .cpu_addr(cpu_bus_addr), .cpu_wdata(cpu_wdata), .cpu_vpa(cpu_vpa),
+        .cpu_vda(cpu_vda), .cpu_active(cpu_active), .cpu_ack(cpu_ack), .cpu_rdata(cpu_rdata),
+        .scratch_cycle(scratch_cycle), .write_attempted(write_attempted),
         .start_addr(start_addr), .count(count), .busy(busy), .done(done),
         .error(error), .done_count(done_count), .read_index(read_index),
-        .read_sample(read_sample)
+        .read_sample(read_sample), .fail_reason(fail_reason)
     );
     apple_bus_write_arbiter #(.NUM_CLIENTS(2), .GS_MASTER_CLIENT(1)) arbiter (
+        .gs_scratch_cycle(scratch_cycle),
         .inh_allowed(inh_allowed), .gs_master_allowed(gs_allowed),
         .client_writes({test_write, legacy_write}), .ab_write(merged_write)
     );
     apple_bus_wrapper #(.EXTERNAL_BOARD_PADS(1'b1)) wrapper (
+        .gs_scratch_data(scratch_data), .gs_mode(boot_mode ? 3'd7 : active_mode),
+        .gs_boot_write(boot_mode && boot_run && scratch_cycle),
+        .gs_scratch_cycle(scratch_cycle),
         .clk(clk), .rstn(rstn), .physical_bus_isolate(1'b0), .dbg_clear(1'b0),
         .data_tick_out(data_tick), .dbg_ghost_write(ghost),
         .inh_allowed(inh_allowed), .gs_master_allowed(gs_allowed),
@@ -128,11 +197,56 @@ module tb_apple_gs_dma_probe;
         if (phi0 || $realtime - t_fall < 10.0)
             $fatal(1, "address released before its hold time");
     end
-    always @(rw or addr_dir) if (addr_dir === 1'b1 && rw !== 1'b1)
-        $fatal(1, "the probe drove a write");
-    always @(data_dir or a3_dma_low or inh_low)
-        if (data_dir === 1'b1 || a3_dma_low === 1'b1 || inh_low === 1'b1)
-            $fatal(1, "data, A3 /DMA or INH driver enabled");
+    function automatic bit legal_write;
+        return (scratch && addr == 16'h0344) ||
+               (diag == 2 && addr >= 16'h22FC && addr <= 16'h230B) ||
+               (diag == 3 && addr == 16'hC037) ||
+               (diag == 5 && addr == 16'h230B) ||
+               (diag == 6 && (addr == 16'hC037 || (bank && addr == 16'h230B) ||
+                              (!bank && addr == 16'h230C)));
+    endfunction
+    always @(rw or addr_dir) if (addr_dir === 1'b1 && rw !== 1'b1 && !expect_abort)
+        if (!legal_write() || !scratch_cycle || phi0)
+            $fatal(1, "unexpected write at %h", addr);
+    always @(a3_dma_low or inh_low)
+        if (a3_dma_low === 1'b1 || inh_low === 1'b1)
+            $fatal(1, "A3 /DMA or INH driver enabled");
+    always @(posedge data_dir) begin
+        if (!legal_write() || !scratch_cycle || !phi0 || !addr_dir || !dma_low ||
+            rw !== 0 || data_drive ||
+            $realtime - t_rise < 155 || $realtime - t_rise > 210)
+            $fatal(1, "unsafe data drive at %h", addr);
+        if ($realtime - t_rise < earliest_drive) earliest_drive = $realtime - t_rise;
+        windows++;
+    end
+    always @(negedge data_dir) if (rstn && !expect_abort) begin
+        if (phi0 || $realtime - t_fall < 10 || $realtime - t_fall > 30)
+            $fatal(1, "write hold %0.1f ns", $realtime - t_fall);
+        if ($realtime - t_fall < shortest_hold) shortest_hold = $realtime - t_fall;
+        if ($realtime - t_fall > longest_hold) longest_hold = $realtime - t_fall;
+    end
+    always @(negedge phi0) if (addr_dir && !rw) begin
+        logic [7:0] held;
+        held = data;
+        if (!legal_write() || !data_dir || $isunknown(data))
+            $fatal(1, "bad write %h=%h", addr, data);
+        writes++;
+        if (diag == 3 || (diag == 6 && addr == 16'hC037)) begin
+            if (data > 1) $fatal(1, "invalid bank");
+            if (!ignore_bank) bank = data[0];
+        end else if (diag == 6) begin
+            if (bank) aux_region[19] = data;
+            else region[20] = data;
+        end else if (diag == 2 || diag == 5) begin
+            if (data !== ~region[addr-16'h22F8]) $fatal(1, "incorrect payload at %h", addr);
+            if (!drop_write) region[addr-16'h22F8] = data;
+        end else begin
+            if (data !== 8'hA5) $fatal(1, "wrong scratch byte");
+            if (!drop_write) marker[4] = data;
+        end
+        #10;
+        if (data !== held || !data_dir || rw) $fatal(1, "short data/RW hold");
+    end
     always @(posedge phi0) if (addr_dir) begin
         addr_at_rise = addr;
         // 370 ns of setup is the note's 120 ns after PHI0 falling.
@@ -167,9 +281,74 @@ module tb_apple_gs_dma_probe;
     task automatic quiet(input string what);
         repeat (6) begin
             @(posedge phi0);
-            if (dma_low || addr_dir || !dmao_en || dma_n !== 1'b1)
+            if (dma_low || addr_dir || data_dir || !dmao_en || dma_n !== 1'b1)
                 $fatal(1, "%s: bus not released", what);
         end
+    endtask
+
+    task automatic scratch_test(input logic [2:0] expected_error, input int expected_writes);
+        int before_writes, before_windows;
+        before_writes = writes;
+        before_windows = windows;
+        start(16'h0340, 6'd9);
+        finish();
+        if (error !== expected_error || done_count !== 9 ||
+            write_attempted !== (expected_writes != 0) ||
+            writes != before_writes + expected_writes || windows != before_windows + expected_writes)
+            $fatal(1, "scratch error=%d count=%d writes=%d windows=%d expected %d/%d",
+                   error, done_count, writes, windows, expected_error, expected_writes);
+        quiet("after scratch");
+    endtask
+
+    task automatic extended(input logic [31:0] word, input logic [2:0] want_mode,
+                            input int want_error, input int want_writes);
+        int previous;
+        previous = writes;
+        command = word;
+        #1;
+        if (!command_valid || command_mode !== want_mode) $fatal(1, "decode %h", word);
+        diag = command_mode;
+        start(word[15:0], word[21:16]);
+        finish();
+        if (error !== 3'(want_error) || writes - previous != want_writes ||
+            cpu_run || active_mode != want_mode || bank)
+            $fatal(1, "mode %d error %d writes %d cpu_reads %d bank %d",
+                   diag, error, writes-previous, cpu_reads, bank);
+        quiet("after extended");
+        diag = 0;
+    endtask
+
+    // Vary just the high half of the selected read. All other cycles,
+    // including the final store, retain the normal bus timing.
+    task automatic timed_cpu_read(input int n, input int high_ns);
+        bit expect_store;
+        int previous_writes;
+        previous_writes = writes;
+        region[19] = 8'h5A;
+        sweep_read = n;
+        read_high_ns = high_ns;
+        sampled_before_fall = 0;
+        sampled_on_fall = 0;
+        command = 32'hD418_22F8;
+        #1;
+        diag = command_mode;
+        start(command[15:0], command[21:16]);
+        finish();
+        expect_store = (sampled_before_fall || sampled_on_fall) && !corrupt_fetch;
+        if (!corrupt_fetch && (high_ns == 480 || high_ns == 490) && !expect_store)
+            $fatal(1, "no sample for CPU read %0d at %0d ns", n, high_ns);
+        if (expect_store) begin
+            if (error !== 0 || !write_attempted || cpu_reads !== 13 || done_count !== 24 ||
+                writes != previous_writes + 1 || region[19] !== 8'hA5)
+                $fatal(1, "CPU read %0d at %0d ns failed to complete the store", n, high_ns);
+        end else if (error !== 7 || fail_reason !== 3 || write_attempted || int'(cpu_reads) != n ||
+                     writes != previous_writes || region[19] !== 8'h5A)
+            $fatal(1, "missing or corrupt CPU sample accepted for read %0d at %0d ns", n, high_ns);
+        $display("TIMING CPU n=%0d high_ns=%0d earlier=%b coincident=%b corrupt=%b reads=%0d stores=%0d",
+                 n, high_ns, sampled_before_fall, sampled_on_fall, corrupt_fetch, cpu_reads, writes-previous_writes);
+        quiet("after timed CPU read");
+        diag = 0;
+        sweep_read = -1;
     endtask
 
     initial begin
@@ -226,7 +405,7 @@ module tb_apple_gs_dma_probe;
         // 4. A CPU stack write while the probe waits for a grant belongs
         // to the CPU, even if the request later succeeds.
         cpu_addr = 16'h010E;
-        cpu_rw = 0;
+        host_rw = 0;
         grant = 0;
         start(16'h0300, 6'd2);
         repeat (3) @(negedge phi0);
@@ -244,7 +423,7 @@ module tb_apple_gs_dma_probe;
         finish();
         if (error != 3'd2) $fatal(1, "missing grant must time out, error %0d", error);
         if (ghost !== 0) $fatal(1, "CPU write counted without grant: %h", ghost);
-        cpu_rw = 1;
+        host_rw = 1;
         grant = 1;
         quiet("no grant");
 
@@ -290,7 +469,211 @@ module tb_apple_gs_dma_probe;
         finish();
         b1_valid = 1;
 
-        // 8. Keep the positive check: two owned cycles with undriven
+        // 8. Read permission alone cannot change a valid marker. Each
+        // byte must match and must come from a fast-side read.
+        gs_allowed = 1;
+        marker = '{8'hD3,8'h6C,8'h96,8'h39,8'h5A,8'hC6,8'h69,8'h93,8'h2C};
+        scratch_test(0, 0);
+        scratch = 1;
+        start(16'h0341, 6'd9);
+        finish();
+        if (error != 4 || write_attempted) $fatal(1, "arbitrary scratch address accepted");
+        start(16'h0340, 6'd8);
+        finish();
+        if (error != 4 || write_attempted) $fatal(1, "short guard accepted");
+        for (int i = 0; i < 9; i++) begin
+            marker[i] ^= 8'h01;
+            scratch_test(5, 0);
+            marker[i] ^= 8'h01;
+        end
+        slow_bank = 1;
+        scratch_test(5, 0);
+        slow_bank = 0;
+        skip_sample = 1;
+        scratch_test(5, 0);
+        skip_sample = 0;
+        drop_write = 1;
+        scratch_test(6, 1);
+        drop_write = 0;
+        // Use the same write waveform through the cache-off boot pad gate.
+        // Selecting mode 7 alone must leave the data driver disabled.
+        boot_mode = 1;
+        #1;
+        if (wrapper.gs_target_ok !== 1'b0) $fatal(1, "boot write enabled before boot run");
+        boot_run = 1;
+        scratch_test(0, 1);
+        boot_mode = 0;
+        boot_run = 0;
+        for (int i = 0; i < 9; i++) begin
+            read_index = 5'(i);
+            #1;
+            if (read_sample[7:0] !== marker[i]) $fatal(1, "bad verify byte %d", i);
+        end
+        scratch_test(5, 0); // stale marker cannot be replayed
+        // Walk through the fabric/PHI0 alignments with both normal
+        // and stretched PHI0 high periods.
+        for (int i = 0; i < 12; i++) begin
+            marker[4] = 8'h5A;
+            stretch_write = i[0];
+            repeat (i % 3) @(posedge phi0);
+            scratch_test(0, 1);
+        end
+        stretch_write = 0;
+        marker[4] = 8'h5A;
+        // Lose the grant or permission during the active write window.
+        for (int i = 0; i < 2; i++) begin
+            start(16'h0340, 6'd9);
+            wait (data_dir === 1'b1);
+            #30 expect_abort = 1;
+            if (i == 0) grant = 0; else gs_allowed = 0;
+            #1;
+            if (dma_low || addr_dir || data_dir) $fatal(1, "scratch abort left a driver on");
+            finish();
+            if (error !== (i == 0 ? 3 : 1)) $fatal(1, "scratch abort error %d", error);
+            grant = 1;
+            gs_allowed = 1;
+            quiet("scratch abort");
+            expect_abort = 0;
+        end
+        scratch = 0;
+
+        // The extra commands require a fresh slow CPU read at $C000.
+        command = 32'hD418_22F9;
+        #1;
+        if (command_valid) $fatal(1, "bad CPU command accepted");
+        region = '{8'hD3,8'h6C,8'h96,8'h48,8'h18,8'hFB,8'hAF,8'h0B,
+                   8'h23,8'h00,8'h49,8'hFF,8'h8F,8'h0B,8'h23,8'h00,
+                   8'hEA,8'h80,8'hFE,8'h5A,8'hC6,8'h69,8'h93,8'h2C};
+        extended(32'hD318_22F8, 4, 2, 0);
+        cpu_addr = 16'hC000;
+        repeat (3) @(posedge phi0);
+        grant = 0;
+        extended(32'hD318_22F8, 4, 2, 0);
+        grant = 1;
+        seen_count = 0;
+        extended(32'hD318_22F8, 4, 0, 0);
+        if (seen_count != 42) $fatal(1, "bad handoff length %0d", seen_count);
+        extended(32'hD118_22F8, 2, 5, 0);
+        marker[4] = 8'hB1;
+        ignore_bank = 1;
+        extended(32'hD209_0340, 3, 6, 2);
+        ignore_bank = 0;
+        extended(32'hD209_0340, 3, 0, 2);
+        if (done_count != 18) $fatal(1, "missing bank data");
+        for (int i = 0; i < 9; i++) begin
+            read_index = 5'(9 + i);
+            #1;
+            if (read_sample[7:0] !== 8'hE0 + 8'(i)) $fatal(1, "stale bank sample");
+        end
+        region[3] = 8'h16;
+        stop_cpu = 1;
+        extended(32'hD418_22F8, 5, 7, 0);
+        stop_cpu = 0;
+        if (fail_reason != 1)
+            $fatal(1, "stalled CPU reported reason %0d", fail_reason);
+        corrupt_fetch = 1;
+        extended(32'hD418_22F8, 5, 7, 0);
+        corrupt_fetch = 0;
+        if (fail_reason != 3 || cpu_reads != 0)
+            $fatal(1, "corrupt first fetch accepted");
+        extended(32'hD418_22F8, 5, 0, 1);
+        if (fail_reason != 0) $fatal(1, "good CPU run reported reason %0d", fail_reason);
+        if (cpu_reads < 13 || region[19] != 8'hA5) $fatal(1, "CPU skipped the test program");
+        $display("PASS physical 65816 test model: %d uncached reads and one store", cpu_reads);
+        for (int n=0; n<=5; n+=5) begin
+            bit saw_coincident;
+            saw_coincident = 0;
+            for (int h=452; h<=494; h+=2) begin
+                timed_cpu_read(n, h);
+                saw_coincident |= sampled_on_fall;
+            end
+            if (!saw_coincident) $fatal(1, "missed coincident sample for read %0d", n);
+        end
+        corrupt_fetch = 1;
+        begin
+            bit saw_bad_coincident;
+            saw_bad_coincident = 0;
+            for (int h=474; h<=486; h+=2) begin
+                timed_cpu_read(0, h);
+                saw_bad_coincident |= sampled_on_fall;
+            end
+            if (!saw_bad_coincident) $fatal(1, "missed corrupt coincident sample");
+        end
+        corrupt_fetch = 0;
+        region[19] = 8'h5A;
+        region[3] = 8'hB0;
+        drop_write = 1;
+        extended(32'hD118_22F8, 2, 6, 16);
+        drop_write = 0;
+        extended(32'hD118_22F8, 2, 0, 16);
+        extended(32'hD118_22F8, 2, 5, 0);
+
+        // Same offsets, different bytes. Main loads and writes aux data,
+        // then JML fetches the second routine from aux to complete in main.
+        region = '{8'hD3,8'h6C,8'h96,8'hB6,8'h18,8'hFB,8'hAF,8'h0B,
+                   8'h23,8'h01,8'h49,8'hFF,8'h8F,8'h0B,8'h23,8'h01,
+                   8'h5C,8'hFC,8'h22,8'h01,8'h5A,8'h69,8'h93,8'h2C};
+        aux_region = '{8'hD3,8'h6C,8'h96,8'hB7,8'hAF,8'h0B,8'h23,8'h01,
+                       8'h49,8'h66,8'h8F,8'h0C,8'h23,8'h00,8'hEA,8'hEA,
+                       8'hEA,8'hEA,8'hEA,8'h3C,8'h77,8'h69,8'h93,8'h2C};
+        ignore_bank = 1;
+        extended(32'hD518_22F8, 6, 6, 2);
+        ignore_bank = 0;
+        if (write_attempted || region[20] != 8'h5A || aux_region[19] != 8'h3C)
+            $fatal(1, "ignored bank change allowed data write");
+        extended(32'hD518_22F8, 6, 0, 8);
+        if (cpu_reads != 28 || !write_attempted || done_count != 24 ||
+            region[19] != 1 || region[20] != 8'hA5 || aux_region[19] != 8'hC3 ||
+            aux_region[20] != 8'h77)
+            $fatal(1, "banked CPU result main=%h aux=%h reads=%d",region[20],aux_region[19],cpu_reads);
+        $display("TIMING banked CPU: %0d uncached reads, six bank switches, two stores",cpu_reads);
+
+        // Change just the RAM program. 3C xor AA = 96, then 96 xor 33 = A5.
+        region[11] = 8'hAA;
+        aux_region[9] = 8'h33;
+        region[20] = 8'h5A;
+        aux_region[19] = 8'h3C;
+        extended(32'hD518_22F8, 6, 0, 8);
+        if (cpu_reads != 28 || aux_region[19] != 8'h96 || region[20] != 8'hA5)
+            $fatal(1, "banked CPU did not execute replacement program");
+
+        // Refuse the aux routine's store to $00/230D,
+        // and restore bank 00 before yielding. The aux store already happened.
+        region[20] = 8'h5A;
+        aux_region[19] = 8'h3C;
+        aux_region[11] = 8'h0D;
+        extended(32'hD518_22F8, 6, 7, 7);
+        if (fail_reason != 2 || region[20] != 8'h5A || aux_region[19] != 8'h96)
+            $fatal(1, "bad store not caught: reason=%d", fail_reason);
+        aux_region[11] = 8'h0C;
+
+        // Lose the grant after the first selector write. The motherboard
+        // owns $C037 again. The card must never reacquire to restore it.
+        begin
+            int previous;
+            previous = writes;
+            aux_region[19] = 8'h3C;
+            diag = 6;
+            start(16'h22F8, 24);
+            wait (bank && probe.state_q == probe.BANK_TAG);
+            expect_abort = 1;
+            @(negedge clk) grant = 0;
+            #1;
+            if (dma_low || addr_dir || data_dir) $fatal(1, "banked grant loss left pads on");
+            finish();
+            grant = 1;
+            quiet("banked grant loss");
+            if (error != 3 || writes != previous + 1 || !bank || cpu_run ||
+                write_attempted || region[20] != 8'h5A || aux_region[19] != 8'h3C)
+                $fatal(1, "banked grant loss changed RAM or regained the bus");
+            expect_abort = 0;
+            bank = 0; // The native helper restores the selector after handback.
+            diag = 0;
+        end
+        $display("PASS banked CPU RAM reload, disallowed store, and loss of grant");
+        cpu_addr = 16'h1234;
+
+        // 9. Keep the positive check: two owned cycles with undriven
         // address/RW and residual R/W low must still trip the meter.
         gs_allowed = 1;
         repeat (4) @(posedge phi0);
@@ -305,6 +688,8 @@ module tb_apple_gs_dma_probe;
 
         $display("TIMING dma_low=%0.1f dma_high=%0.1f addr_on=%0.1f addr_setup=%0.1f",
                  worst_dma_low, worst_dma_high, worst_addr_on, least_setup);
+        $display("TIMING write_on_min=%0.1f write_hold_min=%0.1f write_hold_max=%0.1f",
+                 earliest_drive, shortest_hold, longest_hold);
         $display("PASS IIgs DMA probe");
         $finish;
     end

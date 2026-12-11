@@ -1,0 +1,329 @@
+; ProDOS BIN at $2000. Build each test with scripts/test_gs_dma_helper.py.
+; The CPU publishes byte zero last, then polls the slow keyboard port.
+; BANK and HANDOFF are read-only in host RAM. Press a key after UART
+; completes to check the helper's state and return to BASIC.
+    .setcpu "65816"
+    .a8
+    .i8
+    .ifndef TEST
+        TEST = 1
+    .endif
+    .assert TEST >= 1 .and TEST <= 8, error, "unknown GS test"
+    banked_cpu = (TEST = 7) .or (TEST = 8)
+    fast_speed = (TEST = 6) .or (TEST = 8)
+    .if TEST = 1 .or TEST = 3
+        scratch = $0340
+        target  = 4
+    .else
+        scratch = $22F8
+        .if banked_cpu
+            target = 20
+        .else
+            target = 19
+        .endif
+    .endif
+    .if TEST = 3
+        save_size = 18
+    .else
+        save_size = marker_size
+    .endif
+speed   = $C036
+bank    = $C037
+shadow  = $C035
+kbd     = $C000
+strobe  = $C010
+cout    = $FDED
+
+    .export ticks, poll, marker, expected, saved
+    .code
+    pha
+    phx
+    phy
+    php
+    sei
+    cld
+    lda speed
+    pha
+    .if fast_speed
+        ora #$80
+    .else
+        and #$7F
+    .endif
+    sta speed
+    lda bank
+    pha
+    .if banked_cpu
+        lda shadow
+        pha
+    .endif
+    stz bank
+    ldx #setup_error-messages
+    lda bank
+    bne bad_setup
+    bit speed
+    .if fast_speed
+        bpl bad_setup
+    .else
+        bmi bad_setup
+    .endif
+    ; Check main reads and writes. BANK also needs I/O in banks 00/01.
+    bit $C013
+    bmi bad_setup
+    bit $C014
+    bmi bad_setup
+    .if TEST = 3 .or banked_cpu
+        bit $C035
+        bvs bad_setup
+    .endif
+    .if banked_cpu
+        ; 80STORE + HIRES + PAGE2 remaps the main $2000 scratch page.
+        bit $C018
+        bpl map_ok
+        bit $C01D
+        bpl map_ok
+        bit $C01C
+        bmi bad_setup
+map_ok:
+        ; Keep the two fast-RAM windows from also writing slow video RAM.
+        lda shadow
+        ora #$0A                 ; inhibit HGR page 1 and super hi-res shadow
+        sta shadow
+        lda shadow
+        and #$0A
+        cmp #$0A
+        bne bad_setup
+    .endif
+    bra prepare
+bad_setup:
+    jmp finish
+prepare:
+    bit strobe
+    stz ticks
+    stz ticks+1
+    stz ticks+2
+    ldx #save_size-1
+save:
+    lda scratch,x
+    sta saved,x
+    .if banked_cpu
+        lda f:$0122F8,x
+        sta aux_saved,x
+    .endif
+    dex
+    bpl save
+    stz scratch
+    .if banked_cpu
+        ldx #marker_size-1
+aux_publish:
+        lda aux_marker,x
+        sta f:$0122F8,x
+        dex
+        bpl aux_publish
+    .endif
+    .if TEST = 3
+        ; Capture real auxiliary RAM independently, without writing it.
+        ldx #8
+snapshot:
+        lda f:$010340,x
+        sta scratch+9,x
+        dex
+        bpl snapshot
+    .endif
+    ldx #marker_size-1
+publish:
+    lda marker,x
+    sta scratch,x
+    dex
+    bpl publish
+poll:
+    .if TEST = 3 .or banked_cpu
+        ; A grant loss may interrupt the return trip. Recover on the CPU.
+        lda bank
+        bne bank_error
+    .endif
+    .if TEST <> 3 .and TEST <> 4
+        lda scratch+target
+        cmp #$5A
+        bne check
+    .endif
+    bit kbd
+    bmi key
+    inc ticks
+    bne poll
+    inc ticks+1
+    bne poll
+    inc ticks+2
+    lda ticks+2
+    cmp #64
+    bcc poll
+    ldx #timeout-messages
+    bra restore
+bank_error:
+    stz bank
+    ldx #bad_bank-messages
+    bra restore
+key:
+    bit strobe
+    .if TEST <> 3 .and TEST <> 4
+        ldx #cancelled-messages
+        bra restore
+    .endif
+check:
+    ldx #failed-messages
+    ldy #marker_size-1
+compare:
+    lda scratch,y
+    cmp expected,y
+    bne restore
+    dey
+    bpl compare
+    .if banked_cpu
+        ldx #marker_size-1
+aux_verify:
+        lda f:$0122F8,x
+        cpx #19
+        beq aux_result
+        cmp aux_marker,x
+        bra aux_compared
+aux_result:
+        cmp #$C3
+aux_compared:
+        bne aux_error
+        dex
+        bpl aux_verify
+        bra ok
+aux_error:
+        ldx #failed-messages
+        bra restore
+    .endif
+    .if TEST = 3
+        ldx #8
+aux_check:
+        lda f:$010340,x
+        cmp scratch+9,x
+        bne aux_error
+        dex
+        bpl aux_check
+        bra ok
+aux_error:
+        ldx #failed-messages
+        bra restore
+    .endif
+ok:
+    ldx #passed-messages
+restore:
+    stz scratch
+    .if banked_cpu
+        phx
+        ldx #marker_size-1
+restore_aux:
+        lda aux_saved,x
+        sta f:$0122F8,x
+        dex
+        bpl restore_aux
+        plx
+    .endif
+    ldy #save_size-1
+copy_back:
+    lda saved,y
+    sta scratch,y
+    dey
+    bpl copy_back
+finish:
+    .if banked_cpu
+        pla
+        sta shadow
+    .endif
+    pla
+    sta bank
+    pla
+    sta speed
+    plp
+    php
+    cld
+print:
+    lda messages,x
+    beq newline
+    ora #$80
+    phx
+    jsr cout
+    plx
+    inx
+    bra print
+newline:
+    lda #$8D
+    jsr cout
+    plp
+    ply
+    plx
+    pla
+    rts
+
+.macro bytes after
+    .byte $D3,$6C,$96
+    .if TEST = 1
+        .byte $39, $5A ^ ($FF * after)
+    .elseif TEST = 3
+        .byte $39, $B1
+    .elseif banked_cpu
+        .byte $B6
+        clc
+        xce
+        lda f:$01230B
+        eor #$FF
+        sta f:$01230B
+        jml $0122FC
+        .byte $5A ^ ($FF * after)
+    .else
+        .if TEST = 4
+            .byte $48
+        .elseif TEST = 5
+            .byte $16
+        .else
+            .byte $B0
+        .endif
+        .if after .and (TEST = 2 .or TEST = 6)
+            .byte $E7,$04,$50,$F4,$DC,$FF,$B6,$00,$70,$F4,$DC,$FF,$15,$7F,$01,$A5
+        .else
+            ; CLC / XCE / LDA.l $00230B / EOR #$FF / STA.l $00230B.
+            .byte $18,$FB,$AF,$0B,$23,$00,$49,$FF,$8F,$0B,$23,$00,$EA,$80,$FE
+            .if after .and TEST = 5
+                .byte $A5
+            .else
+                .byte $5A
+            .endif
+        .endif
+    .endif
+    .if !banked_cpu
+        .byte $C6
+    .endif
+    .byte $69,$93,$2C
+.endmacro
+marker:   bytes 0
+marker_size = * - marker
+expected: bytes 1
+saved:    .res save_size,0
+    .if banked_cpu
+aux_marker:
+    .byte $D3,$6C,$96,$B7
+    lda f:$01230B
+    eor #$66
+    sta f:$00230C
+    .byte $EA,$EA,$EA,$EA,$EA,$3C,$77,$69,$93,$2C
+    .assert *-aux_marker = marker_size, error, "bank windows must match"
+aux_saved: .res marker_size,0
+    .endif
+ticks:    .res 3,0
+messages:
+passed:
+    .if TEST = 3 .or TEST = 4
+        .asciiz "DMA HOST OK"
+    .else
+        .asciiz "DMA OK"
+    .endif
+failed:      .asciiz "DMA FAILED"
+cancelled:   .asciiz "DMA CANCELLED"
+timeout:     .asciiz "DMA TIMEOUT"
+setup_error: .asciiz "DMA SETUP ERROR"
+bad_bank:    .asciiz "DMA BANK ERROR"
+    .assert * - messages < 256, error, "message offsets must fit X"

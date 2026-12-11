@@ -61,6 +61,7 @@ module vtw_acc_island #(
     output logic        req_vpa,
     output logic        req_vda,
     output logic        req_active,
+    output logic        req_vector_n,
     output logic [3:0]  req_ticks,
     input  logic        req_pop,
 
@@ -114,7 +115,7 @@ module vtw_acc_island #(
     // ------------------------------------------------------------------
     // FIFOs.
     // ------------------------------------------------------------------
-    localparam int REQ_WIDTH = 1 + 24 + 16 + 8 + 4 + 4;
+    localparam int REQ_WIDTH = 1 + 24 + 16 + 8 + 5 + 4;
     logic                 c2f_push;
     logic [REQ_WIDTH-1:0] c2f_data;
     wire                  c2f_full;
@@ -126,7 +127,7 @@ module vtw_acc_island #(
         .rd_pop(req_pop)
     );
     assign {req_respond, req_addr, req_pc, req_wdata,
-            req_rw, req_vpa, req_vda, req_active, req_ticks} = req_head;
+            req_rw, req_vpa, req_vda, req_active, req_vector_n, req_ticks} = req_head;
 
     // {notice only, old bytes, free, fill, writable, byte, word}
     localparam int MSG_WIDTH = 5 + 8 + 32;
@@ -164,7 +165,7 @@ module vtw_acc_island #(
     wire [23:0] a;
     wire [15:0] pc;
     wire [7:0]  wdata;
-    wire        rw, vpa, vda, active, address_ready, fold;
+    wire        rw, vpa, vda, active, address_ready, fold, vector_n;
     logic       ce;
     logic       sent_q;
     wire [7:0]  l0_byte, l0_next;
@@ -179,7 +180,7 @@ module vtw_acc_island #(
         .OPND_L0(l0_next), .OPND_OTHER(8'd0),
         .OPND_VALID_L0(l0_next_valid), .OPND_VALID_OTHER(1'b0), .FOLD_ADDRESS(fold),
         .ADDRESS_READY(address_ready), .D_OUT(wdata), .A_OUT(a), .WE(rw),
-        .VPA(vpa), .VDA(vda), .MLB(), .VPB(), .RDY_OUT(), .I_FLAG(),
+        .VPA(vpa), .VDA(vda), .MLB(), .VPB(vector_n), .RDY_OUT(), .I_FLAG(),
         .DEBUG_PC(pc), .BUS_ACTIVE(active)
     );
 
@@ -300,8 +301,8 @@ module vtw_acc_island #(
         c2f_push = send_blocking || free_store || tick_only;
         // A tick report is an internal cycle with no reply.
         c2f_data = tick_only ?
-            {1'b0, 24'd0, pc, 8'd0, 1'b1, 1'b0, 1'b0, 1'b1, ticks_now} :
-            {send_blocking, a, pc, wdata, rw, vpa, vda, active, ticks_now};
+            {1'b0, 24'd0, pc, 8'd0, 1'b1, 1'b0, 1'b0, 1'b1, 1'b1, ticks_now} :
+            {send_blocking, a, pc, wdata, rw, vpa, vda, active, vector_n, ticks_now};
     end
 
     // A store that completes updates a cached word it can trust, and

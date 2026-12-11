@@ -702,21 +702,15 @@ void config_menu_draw_transwarp(uint16_t *fb,
     const int slot_w =
         (w - ((CONFIG_TRANSWARP_SLOT_COUNT - 1U) * slot_gap)) /
         CONFIG_TRANSWARP_SLOT_COUNT;
-    uint8_t machine_blocks;
+    uint8_t iigs;
     uint8_t onee_running;
 
     if (menu == NULL) {
         return;
     }
 
-    /* Dim on a POSITIVE unsupported identification (IIgs); before the
-     * boot ROM reports (UNKNOWN) the setting is a valid intent that
-     * engages later. //e and II/II+ both accelerate. Also dimmed
-     * outside the boot menu: sessions start and stop only from BOOT
-     * mode (the toggle handler enforces it; speed stays live).
-     * ONE//e always runs the vTW core, whatever the saved setting or the
-     * last physical host, so show the row checked and dimmed. */
-    machine_blocks =
+    /* A physical GS uses its B1 boot handoff and a fixed 65816. */
+    iigs =
         (boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS) ? 1U : 0U;
     onee_running =
         (menu->onee_mode_state == CONFIG_MENU_ONEE_MODE_RUNNING) ? 1U : 0U;
@@ -726,11 +720,11 @@ void config_menu_draw_transwarp(uint16_t *fb,
                                    (uint8_t)(menu->item_focus ==
                                              CONFIG_TRANSWARP_ITEM_ENABLE),
                                    1U, "Accelerate the Apple II (ONE//e)");
-    } else if (machine_blocks != 0U) {
+    } else if (iigs != 0U && !boot_menu_service_gs_vtw_available()) {
         hgr_draw_check_item_dimmed(fb, x, y, w,
                                    (uint8_t)(menu->item_focus ==
                                              CONFIG_TRANSWARP_ITEM_ENABLE),
-                                   menu->vtw_enabled, "Acceleration blocked on IIgs");
+                                   menu->vtw_enabled, "IIgs acceleration requires B1");
     } else if (menu->usb_owned != 0U) {
         hgr_draw_check_item_dimmed(fb, x, y, w,
                                    (uint8_t)(menu->item_focus ==
@@ -742,23 +736,21 @@ void config_menu_draw_transwarp(uint16_t *fb,
                             (uint8_t)(menu->item_focus ==
                                       CONFIG_TRANSWARP_ITEM_ENABLE),
                             menu->vtw_enabled,
-                            "Accelerate the Apple II");
+                            iigs ? "Accelerate the Apple IIgs" : "Accelerate the Apple II");
+    }
+    if (iigs && !onee_running) {
+        hgr_draw_value_item_dimmed(fb, x, y + row_h, option_w, 0U, "Speed", "GS cached");
+        hgr_draw_value_item_dimmed(fb, option_x2, y + row_h, option_w2, 0U, "CPU", "65816");
+        return;
     }
     hgr_draw_value_item(fb, x, y + row_h, option_w,
                         (uint8_t)(menu->item_focus ==
                                   CONFIG_TRANSWARP_ITEM_SPEED),
                         "Speed:",
                         config_menu_vtw_speed_label(menu));
-    if (machine_blocks != 0U && onee_running == 0U) {
-        hgr_draw_value_item_dimmed(fb, option_x2, y + row_h, option_w2,
-                                   menu->item_focus == CONFIG_TRANSWARP_ITEM_CPU,
-                                   "CPU", "65816");
-    } else {
-        hgr_draw_value_item(fb, option_x2, y + row_h, option_w2,
-                            menu->item_focus == CONFIG_TRANSWARP_ITEM_CPU, "CPU",
-                            vtw_cpu_name(vtw_cpu_effective(menu->vtw_cpu, onee_running,
-                                                          machine_blocks)));
-    }
+    hgr_draw_value_item(fb, option_x2, y + row_h, option_w2,
+                        menu->item_focus == CONFIG_TRANSWARP_ITEM_CPU, "CPU",
+                        vtw_cpu_name(vtw_cpu_effective(menu->vtw_cpu, onee_running, iigs)));
     hgr_draw_check_item(fb, x, y + (2 * row_h), option_w,
                         (uint8_t)(menu->item_focus ==
                                   CONFIG_TRANSWARP_ITEM_TURBO),

@@ -1,0 +1,173 @@
+; Reset-ROM fixture at $F800. End by entering the production slot-7 ROM.
+    .setcpu "65816"
+    .macpack longbranch
+    .a8
+    .i8
+    .code
+    jml $FFF804
+    clc
+    xce
+    ldx #ram_test_end-ram_test-1
+copy_ram_test:
+    lda f:$FF0000+ram_test,x
+    sta f:$001A00,x
+    dex
+    bpl copy_ram_test
+    jsl $001A00
+    cmp #$94
+    jne failed
+    ldx #expansion_end-expansion_loop-1
+copy_expansion:
+    lda f:$FF0000+expansion_loop,x
+    sta f:$022200,x
+    dex
+    bpl copy_expansion
+    jsl $022200
+    cmp #0
+    jne failed
+    lda #$79
+    sta f:$02C037                 ; RAM here, despite the low address
+    lda f:$02C037
+    cmp #$79
+    jne failed
+    lda #$3F
+    sta f:$E0C037
+    lda f:$00C037
+    cmp #$3F
+    jne failed
+    lda #$E2
+    sta f:$012345
+    lda f:$012345
+    cmp #$E2
+    jne failed
+    lda #$28
+    sta f:$01BFE0                 ; guest may overwrite the native helper
+    sta f:$E0C003                 ; RAMRD selects aux in bank zero
+    lda f:$00BFE0
+    cmp #$28
+    jne failed
+    sta f:$E0C002
+    ; A real store in expansion RAM must bypass the Sound GLU service.
+    lda #$79
+    sta f:$02C03C
+    lda f:$02C03C
+    cmp #$79
+    jne failed
+    lda #$40
+    sta f:$E0C035                 ; flat bank zero
+    sta f:$00C037                 ; this is now RAM
+    lda f:$00C037
+    cmp #$40
+    jne failed
+    sta f:$00C03E                 ; flat bank zero also bypasses the GLU
+    lda f:$00C03E
+    cmp #$40
+    jne failed
+    lda #0
+    sta f:$E0C035
+    lda #$25
+    sta f:$E0C03C
+    lda #$12
+    sta f:$01C03F
+    lda #$A0
+    sta f:$00C03E
+    lda #1
+    sta f:$E1C03D
+    sta f:$E1C03D                 ; both stores must reach the chip exactly once
+    lda f:$E1C03E
+    cmp #$A2
+    jne failed
+    lda f:$E0C03F
+    cmp #$12
+    jne failed
+    lda #$05
+    sta f:$E1C03C
+    lda #$E0
+    sta f:$E1C03E
+    lda f:$01BFF3                 ; guest cannot see the live data operand
+    jne failed
+    ldx #35
+doc_poll:
+    lda f:$E1C03D
+    cmp #$C3
+    jne failed
+    dex
+    bne doc_poll
+    lda f:$E1C03E
+    cmp #$E0
+    jne failed
+    lda #$79
+    sta f:$01BFEC
+    sta f:$E0C005                 ; bank-zero auxiliary write alias
+    sta f:$00BFF3
+    sta f:$E0C004
+    sta f:$E0C003
+    lda f:$00BFEC
+    cmp #$79
+    jne failed
+    lda f:$01BFF3
+    cmp #$79
+    jne failed
+    sta f:$E0C002
+    lda #$72
+    sta f:$002400
+    lda #$02
+    sta f:$E0C035                 ; inhibit HGR page 1 shadow writes
+    lda #$35
+    sta f:$002400
+    lda f:$E02400
+    cmp #$72
+    jne failed
+    lda f:$002400
+    cmp #$35
+    jne failed
+    lda f:$00C700                 ; internal ROM still selected
+    cmp #$42
+    jne failed
+    lda f:$E0C083                 ; select language-card RAM for normal reads
+    cli
+    sta f:$E0C041                 ; test motherboard asserts IRQ
+wait_irq:
+    lda $0300
+    beq wait_irq
+    sta f:$E0C047                 ; test motherboard sends an NMI edge
+wait_nmi:
+    lda $0301
+    beq wait_nmi
+    sei
+    lda f:$E0C082
+    sta f:$E0C006
+    sec
+    xce
+    ldx #$FF
+    txs
+    jml $00C700
+failed:
+    sta f:$E0C04F
+    bra failed
+ram_test:
+    lda #$31
+    sta f:$001234
+    lda f:$001234
+    lda f:$001234
+    cmp #$31
+    bne ram_done
+    lda #$72
+    sta f:$001234
+    lda f:$001234
+    cmp #$72
+    bne ram_done
+    lda f:$021234                ; test changes bank 00 during this handoff
+    lda f:$001234
+ram_done:
+    rtl
+ram_test_end:
+expansion_loop:
+    lda #0
+    ldx #0                       ; 256 iterations stay in one expansion bank
+again:
+    inc
+    dex
+    bne again
+    rtl
+expansion_end:

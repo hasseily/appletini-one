@@ -32,6 +32,89 @@ Use the normal Vivado implementation, constraint audit and packaging flow for a 
 3. **Implement the GS memory and I/O map.** Reuse Multitini's GS MMU decode where it matches the motherboard. Distinguish private CPU work, shared fast RAM, slow banks, shadowed video writes, motherboard I/O and slot I/O. Track the physical DMA bank register at `$C037` and preserve the bank the third-party driver selected across every grant. Handle vector pulls, IRQ/NMI, reset, slot-ROM ownership and ROM revision. Load or map the installed system ROM without using its contents as a host-ID fingerprint. Apple documents expansion cards whose RAM does not support native GS DMA. Record those hardware limits explicitly. [Apple IIgs Technical Note 21](https://apple2.gs/technotes/tn-iigs-021/)
 4. **Demonstrate the full path.** In simulation, make the two masters alternate reads and writes to the same byte, the same cache line and the same offset in different banks. Include dirty writes, instruction fetches, bank changes, concurrent requests, reset and aborted transfers. On B1 measure PHI0, incoming grant at Y13, DMAO_EN at Y20, outgoing grant after U434, the shared /DMA line, DIR_A, DIR_D and XCVR_OE#. Check Apple's 100 ns /DMA and 120 ns address deadlines from PHI0 falling. Measure release at the connector. Then boot GS/OS on each supported ROM family and exercise interrupts, video, storage and an independent physical DMA card in both directions. Run A3 negative pad tests in the same suite.
 
+### B1 bench order and FPGA builds
+
+Keep the tests independent even when they share a bitstream. Use UART
+to select a test and RAM to load its program. Keep all test modes off
+at reset. A fault or loss of grant must stop the active master. Keep
+the production GS menu, saved profiles and general DMA paths closed
+until the full checks above pass.
+
+1. **Check one write first.** Run the [guarded scratch test](README_IIGS_SAFETY.md#guarded-scratch-write)
+   at Normal speed on ROM 01. Require independent CPU and DMA readback,
+   unchanged guards, clean handback and no new bus warnings.
+2. **Check transfers and bank selection.** Under separate commands, try
+   bounded blocks, page crossings, Fast mode and safe scratch areas in
+   installed RAM and video banks. Check the same offset in two banks
+   with different data. Prove a way to change the physical DMA bank
+   during an accelerated session and restore the driver's bank before
+   yielding. The read tests used the motherboard CPU to set `$C037`.
+3. **Check takeover and return.** Exercise the slow-cycle handoff and
+   parked CPU, grant loss, reset, stopped clock and interrupt cases.
+   Verify timing at the connector. Keep the CPU test behind its own
+   B1-only permission and exclude concurrent use of the UART probe.
+4. **Run the first vTW test.** At low speed with caching off, fetch a
+   short 65816 program from known RAM, change one guarded byte, then
+   let the motherboard CPU check the result. Add native long loads,
+   stores and jumps only after bank selection works.
+5. **Boot the full map.** Verify the GS decode, installed ROM, interrupts,
+   slot 7, shadowing and write-through on the bench. Test ProDOS and
+   GS/OS before enabling caches, then repeat with DMA snooping or
+   invalidation. Exercise both card priority orders and both ROM
+   families. Repeat at higher speeds, including MAX and TURBO.
+
+Dev16 missed timing. Dev17 combines the [six bench runs](README_IIGS_SAFETY.md#dev17-bench-order)
+for steps 1–4 in one design. Qualify each command on the same board
+before moving to the next. The first bank test checks a single round
+trip between banks zero and one. The first CPU test runs a fixed native
+sequence in bank zero. Neither proves arbitrary bank access, video
+writes, interrupt handling or cooperation with another master.
+
+Aim to cover the remaining checks and step 5 in the next design.
+The bank and handback results will determine what that design needs.
+Keep the same probe and test programs for retries. Require final routed
+timing before installation. Changing a RAM test program or test order
+alone needs no Vivado run.
+
+Dev18 passed the fixed bank-zero 65816 test four times at Normal and
+four times at Fast on the ROM 01 B1. The next board test runs a long
+load, store and jump across banks zero and one. The two RAM helpers
+select Normal or Fast on the same FPGA image. See the
+[banked test and expected results](README_IIGS_SAFETY.md#banked-vtw-test-after-dev18).
+
+Target one routed development image for the banked test and the first
+cache-off ROM boot. Keep them separately selectable. First exercise
+the banked command. Then trace the real ROM reset vector, ROM fetches
+and slot-7 handoff. Reaching the ProDOS loader gives a repeatable first
+boot checkpoint. The current diagnostic supplies a local reset vector
+and masks interrupts. The boot path needs the GS memory map, shadow and
+slot selection, interrupt delivery and a way to stop and release the
+bus. Develop those in simulation while the scope is unavailable. Use
+the same routed image for the connector measurements when it arrives.
+
+Dev19 implements both paths. The cache-off boot uses the installed ROM
+and motherboard memory decode. The UART starts and stops it independently
+of the production accelerator menu. The simulation runs the native bank
+helper and the vTW 65816, checks interrupt vectors, and transfers the
+ProDOS boot block through the production slot-7 firmware. On a ROM 01
+with a B1, the banked test passed at Normal and Fast. The cache-off vTW
+reached a BASIC prompt. From there, `PR#7` booted ProDOS 2.4.3 from the
+Appletini disk, and the launcher loaded `BASIC.SYSTEM`. The cache-off
+vTW stopped during System 6.0.4 startup with `Unclaimed Sound Interrupt 08FF`.
+The motherboard CPU booted the same disk into Finder. A second vTW
+takeover caught the first sound-handler call before slot 7 booted.
+After selecting DOC register `$E0`, the low pointer later read `$22`
+on the vTW and `$E0` in a native control. At the next handoff the
+motherboard observed a wrong pointer before the first data read, even
+when the helper selected Normal speed at every handoff. The revised
+GS master sends the four mapped Sound GLU register writes to the
+native CPU. The two-core simulation passed the register sequence.
+Dev20 uses this master for both cache misses and physical I/O. It serves
+eligible reads from a 1 KB cache, and the boot menu can launch it on B1.
+Repeat the ROM 01 Finder boot on the board to check the fix. The cached
+two-master tests are still pending. See
+the [dev19 boot procedure](README_IIGS_SAFETY.md#dev19-cache-off-boot-on-b1).
+
 ## SD sharing in dev8
 
 USB host eject, leaving the USB or FTP sharing screen, and closing the menu

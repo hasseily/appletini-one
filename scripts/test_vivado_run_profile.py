@@ -92,7 +92,9 @@ def main() -> int:
         directory = Path(tmp)
         for name in ("configure_vivado_run_profile.tcl", "vivado_run_threads.tcl",
                      "apply_fabric_timing_margin.tcl", "finish_video_timing.tcl",
-                     "replicate_direction_sources.tcl"):
+                     "replicate_direction_sources.tcl",
+                     "set_placement_timing_margin.tcl",
+                     "set_routing_timing_margin.tcl"):
             (directory / name).write_text((ROOT / "scripts" / name).read_text(encoding="utf-8"), encoding="utf-8")
         profile = directory / "configure_vivado_run_profile.tcl"
         interp.call("source", str(profile))
@@ -109,13 +111,15 @@ def main() -> int:
             "impl_1": {
                 "STRATEGY": "Vivado Implementation Defaults",
                 "STEPS.OPT_DESIGN.ARGS.DIRECTIVE": "Explore",
-                "STEPS.PLACE_DESIGN.ARGS.DIRECTIVE": "Default",
+                "STEPS.PLACE_DESIGN.ARGS.DIRECTIVE": "ExtraNetDelay_high",
                 "STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE": "Explore",
                 "STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE": "Explore",
                 "STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE": "Default",
                 "STEPS.INIT_DESIGN.TCL.PRE": "vivado_run_threads.tcl",
                 "STEPS.OPT_DESIGN.TCL.PRE": "apply_fabric_timing_margin.tcl",
+                "STEPS.OPT_DESIGN.TCL.POST": "set_placement_timing_margin.tcl",
                 "STEPS.PLACE_DESIGN.TCL.PRE": "replicate_direction_sources.tcl",
+                "STEPS.PHYS_OPT_DESIGN.TCL.POST": "set_routing_timing_margin.tcl",
                 "STEPS.ROUTE_DESIGN.TCL.POST": "finish_video_timing.tcl",
             },
         }

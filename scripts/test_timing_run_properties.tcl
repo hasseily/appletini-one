@@ -22,7 +22,7 @@ set expected_impl [dict create \
     STEPS.OPT_DESIGN.IS_ENABLED 1 \
     STEPS.OPT_DESIGN.ARGS.DIRECTIVE Explore \
     STEPS.POWER_OPT_DESIGN.IS_ENABLED 0 \
-    STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Default \
+    STEPS.PLACE_DESIGN.ARGS.DIRECTIVE ExtraNetDelay_high \
     STEPS.POST_PLACE_POWER_OPT_DESIGN.IS_ENABLED 0 \
     STEPS.PHYS_OPT_DESIGN.IS_ENABLED 1 \
     STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore \
@@ -31,7 +31,9 @@ set expected_impl [dict create \
     STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE Default \
     STEPS.INIT_DESIGN.TCL.PRE $threads_hook \
     STEPS.OPT_DESIGN.TCL.PRE [file join $script_dir apply_fabric_timing_margin.tcl] \
+    STEPS.OPT_DESIGN.TCL.POST [file join $script_dir set_placement_timing_margin.tcl] \
     STEPS.PLACE_DESIGN.TCL.PRE [file join $script_dir replicate_direction_sources.tcl] \
+    STEPS.PHYS_OPT_DESIGN.TCL.POST [file join $script_dir set_routing_timing_margin.tcl] \
     STEPS.ROUTE_DESIGN.TCL.POST [file join $script_dir finish_video_timing.tcl]]
 
 open_project $xpr_path

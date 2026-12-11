@@ -1,14 +1,14 @@
 # Restore nominal constraints after the fabric-only flow or routed timing repair.
 source [file join [file dirname [info script]] fabric_timing_margin.tcl]
-set implementation_setup_margin [appletini_timing_margin::value]
-set temporary_direction_limit [format %.3f [expr {10.000 - $implementation_setup_margin}]]
-set temporary_phi0_limit [format %.3f [expr {8.000 - $implementation_setup_margin}]]
-
 set fabric_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_1_0]
 set pixel_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_0_0]
 if {[llength $fabric_clock] != 1 || [llength $pixel_clock] != 1} {
     error "Expected exactly one fabric clock and one pixel clock."
 }
+# Clear whichever stage margin is active: opt, place or route.
+set implementation_setup_margin [appletini_timing_margin::active_value $fabric_clock]
+set temporary_direction_limit [format %.3f [expr {10.000 - $implementation_setup_margin}]]
+set temporary_phi0_limit [format %.3f [expr {8.000 - $implementation_setup_margin}]]
 appletini_timing_margin::check_bus_output_limits $fabric_clock $temporary_direction_limit $temporary_phi0_limit
 
 set margin_clocks [concat $fabric_clock $pixel_clock]

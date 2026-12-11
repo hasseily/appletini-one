@@ -41,22 +41,44 @@ high-fanout-net, and QoR reports. Each build writes an immutable record under
 track build results and the top ten setup paths.
 
 `configure_vivado_run_profile.tcl` gives new and existing projects one fixed
-profile: default synthesis, Explore logic optimization, Default placement,
-Explore pre-route physical optimization, and Explore routing. It clears old
-hooks and extra options and sets eight worker threads in each run. `-jobs 8`
-alone does not set the worker count. The route hook runs the single post-route
-physical optimization; the separate post-route run step, forced TNS cleanup,
-and automatic rescue passes are disabled.
+profile: default synthesis, Explore logic optimization, ExtraNetDelay_high
+placement, Explore then AggressiveExplore pre-route physical optimization,
+and Explore routing. It clears old hooks and extra options and sets eight
+worker threads in each run. `-jobs 8` alone does not set the worker count.
+The route hook runs the post-route physical optimization and repair; the
+separate post-route run step stays disabled.
 
 Before logic optimization, the flow applies a temporary fabric setup margin
 and tightens the seven 10 ns Apple control pad limits by the same amount.
 The default margin is 0.200 ns. Set `APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS`
 to select a margin from 0.200 to 1.000 ns in 0.001 ns steps.
-After routing, `finish_video_timing.tcl` applies the same margin to the pixel clock
-and runs one `phys_opt_design -directive AggressiveExplore` across all path
-groups, with both setup margins active. It then restores both clocks and
-the Apple output requirements. Applying the pixel margin before placement
-was measured and rejected.
+The margin moves in three stages, and the pad limits move with it:
+
+| Stage | Hook | Margin at the default |
+|---|---|---|
+| Logic optimization | `apply_fabric_timing_margin.tcl` | 0.200 ns |
+| Placement and physical optimization | `set_placement_timing_margin.tcl` | 0.300 ns (0.100 ns more) |
+| Routing | `set_routing_timing_margin.tcl` | 0.120 ns (0.080 ns less) |
+
+Placement with the larger margin leaves room for route delay. Routing with
+the full margin lost about 0.3 ns on this design, because the router gave up
+paths it could have met. `set_routing_timing_margin.tcl` also runs one
+`phys_opt_design -directive AggressiveExplore` before it lowers the margin.
+
+After routing, `finish_video_timing.tcl` applies the routing margin to the
+pixel clock and runs one `phys_opt_design -directive AggressiveExplore`
+across all path groups, with both setup margins active. It then restores
+both clocks and the Apple output requirements. If setup slack at nominal
+limits is 0.005 ns or less, it runs `phys_opt_design` and reroutes, up to
+three times, with AggressiveExplore, AlternateFlowWithRetiming and
+AggressiveExplore in turn. Applying the pixel margin before placement was
+measured and rejected.
+
+Three December 2026 moonshot builds failed the old profile by 0.16 to 0.52 ns.
+The same steps, run by hand from each build's post-opt checkpoint, passed by
+0.015 to 0.062 ns; one of the three needed the repair loop. Nearby margin
+pairs gave results from -0.106 to +0.077 ns, so a later RTL change may still
+miss.
 
 Before placement, `replicate_direction_sources.tcl` gives the two direction pads,
 the two translator enables, and the IRQ, DMA and INH driver inputs local source

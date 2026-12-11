@@ -1,5 +1,6 @@
 # One fixed profile for create_project and build_and_export_xsa.
-# Apply the fabric margin before placement and run one routed repair.
+# Apply the fabric margin before logic optimization, raise it for placement,
+# lower it for routing and repair the routed design.
 # Give the direction-pin logic its own source registers before placement.
 namespace eval appletini_run_profile {
     # Preserve completed runs when their settings already match the profile.
@@ -16,7 +17,10 @@ namespace eval appletini_run_profile {
     set margin_apply [file join $helper_dir apply_fabric_timing_margin.tcl]
     set route_finish [file join $helper_dir finish_video_timing.tcl]
     set direction_twins [file join $helper_dir replicate_direction_sources.tcl]
-    foreach hook [list $threads_hook $margin_apply $route_finish $direction_twins] {
+    set place_margin [file join $helper_dir set_placement_timing_margin.tcl]
+    set route_margin [file join $helper_dir set_routing_timing_margin.tcl]
+    foreach hook [list $threads_hook $margin_apply $route_finish $direction_twins \
+                      $place_margin $route_margin] {
         if {![file isfile $hook]} {error "Missing Vivado run hook: $hook"}
     }
     source $threads_hook
@@ -34,7 +38,7 @@ namespace eval appletini_run_profile {
         STEPS.OPT_DESIGN.IS_ENABLED 1 \
         STEPS.OPT_DESIGN.ARGS.DIRECTIVE Explore \
         STEPS.POWER_OPT_DESIGN.IS_ENABLED 0 \
-        STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Default \
+        STEPS.PLACE_DESIGN.ARGS.DIRECTIVE ExtraNetDelay_high \
         STEPS.POST_PLACE_POWER_OPT_DESIGN.IS_ENABLED 0 \
         STEPS.PHYS_OPT_DESIGN.IS_ENABLED 1 \
         STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore \
@@ -42,9 +46,13 @@ namespace eval appletini_run_profile {
         STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED 0 \
         STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE Default \
         STEPS.INIT_DESIGN.TCL.PRE $threads_hook \
-        STEPS.OPT_DESIGN.TCL.PRE $margin_apply         STEPS.PLACE_DESIGN.TCL.PRE $direction_twins \
+        STEPS.OPT_DESIGN.TCL.PRE $margin_apply \
+        STEPS.OPT_DESIGN.TCL.POST $place_margin \
+        STEPS.PLACE_DESIGN.TCL.PRE $direction_twins \
+        STEPS.PHYS_OPT_DESIGN.TCL.POST $route_margin \
         STEPS.ROUTE_DESIGN.TCL.POST $route_finish]
-    # The route hook runs one AggressiveExplore pass and clears both temporary margins.
+    # The physical optimization hook adds one AggressiveExplore pass. The route
+    # hook runs another, clears both temporary margins and repairs what is left.
     foreach run [list $synth $impl] settings [list $synth_settings $impl_settings] {
         # Clear stale hooks/options without clearing a desired hook first.
         foreach property [list_property $run] {
@@ -65,5 +73,5 @@ namespace eval appletini_run_profile {
     foreach run [get_runs -filter {IS_SYNTHESIS && SRCSET != sources_1}] {
         set_if_changed $run STEPS.SYNTH_DESIGN.TCL.PRE $threads_hook
     }
-    puts "Vivado profile: OPT Explore, PLACE Default, PHYS Explore, ROUTE Explore, routed PHYS AggressiveExplore"
+    puts "Vivado profile: OPT Explore, PLACE ExtraNetDelay_high, PHYS Explore then AggressiveExplore, ROUTE Explore, routed PHYS AggressiveExplore and repair"
 }

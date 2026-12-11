@@ -10,6 +10,8 @@ APPLY = ROOT / "scripts/apply_fabric_timing_margin.tcl"
 CLEAR = ROOT / "scripts/clear_fabric_timing_margin.tcl"
 FINISH = ROOT / "scripts/finish_video_timing.tcl"
 CONFIG = ROOT / "scripts/fabric_timing_margin.tcl"
+PLACE = ROOT / "scripts/set_placement_timing_margin.tcl"
+ROUTE = ROOT / "scripts/set_routing_timing_margin.tcl"
 MODEL = r"""
 set model_margin 0.2
 set uncertainty 0.0
@@ -30,6 +32,13 @@ set writes {}
 set clock_writes {}
 set repairs {}
 set fail_repair 0
+# Margin a repair must see; empty means the configured margin.
+set repair_margin ""
+set preroute_repairs {}
+set nominal_repairs {}
+set reroutes {}
+set slack 0.1
+set slack_after {}
 proc get_clocks {args} {
     switch [lindex $args end] {
         clk_out1_zynq_ps_bd_clk_wiz_1_0 {set result fabric_clock}
@@ -48,6 +57,7 @@ proc get_ports {args} {
     return $result
 }
 proc get_timing_paths {args} {
+    if {[lsearch -exact $args -from] < 0} {return worst_path}
     set from [lindex $args [expr {[lsearch -exact $args -from] + 1}]]
     set to [lindex $args [expr {[lsearch -exact $args -to] + 1}]]
     if {$from eq $to} {
@@ -64,6 +74,10 @@ proc get_property {name path} {
         if {$path eq "pixel_clock"} {return $::pixel_uncertainty}
         if {$path eq "fabric_clock"} {return $::uncertainty}
         error "Unexpected clock path: $path"
+    }
+    if {$name eq "SLACK"} {
+        if {$path ne "worst_path"} {error "Unexpected slack path: $path"}
+        return $::slack
     }
     if {$name ne "REQUIREMENT"} {error "Unexpected property $name"}
     if {$path eq "phi_path"} {return $::phi_limit}
@@ -101,12 +115,33 @@ proc set_max_delay {args} {
         set ::dir_limit $limit
     }
 }
+proc route_design {args} {
+    if {$::uncertainty != 0.0 || $::pixel_uncertainty != 0.0} {
+        error "Reroute ran with a temporary margin"
+    }
+    lappend ::reroutes $args
+}
 proc phys_opt_design {args} {
+    set margin [expr {$::repair_margin eq "" ? $::model_margin : $::repair_margin}]
+    if {$::uncertainty == 0.0 && $::pixel_uncertainty == 0.0 &&
+        $::dir_limit == 10.0 && $::phi_limit == 8.0} {
+        if {$args ni {{-directive AggressiveExplore} {-directive AlternateFlowWithRetiming}}} {
+            error "Unexpected nominal repair options: $args"
+        }
+        lappend ::nominal_repairs $args
+        if {[llength $::slack_after]} {set ::slack_after [lassign $::slack_after ::slack]} else {set ::slack 0.1}
+        return
+    }
     if {$args ne {-directive AggressiveExplore}} {
         error "Unexpected routed repair options: $args"
     }
-    if {$::uncertainty != $::model_margin || $::pixel_uncertainty != $::model_margin ||
-        $::dir_limit != 10.0 - $::model_margin || $::phi_limit != 8.0 - $::model_margin} {
+    if {$::uncertainty == $margin + 0.18 && $::pixel_uncertainty == 0.0} {
+        # Second pre-route pass: placement margin, pixel clock nominal.
+        lappend ::preroute_repairs $args
+        return
+    }
+    if {$::uncertainty != $margin || $::pixel_uncertainty != $margin ||
+        $::dir_limit != 10.0 - $margin || $::phi_limit != 8.0 - $margin} {
         error "Routed repair ran without both margins and tightened board limits"
     }
     lappend ::repairs $args
@@ -289,6 +324,52 @@ def main() -> int:
         interp.setvar("env(APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS)", "0.400" if margin == "0.200" else "0.200")
         expect_failure(interp, FINISH, "before routed timing repair")
         assert int(interp.eval("llength $repairs")) == 0
+    # The normal flow: logic optimization, placement and routing margins in
+    # turn, a second pre-route pass, the routed repair, then nominal limits.
+    for margin in (None, "0.400"):
+        base = 0.2 if margin is None else float(margin)
+        interp = model(margin)
+        expect_failure(interp, PLACE, "before the place margin")
+        expect_failure(interp, ROUTE, "Expected the placement margin")
+        source(interp, APPLY)
+        expect_failure(interp, ROUTE, "Expected the placement margin")
+        source(interp, PLACE)
+        assert abs(float(interp.eval("set uncertainty")) - (base + 0.1)) < 1e-9
+        assert abs(float(interp.eval("set dir_limit")) - (9.9 - base)) < 1e-9
+        assert abs(float(interp.eval("set phi_limit")) - (7.9 - base)) < 1e-9
+        assert float(interp.eval("set pixel_uncertainty")) == 0.0
+        expect_failure(interp, PLACE, "before the place margin")
+        interp.setvar("repair_margin", f"{base - 0.08:.3f}")
+        source(interp, ROUTE)
+        assert int(interp.eval("llength $preroute_repairs")) == 1
+        assert abs(float(interp.eval("set uncertainty")) - (base - 0.08)) < 1e-9
+        assert abs(float(interp.eval("set dir_limit")) - (10.08 - base)) < 1e-9
+        assert abs(float(interp.eval("set phi_limit")) - (8.08 - base)) < 1e-9
+        expect_failure(interp, ROUTE, "Expected the placement margin")
+        source(interp, FINISH)
+        require_nominal(interp)
+        assert int(interp.eval("llength $repairs")) == 1
+        assert int(interp.eval("llength $nominal_repairs")) == 0
+        assert int(interp.eval("llength $reroutes")) == 0
+
+    # Low nominal slack: repair and reroute until it passes, three times at most.
+    for after, repairs in (("-0.050 0.020", 2), ("-0.050 -0.040 -0.030", 3), ("0.006", 1)):
+        interp = model()
+        source(interp, APPLY)
+        interp.setvar("slack", "-0.100")
+        interp.setvar("slack_after", after)
+        source(interp, FINISH)
+        require_nominal(interp)
+        expected = ["-directive AggressiveExplore", "-directive AlternateFlowWithRetiming",
+                    "-directive AggressiveExplore"][:repairs]
+        assert list(interp.splitlist(interp.eval("set nominal_repairs"))) == expected
+        assert list(interp.splitlist(interp.eval("set reroutes"))) == ["-tns_cleanup", ""] * repairs
+    interp = model()
+    source(interp, APPLY)
+    interp.setvar("slack", "0.005")
+    source(interp, FINISH)
+    assert int(interp.eval("llength $nominal_repairs")) == 1
+
     print("PASS: default/selected margins, finite configuration, fabric-first timing, one routed repair, exact nominal restoration and failure gates")
     return 0
 

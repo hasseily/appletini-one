@@ -459,6 +459,7 @@ def source_snapshot(third_party):
                  "scripts/package_timing_firmware.py", "scripts/test_multiboot_glyph_build.py",
                  "scripts/test_multiboot_hardware_run.py",
                  "scripts/build_boot_menu_rom.py", "scripts/build_vtw_boot_start_rom.py",
+                 "scripts/build_gs_vtw_slot_rom.py", "software/gs_dma_probe/gsboot.a65",
                  "software/boot_menu_slot7.a65"):
         path = ROOT / name
         if path.is_file():

@@ -23,10 +23,13 @@ module tb_boot_menu_iigs_policy;
     logic aux_probe_pulse;
     logic [1:0] aux_status;
     int aux_probe_count = 0;
+    logic gs_b1=0, gs_busy=0, gs_launch;
     always @(posedge clk)
         if (aux_probe_pulse) aux_probe_count++;
 
     boot_menu_card dut (
+        .gs_vtw_available(gs_b1 && machine_id==4 && !iigs_policy_fault),
+        .gs_vtw_busy(gs_busy), .gs_vtw_launch(gs_launch),
         .accelerator_owns_bus(1'b0),
         .clk(clk),
         .rstn(rstn),
@@ -194,6 +197,19 @@ module tb_boot_menu_iigs_policy;
     endtask
 
     logic [31:0] policy_word;
+    task automatic ps_write(input byte addr, input logic [31:0] value);
+        @(negedge clk);
+        as_if.awvalid=1; as_common.awaddr=addr; as_common.wdata=value; as_common.wstrb=4'hF;
+        @(negedge clk); as_if.awvalid=0;
+    endtask
+    task automatic read_launch(input logic [15:0] addr, input bit driven, input byte value);
+        @(negedge clk);
+        ab_read.addr=addr; ab_read.serve_en=1; ab_read.rw=1;
+        @(posedge clk); #1;
+        check(ab_write.wr_data_en==driven && (!driven || ab_write.wr_data==value),
+              "GS bootstrap read at the handoff");
+        @(negedge clk); ab_read.serve_en=0;
+    endtask
     int probe_count_before;
 
     initial begin
@@ -422,6 +438,27 @@ module tb_boot_menu_iigs_policy;
         apple_reset_release();
         check(dut.slot7_mode_q == 2'd1 && !dut.report_session_q,
               "warm reset preserves handed-off storage and closed reports");
+
+        fabric_reset();
+        open_boot_window();
+        apple_command(8'h24); apple_command(8'h27); apple_command(8'h80);
+        ps_write(8'h07,32'h00020078); // GS page byte 0: SEI
+        ps_write(8'h08,1);
+        apple_command(8'h02);
+        read_launch(16'hCA01,1,8'hC6); // A3 still boots the selected disk
+        read_launch(16'hCB00,0,0);
+        gs_b1=1;
+        read_launch(16'hCA01,1,8'hCA);
+        sss.io_select=0;
+        read_launch(16'hCB00,0,0);
+        check(!gs_launch,"unowned C8 cannot start GS vTW");
+        sss.io_select=8'h80;
+        read_launch(16'hCB00,1,8'h78);
+        check(gs_launch,"B1 native bootstrap requested GS takeover");
+        gs_busy=1;
+        @(posedge clk); #1;
+        check(!gs_launch,"one takeover consumes the boot request");
+        read_launch(16'hCB00,0,0);
 
         if (failures != 0)
             $fatal(1, "BOOT MENU IIGS POLICY FAIL: %0d checks", failures);

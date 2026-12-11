@@ -4,6 +4,7 @@
 
 #include "boot_menu_rom_patch.h"
 #include "boot_menu_vtw_start_rom.h"
+#include "gs_vtw_slot_rom.h"
 #include "card_control_regs.h"
 #include "onee_service.h"
 
@@ -20,6 +21,8 @@
 #define BOOT_MENU_REG_APPLE_STATUS     (BOOT_MENU_MMIO_BASE + 0x14U)
 #define BOOT_MENU_REG_APPLE_TIMING     (BOOT_MENU_MMIO_BASE + 0x18U)
 #define BOOT_MENU_REG_C8_PATCH         (BOOT_MENU_MMIO_BASE + 0x1CU)
+#define BOOT_MENU_REG_GS_VTW           (BOOT_MENU_MMIO_BASE + 0x20U)
+#define BOOT_MENU_GS_VTW_SIGNATURE     0x47000000UL
 /* Read side of the C8 patch port. The boot ROM publishes the IIgs $C02D
  * slot-owner byte here; writes still patch the C8 ROM as before. */
 #define BOOT_MENU_REG_IIGS_SLOT_CONFIG (BOOT_MENU_MMIO_BASE + 0x1CU)
@@ -52,6 +55,7 @@
 
 static uint8_t g_boot_menu_open_reported = 0U;
 static uint8_t g_vtw_boot_rom_installed;
+static uint8_t g_gs_boot_rom_installed;
 static uint8_t g_vtw_boot_gate_armed;
 static uint8_t g_native_boot_policy_pending;
 static uint8_t g_native_c3_select = 0xFFU;
@@ -244,6 +248,7 @@ void boot_menu_service_init(void)
 {
     g_boot_menu_open_reported = 0U;
     g_vtw_boot_rom_installed = 0U;
+    g_gs_boot_rom_installed = 0U;
     g_vtw_boot_gate_armed = 0U;
     g_native_boot_policy_pending = 0U;
     g_native_c3_select = 0xFFU;
@@ -301,6 +306,13 @@ void boot_menu_service_install_vtw_boot_gate(uint8_t armed)
         boot_menu_service_patch_c8_byte((uint16_t)i,
                                         boot_menu_vtw_start_c8_rom[i]);
     }
+    if ((REG_READ(BOOT_MENU_REG_GS_VTW) & 0xFF000000UL) == BOOT_MENU_GS_VTW_SIGNATURE) {
+        for (i = 0U; i < sizeof(gs_vtw_slot_rom); ++i) {
+            REG_WRITE(BOOT_MENU_REG_C8_PATCH, 0x20000UL | (i << 8) | gs_vtw_slot_rom[i]);
+        }
+        g_gs_boot_rom_installed = 1U;
+        boot_menu_service_set_gs_vtw(armed);
+    }
     g_vtw_boot_rom_installed = 1U;
     g_vtw_boot_gate_armed = (armed != 0U) ? 1U : 0U;
     g_native_boot_policy_pending = 1U;
@@ -308,6 +320,17 @@ void boot_menu_service_install_vtw_boot_gate(uint8_t armed)
     g_boot_gate_control = 0xFFU;
     boot_menu_service_update_boot_gate();
     boot_menu_service_apply_video_rom_patch();
+}
+
+void boot_menu_service_set_gs_vtw(uint8_t enabled)
+{
+    if (g_gs_boot_rom_installed != 0U)
+        REG_WRITE(BOOT_MENU_REG_GS_VTW, enabled != 0U ? 1U : 0U);
+}
+
+uint8_t boot_menu_service_gs_vtw_available(void)
+{
+    return g_gs_boot_rom_installed && (REG_READ(BOOT_MENU_REG_GS_VTW) & 4U) != 0U;
 }
 
 void boot_menu_service_release_vtw_boot_gate(void)

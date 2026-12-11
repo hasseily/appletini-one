@@ -23,6 +23,7 @@ module apple_bus_write_arbiter #(
      * fields and still pass through. */
     input  logic                                      inh_allowed,
     input  logic                                      gs_master_allowed = 1'b0,
+    input  logic                                      gs_scratch_cycle = 1'b0,
     input  globals::AppleBus_write [NUM_CLIENTS-1:0] client_writes,
     output globals::AppleBus_write                    ab_write
 );
@@ -44,8 +45,12 @@ module apple_bus_write_arbiter #(
             gated_writes[i].wr_dma_data_en = inh_allowed && client_writes[i].wr_dma_data_en;
             gated_writes[i].assert_dma = own_allowed && client_writes[i].assert_dma;
             gated_writes[i].assert_inh = inh_allowed && client_writes[i].assert_inh;
-            if (i == GS_MASTER_CLIENT && !inh_allowed)
+            // The wrapper handles the bounded diagnostic bytes separately.
+            // This client never opens either general data path on a IIgs.
+            if (i == GS_MASTER_CLIENT && !inh_allowed) begin
                 gated_writes[i].wr_data_en = 1'b0;
+                gated_writes[i].wr_rw = !gs_scratch_cycle || client_writes[i].wr_rw;
+            end
             if (!own_allowed &&
                 (client_writes[i].assert_inh ||
                  client_writes[i].assert_dma ||

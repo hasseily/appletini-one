@@ -120,6 +120,7 @@ dfx_runtime.txt
 /validation/release-prep-1.3.4/
 hdl/sim/*
 !hdl/sim/tb_*.sv
+!hdl/sim/gs_boot_fixture.a65
 !hdl/sim/p65c816_single_step.cpp
 !hdl/sim/p65c816_w65_step.cpp
 !hdl/sim/p65c816_known_vectors.json

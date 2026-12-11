@@ -747,19 +747,37 @@ static void uart_control_dump_bytes(uint32_t uart_base,
     }
 }
 
-/* IIgs read probe, B1 only. The probe is armed for one transfer and
+/* IIgs DMA probe, B1 only. The probe is armed for one transfer and
  * disarmed again, so the FPGA permission is closed between commands.
  * Returns the byte count, or a negative probe error code. */
-static int gs_probe_read(uint16_t addr, uint32_t count, uint16_t *samples)
+static int gs_probe_transfer(uint16_t addr, uint32_t count, uint16_t *samples,
+                             enum gs_probe_mode mode)
 {
+    static const uint32_t commands[] = {
+        0U, CARD_CTRL_GS_PROBE_SCRATCH_CMD, CARD_CTRL_GS_PROBE_BLOCK_CMD,
+        CARD_CTRL_GS_PROBE_BANK_CMD, CARD_CTRL_GS_PROBE_HANDOFF_CMD, CARD_CTRL_GS_PROBE_CPU_CMD,
+        CARD_CTRL_GS_PROBE_BANKCPU_CMD
+    };
+    const uint32_t read_command = CARD_CTRL_GS_PROBE_GO_BIT |
+        (count << CARD_CTRL_GS_PROBE_COUNT_SHIFT) | addr;
+    const int writes = mode != GS_PEEK && mode != GS_HANDOFF;
     uint32_t status = 0U;
     uint32_t tries;
     uint32_t i;
     uint32_t got;
     int result;
 
+    const uint32_t boot_state = REG_READ(CARD_CTRL_GS_BOOT_REG);
     if (boot_menu_service_gs_probe_allowed() == 0U ||
-        count == 0U || count > CARD_CTRL_GS_PROBE_MAX_BYTES) {
+        ((boot_state >> 24) == 0x19U && (boot_state & 0x1EU) != 0U) ||
+        count == 0U || count > CARD_CTRL_GS_PROBE_MAX_BYTES ||
+        (REG_READ(CARD_CTRL_GS_PROBE_CMD_REG) & CARD_CTRL_GS_PROBE_BUSY_BIT) != 0U ||
+        (unsigned)mode > GS_BANKCPU ||
+        (mode == GS_BANKCPU &&
+         (REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG) & CARD_CTRL_GS_PROBE_BANKCPU_CAP) == 0U) ||
+        (mode != GS_PEEK && (((commands[mode] ^ read_command) & 0x003FFFFFU) != 0U ||
+         (REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG) & CARD_CTRL_GS_PROBE_SCRATCH_CAP) == 0U ||
+         (REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG) & CARD_CTRL_GS_PROBE_EXTENDED_CAP) == 0U))) {
         return -1;
     }
     REG_WRITE(CARD_CTRL_GS_PROBE_CTRL_REG,
@@ -769,38 +787,122 @@ static int gs_probe_read(uint16_t addr, uint32_t count, uint16_t *samples)
         REG_WRITE(CARD_CTRL_GS_PROBE_CTRL_REG, CARD_CTRL_GS_PROBE_ARM_KEY);
         return -1;
     }
-    REG_WRITE(CARD_CTRL_GS_PROBE_CMD_REG,
-              CARD_CTRL_GS_PROBE_GO_BIT |
-              (count << CARD_CTRL_GS_PROBE_COUNT_SHIFT) | addr);
-    /* A full transfer lasts about 50 Apple cycles, the grant wait included. */
+    REG_WRITE(CARD_CTRL_GS_PROBE_CMD_REG, mode == GS_PEEK ? read_command : commands[mode]);
+    /* A helper may take up to 256 Apple cycles to reach the slow poll. */
     for (tries = 0U; tries < 200000U; tries++) {
         status = REG_READ(CARD_CTRL_GS_PROBE_CMD_REG);
-        if ((status & CARD_CTRL_GS_PROBE_DONE_BIT) != 0U) {
+        if ((status & (CARD_CTRL_GS_PROBE_BUSY_BIT | CARD_CTRL_GS_PROBE_DONE_BIT)) ==
+            CARD_CTRL_GS_PROBE_DONE_BIT) {
             break;
         }
     }
     REG_WRITE(CARD_CTRL_GS_PROBE_CTRL_REG, CARD_CTRL_GS_PROBE_ARM_KEY);
-    if ((status & CARD_CTRL_GS_PROBE_DONE_BIT) == 0U) {
-        return -7;
+    if (tries == 200000U) {
+        return -8;
     }
     result = (int)((status >> CARD_CTRL_GS_PROBE_ERROR_SHIFT) &
                    CARD_CTRL_GS_PROBE_ERROR_MASK);
     got = (status >> CARD_CTRL_GS_PROBE_COUNT_SHIFT) & CARD_CTRL_GS_PROBE_COUNT_MASK;
+    if (result != 0) {
+        return -result;
+    }
+    if (got != (mode == GS_BANK ? 18U : count) || ((status >> 8) & 7U) != (unsigned)mode ||
+        ((status & CARD_CTRL_GS_PROBE_ATTEMPTED_BIT) != 0U) != writes) {
+        return -8;
+    }
+    if ((mode == GS_CPU && (status & 0xFFU) != 13U) ||
+        (mode == GS_BANKCPU && (status & 0xFFU) == 0U)) {
+        return -7;
+    }
     for (i = 0U; i < got && i < CARD_CTRL_GS_PROBE_MAX_BYTES; i++) {
         REG_WRITE(CARD_CTRL_GS_PROBE_DATA_REG, i);
         samples[i] = (uint16_t)(REG_READ(CARD_CTRL_GS_PROBE_DATA_REG) & 0x3FFU);
     }
-    return (result != 0) ? -result : (int)got;
+    return (int)got;
+}
+
+/* The IIgs helper selects the DMA bank and speed, then publishes this
+ * marker. The FPGA checks it again under the same grant as the write. */
+static int gs_probe_diagnostic(enum gs_probe_mode mode, uint16_t *samples)
+{
+    uint8_t marker[24] = {
+        0xD3,0x6C,0x96,0xB0, 0x18,0xFB,0xAF,0x0B,0x23,0x00,0x49,0xFF,
+        0x8F,0x0B,0x23,0x00,0xEA,0x80,0xFE,0x5A, 0xC6,0x69,0x93,0x2C
+    };
+    const int short_marker = mode == GS_SCRATCH || mode == GS_BANK;
+    const uint16_t addr = short_marker ? 0x0340U : 0x22F8U;
+    const uint32_t count = short_marker ? 9U : 24U;
+    const uint32_t total = mode == GS_BANK ? 18U : count;
+    uint32_t i;
+    int got;
+    if (short_marker) {
+        marker[3] = 0x39U;
+        marker[4] = mode == GS_BANK ? 0xB1U : 0x5AU;
+        for (i = 0; i < 4U; i++) {
+            marker[5U + i] = marker[20U + i];
+        }
+    } else if (mode == GS_BANKCPU) {
+        marker[3] = 0xB6U;
+        marker[20] = 0x5AU;
+        if (!(REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG) & CARD_CTRL_GS_PROBE_BANKCPU_CAP))
+            return -1;
+    } else if (mode == GS_HANDOFF || mode == GS_CPU) {
+        marker[3] = mode == GS_HANDOFF ? 0x48U : 0x16U;
+    } else if (mode != GS_BLOCK) {
+        return -1;
+    }
+    got = gs_probe_transfer(addr, total, samples, GS_PEEK);
+    if (got != (int)total) {
+        return got;
+    }
+    /* BANK's helper placed an independent CPU snapshot of $01/0340
+     * directly after the main-bank marker. Compare it to the DMA read. */
+    if (mode == GS_BANK) {
+        unsigned different = 0U;
+        for (i = 0; i < 9U; i++) {
+            marker[9U + i] = (uint8_t)samples[9U + i];
+            different |= marker[9U + i] ^ marker[i];
+        }
+        if (!different) {
+            return -5;
+        }
+    }
+    for (i = 0; i < total; i++) {
+        /* Read the loaded program now and compare it again after handback. */
+        if (mode == GS_BANKCPU && i >= 4U && i < 20U) marker[i] = (uint8_t)samples[i];
+        if ((samples[i] & 0x1FFU) != (0x100U | marker[i])) {
+            return -5;
+        }
+    }
+    got = gs_probe_transfer(addr, count, samples, mode);
+    if (got != (int)total) {
+        return got;
+    }
+    for (i = 0; i < total; i++) {
+        uint32_t expected = marker[i];
+        if ((mode == GS_SCRATCH && i == 4U) || (mode == GS_CPU && i == 19U) ||
+            (mode == GS_BANKCPU && i == 20U) ||
+            (mode == GS_BLOCK && i >= 4U && i < 20U)) {
+            expected ^= 0xFFU;
+        }
+        if ((samples[i] & 0x1FFU) != (0x100U | expected)) {
+            return -6;
+        }
+    }
+    return got;
 }
 
 static const char *gs_probe_error_text(int code)
 {
     switch (code) {
     case -1: return "not allowed (needs a B1 board in a confirmed IIgs)";
-    case -2: return "no grant: DMA IN stayed low or another card holds /DMA";
+    case -2: return "no grant or no slow helper poll";
     case -3: return "aborted: grant lost, reset or PHI0 stopped";
     case -4: return "bad count";
-    default: return "no answer from the FPGA";
+    case -5: return "marker mismatch, no write";
+    case -6: return "verification failed, check host and bank before retry";
+    case -7: return "65816 test stopped, check instruction fetches and clock";
+    default: return "FPGA timeout or unexpected result, do not retry";
     }
 }
 
@@ -1792,7 +1894,8 @@ void uart_control_print_help(const uart_control_t *control, const uart_control_o
         "  dma hold <on|off> | dma status | dma blocks | dma tail | dma reset\r\n"
         "  dma dump <mcaddr24> [count<=56] | dma peek <addr> [count]\r\n"
         "  dma probe [addr] [pattern] [count] | dma write <addr> [verify]\r\n"
-        "  dma gs status | dma gs read <addr16> [count<=32]  (IIgs on B1)\r\n"
+        "  dma gs status | read <addr16> [count<=32] | scratch | block | bank | handoff | cpu | bankcpu\r\n"
+        "  dma gs boot start | status | stop\r\n"
         "  dma trace [status|off|clear]\r\n"
         "  dma trace arm [addr|release|resume [addr]]\r\n"
         "  dma trace dump [start] [count]\r\n"
@@ -3652,6 +3755,44 @@ static uart_control_event_t process_command(
             int got;
             int i;
 
+            if (argc >= 3 && str_ieq(argv[2], "boot")) {
+                uint32_t boot = REG_READ(CARD_CTRL_GS_BOOT_REG);
+                if ((boot >> 24) != 0x19U) {
+                    uart_puts(control->control_uart_base, "dev19 GS boot hardware required\r\n");
+                    return event;
+                }
+                if (argc == 4 && str_ieq(argv[3], "start")) {
+                    if (boot_menu_service_gs_probe_allowed() == 0U || (boot & 0x1EU) ||
+                        (REG_READ(CARD_CTRL_GS_PROBE_CMD_REG) & CARD_CTRL_GS_PROBE_BUSY_BIT) ||
+                        (REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG) & CARD_CTRL_GS_PROBE_ARM_BIT)) {
+                        uart_puts(control->control_uart_base, "GS boot unavailable or DMA busy\r\n");
+                        return event;
+                    }
+                    REG_WRITE(CARD_CTRL_GS_PROBE_CTRL_REG, CARD_CTRL_GS_PROBE_ARM_KEY |
+                              CARD_CTRL_GS_PROBE_ARM_BIT);
+                    REG_WRITE(CARD_CTRL_GS_BOOT_REG, CARD_CTRL_GS_BOOT_START);
+                    boot = REG_READ(CARD_CTRL_GS_BOOT_REG);
+                    if (!(boot & 0x1EU)) {
+                        REG_WRITE(CARD_CTRL_GS_PROBE_CTRL_REG, CARD_CTRL_GS_PROBE_ARM_KEY);
+                        uart_puts(control->control_uart_base, "GS boot start declined\r\n");
+                        return event;
+                    }
+                } else if (argc == 4 && str_ieq(argv[3], "stop")) {
+                    REG_WRITE(CARD_CTRL_GS_BOOT_REG, CARD_CTRL_GS_BOOT_STOP);
+                } else if (argc != 4 || !str_ieq(argv[3], "status")) {
+                    uart_puts(control->control_uart_base, "usage: dma gs boot start | status | stop\r\n");
+                    return event;
+                }
+                boot = REG_READ(CARD_CTRL_GS_BOOT_REG);
+                snprintf(line, sizeof(line), "GS boot state=%lu run=%lu err=%lu bank=%02lX fetch=%06lX transfers=%lu\r\n",
+                    (unsigned long)((boot >> 1) & 15U), (unsigned long)(boot & 1U),
+                    (unsigned long)((boot >> 5) & 7U), (unsigned long)((boot >> 16) & 255U),
+                    (unsigned long)REG_READ(CARD_CTRL_GS_BOOT_FETCH_REG),
+                    (unsigned long)REG_READ(CARD_CTRL_GS_BOOT_COUNT_REG));
+                uart_puts(control->control_uart_base, line);
+                return event;
+            }
+
             if (argc >= 3 && str_ieq(argv[2], "status")) {
                 const uint32_t ctrl = REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG);
 
@@ -3665,12 +3806,23 @@ static uart_control_event_t process_command(
                 uart_puts(control->control_uart_base, line);
                 return event;
             }
-            if (argc < 4 || !str_ieq(argv[2], "read") ||
+            enum gs_probe_mode mode = GS_PEEK;
+            if (argc == 3) {
+                if (str_ieq(argv[2], "scratch")) mode = GS_SCRATCH;
+                else if (str_ieq(argv[2], "block")) mode = GS_BLOCK;
+                else if (str_ieq(argv[2], "bank")) mode = GS_BANK;
+                else if (str_ieq(argv[2], "handoff")) mode = GS_HANDOFF;
+                else if (str_ieq(argv[2], "cpu")) mode = GS_CPU;
+                else if (str_ieq(argv[2], "bankcpu")) mode = GS_BANKCPU;
+            }
+            if (mode != GS_PEEK) {
+                addr = mode == GS_SCRATCH || mode == GS_BANK ? 0x0340U : 0x22F8U;
+            } else if (argc < 4 || argc > 5 || !str_ieq(argv[2], "read") ||
                 parse_u32(argv[3], &addr) != 0 || addr > 0xFFFFU ||
                 (argc >= 5 && parse_u32(argv[4], &count) != 0) ||
                 count == 0U || count > CARD_CTRL_GS_PROBE_MAX_BYTES) {
                 uart_puts(control->control_uart_base,
-                          "usage: dma gs status | dma gs read <addr16> [count<=32]\r\n");
+                          "usage: dma gs status | read <addr16> [count<=32] | scratch | block | bank | handoff | cpu | bankcpu\r\n");
                 return event;
             }
             if (boot_menu_service_gs_probe_allowed() == 0U) {
@@ -3678,14 +3830,31 @@ static uart_control_event_t process_command(
                           "dma gs: BLOCKED, needs a B1 board in a confirmed IIgs\r\n");
                 return event;
             }
-            got = gs_probe_read((uint16_t)addr, count, samples);
+            got = mode == GS_PEEK ? gs_probe_transfer((uint16_t)addr, count, samples, mode) :
+                                    gs_probe_diagnostic(mode, samples);
             if (got < 0) {
                 snprintf(line, sizeof(line), "dma gs: %s\r\n", gs_probe_error_text(got));
                 uart_puts(control->control_uart_base, line);
                 return event;
             }
+            if (mode != GS_PEEK) {
+                static const char *const results[] = {
+                    "", "scratch 0344 5A->A5 verified, guards intact",
+                    "block 22FC-230B verified, guards intact",
+                    "bank 00->01->00 verified against CPU snapshot",
+                    "slow handoff and 16 parked cycles complete",
+                    "65816 verified, 13 physical reads, 230B 5A->A5, guards intact",
+                    "65816 banked program complete, main window verified"
+                };
+                snprintf(line, sizeof(line), "dma gs: %s\r\n", results[mode]);
+                uart_puts(control->control_uart_base, line);
+            }
             /* The bank is the one the IIgs holds at $C037. */
             for (i = 0; i < got; i++) {
+                if (mode == GS_BANK && (i == 0 || i == 9)) {
+                    uart_puts(control->control_uart_base, i == 0 ? "bank 00\r\n" : "bank 01\r\n");
+                    if (i == 9) addr -= 9U;
+                }
                 snprintf(line, sizeof(line), "%04lX: %02X  m2sel_n=%u m2b0=%u\r\n",
                          (unsigned long)((addr + (uint32_t)i) & 0xFFFFU),
                          (unsigned)(samples[i] & 0xFFU),

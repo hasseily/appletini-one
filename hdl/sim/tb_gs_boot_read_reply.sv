@@ -1,0 +1,145 @@
+`timescale 1ns/1ps
+module tb_gs_boot_read_reply;
+    logic clk = 0, rstn = 0, start = 0, stop = 0, revoke = 0;
+    always #3.75 clk = !clk;
+    logic [3:0] phase = 0;
+    logic second_poll = 0;
+    always @(posedge clk) begin
+        phase <= phase + 1'b1;
+        if (phase == 10) second_poll <= !second_poll;
+    end
+
+    globals::AppleBus_read bus_in;
+    globals::AppleBus_write bus_out;
+    logic valid = 0, on_fall, claim, m2sel_n;
+    logic [23:0] address = 0;
+    logic [7:0] slot_byte, board_byte, rdata;
+    logic run, ack, finished;
+    logic [31:0] transfers, status;
+    typedef enum {GOOD, MISS_TICK, BAD_ADDRESS, BAD_RW, REVOKE, STOP} fault_t;
+    fault_t fault = GOOD;
+    wire reading = run && bus_out.wr_addr_rw_en && bus_out.wr_rw && bus_out.wr_addr == address[15:0];
+    wire data_tick = reading ? (fault != MISS_TICK && phase == (on_fall ? 0 : 14)) : phase == 14;
+    wire sampling = reading && data_tick;
+
+    // Both sources and their qualifiers change at the sample and again
+    // immediately afterwards. Only values from the same tick may be used.
+    always_comb begin
+        bus_in = '0;
+        bus_in.res = rstn;
+        bus_in.phi0 = phase[3];
+        bus_in.b1_dma_abort = revoke;
+        bus_in.serve_en = phase == 10;
+        bus_in.addr = bus_out.wr_addr_rw_en ? bus_out.wr_addr : (second_poll ? 16'hBFD5 : 16'hBFD4);
+        if (sampling && fault == BAD_ADDRESS) bus_in.addr = bus_in.addr ^ 16'h0001;
+        bus_in.rw = !(sampling && fault == BAD_RW);
+        bus_in.m2sel = reading && (sampling ? m2sel_n : !m2sel_n);
+        bus_in.data = sampling ? board_byte : ~board_byte;
+    end
+    apple_gs_boot_master dut (
+        .clk, .rstn, .start, .stop, .allowed(1'b1), .bus_in, .data_tick,
+        .slot_reply(sampling ? claim : !claim), .slot_data(sampling ? slot_byte : ~slot_byte),
+        .bus_out, .write_cycle(), .write_data(), .valid, .active(1'b1), .rw(1'b1),
+        .vpa(1'b1), .vda(1'b1), .vector_n(1'b1), .address, .wdata(8'd0),
+        .run, .ack, .busy(), .finished, .rdata, .status, .last_fetch(), .transfers
+    );
+
+    int physical_reads = 0, fills = 0;
+    always @(posedge clk) begin
+        if (reading && phase == 0) physical_reads++;
+        if (dut.cache_fill) fills++;
+    end
+
+    task automatic start_master;
+        @(negedge clk);
+        valid = 0;
+        fault = GOOD;
+        revoke = 0;
+        stop = 0;
+        start = 1;
+        @(negedge clk);
+        start = 0;
+        wait (run && !dut.wiping);
+    endtask
+
+    task automatic check_read(input logic [23:0] addr, input bit late, claimed, m2_high, cacheable,
+                              input fault_t inject = GOOD);
+        int reads_before, fills_before;
+        logic [31:0] count_before;
+        logic [7:0] expected;
+        @(negedge clk);
+        address = addr;
+        on_fall = late;
+        claim = claimed;
+        m2sel_n = m2_high;
+        slot_byte = 8'hA6 ^ addr[7:0];
+        board_byte = 8'h39 ^ addr[7:0];
+        expected = claimed && !m2_high ? slot_byte : board_byte;
+        fault = inject;
+        count_before = transfers;
+        reads_before = physical_reads;
+        fills_before = fills;
+        valid = 1;
+        wait (reading);
+        while (phase != 0) @(negedge clk);
+        @(posedge clk); #1;
+        if (bus_out.wr_addr !== dut.PARK || physical_reads != reads_before + 1)
+            $fatal(1,"read did not park on PHI0 fall at %h",addr);
+        if (late && inject != MISS_TICK) begin
+            if (ack !== 0 || transfers !== count_before || fills != fills_before)
+                $fatal(1,"retired before the coincident sample was registered at %h",addr);
+            @(negedge clk);
+            revoke = inject == REVOKE;
+            stop = inject == STOP;
+            @(posedge clk); #1;
+        end
+        if (inject != GOOD) begin
+            valid = 0;
+            wait (finished);
+            #1;
+            if (ack !== 0 || bus_out.assert_dma !== 0 || transfers !== count_before ||
+                fills != fills_before || physical_reads != reads_before + 1 ||
+                status[7:5] !== (inject == REVOKE ? 3'd4 : inject == STOP ? 3'd0 : 3'd3))
+                $fatal(1,"failed/cancelled read retired or wrong status at %h: %h",addr,status);
+            return;
+        end
+        if (ack !== 1 || rdata !== expected || transfers !== count_before + 1 ||
+            fills != fills_before + int'(cacheable))
+            $fatal(1,"bad read at %h: got %h expected %h (on fall %b)",addr,rdata,expected,late);
+        @(negedge clk); valid = 0;
+        @(negedge clk);
+        if (ack !== 0) $fatal(1,"duplicate read acknowledgment");
+        if (cacheable) begin
+            slot_byte = ~slot_byte;
+            board_byte = ~board_byte;
+            valid = 1;
+            wait (ack); #1;
+            if (rdata !== expected || transfers !== count_before + 1 ||
+                physical_reads != reads_before + 1 || fills != fills_before + 1)
+                $fatal(1,"cache did not return the registered byte at %h",addr);
+            @(negedge clk); valid = 0;
+        end
+    endtask
+
+    initial begin
+        repeat (4) @(negedge clk);
+        rstn = 1;
+        start_master();
+        for (int late = 0; late <= 1; late++) begin
+            check_read(24'hE0C700, late, 1, 0, 0); // slot
+            check_read(24'hE0C701, late, 0, 0, 0); // no card claimed the read
+            check_read(24'h002800 + late, late, 1, 1, 1); // /M2SEL rejects the reply
+        end
+        $display("TIMING registered reply: slot, motherboard and cache hit passed before and on PHI0 fall");
+        for (fault_t f = MISS_TICK; f != GOOD; f = f.next()) begin
+            check_read(24'h002840, 1, 1, 1, 1, f);
+            if (f != STOP) start_master();
+        end
+        $display("PASS GS read reply: missing tick, wrong address/RW, revocation and stop suppress completion");
+        $finish;
+    end
+    initial begin
+        repeat (30000) @(posedge clk);
+        $fatal(1,"timeout status=%h address=%h bus=%h",status,address,bus_out.wr_addr);
+    end
+endmodule

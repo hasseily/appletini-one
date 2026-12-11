@@ -369,15 +369,24 @@ the bank, and a reset can leave old bytes in RAM.
    `armed=0` and compare `busdbg` with the baseline. On an abort or
    timeout, stop and inspect the machine. A write may have reached RAM.
 
-The shared counter opens the RAM write window 18 fabric clocks after the
-synchronized PHI0 rise. The release time depends on the host. All times
+The address drivers use parallel requests from the vTW, slot 5 and the
+GS master. The final gate checks permission, isolation and grant. The
+arbiter still selects the address and data and the wrapper still checks
+the selected target before allowing a diagnostic write.
+
+The local PHI0 counter starts on a synchronized rise outside the ringing
+lockout. A separate valid bit admits a write on that edge only. The RAM
+write window opens 18 clocks later. Cancellation blocks a new write
+until the next qualified rise. The legacy window ends at clock 40.
+The GS can hold it through a stretched PHI0 until synchronized fall.
+The dev20 simulation gave the same results before and after the split. All times
 below come from RTL simulation at the FPGA pads. Check the translator
 delays, timing and contention at the connector before broader use.
 
 | Host | Apple requirement | Simulated data drive |
 | --- | --- | --- |
 | II+ and IIe | Start 155–210 ns after rise. Hold until 55 ns after CAS falls, about 265 ns after rise. | 158.8–323.8 ns after rise on A3 and B1 |
-| IIgs | Start at least 100 ns after rise. Hold at least 10 ns after fall. | Earliest start 158.8 ns after rise. Hold 16.2–21.2 ns after fall, including stretched cycles. |
+| IIgs | Start at least 100 ns after rise. Hold at least 10 ns after fall. | Earliest start 157.8 ns after rise. Hold 15.2–21.8 ns after fall, including stretched cycles. |
 
 See [Apple IIe Technical Note 2](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/misc/Apple%20IIe%20Technical%20Notes.pdf#page=10)
 and [IIgs Hardware Reference, Table 8-11](https://downloads.reactivemicro.com/Apple%20II%20Items/Documentation/Manuals/IIgs/IIgs%20Hardware%20Reference.pdf#page=112).

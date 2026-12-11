@@ -60,10 +60,9 @@ module vtw_copy_engine (
 
     assign busy = state_q != IDLE;
     always_comb begin
-        sh_en = !cancelled && (state_q == SH_READ || state_q == SH_WRITE);
-        sh_we = state_q == SH_WRITE;
+        sh_en = sh_we || (!cancelled && state_q == SH_READ);
         sh_word_we = sh_we && step_q == 3'd4;
-        sh_addr = sh_we ? dst_q[17:0] : src_q[17:0];
+        sh_addr = state_q == SH_WRITE ? dst_q[17:0] : src_q[17:0];
         sh_wdata = data_q;
         ps_valid = state_q == PS_REQ && !cancelled;
         ps_rw = op_q != STORE_DEST;
@@ -74,6 +73,7 @@ module vtw_copy_engine (
     always_ff @(posedge clk) begin
         if (!rstn) begin
             state_q <= IDLE;
+            sh_we <= 1'b0;
             done <= 1'b0;
             error <= 1'b0;
             aborted <= 1'b0;
@@ -99,6 +99,7 @@ module vtw_copy_engine (
         end else begin
             permit_q <= permit;
             abort_q <= abort_req && (state_q != IDLE);
+            sh_we <= 1'b0;
             if (state_q == IDLE) begin
                 if (start) begin
                     src_q <= source;
@@ -190,6 +191,11 @@ module vtw_copy_engine (
                     end
                     DEST: begin
                         if (dest_shadow) begin
+                            // This is the only entry to SH_WRITE. Sample
+                            // permission on the same edge as permit_q and
+                            // abort_q so a single flop announces the write
+                            // to the RAM and cache invalidation logic.
+                            sh_we <= permit && !abort_req;
                             state_q <= SH_WRITE;
                         end else if (dest_valid_q && dest_line_q == dst_q[23:3]) begin
                             state_q <= PATCH;

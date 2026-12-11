@@ -115,10 +115,8 @@ module apple_bus_write_arbiter #(
         end
     end
 
-    /* The production address-direction pin is far from the vTW bus engine.
-     * Keep the final, Boolean-equivalent two-input OR near that pin: vTW is
-     * one input and every other client is reduced into the other. This adds
-     * no state or bus phase. The fallback keeps the arbiter generic. */
+    // Internal ownership metadata travels with the priority payload.
+    // Let the placer keep this reduction near its internal consumers.
     generate
         if ((FAST_ADDR_CLIENT >= 0) &&
             (FAST_ADDR_CLIENT < NUM_CLIENTS)) begin : gen_fast_addr_enable
@@ -132,12 +130,8 @@ module apple_bus_write_arbiter #(
                 end
             end
 
-            (* LOC = "SLICE_X112Y23", BEL = "A6LUT", DONT_TOUCH = "TRUE" *)
-            LUT2 #(.INIT(4'hE)) apple_addr_enable_lut (
-                .I0(gated_writes[FAST_ADDR_CLIENT].wr_addr_rw_en),
-                .I1(other_addr_rw_en),
-                .O(ab_write.wr_addr_rw_en)
-            );
+            assign ab_write.wr_addr_rw_en =
+                gated_writes[FAST_ADDR_CLIENT].wr_addr_rw_en || other_addr_rw_en;
         end else begin : gen_normal_addr_enable
             always_comb begin
                 ab_write.wr_addr_rw_en = 1'b0;
@@ -166,4 +160,20 @@ module apple_bus_write_arbiter #(
         end
     end
 
+endmodule
+
+// Only these three physical clients can drive address and R/W. Keep
+// their pad requests separate from payload selection and DMA timing.
+// The wrapper applies the live isolation, permission and grant checks.
+(* KEEP_HIERARCHY = "yes" *)
+module apple_bus_pad_requests (
+    input  logic legacy, vtw_drive, slot5_drive, slot5_enabled, slot5_visible, force_off,
+    input  logic iigs, identity_fault, b1, onee, armed,
+    input  logic boot_busy, boot_drive, probe_drive,
+    output logic legacy_request, gs_request
+);
+    wire slot5_request = slot5_drive && slot5_enabled && slot5_visible && !force_off;
+    assign legacy_request = legacy && (vtw_drive || slot5_request);
+    assign gs_request = iigs && !identity_fault && b1 && !onee && armed &&
+                        (boot_busy ? boot_drive : probe_drive);
 endmodule

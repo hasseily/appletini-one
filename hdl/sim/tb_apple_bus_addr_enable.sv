@@ -10,6 +10,28 @@ module tb_apple_bus_addr_enable;
     globals::AppleBus_write ab_write_fallback;
     int failures;
 
+    // Compare the dedicated pad requests to the full 14-client path,
+    // including conflicting identities, disabled slots and handoff.
+    logic legacy, vtw_drive, slot5_drive, slot5_enabled, slot5_visible, force_off;
+    logic iigs, identity_fault, b1, onee, armed, boot_busy, boot_drive, probe_drive;
+    wire legacy_request, gs_request;
+    apple_bus_pad_requests pads (.*);
+    wire gs_allowed = iigs && !identity_fault && b1 && !onee && armed;
+    globals::AppleBus_write [13:0] requests;
+    globals::AppleBus_write physical;
+    always_comb begin
+        requests = '0;
+        requests[7].wr_addr_rw_en = slot5_enabled && slot5_visible && !force_off && slot5_drive;
+        requests[11].wr_addr_rw_en = (legacy || onee) && vtw_drive;
+        requests[13].wr_addr_rw_en = gs_allowed && (boot_busy ? boot_drive : probe_drive);
+    end
+    apple_bus_write_arbiter #(
+        .NUM_CLIENTS(14), .FAST_ADDR_CLIENT(11), .GS_MASTER_CLIENT(13)
+    ) physical_arbiter (
+        .inh_allowed(legacy), .gs_master_allowed(gs_allowed),
+        .client_writes(requests), .ab_write(physical)
+    );
+
     apple_bus_write_arbiter #(
         .NUM_CLIENTS(NUM_CLIENTS),
         .FAST_ADDR_CLIENT(FAST_CLIENT)
@@ -41,6 +63,13 @@ module tb_apple_bus_addr_enable;
 
     initial begin
         failures = 0;
+        for (int mask = 0; mask < (1 << 14); mask++) begin
+            {legacy, vtw_drive, slot5_drive, slot5_enabled, slot5_visible, force_off,
+             iigs, identity_fault, b1, onee, armed, boot_busy, boot_drive, probe_drive} = mask[13:0];
+            #1;
+            check((legacy_request || gs_request) === physical.wr_addr_rw_en,
+                  $sformatf("physical pad request mask %04h", mask));
+        end
         inh_allowed = 1'b1;
         clear_clients();
         check(!ab_write.wr_addr_rw_en, "idle address direction");

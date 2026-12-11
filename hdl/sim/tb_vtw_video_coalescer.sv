@@ -26,10 +26,22 @@ module tb_vtw_video_coalescer;
     logic [16:0] ref_mirror_addr;
     logic [7:0] ref_mirror_data;
     int equivalent_cycles = 0;
+    // The design holds an accepted write for one clock before it reaches
+    // the memories. Give the original logic the same write one clock late.
+    logic held_valid = 0, held_active = 0;
+    logic [16:0] held_addr = 0;
+    logic [7:0] held_data = 0;
+    always @(posedge clk) begin
+        held_valid <= rstn && !clear && write_valid && write_ready;
+        held_addr <= write_addr;
+        held_data <= write_data;
+        held_active <= write_active;
+    end
+    wire accept_now = write_valid && write_ready;
     vtw_video_coalescer_reference reference_i (
         .clk(clk), .rstn(rstn), .clear(clear),
-        .write_valid(write_valid), .write_addr(write_addr),
-        .write_data(write_data), .write_active(write_active),
+        .write_valid(held_valid), .write_addr(held_addr),
+        .write_data(held_data), .write_active(held_active),
         .flush_valid(flush_valid), .flush_bank(flush_bank),
         .mirror_ready(mirror_ready), .write_ready(ref_write_ready),
         .mirror_valid(ref_mirror_valid), .mirror_addr(ref_mirror_addr),
@@ -39,12 +51,16 @@ module tb_vtw_video_coalescer;
 
     // Compare every cycle, including backpressure and reset, against the
     // original control logic. Addresses outside mirror_valid are unused.
+    // A write in its accepting clock already counts as pending here.
     always @(posedge clk) begin
         #0.5;
         equivalent_cycles++;
         if ({write_ready, mirror_valid, drained, active_drained, bank_drained}
-            !== {ref_write_ready, ref_mirror_valid, ref_drained,
-                 ref_active_drained, ref_bank_drained})
+            !== {ref_write_ready, ref_mirror_valid,
+                 ref_drained && !accept_now,
+                 ref_active_drained && !(accept_now && write_active),
+                 ref_bank_drained[1] && !(accept_now && write_addr[16]),
+                 ref_bank_drained[0] && !(accept_now && !write_addr[16])})
             $fatal(1, "coalescer control changed at cycle %0d", equivalent_cycles);
         if (mirror_valid && {mirror_addr, mirror_data} !==
                             {ref_mirror_addr, ref_mirror_data})
@@ -151,6 +167,27 @@ module tb_vtw_video_coalescer;
             $fatal(1, "reset did not discard the old dirty pages");
     endtask
 
+    task automatic push_on_select(input bit active);
+        write_active = 1;
+        send(17'h08A01, 8'h24);
+        wait (dut.state_q == dut.SELECT_PAGE && dut.next_page_q == 9'h089);
+        @(negedge clk);
+        write_valid = 1;
+        write_active = active;
+        write_addr = 17'h08AFF;
+        write_data = 8'h25;
+        @(posedge clk); #1;
+        if (!(dut.push && dut.select_page && dut.next_page_q == 9'h08A))
+            $fatal(1, "did not push on page selection");
+        @(negedge clk); write_valid = 0;
+        @(posedge clk); #1;
+        if (dut.dirty_count[0] != 1 || dut.active_count != active)
+            $fatal(1, "same-page priority changed");
+        write_active = 1;
+        flush_one_bank(0);
+        verify_drained();
+    endtask
+
     initial begin
         repeat (4) @(posedge clk);
         @(negedge clk); rstn = 1;
@@ -198,6 +235,21 @@ module tb_vtw_video_coalescer;
         send(16'h4100, 8'h33);
         verify_drained();
 
+        // The same collision through the one-clock hold: accept the write
+        // as the page is selected, so it lands on the fetch of its byte.
+        send(16'h4100, 8'h44);
+        wait (dut.select_page && dut.next_page_q == 9'h041);
+        @(negedge clk);
+        write_valid = 1; write_addr = 16'h4100; write_data = 8'h55;
+        @(posedge clk); #1;
+        if (!(dut.push && dut.state_q == dut.FETCH_BYTE &&
+              dut.scan_addr_q == 17'h04100))
+            $fatal(1, "held write missed the fetch edge");
+        @(negedge clk); write_valid = 0;
+        @(posedge clk); #1;
+        if (!dut.scan_collision_q) $fatal(1, "fetch collision not seen");
+        verify_drained();
+
         // Address extremes, different pages, and concurrent mirror drains.
         automatic_drain = 1;
         send(16'h0000, 8'h57);
@@ -212,6 +264,25 @@ module tb_vtw_video_coalescer;
 
         reset_during_flush(0);
         reset_during_flush(1);
+        push_on_select(0);
+        push_on_select(1);
+
+        // Hold one byte at the output, then dirty all 512 pages at one
+        // write per clock, including the page currently being drained.
+        send(17'h01201, 8'h35);
+        wait (mirror_valid);
+        for (int page = 0; page < 512; page++) begin
+            @(negedge clk);
+            write_valid = 1;
+            write_addr = {9'(page), 8'h02};
+            write_data = 8'(page);
+        end
+        @(negedge clk); write_valid = 0;
+        @(posedge clk); #1;
+        if (dut.dirty_count[0] != 256 || dut.dirty_count[1] != 256 ||
+            dut.active_count != 512)
+            $fatal(1, "full page counts wrapped");
+        verify_drained();
         // Page ends must retain their bank; the next page loads separately.
         write_active = 0;
         send(17'h000FF, 8'h11);

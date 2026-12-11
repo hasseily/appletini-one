@@ -43,7 +43,9 @@ module tb_vtw_shadow_wide;
     logic [31:0] random_state = 32'h65813333;
 
     vtw_shadow shadow (
-        .clk(clk), .a_en(a_en), .a_addr(a_addr), .a_we(a_we),
+        .clk(clk), .a_en(a_en), .a_addr(a_addr),
+        .a_main_we(a_we && a_addr[17:16] == 0 ? 4'b1 << a_addr[1:0] : 4'b0),
+        .a_aux_we(a_we && a_addr[17:16] == 1 ? 4'b1 << a_addr[1:0] : 4'b0),
         .a_wdata(a_wdata), .a_rdata(a_rdata), .a_rdata32(a_rdata32),
         .b_en(b_en), .b_addr(b_addr), .b_we(b_we), .b_wdata(b_wdata),
         .b_rdata(b_rdata), .b_rdata32(b_rdata32),

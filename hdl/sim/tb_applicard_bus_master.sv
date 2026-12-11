@@ -86,7 +86,10 @@ module tb_applicard_bus_master #(
     logic tini_data_dir_pin;
 
     logic [31:0] dbg_ghost_write_w;
-    apple_bus_wrapper #(.EXTERNAL_BOARD_PADS(BOARD_B1)) wrapper_i (
+    apple_bus_wrapper #(
+        .EXTERNAL_BOARD_PADS(BOARD_B1), .SEPARATE_ADDR_REQUESTS(1'b1)
+    ) wrapper_i (
+        .pad_legacy_request(card_write.wr_addr_rw_en), .pad_gs_request(1'b0),
         .clk(clk),
         .rstn(rstn),
         .physical_bus_isolate(1'b0),

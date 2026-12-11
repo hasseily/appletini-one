@@ -1399,6 +1399,7 @@ module apple_top(
     wire [9:0]   gs_probe_sample;
     globals::AppleBus_write gs_probe_ab_write;
     globals::AppleBus_write gs_boot_bus;
+    logic        vtw_enable_eff;
     wire gs_boot_busy, gs_boot_run, gs_boot_ack, gs_boot_write, gs_boot_finished, gs_vector_n;
     wire [7:0] gs_boot_rdata, gs_boot_wdata;
     wire [31:0] gs_boot_status, gs_boot_fetch, gs_boot_count;
@@ -1641,7 +1642,10 @@ module apple_top(
     logic [31:0] busdbg_ghost_write;
     logic        busdbg_clear_pulse;
     logic        vtw_iiplus_dma_refresh_active;
-    apple_bus_wrapper #(.EXTERNAL_BOARD_PADS(1'b1)) apple_bus_wrapper_i (
+    wire pad_legacy_request, pad_gs_request;
+    apple_bus_wrapper #(
+        .EXTERNAL_BOARD_PADS(1'b1), .SEPARATE_ADDR_REQUESTS(1'b1)
+    ) apple_bus_wrapper_i (
         .res_filtered_out(res_filtered_dbg),
         .data_tick_out(physical_data_tick),
         .dbg_lost_cycle_count(dbg_lost_cycle_count),
@@ -1654,6 +1658,8 @@ module apple_top(
         .clk(clk),
         .rstn(rstn[1]),
         .physical_bus_isolate(physical_bus_output_isolate),
+        .pad_legacy_request(pad_legacy_request),
+        .pad_gs_request(pad_gs_request),
         .inh_allowed(machine_inh_allowed_wrapper_q && machine_inh_allowed),
         // Fault, park, reset and ONE//e cut the pads through the direct
         // isolate input. Keep that decode out of the permission path.
@@ -1713,7 +1719,6 @@ module apple_top(
      * and Disk II track staging are owned by other memory paths. */
     /* vTW RamWorks line port (vtw_core_top <-> psram_simple). */
     logic        vtw_bus_owned;
-    logic        vtw_enable_eff;
     logic        vtw_video_phase_1mhz;
     logic        vtw_rw_req_valid;
     logic        vtw_rw_req_rw;
@@ -3014,6 +3019,20 @@ module apple_top(
         !onee_enable_effective,
         (no_slot_clock_enabled && (|no_slot_clock_slot_mask))
     };
+
+    // Mirror the three address grants. The final pad gate covers all
+    // physical_bus_output_isolate terms, including ONE//e transitions.
+    apple_bus_pad_requests pad_requests_i (
+        .legacy(machine_inh_allowed), .vtw_drive(vtw_ab_write.wr_addr_rw_en),
+        .slot5_drive(slot5_ab_write.wr_addr_rw_en),
+        .slot5_enabled(card_slot5_enable), .slot5_visible(card_host_enable_mask[5]),
+        .force_off(iigs_bus_permissions.force_off),
+        .iigs(machine_identity_iigs), .identity_fault(machine_identity_fault),
+        .b1(board_b1_valid), .onee(onee_enable_effective), .armed(gs_probe_armed_q),
+        .boot_busy(gs_boot_busy), .boot_drive(gs_boot_bus.wr_addr_rw_en),
+        .probe_drive(gs_probe_ab_write.wr_addr_rw_en),
+        .legacy_request(pad_legacy_request), .gs_request(pad_gs_request)
+    );
 
     apple_bus_client_policy_gate #(
         .NUM_CLIENTS(PHYSICAL_BUS_CLIENT_COUNT)

@@ -133,7 +133,11 @@ module tb_apple_gs_dma_probe;
         .inh_allowed(inh_allowed), .gs_master_allowed(gs_allowed),
         .client_writes({test_write, legacy_write}), .ab_write(merged_write)
     );
-    apple_bus_wrapper #(.EXTERNAL_BOARD_PADS(1'b1)) wrapper (
+    apple_bus_wrapper #(
+        .EXTERNAL_BOARD_PADS(1'b1), .SEPARATE_ADDR_REQUESTS(1'b1)
+    ) wrapper (
+        .pad_legacy_request(legacy_write.wr_addr_rw_en && inh_allowed),
+        .pad_gs_request(test_write.wr_addr_rw_en && (inh_allowed || gs_allowed)),
         .gs_scratch_data(scratch_data), .gs_mode(boot_mode ? 3'd7 : active_mode),
         .gs_boot_write(boot_mode && boot_run && scratch_cycle),
         .gs_scratch_cycle(scratch_cycle),

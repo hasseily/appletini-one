@@ -135,6 +135,7 @@ module tb_phi0_edge_lockout;
     logic        counting = 1'b0;
 
     wire maj_now = (dut.phi0_ones >= 3'd3);
+    wire [5:0] write_phase = dut.dma_write_valid_q ? dut.dma_elapsed_q : 6'd0;
 
     always @(posedge clk) begin
         if (counting) begin
@@ -144,11 +145,11 @@ module tb_phi0_edge_lockout;
             if (ab_read.data_en) data_cnt <= data_cnt + 1;
             if (ab_read.addr_en) addr_cnt <= addr_cnt + 1;
             if (maj_now != maj_prev) maj_toggle_cnt <= maj_toggle_cnt + 1;
-            if (dut.dma_write_phase_q == 6'd1 && phase_prev == 6'd0)
+            if (write_phase == 6'd1 && phase_prev == 6'd0)
                 phase_start_cnt <= phase_start_cnt + 1;
         end
         maj_prev   <= maj_now;
-        phase_prev <= dut.dma_write_phase_q;
+        phase_prev <= write_phase;
     end
 
     // Fall -> sss_en spacing in fabric clocks.
@@ -256,6 +257,23 @@ module tb_phi0_edge_lockout;
         check(dbg_bus_quality[15:0] == 16'd0 &&
               dbg_strobe_anom == clean_strobe_anom,
               "post-ring: forensics must stay clean");
+
+        // Drop the request for one clock at every phase, including the
+        // qualifying rise. Restoring it cannot reopen the window until
+        // the next qualified rise. Finish with one uninterrupted cycle.
+        for (int cancel = 0; cancel <= 41; cancel++) begin
+            @(negedge phi0_real);
+            wait (dut.phi0_clean_rise && !dut.phi0_lockout_active);
+            for (int phase = 0; phase <= 44; phase++) begin
+                @(negedge clk);
+                ab_write.wr_dma_data_en = (phase != cancel);
+                @(posedge clk); #1;
+                check(dut.dma_write_valid_q === (phase < cancel && phase < 40),
+                      $sformatf("transaction validity cancel=%0d phase=%0d", cancel, phase));
+                check(tini_data_dir_pin === (phase >= 18 && phase < 40 && phase < cancel),
+                      $sformatf("write window cancel=%0d phase=%0d", cancel, phase));
+            end
+        end
 
         $display("PHI0 EDGE LOCKOUT PASS");
         $finish;

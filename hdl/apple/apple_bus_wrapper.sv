@@ -10,7 +10,8 @@
 //////////////////////////////////////////////////////////////////////////////////
 
 module apple_bus_wrapper #(
-    parameter bit EXTERNAL_BOARD_PADS = 1'b0
+    parameter bit EXTERNAL_BOARD_PADS = 1'b0,
+    parameter bit SEPARATE_ADDR_REQUESTS = 1'b0
 ) (
     input  logic                  clk,
     input  logic                  rstn,
@@ -18,6 +19,8 @@ module apple_bus_wrapper #(
      * must not depend on PHI0: the host clock may already be stopped while a
      * registered INH or data response remains armed. */
     input  logic                  physical_bus_isolate,
+    input  logic                  pad_legacy_request = 1'b0,
+    input  logic                  pad_gs_request = 1'b0,
     /* Filtered Apple RES# (post-hysteresis), exported for the reset
      * forensics stickies in apple_top. */
     output logic                  res_filtered_out,
@@ -392,8 +395,32 @@ module apple_bus_wrapper #(
     wire addr_rw_requested = ab_write.wr_addr_rw_en &&
                              (inh_allowed || (gs_master_allowed && board_b1)) &&
                              !physical_bus_isolate;
-    wire apple_addr_rw_enable = addr_rw_requested &&
-                                (!board_b1 || (res_clean && b1_dma_owned));
+    wire addr_grant = !board_b1 || (res_clean && b1_dma_owned);
+    wire apple_addr_rw_enable;
+    if (SEPARATE_ADDR_REQUESTS) begin : physical_addr_gate
+        // (legacy || GS) && permitted && !isolate && grant. The raw
+        // grant inhibit and isolation both reach the last gate at U17.
+        (* LOC = "SLICE_X112Y23", BEL = "A6LUT", DONT_TOUCH = "TRUE" *)
+        LUT5 #(.INIT(32'h00E0_0000)) apple_addr_enable_lut (
+            .I0(pad_legacy_request), .I1(pad_gs_request),
+            .I2(inh_allowed || (gs_master_allowed && board_b1)),
+            .I3(physical_bus_isolate), .I4(addr_grant),
+            .O(apple_addr_rw_enable)
+        );
+`ifndef SYNTHESIS
+        // A raw grant change can coincide with a clock edge. Compare
+        // both combinational paths after their zero-time updates settle,
+        // including changes entirely between fabric edges.
+        always @(apple_addr_rw_enable or addr_rw_requested or addr_grant or rstn) begin
+            #1ps;
+            if (rstn)
+                assert (apple_addr_rw_enable === (addr_rw_requested && addr_grant))
+                    else $fatal(1, "Physical address enable disagrees with arbitration");
+        end
+`endif
+    end else begin : merged_addr_gate
+        assign apple_addr_rw_enable = addr_rw_requested && addr_grant;
+    end
 
     /* Card responses settle many fabric clocks before TAP_DATA_EMIT. Register
      * the physical data tuple so the 12-client arbiter does not remain on the
@@ -459,7 +486,8 @@ module apple_bus_wrapper #(
     logic [7:0] iiplus_read_data_q;
     logic       iiplus_read_inh_dependent_q;
     logic       phi0_clean_q;
-    logic [5:0] dma_write_phase_q;
+    logic [5:0] dma_elapsed_q;
+    logic       dma_write_valid_q;
 
     wire phi0_clean_rise = phi0_clean && !phi0_clean_q;
     // Independent address and data limits at the final physical wrapper.
@@ -493,47 +521,45 @@ module apple_bus_wrapper #(
      * The same final-LUT input retains the established II+ saved-byte read
      * hold. The two uses cannot overlap: a DMA write owns address/R-W while a
      * slot read response is generated only for the motherboard CPU. */
+    // Measure PHI0 locally. No client, address decode or permission net
+    // reaches the six counter bits. Ignore ringing inside the lockout,
+    // even if an address drive produces another raw rise.
+    wire dma_start = phi0_clean_rise && !phi0_lockout_active;
+    wire dma_at_end = dma_elapsed_q == 6'(DMA_WRITE_END_CLKS);
     always_ff @(posedge clk) begin
         if (!rstn) begin
+            phi0_clean_q <= 1'b0;
+            dma_elapsed_q <= 6'd0;
+        end else begin
+            phi0_clean_q <= phi0_clean;
+            if (dma_start)
+                dma_elapsed_q <= 6'd1;
+            else if (dma_elapsed_q != 0 && !dma_at_end)
+                dma_elapsed_q <= dma_elapsed_q + 6'd1;
+        end
+    end
+
+    // Only the qualifying rise can start a transaction. Loss of the
+    // request cancels it for the rest of the phase, even on a stretched
+    // GS cycle. Keep the final override registered on its original edge.
+    wire dma_continue = dma_write_valid_q && !dma_start &&
+                        (!dma_at_end || (gs_scratch_cycle && phi0_clean));
+    always_ff @(posedge clk) begin
+        if (!rstn) begin
+            dma_write_valid_q     <= 1'b0;
             data_override_q       <= 1'b0;
             data_override_saved_q <= 1'b0;
             iiplus_read_data_q    <= 8'h00;
             iiplus_read_inh_dependent_q <= 1'b0;
-            phi0_clean_q          <= 1'b0;
-            dma_write_phase_q     <= 6'd0;
         end else begin
-            phi0_clean_q <= phi0_clean;
-
+            dma_write_valid_q <= dma_write_request && (dma_start || dma_continue);
             if (dma_write_request) begin
+                data_override_q <= dma_continue &&
+                    (data_override_q || dma_elapsed_q == 6'(DMA_WRITE_START_CLKS));
                 data_override_saved_q <= 1'b0;
                 iiplus_read_inh_dependent_q <= 1'b0;
-                /* Raw rise for tight timing, but not inside the edge
-                 * lockout: a phantom rise in the ringing after our own
-                 * address drive would start the data drive ~470 ns early
-                 * (and ring PHI0 again). The real rise arrives 65 clocks
-                 * after the fall, well past the 48-clock window. */
-                if (phi0_clean_rise && !phi0_lockout_active) begin
-                    dma_write_phase_q <= 6'd1;
-                    data_override_q   <= 1'b0;
-                end else if (dma_write_phase_q != 6'd0) begin
-                    if (dma_write_phase_q ==
-                        6'(DMA_WRITE_START_CLKS)) begin
-                        data_override_q <= 1'b1;
-                    end
-                    if (dma_write_phase_q == 6'(DMA_WRITE_END_CLKS)) begin
-                        if (!gs_scratch_cycle || !phi0_clean) begin
-                            dma_write_phase_q <= 6'd0;
-                            data_override_q   <= 1'b0;
-                        end
-                    end else begin
-                        dma_write_phase_q <= dma_write_phase_q + 6'd1;
-                    end
-                end else begin
-                    data_override_q <= 1'b0;
-                end
-            end else if (dma_write_phase_q != 6'd0) begin
+            end else if (dma_write_valid_q) begin
                 // Cancellation or reset of the client request is fail-safe.
-                dma_write_phase_q     <= 6'd0;
                 data_override_q       <= 1'b0;
                 data_override_saved_q <= 1'b0;
                 iiplus_read_inh_dependent_q <= 1'b0;

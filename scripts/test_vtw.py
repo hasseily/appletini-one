@@ -160,6 +160,7 @@ def read(rel_path: str) -> str:
 def static_checks() -> None:
     top = read("hdl/apple/apple_top.sv")
     arbiter = read("hdl/apple/apple_bus_write_arbiter.sv")
+    wrapper = read("hdl/apple/apple_bus_wrapper.sv")
     disk2 = read("hdl/apple/disk2_card.sv")
     sources = read("hdl/hdl_sources.txt")
     xdc = read("hdl/constraints/appletini_yarz.xdc")
@@ -196,16 +197,18 @@ def static_checks() -> None:
             "onee_motherboard_ab_write," in top and
             "vtw_ab_write," in top,
             "apple_top must retain the vTW indices in the 13-client ONE//e arbiter")
-    require("parameter integer FAST_ADDR_CLIENT = -1" in arbiter and
-            "logic other_addr_rw_en;" in arbiter and
-            "LUT2 #(.INIT(4'hE)) apple_addr_enable_lut" in arbiter and
-            'LOC = "SLICE_X112Y23"' in arbiter and
-            'BEL = "A6LUT"' in arbiter and
-            ".I0(gated_writes[FAST_ADDR_CLIENT].wr_addr_rw_en)" in arbiter and
-            ".I1(other_addr_rw_en)" in arbiter and
-            ".O(ab_write.wr_addr_rw_en)" in arbiter,
-            "the production address-direction OR must stay same-cycle and "
-            "placed near U17")
+    require("apple_bus_pad_requests pad_requests_i" in top and
+            ".SEPARATE_ADDR_REQUESTS(1'b1)" in top and
+            "legacy && (vtw_drive || slot5_request)" in arbiter and
+            "iigs && !identity_fault && b1 && !onee && armed" in arbiter and
+            "LUT5 #(.INIT(32'h00E0_0000)) apple_addr_enable_lut" in wrapper and
+            'LOC = "SLICE_X112Y23"' in wrapper and
+            'BEL = "A6LUT"' in wrapper and
+            ".I0(pad_legacy_request), .I1(pad_gs_request)" in wrapper and
+            ".I2(inh_allowed || (gs_master_allowed && board_b1))" in wrapper and
+            ".I3(physical_bus_isolate), .I4(addr_grant)" in wrapper and
+            ".O(apple_addr_rw_enable)" in wrapper,
+            "the U17 direction gate must apply permission, isolation and grant live")
     dir_a_pad_match = re.search(
         r"set_property\s+-dict\s+\{([^}]*)\}\s*\\\s*"
         r"\[get_ports\s+a2fpga_dir_a\]",
@@ -451,7 +454,6 @@ def static_checks() -> None:
             "runtime selector, or UART command")
 
     # Takeover machine reset (RES#-at-takeover)
-    wrapper = read("hdl/apple/apple_bus_wrapper.sv")
     service = read("ps_sources/frontend/vtw_service.c")
     irq_pad_match = re.search(
         r"set_property\s+-dict\s+\{([^}]*)\}\s*\\\s*"

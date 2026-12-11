@@ -82,15 +82,29 @@ miss.
 
 Before placement, `replicate_direction_sources.tcl` gives the two direction pads,
 the two translator enables, and the IRQ, DMA and INH driver inputs local source
-registers. For each eligible source with loads outside these paths, the hook adds a twin flip-flop
-with the same D, CE, reset and clock nets and the same INIT, and moves only
-the load pins inside the direction logic to the twin. Each twin equals its
-original in every clock cycle. The hook skips synchronizers and protected registers. The
-hook reads its result back from the netlist and stops the build on any
-difference. The manifest records the hook hash and the twin count of the
-routed design. In ten runs without the hook a direction path was the worst
-path each time (-0.09 to -0.45 ns). With it, the first run had +0.27 ns on
-both pads.
+registers. For each eligible source with loads outside these paths, the
+hook adds a twin flip-flop with the same D, CE, reset and clock nets and
+the same INIT. It moves only loads whose downstream paths all end at
+Apple pads. A LUT that also drives an internal register stays on the
+original source. Each twin equals its original in every clock cycle.
+The hook skips synchronizers and protected registers. It checks the full
+fanout of each twin after rewiring and stops the build on any difference.
+The manifest records the hook hash and the twin count of the routed
+design. In ten runs without the hook a direction path was the worst path
+each time (-0.09 to -0.45 ns). With the original hook, the first run had
++0.27 ns on both pads.
+
+The hook fixes the slot 5 enable twin at `SLICE_X98Y34` inside the soft
+`pblock_dir_twins` region. The original slot mask and the other twins
+stay free to move. The hook checks that it created the slot 5 twin before
+setting its location. When reviewing the route, check setup and hold on
+its D, CE and reset inputs as well as the 10 ns limit to `a2fpga_dir_a`.
+
+In the dev20 bench build, the slot 5 path improved from -0.066 ns to
++1.037 ns. Four paths still missed setup. Three ran from reset to
+`a2fpga_dir_a`, `a2ctrl_dma_n` and `a2fpga_dir_d`. The fourth ran from
+`ss_lcram_write` to the vTW message FIFO. Worst setup slack was -0.064 ns
+and worst hold slack was +0.019 ns.
 
 For A3/B1, the [dev1 and dev2 timing notes](../README_A3_B1.md#timing-options-for-the-next-build)
 record the +0.480 ns build settings, the hard-pblock trial, and which paths

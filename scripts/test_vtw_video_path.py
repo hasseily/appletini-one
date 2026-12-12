@@ -27,11 +27,13 @@ def main():
                "hdl/apple/apple_cycle_egress.sv", "hdl/apple/vtw_video_coalescer.sv",
                "hdl/sim/vtw_video_coalescer_reference.sv",
                "hdl/sim/tb_vtw_video_coalescer.sv",
-               "hdl/sim/tb_apple_cycle_capture.sv", "hdl/sim/tb_apple_cycle_egress.sv"]
+               "hdl/sim/tb_apple_cycle_capture.sv", "hdl/sim/tb_apple_cycle_egress.sv",
+               "hdl/sim/tb_gs_capture_recovery.sv"]
     run("xvlog", ["--sv", *(str(ROOT / s) for s in sources)], "compile.log")
     for top, marker in [("tb_vtw_video_coalescer", "VTW VIDEO COALESCER PASS"),
                         ("tb_apple_cycle_capture", "APPLE CYCLE CAPTURE PASS"),
-                        ("tb_apple_cycle_egress", "APPLE CYCLE EGRESS RING FLAGS PASS")]:
+                        ("tb_apple_cycle_egress", "APPLE CYCLE EGRESS RING FLAGS PASS"),
+                        ("tb_gs_capture_recovery", "GS CAPTURE RECOVERY PASS")]:
         run("xelab", [top, "-s", top + "_snap"], top + "_elab.log")
         output = run("xsim", [top + "_snap", "--runall"], top + ".log")
         if marker not in output:

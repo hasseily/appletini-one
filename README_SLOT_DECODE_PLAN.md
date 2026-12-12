@@ -36,7 +36,8 @@ lists results for the implementation and pending board tests.
 
 The GS rows follow the motherboard wiring even with a replacement ROM.
 Set GS slot 7 to **Your Card** and the startup slot to 7, or use a
-scan that selects 7. Slot 3 can stay on Built-in Text Display. On a
+scan that selects 7. Keep slot 3 on **Built-in Text Display** so GS/OS
+text apps such as BenchmarkeD can use the internal text driver. On a
 non-autostart monitor, enter the slot-7 ROM manually. The card cannot
 execute its ROM if the host explicitly boots elsewhere. Keep a second
 physical slot-7 ROM/device from responding at the reserved addresses.

@@ -231,8 +231,9 @@ still controls Apple model permissions. Keep the existing
 board. B1 learns its physical slot from a
 qualified /IOSEL access. Both boards can serve the slot-7 boot ROM
 before the host or connector is known. SmartPort stays in logical slot 7.
-On the GS set slot 7 to Your Card. Use slot 3 on ROM 0/1 or slots 1–6
-on ROM 3 for native video. Boot and storage use the same policy in all
+On the GS set slot 7 to **Your Card** and slot 3 to **Built-in Text Display**.
+For native video, install Appletini in physical connector 3 on ROM 0/1 or
+connectors 1–6 on ROM 3. Boot and storage use the same policy in all
 seven connectors. See the [slot tests and bench procedure](README_SLOT_DECODE_PLAN.md#verification-and-release).
 
 ## Installation and recovery

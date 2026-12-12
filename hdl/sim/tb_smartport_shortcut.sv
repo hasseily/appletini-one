@@ -14,6 +14,7 @@ module tb_smartport_shortcut;
     always #3.75 clk = ~clk;   // 133.333 MHz
 
     logic rstn = 0;
+    logic [7:0] board_model = 0;
     logic apple_bus_visible = 1;
     logic overlay_bus_visible = 1;
 
@@ -42,7 +43,7 @@ module tb_smartport_shortcut;
         .apple_bus_visible(apple_bus_visible),
         .overlay_bus_visible(overlay_bus_visible),
         .sss(sss),
-        .slot_assign(3'h7),
+        .slot_assign(3'h7), .board_model(board_model),
         .as_common(as_common),
         .as_client(as_if),
         .ab_write(ab_write),
@@ -290,6 +291,15 @@ module tb_smartport_shortcut;
         apple_bus_visible <= 1'b1;
 
         // ---- 1. ROM reads are stable and side-effect-free ----
+        for (int model = 0; model < 3; model++) begin
+            board_model = model == 0 ? 8'h00 : model == 1 ? 8'h10 : 8'h11;
+            apple_read(16'hC7B8, rd);
+            check(rd == board_model, "native board revision");
+            vtw_access(T_SLOT_ROM, 1'b1, 11'h0B8, 8'h00, rd);
+            check(rd == board_model, "vTW board revision");
+            apple_read(16'hC7B7, rd);
+            check(rd == 8'h10, "LINTXT version unchanged");
+        end
         vtw_access(T_SLOT_ROM, 1'b1, 11'h000, 8'h00, rom0);
         vtw_access(T_SLOT_ROM, 1'b1, 11'h000, 8'h00, rom0b);
         vtw_access(T_SLOT_ROM, 1'b1, 11'h001, 8'h00, rom1);

@@ -75,7 +75,7 @@ module tb_smartport_data_phase;
         smartport_card card (
             .clk(clk), .rstn(rstn), .ab_read(routed[v]), .sss(sss),
             .apple_bus_visible(visible), .overlay_bus_visible(overlay_visible),
-            .slot_assign(3'd7), .as_common(common), .as_client(axi[v]),
+            .slot_assign(3'd7), .board_model(8'h10), .as_common(common), .as_client(axi[v]),
             .ab_write(card_write[v]), .smartport_irq(irq[v]),
             .overlay_capture_drop(capture_drop), .overlay_canvas_shr_active(1'b0),
             .overlay_devsel_enabled(devsel[v]), .overlay_capture_armed(armed[v]),

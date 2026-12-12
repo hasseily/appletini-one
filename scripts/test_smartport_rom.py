@@ -246,14 +246,55 @@ def test_vtw_write_preflight_rom_contract() -> None:
             "native writes must keep the original payload-only flow")
 
 
+class NativeGsMemory(SmartportMemory):
+    def __init__(self, mode: str, reply: bytes):
+        super().__init__(0 if mode == "pio" else 0x10, b"", response=reply)
+        self.mode = mode
+        self.data[0xC037] = 0x3F
+        self.data[0xC068] = 0x10 if mode == "aux" else 0
+        self.bank_writes = []
+        self.keys = []
+        self.polls = 0
+
+    def __setitem__(self, address: int, value: int) -> None:
+        if address == 0xC037:
+            self.bank_writes.append(value)
+            if self.mode == "bank":
+                return
+        if address == 0xCFF5:
+            self.keys.append(value)
+            require(self.data[0xC037] == 0, "DMA before selecting bank zero")
+            base = int.from_bytes(self.data[0xCFF3:0xCFF5], "little")
+            require(base == 0x42F1, "wrong DMA address")
+            if self.mode == "success":
+                if value == 0xD1:
+                    self.data[base:base + 512] = bytes(self.fifo)
+                    self.fifo.clear()
+                else:
+                    self.command.extend(self.data[base:base + 512])
+            return
+        super().__setitem__(address, value)
+
+    def __getitem__(self, address: int) -> int:
+        if address == 0xCFF5:
+            self.polls += 1
+            return 0x80 if self.polls < 9 else int(self.mode == "success")
+        return super().__getitem__(address)
+
+
 def test_public_block_read_write() -> None:
+    for mode in ("pio", "success", "abort", "aux", "bank"):
+        check_public_block(mode)
+
+
+def check_public_block(mode: str) -> None:
     caller, params, buffer = 0x0600, 0x0800, 0x42F1
     pattern = bytes((i * 73 + i // 256) & 255 for i in range(512))
     for entry in (0xC70A, 0xC70D):
         for command in (1, 2):
             reading = command == 1
             reply = bytes([0]) + (pattern if reading else b"")
-            memory = SmartportMemory(0, b"", response=reply)
+            memory = NativeGsMemory(mode, reply)
             memory.data[0xC700:0xC800] = read_mem(SLOT_MEM)
             memory.data[0xC800:0xD000] = read_mem(CONT_MEM)
             code = bytes([0x20, entry & 255, entry >> 8])
@@ -272,9 +313,12 @@ def test_public_block_read_write() -> None:
                 memory.data[buffer:buffer + 512] = pattern
             cpu = MPU(memory=memory, pc=caller)
             cpu.sp = 0xFF
+            cpu.p &= ~cpu.INTERRUPT
             for _ in range(20000):
                 if cpu.pc == caller + len(code):
                     break
+                if 0xCFF3 <= memory.data[cpu.pc + 1] + (memory.data[cpu.pc + 2] << 8) <= 0xCFF5:
+                    require(cpu.p & cpu.INTERRUPT, "GS block setup must mask interrupts")
                 cpu.step()
             require(cpu.pc == caller + len(code) and cpu.a == 0 and
                     not (cpu.p & cpu.CARRY) and cpu.sp == 0xFF,
@@ -282,8 +326,17 @@ def test_public_block_read_write() -> None:
             require(memory.ctrl_writes == [selector] and
                     memory.command == arguments + (b"" if reading else pattern),
                     f"block {command} via ${entry:04X} sent the wrong request")
+            attempted = mode in ("success", "abort")
+            require(memory.bank_writes == ([] if mode in ("pio", "aux") else [0, 0x3F]) and
+                    memory.data[0xC037] == 0x3F and not (cpu.p & cpu.INTERRUPT),
+                    f"{mode} changed the saved bank or interrupt state")
+            require(memory.keys == ([0xD0 + command] if attempted else []) and
+                    memory.polls == (9 if attempted else 0), f"{mode} wrong DMA request")
+            require(memory.data_writes == len(arguments) + (0 if reading or mode == "success" else 512),
+                    f"{mode} duplicate or missing write payload")
             require(memory.data[buffer:buffer + 512] == pattern and
-                    memory.pops == len(reply) and not memory.fifo and not memory.dry_pops,
+                    memory.pops == (1 if mode == "success" else len(reply)) and
+                    not memory.fifo and not memory.dry_pops,
                     f"block {command} via ${entry:04X} corrupted the transfer")
 
 

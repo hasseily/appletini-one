@@ -56,6 +56,7 @@ module apple_bus_wrapper #(
     input  logic                  gs_master_allowed = 1'b0,
     input  logic                  gs_scratch_cycle = 1'b0,
     input  logic                  gs_boot_write = 1'b0,
+    input  logic                  gs_sp_write = 1'b0,
     input  logic [7:0]            gs_scratch_data = 8'd0,
     input  logic [2:0]            gs_mode = 3'd0,
     /* Final physical-pad policy. The upstream physical arbiter already
@@ -493,6 +494,7 @@ module apple_bus_wrapper #(
     // Independent address and data limits at the final physical wrapper.
     // No CPU or UART payload reaches this path unchecked.
     wire gs_target_ok =
+        (gs_mode == 0 && gs_sp_write && ab_write.wr_addr >= 16'h0200 && ab_write.wr_addr < 16'hC000) ||
         (gs_mode == 7 && gs_boot_write) ||
         (gs_mode == 1 && ab_write.wr_addr == 16'h0344 && gs_scratch_data == 8'hA5) ||
         (gs_mode == 2 && ab_write.wr_addr >= 16'h22FC && ab_write.wr_addr <= 16'h230B) ||

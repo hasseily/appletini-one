@@ -79,10 +79,11 @@ It grants no SmartPort ROM/FIFO access or boot commands.
 
 ## Physical output policy
 
-The GS policy blocks `/INH`, `/DMA`, address/RW drive, host-memory
-replacement, RamWorks, vTW/TURBO, AD8088 host-memory access, and PS host-memory
-DMA. The one exception is the DMA probe on a B1 board, described
-below. RDY and `/NMI` remain released. The dedicated open-collector reset
+The GS policy blocks `/INH`, host-memory replacement, RamWorks, legacy
+vTW/TURBO, AD8088 host-memory access and general PS host-memory DMA.
+Only a B1 can drive `/DMA` and address/RW on a confirmed IIgs. Its GS
+controller serves one of the diagnostic probe, GS vTW or native SmartPort
+at a time. RDY and `/NMI` remain released. The dedicated open-collector reset
 path retains the boot hold and reset behavior. Only a supported legacy ROM
 report can grant legacy host-memory rights. The PS cannot grant them.
 
@@ -91,11 +92,45 @@ checks buffered replies against the live physical policy and applies
 reset, fault, and ONE//e isolation at the pad boundary. The private ONE//e
 arbiter stays separate.
 
+## Native IIgs SmartPort block DMA
+
+With the motherboard CPU running, the slot 7 ROM can now use DMA even
+when vTW is off. This applies to ProDOS and standard SmartPort block
+reads and writes. The ARM still services each disk command. The new
+logic moves only the 512-byte payload. Other commands, A3 boards and
+the GS vTW keep the byte loop. The private //e vTW interface keeps
+its own direct-copy path.
+
+The card offers CTRL bit 4 only for a complete eligible frame. The
+ROM masks interrupts, checks the RAM mapping, saves `$C037`, selects
+bank zero and reads it back. It writes the buffer address to `$CFF3/4`
+and the command to `$CFF5` (`$D1` to RAM or `$D2` from RAM). Hardware
+requires an observed bank-zero write, a buffer wholly in
+`$00/0200–BFFF` and a fresh `$CFF5` poll before each 64-byte burst.
+It parks on a read of `$FFFF` at each end of a burst. The wrapper
+uses the same B1 grant and write window as the GS probe.
+
+The ROM polls `$CFF5` while bit 7 is set. Only `$01` skips the CPU
+copy. The ROM restores the bank and interrupt state before it returns
+or retries. The card advances the public FIFO pointer only after all
+512 bytes and the final park. On a lost grant, the CPU can rewrite a
+partial destination in RAM or supply a fresh payload after the write
+header. The PS never receives a partial DMA payload as a disk request.
+
+`python scripts/test_smartport_rom.py` checks both ROM entry points.
+`python scripts/test_slot7_pads.py` checks the production B1 pins,
+including an out-of-range buffer, a nonzero bank, denied and lost
+grants, and a missing poll. In simulation each direction took eight
+bursts and 537 PHI0 cycles with continuous polls. That count excludes
+the ROM's instructions and disk service time. For a hardware check,
+start with RAM32, compare a known block both ways and check the saved
+bank. Then compare BenchmarkeD with the same image, CPU speed and file
+size. The simulation does not measure file throughput.
+
 ## B1 read probe
 
-Only the B1 DMA probe may take a physical IIgs bus. Its logic lives in
-`hdl/apple/apple_gs_dma_probe.sv`. It exists to prove the B1 grant chain
-and `/DMA` timing at the connector before any other IIgs master is built.
+The B1 DMA probe in `hdl/apple/apple_gs_dma_probe.sv` tests the grant
+chain and `/DMA` timing at the connector.
 The [ROM 01 bench run](#rom-01-bench-run) checked reads over UART.
 The timings below still come from simulation.
 

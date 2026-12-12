@@ -340,6 +340,13 @@ RDPAGE  LDA DATA
 RDBLK2  ; vTW may have copied the whole payload directly into shadow RAM
         BIT CTRL        ; V=1 only for a completed direct-copy response
         BVS RDDIRECT
+        LDA CTRL
+        AND #$10
+        BEQ RDPIO
+        LDA #$D1        ; response to main RAM
+        JSR GSDMA
+        BEQ RDDIRECT
+RDPIO
         JSR RDBLK1
 RDDIRECT
         RTS
@@ -356,6 +363,13 @@ WRPREP  ; vTW may read a proven-safe source block straight from shadow RAM
         JMP WRBLOCK
 WRNATIVE
         PLA
+        LDA CTRL
+        AND #$10
+        BEQ WRPIO
+        LDA #$D2        ; main RAM to command FIFO
+        JSR GSDMA
+        BEQ WRDIRECT
+WRPIO
         JMP WRBLOCK
 WRDIRECT
         RTS
@@ -368,6 +382,35 @@ WRPAGE  LDA (ADDRL),Y
         STA DATA
         INY
         BNE WRPAGE
+        RTS
+
+; Native IIgs only. Keep the CPU in charge of the DMA bank across all
+; bursts. The card leaves both FIFO positions intact on a failed transfer.
+GSDMA   PHP
+        SEI
+        TAX
+        LDA $C068
+        AND #$30        ; RAMRD / RAMWRT may redirect the CPU copy
+        BNE GSEXIT
+        LDA $C037
+        PHA
+        LDA #$00
+        STA $C037
+        LDA $C037
+        BNE GSREST
+        LDA ADDRL
+        STA $CFF3
+        LDA ADDRH
+        STA $CFF4
+        STX $CFF5
+GSPOLL  LDA $CFF5
+        BMI GSPOLL
+        EOR #$01        ; only an explicit success can skip the CPU copy
+        TAX
+GSREST  PLA
+        STA $C037
+GSEXIT  PLP
+        TXA             ; zero on success, nonzero retries the CPU copy
         RTS
 
 ;;;;;;;;;;;;;;;;

@@ -1,0 +1,156 @@
+`timescale 1ns / 1ps
+
+// Native IIgs block copy. The slot ROM selects bank zero and polls $CFF5
+// with interrupts masked. Take the bus only on that slow read. Return it
+// after 64 bytes and wait for a fresh CPU poll before each new burst.
+module apple_gs_smartport_dma (
+    input  logic                   clk,
+    input  logic                   rstn,
+    input  logic                   allowed,
+    input  globals::AppleBus_read  bus_in,
+    input  logic                   data_tick,
+    input  logic                   start,
+    input  logic                   poll,
+    input  logic                   to_ram,
+    input  logic [15:0]            base,
+    input  logic [7:0]             payload,
+    output logic                   busy,
+    output logic                   finished,
+    output logic                   success,
+    output logic                   step,
+    output logic [7:0]             ram_byte,
+    output globals::AppleBus_write bus_out,
+    output logic                   write_cycle,
+    output logic [7:0]             write_data
+);
+    typedef enum logic [2:0] {IDLE, REQUEST, PARK_IN, COPY, PARK_OUT, DONE} state_t;
+    state_t state_q;
+    logic phi_q, request_q, drive_q, to_ram_q, sampled_q, last_q, complete_q;
+    logic [15:0] cursor_q;
+    logic [8:0] index_q;
+    logic [7:0] sample_q;
+    logic [11:0] timeout_q;
+    logic bank_zero_q;
+    wire fall = phi_q && !bus_in.phi0;
+    wire rise = !phi_q && bus_in.phi0;
+    wire sample_ok = bus_in.m2sel && bus_in.addr == cursor_q &&
+                     bus_in.rw == !to_ram_q;
+    wire valid_byte = data_tick ? sample_ok : sampled_q;
+
+    // Require a fresh bank selection for each command. A later bank
+    // change during handback cancels the rest of the block.
+    always_ff @(posedge clk) begin
+        if (!rstn || !allowed || !bus_in.res || finished)
+            bank_zero_q <= 0;
+        else if (bus_in.data_en && !bus_in.m2sel && !bus_in.rw &&
+                 bus_in.addr == 16'hC037)
+            bank_zero_q <= bus_in.data == 0;
+    end
+
+    assign busy = state_q != IDLE;
+    assign finished = state_q == DONE;
+    // Sample permission through the final park. Keep the live host and
+    // slot decodes out of the FIFO commit path on the following clock.
+    assign success = finished && complete_q;
+    always_comb begin
+        bus_out = '0;
+        bus_out.assert_dma = request_q;
+        bus_out.wr_addr_rw_en = drive_q;
+        bus_out.wr_addr = state_q == COPY ? cursor_q : 16'hFFFF;
+        bus_out.wr_rw = !write_cycle;
+    end
+
+    always_ff @(posedge clk) begin
+        phi_q <= bus_in.phi0;
+        step <= 0;
+        // The FIFO advances after the falling edge. Its BRAM has ample
+        // time in PHI0 low to present the next byte before write enable.
+        write_data <= payload;
+        if (!rstn || !bus_in.res) begin
+            state_q <= IDLE;
+            request_q <= 0;
+            drive_q <= 0;
+            write_cycle <= 0;
+        end else begin
+            case (state_q)
+                IDLE: if (start) begin
+                    cursor_q <= base;
+                    index_q <= 0;
+                    to_ram_q <= to_ram;
+                    timeout_q <= '1;
+                    complete_q <= 0;
+                    if (allowed && bank_zero_q && base >= 16'h0200 && base <= 16'hBE00)
+                        state_q <= REQUEST;
+                    else
+                        state_q <= DONE;
+                end
+                REQUEST: begin
+                    timeout_q <= timeout_q - 1'b1;
+                    if (request_q && !bus_in.b1_dma_wait) begin
+                        drive_q <= 1;
+                        sampled_q <= 0;
+                        state_q <= PARK_IN;
+                    end else if (timeout_q == 0 || (request_q && rise)) begin
+                        request_q <= 0;
+                        state_q <= DONE;
+                    end else if (poll && !bus_in.m2sel && bus_in.rw &&
+                                 bus_in.addr == 16'hCFF5)
+                        request_q <= 1;
+                end
+                PARK_IN: begin
+                    if (data_tick) sampled_q <= 1;
+                    if (fall) begin
+                        if (sampled_q || data_tick) begin
+                            write_cycle <= to_ram_q;
+                            sampled_q <= 0;
+                            state_q <= COPY;
+                        end else begin
+                            request_q <= 0;
+                            drive_q <= 0;
+                            state_q <= DONE;
+                        end
+                    end
+                end
+                COPY: begin
+                    if (data_tick) begin
+                        sampled_q <= sample_ok;
+                        sample_q <= bus_in.data;
+                    end
+                    if (fall) begin
+                        sampled_q <= 0;
+                        step <= valid_byte;
+                        ram_byte <= data_tick ? bus_in.data : sample_q;
+                        cursor_q <= cursor_q + 1'b1;
+                        index_q <= index_q + 1'b1;
+                        if (!valid_byte || &index_q[5:0]) begin
+                            write_cycle <= 0;
+                            last_q <= !valid_byte || &index_q;
+                            complete_q <= valid_byte && &index_q;
+                            state_q <= PARK_OUT;
+                        end
+                    end
+                end
+                PARK_OUT: begin
+                    if (data_tick) sampled_q <= 1;
+                    if (fall) begin
+                        request_q <= 0;
+                        drive_q <= 0;
+                        timeout_q <= '1;
+                        complete_q <= complete_q && (sampled_q || data_tick);
+                        state_q <= last_q || !(sampled_q || data_tick) ? DONE : REQUEST;
+                    end
+                end
+                default: state_q <= IDLE;
+            endcase
+            if (busy && !finished && (!allowed || !bank_zero_q ||
+                (request_q && bus_in.b1_dma_abort) || (drive_q && bus_in.b1_dma_wait))) begin
+                request_q <= 0;
+                drive_q <= 0;
+                write_cycle <= 0;
+                step <= 0;
+                complete_q <= 0;
+                state_q <= DONE;
+            end
+        end
+    end
+endmodule

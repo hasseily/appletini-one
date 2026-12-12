@@ -2470,16 +2470,30 @@ module mcode #(parameter FETCH_LANES=0)
              next_word.addrBus==MI.addrBus && next_word.addrInc==MI.addrInc;
       end
    end
+   // Appletini: the L0 opcode comes through the asynchronous word cache.
+   // Capture its first-cycle A/X/Y decode in parallel with the other lane,
+   // then choose between the registered fields. Keep the same EN edge.
+   wire [2:0] selected_axy;
    if (FETCH_LANES) begin
+      logic [2:0] first_axy_q;
+      logic use_first_axy_q;
+      wire [52:0] first_l0_rest = {first_word_l0[52:23], 3'b000, first_word_l0[19:0]};
+      always @(posedge CLK) if (EN) begin
+         first_axy_q <= first_word_l0[22:20];
+         use_first_axy_q <= FETCH && !FORCE_BRK && USE_L0 && !FOLD_L0;
+      end
+      assign selected_axy = use_default ? 3'b000 :
+                            use_first_axy_q ? first_axy_q : rom_word[22:20];
       always @(posedge CLK) if (EN) begin
          if (FETCH)
             rom_word <= FORCE_BRK ? M_TAB[0] :
-                        USE_L0 ? (FOLD_L0 ? fold_word_l0 : first_word_l0) :
+                        USE_L0 ? (FOLD_L0 ? fold_word_l0 : first_l0_rest) :
                                  (FOLD_OTHER ? fold_word_other : first_word_other);
          else
             rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
       end
    end else begin
+      assign selected_axy = MI.regAXY;
       always @(posedge CLK) if (EN) rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
    end
    always @(posedge CLK or negedge RST_N) begin
@@ -2488,6 +2502,6 @@ module mcode #(parameter FETCH_LANES=0)
    end
    assign MI=use_default ? DEFAULT_WORD : rom_word;
 
-   assign M = {ALUFlags, MI.stateCtrl, MI.addrBus, MI.addrInc, MI.muxCtrl, MI.addrCtrl, MI.loadPC, MI.loadSP, MI.regAXY, MI.loadP, MI.loadT, MI.loadDKB, MI.busCtrl, MI.byteSel, MI.outBus, MI.va};
+   assign M = {ALUFlags, MI.stateCtrl, MI.addrBus, MI.addrInc, MI.muxCtrl, MI.addrCtrl, MI.loadPC, MI.loadSP, selected_axy, MI.loadP, MI.loadT, MI.loadDKB, MI.busCtrl, MI.byteSel, MI.outBus, MI.va};
 
 endmodule

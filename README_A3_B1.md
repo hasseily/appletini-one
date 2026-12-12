@@ -207,6 +207,16 @@ packages. SHA-256 identifies the review files below.
 
 ## Board and host identity
 
+After SmartPort takes slot 7, Apple software can check the Appletini ROM
+signature and read `$C7B8` without running card code. Both the native CPU
+and vTW read `$10` on ONE and `$11` on ONE+. The byte follows the eight
+LINTXT bytes at `$C7B0–$C7B7`. Treat zero and other values as unknown.
+F1.4.0dev21 has a zero there on both boards. The model comes from the
+accepted board ID, independent of the host and CPU mode.
+
+The SmartPort shortcut bench checks native and vTW reads for both models
+and zero. The demo launcher test checks the HGR banner for each value.
+
 MIO16 and MIO17 read `11` on A3 and `00` on B1 with the internal pull-ups
 enabled. A mixed reading leaves the Apple bus interface inactive. The
 FPGA leaves V18 and Y20 high-impedance until it receives a valid board ID.

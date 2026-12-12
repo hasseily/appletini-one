@@ -2379,6 +2379,7 @@ module apple_top(
 
     wire [7:0] smartport_boot_opcode;
     smartport_card smartport_card_i (
+        .board_model(!board_id_valid ? 8'h00 : board_b1_valid ? 8'h11 : 8'h10),
         .dma_available(gs_sp_available), .dma_start(gs_sp_start), .dma_poll(gs_sp_poll),
         .dma_to_ram(gs_sp_to_ram), .dma_base(gs_sp_base), .dma_payload(gs_sp_payload),
         .dma_busy(gs_sp_busy), .dma_finished(gs_sp_finished), .dma_success(gs_sp_success),

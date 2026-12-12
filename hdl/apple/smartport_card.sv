@@ -75,6 +75,7 @@ module smartport_card (
     input  logic                     overlay_bus_visible,
     input  globals::SoftSwitchState  sss,
     input  logic [2:0]               slot_assign,
+    input  logic [7:0]               board_model,
     input  globals::AxiSimple_common as_common,
     AxiSimple_if.client              as_client,
     output globals::AppleBus_write   ab_write,
@@ -133,6 +134,12 @@ module smartport_card (
     logic [7:0] slot_rom [0:255];
     logic [7:0] c8_rom   [0:2047];
     assign boot_entry_opcode = slot_rom[0];
+
+    // $CnB8 follows the eight-byte LINTXT descriptor. Both CPU paths
+    // sample the same board revision without running slot code.
+    function automatic logic [7:0] slot_byte(input logic [7:0] offset);
+        slot_byte = (offset == 8'hB8) ? board_model : slot_rom[offset];
+    endfunction
 
     initial begin
         $readmemh("smartport_a2retronet_style_c700.mem", slot_rom);
@@ -379,7 +386,7 @@ module smartport_card (
     logic [7:0] slot_rom_data_q;
     logic [7:0] c8_rom_data_q;
     always_ff @(posedge clk) begin
-        slot_rom_data_q <= slot_rom[ab_read.addr[7:0]];
+        slot_rom_data_q <= slot_byte(ab_read.addr[7:0]);
         c8_rom_data_q   <= c8_rom[ab_read.addr[10:0]];
     end
 
@@ -616,7 +623,7 @@ module smartport_card (
                 vtw_tgt_q       <= vtw_target;
                 vtw_rom_data_q  <= (vtw_target == VTW_TGT_C8_ROM)
                                        ? c8_rom[vtw_addr]
-                                       : slot_rom[vtw_addr[7:0]];
+                                       : slot_byte(vtw_addr[7:0]);
                 vtw_data_snap_q <= out_empty ? 8'h00 : out_head;
                 vtw_ctrl_snap_q <= {ready_q, direct_q, 1'b1, 5'b00000};
             end

@@ -9,7 +9,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     logic [7:0] write_data = 0;
     logic [2:0] connector;
     logic board_write = 0, board_b1, valid, park, parked;
-    logic accepted_b1;
+    logic accepted_b1, board_pad_isolate;
     logic [31:0] command, status;
     wire dir_a, dir_d, main_oe, aux_oe, aux_enable, grant_out;
     wire irq_drive, dma_drive, inh_drive, b1_irq_drive, b1_dma_drive;
@@ -44,7 +44,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     apple_bus_board pads (
         .clk, .rstn(reset_n), .board_command_write(board_write), .board_command(command),
         .board_id_valid(valid), .board_is_b1(board_b1), .board_b1_valid(accepted_b1), .board_park_request(park),
-        .board_parked(parked), .board_status(status), .main_enable_pad(main_oe),
+        .board_pad_isolate, .board_parked(parked), .board_status(status), .main_enable_pad(main_oe),
         .aux_enable_pad(aux_oe), .a3_aux_enable(aux_enable), .b1_dmao_enable(grant_out),
         .irq_drive_low(irq_drive), .dma_drive_low(dma_drive), .inh_drive_low(inh_drive),
         .b1_irq_drive_low(b1_irq_drive), .b1_dma_drive_low(b1_dma_drive),
@@ -67,7 +67,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         .apple_devsel_n_pin(devsel_n), .apple_dma_in_pin(incoming_grant), .apple_inh_pin(inh),
         .apple_irq_pin(v19), .apple_dma_pin(u22),
         .apple_rdy_pin(rdy), .apple_nmi_pin(nmi), .board_id_valid(valid), .board_is_b1(board_b1), .board_b1_valid(accepted_b1),
-        .board_park_request(park), .board_status(status), .board_parked(parked),
+        .board_park_request(park), .board_pad_isolate, .board_status(status), .board_parked(parked),
         .tini_aux_oe_pin(aux_enable), .b1_dmao_enable(grant_out),
         .apple_irq_drive_low(irq_drive), .apple_dma_drive_low(dma_drive),
         .apple_inh_drive_low(inh_drive), .b1_irq_drive_low(b1_irq_drive),
@@ -75,6 +75,9 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     );
     // Watch the card's own drivers even when another device holds the wire low.
     always @(negedge clk) begin
+        if (card.physical_bus_output_isolate !==
+            (card.physical_bus_fault_isolate || !card.rstn[1] || !card.rstn[2] || !valid || park))
+            $fatal(1, "Connector isolation changed relative to ID and park");
         if (card.physical_bus_output_isolate) begin
             if (dir_d !== 1'b0 || card.apple_bus_wrapper_i.apple_inh_drive_low !== 1'b0)
                 $fatal(1, "isolated board enabled a pad during revision handoff");

@@ -30,12 +30,20 @@ module tb_apple_bus_board;
     wire board_valid;
     wire b1;
     wire park_request;
+    wire pad_isolate;
     wire [31:0] status;
 
     assign u22 = u22_external_low ? 1'b0 : 1'bz;
     assign v19 = v19_external_low ? 1'b0 : 1'bz;
 
     wire accepted_b1;
+    // Include reset changes between clocks, when the stored ID still holds.
+    always @(rstn or board_valid or park_request or pad_isolate) begin
+        #1ps;
+        if (pad_isolate !== (!board_valid || park_request))
+            $fatal(1, "Pad isolation changed relative to ID and park");
+    end
+
     always @(negedge clk) begin
         #1;
         if (accepted_b1 !== (board_valid && b1)) $fatal(1, "B1 handshake out of phase");
@@ -45,7 +53,8 @@ module tb_apple_bus_board;
         .clk(clk), .rstn(rstn), .board_command_write(command_write),
         .board_command(command), .board_parked(park_ack),
         .board_id_valid(board_valid), .board_is_b1(b1), .board_b1_valid(accepted_b1),
-        .board_park_request(park_request), .board_status(status),
+        .board_park_request(park_request), .board_pad_isolate(pad_isolate),
+        .board_status(status),
         .a3_aux_enable(a3_aux_enable), .b1_dmao_enable(b1_dmao_enable),
         .irq_drive_low(irq_drive), .dma_drive_low(dma_drive), .inh_drive_low(inh_drive),
         .b1_irq_drive_low(b1_irq_drive), .b1_dma_drive_low(b1_dma_drive),
@@ -66,7 +75,8 @@ module tb_apple_bus_board;
     endtask
 
     task automatic check_invalid;
-        if (board_valid !== 1'b0 || {v22, b1_rdy_drv_n} !== 2'b11 ||
+        if (board_valid !== 1'b0 || pad_isolate !== 1'b1 ||
+            {v22, b1_rdy_drv_n} !== 2'b11 ||
             main_enable !== 1'bz || aux_enable !== 1'bz ||
             {b1_irq_drv_n, b1_dma_drv_n, b1_inh_drv_n} !== 3'b111 ||
             {u22, v19, w21} !== {!u22_external_low, !v19_external_low, 1'b1})
@@ -167,6 +177,19 @@ module tb_apple_bus_board;
         #1;
         if ({main_enable, aux_enable} !== 2'b01 || status !== 32'hB01D_000C)
             $fatal(1, "B1 parked state must pass the incoming grant");
+        rstn = 1'b0;
+        #1;
+        check_invalid();
+        // Reset a driving B1 between edges, without first parking it.
+        @(posedge clk);
+        @(negedge clk);
+        rstn = 1'b1;
+        park_ack = 1'b0;
+        write_command(32'hB01D_0004);
+        @(negedge clk);
+        #1;
+        if ({pad_isolate, b1_dma_drv_n} !== 2'b00)
+            $fatal(1, "Expected active B1 drive before reset");
         rstn = 1'b0;
         #1;
         check_invalid();

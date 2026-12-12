@@ -10,6 +10,7 @@ module apple_bus_board (
     output logic        board_is_b1,
     output logic        board_b1_valid,
     output logic        board_park_request,
+    output logic        board_pad_isolate,
     output logic [31:0] board_status,
 
     input  logic        a3_aux_enable,
@@ -76,6 +77,10 @@ module apple_bus_board (
     assign board_is_b1 = board_is_b1_q;
     assign board_b1_valid = rstn && b1_valid_q;
     assign board_park_request = rstn && park_q;
+    // !board_id_valid || board_park_request reduces to a single gate.
+    // Reset must revoke drive immediately, even between fabric edges.
+    // Keep the reset-qualified park signal for the control handshake.
+    assign board_pad_isolate = !rstn || !valid_q || park_q;
     assign board_status = {BOARD_KEY, 12'b0, park_q && board_parked,
                            board_id_valid, board_id_q};
 

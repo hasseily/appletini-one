@@ -59,7 +59,21 @@ module tb_gs_boot_read_reply;
         start = 1;
         @(negedge clk);
         start = 0;
-        wait (run && !dut.wiping);
+        wait (run && !dut.wiping && !dut.rom_wiping);
+    endtask
+
+    task automatic expect_hit(input logic [23:0] addr, input logic [7:0] expected);
+        int before_reads;
+        @(negedge clk);
+        before_reads = physical_reads;
+        address = addr;
+        board_byte = ~expected;
+        valid = 1;
+        wait (ack); #1;
+        if (physical_reads != before_reads || rdata !== expected)
+            $fatal(1,"lost cached byte at %h",addr);
+        @(negedge clk); valid = 0;
+        @(negedge clk);
     endtask
 
     task automatic check_read(input logic [23:0] addr, input bit late, claimed, m2_high, cacheable,
@@ -131,6 +145,21 @@ module tb_gs_boot_read_reply;
             check_read(24'h002800 + late, late, 1, 1, 1); // /M2SEL rejects the reply
         end
         $display("TIMING registered reply: slot, motherboard and cache hit passed before and on PHI0 fall");
+        check_read(24'hFF2800, 1, 0, 1, 1);
+        check_read(24'hFF2C00, 0, 0, 1, 1);
+        check_read(24'h002800, 1, 0, 1, 1);
+        expect_hit(24'hFF2800, 8'h39);
+        expect_hit(24'hFF2C00, 8'h39);
+        // A bank change can itself provoke a handback. Stay in bank zero
+        // until map accesses have driven the RAM generation through wrap.
+        while (!dut.wiping) check_read(24'h00C030, 0, 0, 0, 0);
+        expect_hit(24'hFF2800, 8'h39);
+        wait (!dut.wiping);
+        expect_hit(24'hFF2C00, 8'h39);
+        check_read(24'h002800, 0, 0, 1, 1);
+        check_read(24'hFE2800, 0, 0, 1, 1);
+        check_read(24'hFF2800, 1, 0, 1, 1);
+        $display("TIMING separate ROM tags, RAM collisions and generation wrap passed");
         for (fault_t f = MISS_TICK; f != GOOD; f = f.next()) begin
             check_read(24'h002840, 1, 1, 1, 1, f);
             if (f != STOP) start_master();

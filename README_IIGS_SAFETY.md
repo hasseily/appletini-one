@@ -955,28 +955,36 @@ bank mapping and invalidates the warm reset vector checksum. The FPGA
 takes the bus after observing the native helper. The slot ROM uses the
 documented power-up byte for a disk reboot. [Apple IIgs Technical Note 49](https://apple2.gs/technotes/tn-iigs-049/)
 
-The 65816 uses one GS controller. Its 1 KB direct-mapped cache holds
-individual bytes tagged by their full address. Reads from fixed ROM banks
-`$FE–FF` and onboard fast RAM at `$00–01/0200–BFDF` can hit the cache.
+The 65816 uses one GS controller with separate direct-mapped byte
+caches. Fixed ROM banks `$FE–FF` use 2 KiB. Onboard fast RAM at
+`$00–01/0200–BFDF` shares a 1 KiB cache with expansion code.
 Program fetches in expansion banks `$02–7F` can also hit. Expansion data
 reads, interrupt vectors, motherboard I/O and slow RAM always go to the
 GS. Stores reach their physical destination before the guest continues,
 apart from the existing private helper and DMA-bank overlays. RAM cache
 entries expire on stores, on accesses to mapped `$Cxxx` and on bus
 handback. On a long same-bank run the controller requests handback after
-128 PHI0 cycles. ROM cache entries can survive a handback. The single GS
+128 PHI0 cycles. ROM entries survive handback and RAM generation wrap.
+Reset and a new takeover clear both caches. The single GS
 speed setting uses this path for both the menu and the UART bench entry.
 
 In the ROM 01 simulation the first 15,000 opcode fetches ended at
-`$FF/B670`. The cache served 23,020 ROM bytes, including operands.
-The controller completed 13,807 physical transfers and selected banks
-4,022 times. Dev19 selected banks 12,164 times through the same opcode.
+`$FF/B670`. The split caches served 28,844 ROM bytes, including operands,
+and the controller completed 7,983 physical transfers. With the short
+PHI0 period in the regression, the shared cache served 23,020 ROM bytes
+and needed 13,807 physical transfers.
+
+At 975 ns per PHI0 cycle, the split reduced the simulated time from
+137.49 ms to 72.52 ms over the same 15,000 opcodes. Physical transfers
+fell from 13,537 to 7,983 and bank selections from 3,914 to 1,993.
+All 36,827 guest addresses and their R/W, VPA and VDA flags matched.
+Consecutive hits still took 70 ns in the model.
 The RAM fixture also hit on code in expansion bank `$02`, observed a
 changed byte after releasing the bus, and ran through the periodic
 handback. These counts measure the model. Board speed and arbitration
 with a second physical DMA card still need measurement.
-The controller's synthesis test checks that Vivado implements the cache
-in one RAMB36E1. Run `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
+The controller's synthesis test checks for two RAMB36E1 blocks, one
+per cache. Run `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
 when changing its memory ports.
 
 On a physical read, the GS controller captures the slot reply, motherboard

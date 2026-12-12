@@ -57,22 +57,34 @@ module apple_gs_boot_master (
     wire expansion_code = !address[23] && !low_bank && vpa;
     wire cache_read = rw && vector_n && (fixed_rom || base_ram || expansion_code);
     wire map_access = io_bank && address[15:12] == 4'hC;
-    // One byte per entry, full bank tag, eight-bit RAM generation. ROM
-    // survives ordinary handoffs. A store, a soft switch or releasing the
-    // bus invalidates all RAM aliases. Generation zero marks an empty line.
+    // The top seven bits of a fixed ROM address are all ones. Store the
+    // remaining six tag bits and a valid bit with each of 2048 bytes.
+    // Only reset and a fresh takeover clear ROM. RAM generation wrap and
+    // RAM fills at the same offset must leave the fixed ROM alone.
+    (* ram_style = "block" *) logic [14:0] rom_lines [0:2047];
+    logic [14:0] rom_q;
+    logic rom_wiping, rom_ready;
+    logic [10:0] rom_index;
+    wire rom_hit = !rom_wiping && rom_ready && rom_q[14] &&
+                   rom_q[13:8] == address[16:11];
+    // Stores, map accesses and handback invalidate RAM aliases.
+    // Generation zero marks an empty RAM line.
     (* ram_style = "block" *) logic [29:0] lines [0:1023];
     logic [29:0] line_q;
     logic [7:0] generation;
     logic wiping, line_ready;
     logic [9:0] wipe_index;
-    wire cache_hit = !wiping && line_ready && line_q[29:16] == address[23:10] &&
-                     line_q[15:8] != 0 && (fixed_rom || line_q[15:8] == generation);
+    wire ram_hit = !wiping && line_ready && line_q[29:16] == address[23:10] &&
+                   line_q[15:8] == generation;
+    wire cache_hit = fixed_rom ? rom_hit : ram_hit;
     wire live_ok = bus_in.addr == bus_addr && bus_in.rw;
     wire [7:0] read_byte = sampled_slot_reply ? sampled_slot_data : sampled_bus_data;
     wire read_due = state == COMPLETE_READ || (state == ACCESS_READ && fall && !data_tick);
     wire accept_read = read_due && sampled_ok && valid && !stop && !stopping &&
                        rstn && allowed && bus_in.res && !bus_in.b1_dma_abort;
     wire cache_fill = accept_read && cache_read;
+    wire [10:0] rom_waddr = rom_wiping ? rom_index : address[10:0];
+    wire [14:0] rom_wdata = rom_wiping ? 15'd0 : {1'b1, address[16:11], read_byte};
     wire [9:0] cache_waddr = wiping ? wipe_index : address[9:0];
     wire [29:0] cache_wdata = wiping ? 30'd0 :
                               {address[23:10], generation, read_byte};
@@ -85,10 +97,23 @@ module apple_gs_boot_master (
     end
     // Keep resets and the generation comparator off the block RAM ports.
     always_ff @(posedge clk) begin
+        rom_q <= rom_lines[address[10:0]];
+        rom_ready <= !rom_wiping;
+        if (rom_wiping || (cache_fill && fixed_rom))
+            rom_lines[rom_waddr] <= rom_wdata;
         line_q <= lines[address[9:0]];
         line_ready <= !wiping;
-        if (wiping || cache_fill)
+        if (wiping || (cache_fill && !fixed_rom))
             lines[cache_waddr] <= cache_wdata;
+    end
+    always_ff @(posedge clk) begin
+        if (!rstn || (state == IDLE && start)) begin
+            rom_wiping <= 1;
+            rom_index <= 0;
+        end else if (rom_wiping) begin
+            rom_index <= rom_index + 1'b1;
+            if (&rom_index) rom_wiping <= 0;
+        end
     end
     always_ff @(posedge clk) begin
         if (!rstn || (state == IDLE && start)) begin
@@ -212,7 +237,7 @@ module apple_gs_boot_master (
                 end
                 CACHE_LOOKUP: begin
                     if (valid && cache_hit) begin
-                        rdata <= line_q[7:0];
+                        rdata <= fixed_rom ? rom_q[7:0] : line_q[7:0];
                         ack <= 1;
                         if (vda && vpa) last_fetch <= {8'd0, address};
                         state <= DISPATCH;

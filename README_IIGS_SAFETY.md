@@ -6,6 +6,13 @@ logical slot 7. On a IIgs set that slot to **Your Card**. Leave other physical c
 out of the logical windows reserved for Appletini. The motherboard supplies
 M2B0 for native video in slot 3 on ROM 0/1 and slots 1–6 on ROM 3.
 
+Keep **Slots → Slot 3** on **Built-in Text Display**, even when Appletini
+occupies connector 3. Check this setting after power loss on a IIgs without
+a battery. BenchmarkeD v1.1 uses the slot 3 text driver. On a ROM 01 with
+slot 3 set to **Your Card**, both RGB and HDMI showed only the title and
+the prompt. Switching slot 3 back and reopening the app restored all four
+menu choices with the same firmware.
+
 ## Boot and identity
 
 After board identification and reset release, the first external C7 read

@@ -1,5 +1,52 @@
 # Apple IIgs support validation
 
+## ROM 01 bench and timing results, 12 December 2026
+
+### Native SmartPort baseline
+
+The motherboard 65816 ran System 6.0.4 with vTW off on Appletini
+F1.4.0dev18. BenchmarkeD v1.1 ran from the 32 MiB volume in SP2.
+Setting slot 3 to **Built-in Text Display** restored all four menu
+choices on RGB and HDMI. Slot 7 stayed on **Your Card**.
+
+| Read test | 512-byte reads | Seconds sampled | KiB/s |
+| --- | ---: | ---: | ---: |
+| 2 · 512 KiB file | 895 | 15.031 | 29.77 |
+| 3 · 64 KiB block buffer | 5,656 | 78.266 | 36.13 |
+| 4 · Single blocks | 1,806 | 30.062 | 30.04 |
+
+These rates use steady intervals from the card's SmartPort counters.
+The app reported 30 KB/s for the complete 512 KiB file in 17 seconds.
+We stopped the volume reads early. The write count stayed at 96.
+The new native DMA path still needs a board test.
+
+### SmartPort DMA, split cache and pad timing
+
+Vivado 2025.2 run `20261212T064522Z-5552b924-full` used the working
+tree at `5552b92`. All 150 build inputs match commit `1d0a9fd` after
+line-ending normalization. The final route missed setup on one output
+at the original limits. Vivado stopped before XSA export.
+
+| Output | Worst setup slack |
+| --- | ---: |
+| `a2ctrl_dma_n` | +253 ps |
+| `a2fpga_rdy_n` | +163 ps |
+| `a2fpga_dir_a` | +11 ps |
+| `a2fpga_dir_d` | −101 ps |
+
+SmartPort DMA state bit 0 (−101 ps), the probe scratch cycle (−89 ps)
+and GS boot state bit 1 (−10 ps) reached the last data-direction gate
+through `data_override_safe`. Peripheral reset (−94 ps) reached it through
+`pad_drive_allowed`. Hold slack was +55 ps, PHI0 release slack was
++1,075 ps and bus skew passed. Vivado reported no missing constraint objects.
+
+The 31 vTW tests, 11 IIgs tests and 36 board configurations passed in
+simulation. The board test covered the isolation transition on the same
+clock edge and a board inhibit between edges. Native SmartPort DMA moved
+512 bytes each way in eight bursts and 537 PHI0 cycles per block. The
+capture recovery test also passed. The card still needs a test of HDMI
+recovery after overflow.
+
 ## A3/B1 automatic slot selection
 
 | Test | Result |

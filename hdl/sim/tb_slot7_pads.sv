@@ -10,6 +10,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     logic [2:0] connector;
     logic board_write = 0, board_b1, valid, park, parked;
     logic accepted_b1, board_pad_isolate;
+    logic inhibit_pulse = 0;
     logic [31:0] command, status;
     wire dir_a, dir_d, main_oe, aux_oe, aux_enable, grant_out;
     wire irq_drive, dma_drive, inh_drive, b1_irq_drive, b1_dma_drive;
@@ -72,14 +73,30 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         .apple_devsel_n_pin(devsel_n), .apple_dma_in_pin(incoming_grant), .apple_inh_pin(inh),
         .apple_irq_pin(v19), .apple_dma_pin(u22),
         .apple_rdy_pin(rdy), .apple_nmi_pin(nmi), .board_id_valid(valid), .board_is_b1(board_b1), .board_b1_valid(accepted_b1),
-        .board_park_request(park), .board_pad_isolate, .board_status(status), .board_parked(parked),
+        .board_park_request(park), .board_pad_isolate(board_pad_isolate || inhibit_pulse),
+        .board_status(status), .board_parked(parked),
         .tini_aux_oe_pin(aux_enable), .b1_dmao_enable(grant_out),
         .apple_irq_drive_low(irq_drive), .apple_dma_drive_low(dma_drive),
         .apple_inh_drive_low(inh_drive), .b1_irq_drive_low(b1_irq_drive),
         .b1_dma_drive_low(b1_dma_drive), .tini_addr_dir_pin(dir_a), .tini_data_dir_pin(dir_d)
     );
+    // Include inhibits that assert and clear entirely between clock edges.
+    wire [3:0] local_isolate = {card.apple_bus_wrapper_i.addr_isolate,
+        card.apple_bus_wrapper_i.data_isolate, card.apple_bus_wrapper_i.dma_isolate,
+        card.rdy_isolate};
+    always @(local_isolate or card.physical_bus_output_isolate) begin
+        #1ps;
+        if (local_isolate !== {4{card.physical_bus_output_isolate}})
+            $fatal(1, "Pad isolation differs from original gate: %b vs %b",
+                   local_isolate, card.physical_bus_output_isolate);
+    end
     // Watch the card's own drivers even when another device holds the wire low.
     always @(negedge clk) begin
+        if (reset_n && card.pct_ab_write.wr_addr_rw_en !== 1'b0)
+            $fatal(1, "PC Transporter cannot drive the slot 5 address bus");
+        if (reset_n && {card.onee_addr_q,card.onee_data_q,card.onee_dma_q,card.onee_rdy_q}
+                       !== {4{card.physical_bus_isolate}})
+            $fatal(1, "ONE//e pad state changed on a different edge");
         if (card.physical_bus_output_isolate !==
             (card.physical_bus_fault_isolate || !card.rstn[1] || !card.rstn[2] || !valid || park))
             $fatal(1, "Connector isolation changed relative to ID and park");
@@ -303,6 +320,44 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         command = word_value; board_write = 1; @(negedge clk);
         board_write = 0; repeat (4) @(negedge clk);
     endtask
+    task automatic check_local_isolation;
+        connector = 5;
+        repeat (8) @(negedge clk);
+        reset_n = 1;
+        config_write(32'hB01D0004);
+        repeat (128) @(negedge clk);
+        if (local_isolate !== 0 || !card.onee_reselect_armed)
+            $fatal(1, "Quiet connector did not rearm");
+        // A short board inhibit must stop all drivers without waiting for clk.
+        #1 inhibit_pulse = 1;
+        #1;
+        if (local_isolate !== 4'hF) $fatal(1, "Late board inhibit");
+        inhibit_pulse = 0;
+        #1;
+        if (local_isolate !== 0) $fatal(1, "Late board recovery");
+        control_write('h5B, 1);
+        if (local_isolate !== 4'hF || card.onee_selected !== 0)
+            $fatal(1, "Request must isolate before selection");
+        common.wdata = 0; common.wstrb = 4'b1110; ctrl.awvalid = 1;
+        @(negedge clk); ctrl.awvalid = 0;
+        if (!card.onee_request_q || !card.onee_selected)
+            $fatal(1, "Masked write changed the request");
+        control_write('h5B, 0);
+        if (local_isolate !== 4'hF) $fatal(1, "Early release during deselect");
+        @(negedge clk);
+        if (local_isolate !== 0) $fatal(1, "Late release after deselect");
+        control_write('h5B, 1);
+        repeat (4) @(negedge clk);
+        #1 phi0 = 1; @(negedge clk); phi0 = 0;
+        repeat (8) @(negedge clk);
+        control_write('h5B, 1);
+        if (card.onee_request_q || !card.onee_physical_isolation_hold ||
+            local_isolate !== 4'hF)
+            $fatal(1, "Activity lockout must win over the write and hold isolation");
+        repeat (128) @(negedge clk);
+        if (local_isolate !== 0) $fatal(1, "Isolation hold did not clear");
+        $display("PASS same-edge ONE//e pad isolation and live board inhibit");
+    endtask
     task automatic check_boot(input bit b1, input logic [2:0] slot, input bit gs,
                               input bit dma_held);
         reset_n = 0; host_reset = 0; color_clock = 0; pin35 = 0;
@@ -442,6 +497,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         common = '0;
         ctrl.awvalid=0; sp.awvalid=0; menu.awvalid=0; dma.awvalid=0;
         mouse.awvalid=0; disk.awvalid=0; appli.awvalid=0; pct.awvalid=0;
+        check_local_isolation();
         if ($test$plusargs("gs_smartport")) begin
             check_boot(1,7,1,0);
             $display("PASS physical slot-7 GS SmartPort");

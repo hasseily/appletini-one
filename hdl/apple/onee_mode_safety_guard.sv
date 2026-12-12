@@ -36,6 +36,7 @@ module onee_mode_safety_guard #(
     output wire        onee_enable_effective,
     output wire        force_outputs_off,
     output wire        physical_bus_isolate,
+    output wire        isolation_state_next,
     output logic       physical_isolation_hold = 1'b0,
     output wire        apple_activity_now,
     output wire        apple_activity_status,
@@ -201,35 +202,44 @@ module onee_mode_safety_guard #(
     // Raising the manual request isolates at once. If Apple activity is then
     // seen, the hold keeps the connector isolated even after manual off until
     // the same quiet manual-off condition which clears the activity lockout.
-    always_ff @(posedge clk) begin
+    logic hold_next, selected_next, armed_next;
+    always_comb begin
+        hold_next = physical_isolation_hold;
         if (!resetn)
-            physical_isolation_hold <= 1'b0;
+            hold_next = 1'b0;
         else if (safety_kill_synchronized &&
                  (manual_enable_request || onee_selected))
-            physical_isolation_hold <= 1'b1;
+            hold_next = 1'b1;
         else if (activity_lockout_clear)
-            physical_isolation_hold <= 1'b0;
+            hold_next = 1'b0;
     end
 
     // A request which remains on across an activity event cannot restart the
     // mode. The user must first leave the request off after the quiet interval,
     // then make a new on selection.
-    always_ff @(posedge clk) begin
-        if (!resetn) begin
-            reselect_armed <= 1'b0;
-            onee_selected  <= 1'b0;
-        end else if (apple_activity_lockout ||
-                     safety_kill_synchronized) begin
-            reselect_armed <= 1'b0;
-            onee_selected  <= 1'b0;
+    always_comb begin
+        armed_next = reselect_armed;
+        selected_next = onee_selected;
+        if (!resetn || apple_activity_lockout || safety_kill_synchronized) begin
+            armed_next = 1'b0;
+            selected_next = 1'b0;
         end else if (!manual_enable_request) begin
-            onee_selected <= 1'b0;
+            selected_next = 1'b0;
             if (apple_activity_quiet)
-                reselect_armed <= 1'b1;
+                armed_next = 1'b1;
         end else if (reselect_armed) begin
-            reselect_armed <= 1'b0;
-            onee_selected  <= 1'b1;
+            armed_next = 1'b0;
+            selected_next = 1'b1;
         end
+    end
+
+    // The top adds the next manual request when it clocks the pad copies.
+    // Sampling physical_bus_isolate itself would release the pins a cycle late.
+    assign isolation_state_next = selected_next || hold_next;
+    always_ff @(posedge clk) begin
+        physical_isolation_hold <= hold_next;
+        reselect_armed <= armed_next;
+        onee_selected <= selected_next;
     end
 
     // Keep the high-fanout virtual-machine enable fully synchronous. A raw

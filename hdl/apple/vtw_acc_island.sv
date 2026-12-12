@@ -135,9 +135,11 @@ module vtw_acc_island #(
     wire                  inv_now = inv_pending_q || invalidate;
     wire                  f2c_room;
     wire                  inv_push = !reply_valid && inv_now && f2c_room;
-    wire [MSG_WIDTH-1:0]  f2c_wdata = reply_valid ?
-        {1'b0, inv_now, reply_free, reply_fill, reply_writable, reply_data, reply_word} :
-        {1'b1, 1'b1, 3'b000, 8'd0, 32'd0};
+    // A notice flushes the cache without consuming a byte or filling a
+    // word. Keep the late reply decision off the 40 payload inputs.
+    wire [4:0] msg_header = reply_valid ?
+        {1'b0, inv_now, reply_free, reply_fill, reply_writable} : 5'b11000;
+    wire [MSG_WIDTH-1:0] f2c_wdata = {msg_header, reply_data, reply_word};
     always_ff @(posedge clk) begin
         if (!fab_rstn)
             inv_pending_q <= 1'b0;

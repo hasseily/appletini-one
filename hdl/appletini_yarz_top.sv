@@ -756,6 +756,7 @@ module appletini_yarz_top (
     wire board_is_b1;
     wire board_b1_valid;
     wire board_park_request;
+    wire board_pad_isolate;
     wire board_parked;
     wire [31:0] board_status;
     wire a3_aux_enable;
@@ -777,6 +778,7 @@ module appletini_yarz_top (
         .board_is_b1(board_is_b1),
         .board_b1_valid(board_b1_valid),
         .board_park_request(board_park_request),
+        .board_pad_isolate(board_pad_isolate),
         .board_status(board_status),
         .a3_aux_enable(a3_aux_enable),
         .b1_dmao_enable(b1_dmao_enable),
@@ -821,6 +823,7 @@ module appletini_yarz_top (
         .board_is_b1(board_is_b1),
         .board_b1_valid(board_b1_valid),
         .board_park_request(board_park_request),
+        .board_pad_isolate(board_pad_isolate),
         .board_parked(board_parked),
         .board_status(board_status),
         .as_client(as_clients[0]),

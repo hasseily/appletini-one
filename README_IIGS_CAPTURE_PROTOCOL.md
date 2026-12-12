@@ -125,3 +125,24 @@ accepting another boundary. This exceeds the 4096-entry capture FIFO, the
 16-entry egress stage, and the small packing queues. An old state snapshot
 cannot clear recovery early. If those queue sizes change, review this bound.
 Reset or loss of phase clears the recovery count; another gap restarts it.
+
+## Recovery after a full FIFO
+
+On a B1 ROM 01 with dev20, RGB kept updating while HDMI repeated an old
+screen. The HDMI frame counter kept advancing at 59.94 Hz. Two UART
+reads of `$4000009C` returned the same record count (`$22A12C14`) while
+the gap count at `$400000A0` rose from `$09501D06` to `$095C705F`.
+All 4,096 sampled ring entries held zero. These observations identify
+where capture stopped. They do not identify the first dropped record.
+
+If a GS state update finds the FIFO full, capture retries the update.
+The old writer gave each new drop report priority over FIFO reads.
+That left the FIFO full and the retry active. After sending a gap, the
+writer now drains one batch before it can send another gap if data
+remains. It still respects the reserved ring slots. The capture side
+retains new drop reports until the writer acknowledges them.
+
+`python scripts/test_vtw_video_path.py` stops the simulated DDR reader
+until a GS snapshot fails, then resumes the reader. The test checks that
+the writer drains the FIFO, delivers the retried border value and sends
+the next update. It does not repair earlier lost screen writes.

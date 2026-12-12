@@ -339,6 +339,10 @@ module apple_cycle_egress
     //   0 = ring-full (no ack)
     //   1 = FIFO drop (ack on completion)
     logic gap_source_q;
+    // A lost IIgs state record retries until the FIFO has space. Acknowledge
+    // a gap, then drain a batch before reporting another one. Otherwise the
+    // retry holds the drop flag high and every gap blocks the FIFO read.
+    logic drain_after_gap_q;
 
     // ---------------- FSM update ----------------
     always_ff @(posedge clk) begin
@@ -357,6 +361,7 @@ module apple_cycle_egress
             notify_value_q                <= 32'h0;
             gap_pending_q                 <= 1'b0;
             gap_source_q                  <= 1'b0;
+            drain_after_gap_q             <= 1'b0;
             idle_settle_q                 <= 4'd0;
             flush_timer_q                 <= 12'd0;
             drop_ack_q                    <= 1'b0;
@@ -368,6 +373,8 @@ module apple_cycle_egress
         end else begin
             // Defaults each cycle
             drop_ack_q <= 1'b0;
+            if (stage_count_q == 0 && cycle_capture_empty)
+                drain_after_gap_q <= 1'b0;
 
             // Stage-fill from capture FIFO (FWFT: data is valid on the
             // same cycle rd_en is asserted; it advances on next clock).
@@ -398,7 +405,7 @@ module apple_cycle_egress
             // Latch FIFO-drop into pending gap (one slot used by the gap
             // marker; the dropped record is gone, but the marker informs
             // the PS that a gap occurred).
-            if (capture_drop_sticky && !gap_pending_q) begin
+            if (capture_drop_sticky && !gap_pending_q && !drop_ack_q && !drain_after_gap_q) begin
                 gap_pending_q <= 1'b1;
                 gap_source_q  <= 1'b1; // FIFO-drop source
             end
@@ -431,7 +438,7 @@ module apple_cycle_egress
                             // gap marker (ring-full source) and stall.
                             // Consumer must advance before we can do
                             // anything else.
-                            if (!(cfg_lossless === 1'b1)) begin
+                            if (!(cfg_lossless === 1'b1) && !drain_after_gap_q) begin
                                 gap_pending_q <= 1'b1;
                                 gap_source_q  <= 1'b0;
                             end
@@ -506,6 +513,7 @@ module apple_cycle_egress
                             K_RING: begin
                                 automatic logic [31:0] burst_bytes;
                                 burst_bytes = {24'h0, aw_burst_size_q, 3'b000};
+                                drain_after_gap_q <= 1'b0;
                                 stage_count_q  <= stage_count_q - aw_burst_size_q;
                                 producer_ptr_q <= (producer_ptr_q + burst_bytes) & ring_mask;
                                 notify_value_q <= (producer_ptr_q + burst_bytes) & ring_mask;
@@ -519,6 +527,7 @@ module apple_cycle_egress
                                 notify_value_q   <= (producer_ptr_q + 32'd8) & ring_mask;
                                 stat_gap_markers <= stat_gap_markers + 32'd1;
                                 gap_pending_q    <= 1'b0;
+                                drain_after_gap_q <= 1'b1;
                                 if (gap_source_q)
                                     drop_ack_q <= 1'b1;
                                 state_q <= S_NOTIFY_PREP;

@@ -28,10 +28,25 @@ module tb_vtw_acc_island;
         .req_valid(req_valid), .req_respond(req_respond), .req_addr(req_addr), .req_pc(req_pc),
         .req_wdata(req_wdata), .req_rw(req_rw), .req_vpa(req_vpa), .req_vda(req_vda),
         .req_active(req_active), .req_ticks(req_ticks), .req_pop(req_pop),
-        .reply_valid(reply_valid), .reply_data(reply_data), .reply_fill(reply_fill),
-        .reply_word(reply_word), .reply_writable(reply_writable), .reply_free(reply_free),
+        .reply_valid(reply_valid), .reply_data(reply_valid ? reply_data : 8'hA5), .reply_fill(reply_fill),
+        .reply_word(reply_valid ? reply_word : 32'hDEAD_BEEF),
+        .reply_writable(reply_writable), .reply_free(reply_free),
         .invalidate(invalidate)
     );
+
+    // A notice can coincide with a local cache cycle. It must never
+    // supply a byte to a waiting CPU or a word to the cache.
+    int notices = 0, notices_waiting = 0;
+    always @(posedge cclk) begin
+        if (dut.crst_n && dut.notice_now) begin
+            notices++;
+            if (dut.sent_q)
+                notices_waiting++;
+            if ({dut.flush, dut.msg_pop, dut.reply_now, dut.fill_write,
+                 dut.sent_q && dut.ce} !== 5'b11000)
+                $fatal(1, "Invalidation notice changed CPU or cache data");
+        end
+    end
 
     // Memory image: a hash of the address until written. $Cxxx and
     // $D000-$FFFF of bank zero ignore writes. WAI and STP read as NOP.
@@ -212,7 +227,8 @@ module tb_vtw_acc_island;
         end
         $display("island: %0d stores (%0d posted), %0d replies, %0d fills, %0d ticks, %0d failures",
                  stores, posted, replies, fills, ticks, failures);
-        if (failures == 0 && pace_failures == 0 && paced_runs > 40 &&
+        $display("island: %0d notices, %0d while awaiting reply", notices, notices_waiting);
+        if (failures == 0 && pace_failures == 0 && paced_runs > 40 && notices_waiting > 0 &&
             stores > 10000 && posted > 1000 && fills > 1000)
             $display("VTW ACC ISLAND PASS");
         else

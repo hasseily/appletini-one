@@ -43,6 +43,7 @@ module apple_top(
     input board_is_b1,
     input board_b1_valid,
     input board_park_request,
+    input board_pad_isolate,
     input [31:0] board_status,
     input apple_iosel_n_pin,
     input apple_iostrb_n_pin,
@@ -816,7 +817,7 @@ module apple_top(
     wire physical_bus_fault_isolate = physical_bus_isolate ||
         boot_menu_machine_id_fault || boot_menu_iigs_policy_fault;
     wire physical_bus_output_isolate = physical_bus_fault_isolate ||
-        !rstn[1] || !rstn[2] || !board_id_valid || board_park_request;
+        !rstn[1] || !rstn[2] || board_pad_isolate;
     assign board_parked = board_park_request &&
         (!board_b1_valid || b1_dmao_enable);
 

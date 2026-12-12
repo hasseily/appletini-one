@@ -47,6 +47,25 @@ clock edge and a board inhibit between edges. Native SmartPort DMA moved
 capture recovery test also passed. The card still needs a test of HDMI
 recovery after overflow.
 
+### F1.4.0dev21 prerelease
+
+The later `moonshot-dev21-30ps` checkpoint met the nominal 10 ns Apple
+output and 8 ns PHI0 release limits. Vivado 2025.2 reported +30 ps setup,
++67 ps hold and +265 ps pulse width slack. All 65,216 routable nets
+routed without errors. Bus skew, video and bus bounds passed. The tightest
+setup path runs from ONE//e mode to the vTW interrupt synchronizer.
+
+| Output | Setup slack |
+| --- | ---: |
+| `a2fpga_dir_d` | +75 ps |
+| `a2fpga_rdy_n` | +77 ps |
+| `a2ctrl_dma_n` | +86 ps |
+| `a2fpga_dir_a` | +124 ps |
+
+This prerelease uses the positive-slack criterion. The standard promotion
+target remains +50 ps. The dev18 throughput measurements above provide a
+baseline for hardware tests of the new B1 DMA path.
+
 ## A3/B1 automatic slot selection
 
 | Test | Result |

@@ -208,7 +208,10 @@ def static_checks() -> None:
             'BEL = "A6LUT"' in wrapper and
             ".I0(pad_legacy_request), .I1(pad_gs_request)" in wrapper and
             ".I2(inh_allowed || (gs_master_allowed && board_b1))" in wrapper and
-            ".I3(physical_bus_isolate), .I4(addr_grant)" in wrapper and
+            ".I3(addr_isolate), .I4(addr_grant)" in wrapper and
+            ".slot5_drive(applicard_ab_write.wr_addr_rw_en)" in top and
+            "slot5_pad_visible = card_host_enable_mask[5] && !pct_mode;" in top and
+            ".slot5_visible(slot5_pad_visible)" in top and
             ".O(apple_addr_rw_enable)" in wrapper,
             "the U17 direction gate must apply permission, isolation and grant live")
     dir_a_pad_match = re.search(
@@ -680,7 +683,7 @@ def static_checks() -> None:
             ".I3(address_master_hold)," in wrapper and
             ".I4(data_override_safe)," in wrapper and
             ".I5(pad_drive_allowed)," in wrapper and
-            "pad_drive_allowed = !physical_bus_isolate && !b1_drive_without_grant;" in wrapper and
+            "pad_drive_allowed = !data_isolate && !b1_drive_without_grant;" in wrapper and
             ".O(apple_data_enable)" in wrapper and
             "physical_data_en_q    <= ab_write.wr_data_en;" in wrapper and
             "physical_data_q <= ab_write.wr_data;" in wrapper and

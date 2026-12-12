@@ -11,7 +11,8 @@
 
 module apple_bus_wrapper #(
     parameter bit EXTERNAL_BOARD_PADS = 1'b0,
-    parameter bit SEPARATE_ADDR_REQUESTS = 1'b0
+    parameter bit SEPARATE_ADDR_REQUESTS = 1'b0,
+    parameter bit LOCAL_PAD_ISOLATION = 1'b0
 ) (
     input  logic                  clk,
     input  logic                  rstn,
@@ -19,6 +20,9 @@ module apple_bus_wrapper #(
      * must not depend on PHI0: the host clock may already be stopped while a
      * registered INH or data response remains armed. */
     input  logic                  physical_bus_isolate,
+    input  logic                  pad_addr_isolate = 1'b1,
+    input  logic                  pad_data_isolate = 1'b1,
+    input  logic                  pad_dma_isolate = 1'b1,
     input  logic                  pad_legacy_request = 1'b0,
     input  logic                  pad_gs_request = 1'b0,
     /* Filtered Apple RES# (post-hysteresis), exported for the reset
@@ -317,6 +321,9 @@ module apple_bus_wrapper #(
     wire phi0_rise               = phi0_filt && !prev_phi0_filt;
     wire phi0_fall               = !phi0_filt && prev_phi0_filt;
     wire b1_dma_drive_low, b1_dma_owned, b1_client_owned, b1_dma_abort;
+    wire addr_isolate = LOCAL_PAD_ISOLATION ? pad_addr_isolate : physical_bus_isolate;
+    wire data_isolate = LOCAL_PAD_ISOLATION ? pad_data_isolate : physical_bus_isolate;
+    wire dma_isolate  = LOCAL_PAD_ISOLATION ? pad_dma_isolate  : physical_bus_isolate;
     wire iosel_n_clean, iostrb_n_clean;
     if (EXTERNAL_BOARD_PADS) begin : board_b1_pads
         wire grant_clean;
@@ -330,7 +337,7 @@ module apple_bus_wrapper #(
         apple_b1_dma_owner dma_owner (
             .clk(clk), .board_b1_valid(board_b1),
             .request(ab_write.assert_dma),
-            .permitted(rstn && !physical_bus_isolate && res_clean &&
+            .permitted(rstn && !dma_isolate && res_clean &&
                        (inh_allowed || gs_master_allowed)),
             .gs_early(gs_master_allowed), .assert_point(phi0_fall),
             // Both requesters launch at TAP_DRIVE_ADDR. Allow their request
@@ -405,7 +412,7 @@ module apple_bus_wrapper #(
         LUT5 #(.INIT(32'h00E0_0000)) apple_addr_enable_lut (
             .I0(pad_legacy_request), .I1(pad_gs_request),
             .I2(inh_allowed || (gs_master_allowed && board_b1)),
-            .I3(physical_bus_isolate), .I4(addr_grant),
+            .I3(addr_isolate), .I4(addr_grant),
             .O(apple_addr_rw_enable)
         );
 `ifndef SYNTHESIS
@@ -604,7 +611,7 @@ module apple_bus_wrapper #(
      * With the interlock open, allow an override or an enabled reply during
      * PHI0 (also PHI1 for a non-II+ address master).
      * INIT bit order is {I5,I4,I3,I2,I1,I0}. */
-    wire pad_drive_allowed = !physical_bus_isolate && !b1_drive_without_grant;
+    wire pad_drive_allowed = !data_isolate && !b1_drive_without_grant;
     wire address_master_hold = !host_is_iiplus && physical_addr_rw_en_q;
     wire apple_data_enable;
     (* LOC = "SLICE_X104Y23", BEL = "A6LUT", DONT_TOUCH = "TRUE" *)

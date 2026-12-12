@@ -1404,23 +1404,37 @@ module apple_top(
     wire gs_boot_busy, gs_boot_run, gs_boot_ack, gs_boot_write, gs_boot_finished, gs_vector_n;
     wire [7:0] gs_boot_rdata, gs_boot_wdata;
     wire [31:0] gs_boot_status, gs_boot_fetch, gs_boot_count;
-    wire gs_master_write = gs_boot_busy ? gs_boot_write : gs_scratch_cycle;
+    globals::AppleBus_write gs_sp_bus;
+    wire gs_sp_start, gs_sp_poll, gs_sp_to_ram, gs_sp_busy, gs_sp_finished;
+    wire gs_sp_success, gs_sp_step, gs_sp_write;
+    wire [15:0] gs_sp_base;
+    wire [7:0] gs_sp_payload, gs_sp_byte, gs_sp_wdata;
+    wire gs_sp_reserved = gs_sp_start || gs_sp_busy;
+    wire gs_master_write = gs_boot_busy ? gs_boot_write : gs_sp_busy ? gs_sp_write : gs_scratch_cycle;
+    globals::AppleBus_write gs_nonboot_bus;
+    assign gs_nonboot_bus = gs_sp_busy ? gs_sp_bus : gs_probe_ab_write;
     logic physical_data_tick;
     wire gs_probe_host_ok = machine_identity_iigs && !machine_identity_fault &&
                             board_b1_valid && !onee_enable_effective &&
                             !physical_bus_output_isolate;
     wire gs_probe_allowed = gs_probe_host_ok && gs_probe_armed_q;
+    wire gs_master_armed = gs_probe_armed_q || gs_sp_busy;
+    wire gs_master_allowed = gs_probe_host_ok && gs_master_armed;
     (* DONT_TOUCH = "TRUE" *) logic gs_probe_allowed_wrapper_q;
     wire gs_probe_ps_write = as_client.awvalid && (&as_common.wstrb);
     wire gs_menu_launch;
     logic gs_menu_start_q;
-    wire gs_menu_trigger = gs_menu_launch && gs_probe_host_ok && !gs_boot_busy &&
+    wire gs_sp_available = gs_probe_host_ok && !gs_probe_armed_q &&
+                           !gs_probe_busy && !gs_probe_go_q && !gs_menu_start_q &&
+                           !gs_boot_busy && !vtw_enable_eff && vtw_smartport_visible &&
+                           iigs_rom_mask[7] && !iigs_bus_permissions.force_off;
+    wire gs_menu_trigger = gs_menu_launch && gs_probe_host_ok && !gs_boot_busy && !gs_sp_reserved &&
                            !gs_probe_busy && !gs_probe_go_q && physical_ab_read.serve_en &&
                            !physical_ab_read.m2sel && physical_ab_read.rw &&
                            physical_ab_read.addr == 16'hBFD4;
     wire gs_boot_command = gs_probe_ps_write && as_common.awaddr == GS_BOOT_CTRL;
     wire gs_boot_start = gs_menu_start_q || (gs_boot_command && as_common.wdata == 32'h4753_1901 &&
-                         !gs_probe_busy && !gs_probe_go_q);
+                         !gs_sp_reserved && !gs_probe_busy && !gs_probe_go_q);
     wire gs_boot_stop = gs_boot_command && as_common.wdata == 32'h4753_1900;
     always_ff @(posedge clk) begin
         gs_probe_go_q <= 1'b0;
@@ -1429,8 +1443,8 @@ module apple_top(
             gs_probe_armed_q <= 1'b0;
             gs_probe_allowed_wrapper_q <= 1'b0;
         end else begin
-            gs_probe_allowed_wrapper_q <= gs_probe_allowed;
-            if (gs_probe_ps_write && as_common.awaddr == CARD_CTRL_REG_GS_PROBE_CTRL &&
+            gs_probe_allowed_wrapper_q <= gs_master_allowed;
+            if (!gs_sp_reserved && gs_probe_ps_write && as_common.awaddr == CARD_CTRL_REG_GS_PROBE_CTRL &&
                 as_common.wdata[31:16] == GS_PROBE_ARM_KEY)
                 gs_probe_armed_q <= as_common.wdata[0];
             if (gs_boot_finished) gs_probe_armed_q <= 0;
@@ -1443,7 +1457,7 @@ module apple_top(
         // report it as denied. The probe drives nothing in that case.
         if (rstn[1] && gs_probe_ps_write &&
             as_common.awaddr == CARD_CTRL_REG_GS_PROBE_CMD &&
-            !gs_menu_trigger && !gs_menu_start_q &&
+            !gs_menu_trigger && !gs_menu_start_q && !gs_sp_reserved &&
             !gs_boot_busy && !gs_probe_busy && !gs_probe_go_q && gs_command_valid) begin
             gs_probe_addr_q <= as_common.wdata[15:0];
             gs_probe_count_q <= as_common.wdata[21:16];
@@ -1453,6 +1467,15 @@ module apple_top(
         if (gs_probe_ps_write && as_common.awaddr == CARD_CTRL_REG_GS_PROBE_DATA)
             gs_probe_index_q <= as_common.wdata[4:0];
     end
+    apple_gs_smartport_dma gs_sp_dma_i (
+        .clk(clk), .rstn(rstn[1] && rstn[2]), .allowed(gs_sp_available),
+        .bus_in(physical_ab_read), .data_tick(physical_data_tick),
+        .start(gs_sp_start), .poll(gs_sp_poll), .to_ram(gs_sp_to_ram),
+        .base(gs_sp_base), .payload(gs_sp_payload),
+        .busy(gs_sp_busy), .finished(gs_sp_finished), .success(gs_sp_success),
+        .step(gs_sp_step), .ram_byte(gs_sp_byte),
+        .bus_out(gs_sp_bus), .write_cycle(gs_sp_write), .write_data(gs_sp_wdata)
+    );
     apple_gs_boot_master gs_boot_master_i (
         .clk(clk), .rstn(rstn[1]), .start(gs_boot_start), .stop(gs_boot_stop),
         .allowed(gs_probe_allowed && !vtw_enable_eff), .bus_in(physical_ab_read),
@@ -1664,12 +1687,13 @@ module apple_top(
         .inh_allowed(machine_inh_allowed_wrapper_q && machine_inh_allowed),
         // Fault, park, reset and ONE//e cut the pads through the direct
         // isolate input. Keep that decode out of the permission path.
-        .gs_master_allowed(gs_probe_allowed_wrapper_q && gs_probe_armed_q &&
+        .gs_master_allowed(gs_probe_allowed_wrapper_q && gs_master_armed &&
                            machine_identity_iigs && !onee_enable_effective),
         .gs_scratch_cycle(gs_master_write),
         .gs_boot_write(gs_boot_busy && gs_boot_run && gs_boot_write),
-        .gs_scratch_data(gs_boot_busy ? gs_boot_wdata : gs_scratch_data),
-        .gs_mode(gs_boot_busy ? 3'd7 : gs_active_mode),
+        .gs_sp_write(gs_sp_busy && gs_sp_write),
+        .gs_scratch_data(gs_boot_busy ? gs_boot_wdata : gs_sp_busy ? gs_sp_wdata : gs_scratch_data),
+        .gs_mode(gs_boot_busy ? 3'd7 : gs_sp_busy ? 3'd0 : gs_active_mode),
         .physical_slave_select_ok(physical_slave_select_ok),
         .sampled_rdy_n(physical_rdy_n),
         .sampled_rdy_fall_n(physical_rdy_fall_n),
@@ -2322,6 +2346,10 @@ module apple_top(
 
     wire [7:0] smartport_boot_opcode;
     smartport_card smartport_card_i (
+        .dma_available(gs_sp_available), .dma_start(gs_sp_start), .dma_poll(gs_sp_poll),
+        .dma_to_ram(gs_sp_to_ram), .dma_base(gs_sp_base), .dma_payload(gs_sp_payload),
+        .dma_busy(gs_sp_busy), .dma_finished(gs_sp_finished), .dma_success(gs_sp_success),
+        .dma_step(gs_sp_step), .dma_ram_byte(gs_sp_byte),
         .boot_entry_opcode(smartport_boot_opcode),
         .clk(clk),
         .rstn(rstn[2]),
@@ -3003,7 +3031,7 @@ module apple_top(
      * an IRQ pending. Gate every output tuple with the same direct slot fact
      * so a C02D/identity fault releases shared lines in the same cycle. */
     assign client_write_enable = {
-        gs_probe_allowed,
+        gs_master_allowed,
         onee_enable_effective,
         (machine_inh_allowed || onee_enable_effective),
         (machine_inh_allowed || onee_enable_effective),
@@ -3029,9 +3057,9 @@ module apple_top(
         .slot5_enabled(card_slot5_enable), .slot5_visible(card_host_enable_mask[5]),
         .force_off(iigs_bus_permissions.force_off),
         .iigs(machine_identity_iigs), .identity_fault(machine_identity_fault),
-        .b1(board_b1_valid), .onee(onee_enable_effective), .armed(gs_probe_armed_q),
+        .b1(board_b1_valid), .onee(onee_enable_effective), .armed(gs_master_armed),
         .boot_busy(gs_boot_busy), .boot_drive(gs_boot_bus.wr_addr_rw_en),
-        .probe_drive(gs_probe_ab_write.wr_addr_rw_en),
+        .probe_drive(gs_nonboot_bus.wr_addr_rw_en),
         .legacy_request(pad_legacy_request), .gs_request(pad_gs_request)
     );
 
@@ -3040,7 +3068,7 @@ module apple_top(
     ) apple_bus_client_policy_gate_i (
         .client_enable(client_write_enable),
         .client_writes({
-            (gs_boot_busy ? gs_boot_bus : gs_probe_ab_write),
+            (gs_boot_busy ? gs_boot_bus : gs_nonboot_bus),
             onee_motherboard_ab_write,
             vtw_ab_write,
             brain_transplant_write,
@@ -3099,7 +3127,7 @@ module apple_top(
         // Virtual ownership uses the separate raw arbiter above. Physical
         // clients require the host grant even while ONE//e is selected.
         .inh_allowed(machine_inh_allowed),
-        .gs_master_allowed(gs_probe_allowed),
+        .gs_master_allowed(gs_master_allowed),
         .gs_scratch_cycle(gs_master_write),
         .client_writes(policy_gated_client_writes),
         .ab_write(ab_write_arb)

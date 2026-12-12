@@ -18,10 +18,15 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     tri [7:0] data;
     tri [15:0] addr;
     tri bus_rw;
+    logic sp_ram = 0;
+    function automatic logic [7:0] block_byte(input logic [15:0] a);
+        return a[7:0] ^ {a[13:8], 2'b01};
+    endfunction
     // The motherboard lets go of the address bus while a card owns it.
     assign addr = dir_a ? 16'hzzzz : address;
     assign bus_rw = dir_a ? 1'bz : rw;
     assign data = !rw ? write_data : (address == 16'hC061 ? 8'h80 : 8'hzz);
+    assign data = sp_ram && dir_a && bus_rw ? block_byte(addr) : 8'hzz;
     assign res_n = reset_release ? 1'bz : 1'b0;
     assign v19 = b1_dma_n ? 1'bz : 1'b0;
     assign u22 = b1_irq_n ? 1'bz : 1'b0;
@@ -36,7 +41,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     assign v19 = foreign_dma && board_b1 ? 1'b0 : 1'bz;
     wire iosel_n = !(local_selects && address[15:8] == {5'b11000,connector});
     wire devsel_n = !(local_selects && address[15:4] == {9'h181,connector});
-    wire iostrb_n = !(strobe && address[15:11] == 5'h19);
+    wire iostrb_n = !(strobe && addr[15:11] == 5'h19);
     globals::AxiSimple_common common;
     AxiSimple_if ctrl(), sp(), menu(), dma(), mouse(), disk(), appli(), pct();
     Axi3_read_if hp1r(), audior(), hp3r();
@@ -62,7 +67,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         .audio_sample_tick(1'b0), .psram_a_i(0), .psram_b_i(0), .eth_d_i(0), .eth_int_n(1'b1),
         .apple_data_pin(data), .apple_addr_pin(addr), .apple_rw_pin(bus_rw),
         .apple_res_pin(res_n), .apple_reset_n_out(reset_release), .apple_phi0_pin(phi0),
-        .apple_7m_pin(1'b0), .apple_q3_pin(1'b0), .apple_m2sel_pin(pin39),
+        .apple_7m_pin(1'b0), .apple_q3_pin(1'b0), .apple_m2sel_pin(pin39 || (sp_ram && dir_a)),
         .apple_m2b0_pin(slot_pin35), .apple_iosel_n_pin(iosel_n), .apple_iostrb_n_pin(iostrb_n),
         .apple_devsel_n_pin(devsel_n), .apple_dma_in_pin(incoming_grant), .apple_inh_pin(inh),
         .apple_irq_pin(v19), .apple_dma_pin(u22),
@@ -109,7 +114,10 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             end
         end
         if (saw_drive != expect_drive)
-            $fatal(1, "no reply at %h B1=%b connector=%d ID=%d", a,board_b1,connector,card.boot_menu_machine_id);
+            $fatal(1, "no reply at %h B1=%b connector=%d ID=%d owner=%d selected=%b visible=%b in=%d out=%d",
+                   a,board_b1,connector,card.boot_menu_machine_id,card.sss.c8_select,
+                   card.physical_slave_select_ok,card.vtw_smartport_visible,
+                   card.smartport_card_i.in_count_q,card.smartport_card_i.out_count_q);
     endtask
     // The IIgs read probe through its real registers. A B1 must take the
     // bus and read; an A3 must refuse and leave every master pad alone.
@@ -187,6 +195,109 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             read_byte('hCFF0, 8'((i / 4) + (i % 4)));
             write_byte('hCFF2, 0);
         end
+    endtask
+    // Exercise both public header lengths, the real C8 decode, B1 grant,
+    // pad drive windows and the AXI FIFO. Failures must leave the entire
+    // original frame available for the ROM's normal copy loop.
+    task automatic gs_sp_block(input bit to_ram, input int fault);
+        logic [15:0] base;
+        int header, bytes, bursts, cycles, burst_bytes;
+        bit owned;
+        base = fault == 1 ? 16'hBE01 : 16'h4823;
+        header = to_ram ? 6 : 10;
+        push_response(3, 22);
+        for (int i = 0; i < header; i++)
+            write_byte('hCFF0, i == 0 ? (to_ram ? 1 : 2) : i);
+        if (to_ram) begin
+            write_byte('hCFF1, 1);
+            cycle('h4000, 1, 0, 0);
+            if (!card.smartport_card_i.dma_read_frame_q)
+                $fatal(1, "GS SmartPort read frame missing, header=%d cmd=%h ctrl=%h",
+                       card.smartport_card_i.in_count_q,card.smartport_card_i.in_head,
+                       card.smartport_card_i.ctrl_val_q);
+            push_response(3, 6);
+            push_response(2, 0);
+            for (int i = 0; i < 512; i++) begin
+                if (i % 32 == 0) begin
+                    phi0 = !phi0;
+                    address = 'h4000;
+                    rw = 1;
+                end
+                push_response(2, block_byte(base+i));
+            end
+            push_response(3, 26);
+            read_byte('hCFF0, 0);
+            write_byte('hCFF2, 0);
+        end
+        cycle('h4000, 1, 0, 0);
+        if (!card.smartport_card_i.dma_offer_q)
+            $fatal(1, "GS SmartPort disabled avail=%b cap=%b in=%d out=%d exec=%b",
+                   card.gs_sp_available,card.smartport_card_i.dma_cap_q,card.smartport_card_i.in_count_q,
+                   card.smartport_card_i.out_count_q,card.smartport_card_i.exec_pending_q);
+        // READY stays set from the last PS reply until the next EXEC.
+        read_byte('hCFF1, 'h90);
+        write_byte('hC037, fault == 2 ? 1 : 0);
+        write_byte('hCFF3, base[7:0]);
+        write_byte('hCFF4, base[15:8]);
+        write_byte('hCFF5, to_ram ? 'hD1 : 'hD2);
+        cycle('h4000, 1, 0, 0);
+        bytes = 0; bursts = 0; cycles = 0; owned = 0; burst_bytes = 0;
+        sp_ram = 1;
+        if (fault == 3) incoming_grant = 0;
+        while (card.gs_sp_busy && cycles < 660) begin
+            phi0 = 0; address = fault == 5 ? 'h4000 : 'hCFF5; rw = 1;
+            repeat (65) @(negedge clk);
+            phi0 = 1;
+            repeat (65) @(negedge clk);
+            cycles++;
+            if (dir_a) begin
+                if (!owned) begin
+                    bursts++;
+                    burst_bytes = 0;
+                end
+                if (b1_dma_n || b1_inh_n !== 1 || dma_drive || inh_drive || !incoming_grant)
+                    $fatal(1, "GS SmartPort drove without exclusive grant");
+                if (addr == 16'hFFFF) begin
+                    if (dir_d || !bus_rw) $fatal(1, "GS SmartPort wrote during park");
+                end else begin
+                    if (addr !== base + bytes || bus_rw !== !to_ram || dir_d !== to_ram ||
+                        data !== block_byte(addr) || burst_bytes >= 64)
+                        $fatal(1, "GS SmartPort byte %d pad %h rw=%b dir=%b data=%h expected=%h",
+                               bytes, addr, bus_rw, dir_d, data, block_byte(base+bytes));
+                    bytes++;
+                    burst_bytes++;
+                    if (fault == 4 && bytes == 79) incoming_grant = 0;
+                end
+            end
+            owned = dir_a;
+        end
+        sp_ram = 0;
+        incoming_grant = 1;
+        if (card.gs_sp_busy || !b1_dma_n || dir_a || (fault == 0 && (bursts != 8 || bytes != 512)) ||
+            (fault != 0 && bytes != (fault == 4 ? 79 : 0)))
+            $fatal(1, "GS SmartPort fault=%d bursts=%d bytes=%d busy=%b", fault, bursts, bytes, card.gs_sp_busy);
+        read_byte('hCFF5, fault == 0 ? 1 : 0);
+        if (to_ram) begin
+            if (card.smartport_card_i.out_count_q !== (fault == 0 ? 0 : 512))
+                $fatal(1, "GS SmartPort response count");
+            if (fault != 0) read_byte('hCFF0, block_byte(base));
+        end else begin
+            if (card.smartport_card_i.in_count_q !== header + (fault == 0 ? 512 : 0))
+                $fatal(1, "GS SmartPort request count");
+            common.araddr = 1;
+            repeat (2) @(negedge clk);
+            for (int i = 0; i < header + (fault == 0 ? 512 : 0); i++) begin
+                if (i % 32 == 0) begin
+                    phi0 = !phi0;
+                    address = 'h4000;
+                    rw = 1;
+                end
+                if (sp.rdata[7:0] !== (i < header ? (i == 0 ? 2 : i) : block_byte(base+i-header)))
+                    $fatal(1, "GS SmartPort command byte %d = %h", i, sp.rdata);
+                push_response(3, 1);
+            end
+        end
+        $display("GS SmartPort to_ram=%b fault=%d bytes=%d bursts=%d cycles=%d", to_ram, fault, bytes, bursts, cycles);
     endtask
     task automatic config_write(input logic [31:0] word_value);
         command = word_value; board_write = 1; @(negedge clk);
@@ -278,6 +389,16 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         read_byte('hC705, 'h03);
         if (gs) begin
             if (slot <= 3) read_block(); // pin 35 high, low or colour reference
+            if (b1 && slot == 7 && !dma_held) begin
+                pin35 = 0;
+                write_byte('hC068, 0);
+                // Release the earlier, deliberately unselected C705 access.
+                cycle('hCFFF, 1, 0, 0);
+                read_byte('hC70A, 'h4C);
+                for (int fault = 1; fault <= 5; fault++) gs_sp_block(fault[0], fault);
+                gs_sp_block(1, 0);
+                gs_sp_block(0, 0);
+            end
             if (b1) begin
                 incoming_grant = 0; foreign_dma = 1;
                 cycle('h2000, 1, 0, 0);
@@ -321,6 +442,11 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         common = '0;
         ctrl.awvalid=0; sp.awvalid=0; menu.awvalid=0; dma.awvalid=0;
         mouse.awvalid=0; disk.awvalid=0; appli.awvalid=0; pct.awvalid=0;
+        if ($test$plusargs("gs_smartport")) begin
+            check_boot(1,7,1,0);
+            $display("PASS physical slot-7 GS SmartPort");
+            $finish;
+        end
         for (int rev = 0; rev < 2; rev++)
             for (int slot = 1; slot <= 7; slot++)
                 for (int gs = 0; gs < 2; gs++) begin

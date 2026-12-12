@@ -1,9 +1,8 @@
 `timescale 1ns / 1ps
 
-// SmartPort slot card with an a2retronet-style data port. The card never
-// touches host memory: the 6502 transfers every byte through DATA and waits
-// on CTRL while the PS services the request. This remains safe on hosts where
-// the card is not allowed to assert INH or DMA.
+// SmartPort slot card with an a2retronet-style data port. The slot ROM
+// transfers bytes through DATA unless a private vTW copy or a native
+// B1 IIgs block transfer succeeds.
 //
 // Apple-visible surface:
 //   $Cn00-$CnFF : slot ROM (smartport_a2retronet_style_c700.mem)
@@ -19,15 +18,18 @@
 //                 port would drain at bus rate. Writes never replay
 //                 (parked R/W reads back as 1), so consumption is an
 //                 explicit write.
-//   $CFF1 CTRL  : read  = {ready,direct,fast,5'b0} -- bit7 marks a response;
+//   $CFF1 CTRL  : read  = {ready,direct,fast,gs,4'b0} -- bit7 marks a response;
 //                         bit6 means a vTW read block already landed in
 //                         shadow memory and has no FIFO payload to drain
 //                         bit5 is set only on vTW reads, so the ROM may
 //                         preflight a write without changing native flow
+//                         bit4 offers native IIgs block DMA
 //                 write = EXECUTE: firmware finished streaming the
 //                         command (params, plus data for writes) into
 //                         DATA; snapshot soft switches, raise the PS
 //                         IRQ, clear ready
+//   $CFF3..5    : GS block base low/high and command ($D1 to RAM, $D2
+//                 from RAM). $CFF5 reads $80 busy, $01 success, $00 retry.
 //   $CFFF       : never served (standard expansion-ROM release)
 //
 // Protocol (see 6502_SMARTPORT.S): the firmware streams command bytes
@@ -84,6 +86,18 @@ module smartport_card (
     output logic                     overlay_capture_bank_aux,
     output logic [15:0]              overlay_capture_base,
     output logic [15:0]              overlay_capture_limit,
+
+    input  logic                     dma_available = 1'b0,
+    output logic                     dma_start,
+    output logic                     dma_poll,
+    output logic                     dma_to_ram,
+    output logic [15:0]              dma_base,
+    output logic [7:0]               dma_payload,
+    input  logic                     dma_busy = 1'b0,
+    input  logic                     dma_finished = 1'b0,
+    input  logic                     dma_success = 1'b0,
+    input  logic                     dma_step = 1'b0,
+    input  logic [7:0]               dma_ram_byte = 8'd0,
 
     /* vTW short-circuit port. The accelerator classifies its own core's
      * slot-7 accesses (using its private soft-switch state) and drives
@@ -298,6 +312,67 @@ module smartport_card (
     wire [7:0]  ctrl_write_byte = ab_ctrl_write ? ab_read.data : vtw_wdata;
     wire        pop_write_ev    = ab_pop_write  || vtw_pop_write;
 
+    // Only the physical C8 owner may submit a block. Check the command
+    // prefix before the PS drains it, and require an intact FIFO frame.
+    logic [1:0] dma_setup_q;
+    logic dma_read_frame_q, dma_cap_q, dma_offer_q;
+    logic [7:0] dma_status_q;
+    logic dma_lo_q, dma_hi_q, dma_cmd_q;
+    wire dma_header = in_count_q == 6 || in_count_q == 10;
+    wire dma_read_ok = dma_read_frame_q && ready_q && !direct_q &&
+                       in_empty && out_count_q == 512;
+    wire dma_write_ok = dma_header && in_head == 2 && out_empty;
+    assign dma_poll = sp_rd && dma_cmd_q;
+    always_ff @(posedge clk) begin
+        dma_lo_q <= c8_owner && ab_read.addr == 16'hCFF3;
+        dma_hi_q <= c8_owner && ab_read.addr == 16'hCFF4;
+        dma_cmd_q <= c8_owner && ab_read.addr == 16'hCFF5;
+        dma_cap_q <= dma_available && !sss.sw_ramrd && !sss.sw_ramwrt &&
+                     !(sss.sw_80store && sss.sw_page2);
+        dma_offer_q <= dma_cap_q && !exec_pending_q && (dma_read_ok || dma_write_ok);
+        dma_start <= 0;
+        if (!rstn || !ab_read.res) begin
+            dma_setup_q <= 0;
+            dma_status_q <= 0;
+            dma_read_frame_q <= 0;
+            dma_to_ram <= 0;
+        end else begin
+            if (ctrl_write_ev)
+                dma_read_frame_q <= ab_ctrl_write && in_head == 1 &&
+                    ((in_count_q == 6 && ctrl_write_byte == 1) ||
+                     (in_count_q == 10 && ctrl_write_byte == 2));
+            if (dma_finished) begin
+                dma_status_q <= {7'd0, dma_success};
+            end else if (!dma_busy && !dma_start) begin
+                if (ctrl_write_ev || data_write_ev || pop_write_ev) begin
+                    dma_status_q <= 0;
+                    dma_setup_q <= 0;
+                end else if (!dma_cap_q) begin
+                    dma_setup_q <= 0;
+                    if (sp_wr && (dma_lo_q || dma_cmd_q))
+                        dma_status_q <= 0;
+                end else if (sp_wr && dma_lo_q) begin
+                    dma_base[7:0] <= ab_read.data;
+                    dma_setup_q <= 1;
+                    dma_status_q <= 0;
+                end else if (sp_wr && dma_hi_q && dma_setup_q == 1) begin
+                    dma_base[15:8] <= ab_read.data;
+                    dma_setup_q <= 2;
+                end else if (sp_wr && dma_cmd_q) begin
+                    dma_setup_q <= 0;
+                    dma_status_q <= 0;
+                    if (dma_setup_q == 2 && !exec_pending_q &&
+                        ((ab_read.data == 8'hD1 && dma_read_ok) ||
+                         (ab_read.data == 8'hD2 && dma_write_ok))) begin
+                        dma_start <= 1;
+                        dma_to_ram <= ab_read.data == 8'hD1;
+                        dma_status_q <= 8'h80;
+                    end
+                end
+            end
+        end
+    end
+
     // Synchronous ROM reads: the lookups track ab_read.addr (registered
     // at the serve sample), so ROM data is valid one clock later --
     // exactly when sp_serve_en_q consumes it.
@@ -349,6 +424,18 @@ module smartport_card (
     wire [2:0] out_push_count = axi_out_push4_accept ? 3'd4 :
                                 axi_out_push_accept  ? 3'd1 : 3'd0;
 
+    // Walk the BRAM with a private pointer. Commit all 512 bytes only
+    // after the final park. On abort the ROM can replay the whole block.
+    logic [FIFO_AW-1:0] dma_ptr_q;
+    always_ff @(posedge clk) begin
+        if (dma_start)
+            dma_ptr_q <= dma_to_ram ? out_rd_q : in_wr_q;
+        else if (dma_step)
+            dma_ptr_q <= dma_ptr_q + 1'b1;
+    end
+    wire dma_store = dma_step && !dma_to_ram;
+    wire [FIFO_AW-1:0] in_addr = dma_store ? dma_ptr_q : in_wr_q;
+    wire [FIFO_AW-1:0] out_addr = dma_busy && dma_to_ram ? dma_ptr_q : out_rd_q;
     logic [3:0]  out_mem_we;
     logic [31:0] out_mem_wdata;
     logic [3:0]  in_mem_we;
@@ -367,9 +454,9 @@ module smartport_card (
         in_mem_we    = 4'b0000;
         // Only the selected byte lane writes. Keep the lane and full checks
         // in its enable instead of adding them to the BRAM data path.
-        in_mem_wdata = {4{data_write_byte}};
-        if (data_write_ev && !in_full) begin
-            in_mem_we[in_wr_q[1:0]] = 1'b1;
+        in_mem_wdata = {4{dma_store ? dma_ram_byte : data_write_byte}};
+        if (dma_store || (data_write_ev && !in_full)) begin
+            in_mem_we[in_addr[1:0]] = 1'b1;
         end
     end
 
@@ -379,10 +466,11 @@ module smartport_card (
      * slot/pop decode off the BRAM address pins. */
     logic [31:0] out_word_q;
     wire [7:0] out_head = out_word_q[8*out_rd_q[1:0] +: 8];
+    assign dma_payload = out_word_q[8*dma_ptr_q[1:0] +: 8];
     always_ff @(posedge clk) begin
         for (int lane = 0; lane < 4; lane++) begin
             if (in_mem_we[lane]) begin
-                in_fifo[in_wr_q[FIFO_AW-1:2]][8*lane +: 8] <=
+                in_fifo[in_addr[FIFO_AW-1:2]][8*lane +: 8] <=
                     in_mem_wdata[8*lane +: 8];
             end
         end
@@ -393,7 +481,7 @@ module smartport_card (
                     out_mem_wdata[8*lane +: 8];
             end
         end
-        out_word_q <= out_fifo[out_rd_q[FIFO_AW-1:2]];
+        out_word_q <= out_fifo[out_addr[FIFO_AW-1:2]];
     end
 
     // ---- Bus write-side (serve) ----
@@ -425,7 +513,7 @@ module smartport_card (
                 ab_write_d.wr_data_en = 1'b1;
             end
             else if (ab_c8_read) begin
-                ab_write_d.wr_data    = c8_rom_data_q;
+                ab_write_d.wr_data    = dma_cmd_q ? dma_status_q : c8_rom_data_q;
                 ab_write_d.wr_data_en = 1'b1;
             end
             else if (ab_data_read) begin
@@ -436,7 +524,7 @@ module smartport_card (
                 ab_write_d.wr_data_en = 1'b1;
             end
             else if (ab_ctrl_read) begin
-                ab_write_d.wr_data    = {ready_q, direct_q, 6'b000000};
+                ab_write_d.wr_data    = {ready_q, direct_q, 1'b0, dma_offer_q, 4'b0};
                 ab_write_d.wr_data_en = 1'b1;
             end
             else if (!overlay_reply_hold_q) begin
@@ -546,6 +634,12 @@ module smartport_card (
                 in_rd_q <= in_rd_q + in_pop_count;
             end
 
+            if (dma_success) begin
+                if (dma_to_ram)
+                    out_rd_q <= dma_ptr_q;
+                else
+                    in_wr_q <= dma_ptr_q;
+            end
             if (axi_clear_in) begin
                 in_rd_q <= '0;
                 in_wr_q <= '0;
@@ -568,12 +662,16 @@ module smartport_card (
             // cycle; clears win).
             if (axi_clear_in) begin
                 in_count_q <= '0;
+            end else if (dma_success && !dma_to_ram) begin
+                in_count_q <= in_count_q + 11'd512;
             end else begin
                 in_count_q <= in_count_q
                     + ((data_write_ev && !in_full) ? 1'b1 : 1'b0)
                     - in_pop_count;
             end
             if (axi_clear_out) begin
+                out_count_q <= '0;
+            end else if (dma_success && dma_to_ram) begin
                 out_count_q <= '0;
             end else begin
                 out_count_q <= out_count_q

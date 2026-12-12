@@ -189,7 +189,8 @@ def test_vtw_uses_readahead_and_word_wide_response_buffer() -> None:
             "logic [31:0] out_fifo" in gateware and
             "out_mem_we    = 4'b1111;" in gateware and
             "out_head = out_word_q[8*out_rd_q[1:0] +: 8]" in gateware and
-            "out_word_q <= out_fifo[out_rd_q[FIFO_AW-1:2]];" in gateware and
+            "out_addr = dma_busy && dma_to_ram ? dma_ptr_q : out_rd_q;" in gateware and
+            "out_word_q <= out_fifo[out_addr[FIFO_AW-1:2]];" in gateware and
             "out_rd_prefetch" not in gateware,
             "gateware must store whole words and expose them byte-wise to the Apple")
     require("out_pack" not in gateware and

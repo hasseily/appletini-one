@@ -60,24 +60,32 @@ def static_checks() -> None:
         "CARD_CTRL 0x5B must be the ONE//e request/status register",
     )
     require(
-        "onee_request_q                  <= 1'b0;" in apple_top,
-        "ONE//e request must reset off",
+        "onee_request_next = rstn[3] && !onee_activity_lockout &&" in apple_top and
+        "onee_request_q <= onee_request_next;" in apple_top,
+        "reset and activity lockout must override even a simultaneous request write",
     )
     require(
-        "CARD_CTRL_REG_ONEE: begin" in apple_top and
-        "{31'b0, onee_request_q}" in apple_top and
-        "onee_request_q <= tmp[0];" in apple_top,
+        "onee_request_write = as_client.awvalid &&" in apple_top and
+        "as_common.awaddr == CARD_CTRL_REG_ONEE && as_common.wstrb[0]" in apple_top and
+        "(onee_request_write ? as_common.wdata[0] : onee_request_q)" in apple_top,
         "CARD_CTRL 0x5B write bit 0 must set the manual request",
     )
-    write_pos = apple_top.index("CARD_CTRL_REG_ONEE: begin")
-    activity_clear_pos = apple_top.index(
-        "if (onee_activity_lockout) begin"
-    )
     require(
-        activity_clear_pos > write_pos and
-        "onee_request_q <= 1'b0;" in apple_top[activity_clear_pos:],
-        "activity clear must follow and override a same-cycle request write",
+        "onee_pad_next = onee_request_next || onee_isolation_state_next;" in apple_top and
+        ".isolation_state_next   (onee_isolation_state_next)" in apple_top and
+        "pad_inhibit = boot_menu_machine_id_fault || boot_menu_iigs_policy_fault ||\n"
+        "        !rstn[1] || !rstn[2] || board_pad_isolate;" in apple_top and
+        ".LOCAL_PAD_ISOLATION(1'b1)" in apple_top,
+        "pad copies must take next state on the same edge and keep immediate inhibits",
     )
+    for pad in ("addr", "data", "dma", "rdy"):
+        require(
+            f"onee_{pad}_q <= onee_pad_next;" in apple_top and
+            re.search(rf"{pad}_isolate\s*= onee_{pad}_q\s*\|\| pad_inhibit;", apple_top) and
+            (pad == "rdy" or (f".pad_{pad}_isolate({pad}_isolate)" in apple_top and
+                               f"LOCAL_PAD_ISOLATION ? pad_{pad}_isolate" in wrapper)),
+            f"missing same-edge isolation copy for {pad}",
+        )
     require(
         "CARD_CTRL_REG_ONEE: as_client_rdata_q <= {" in apple_top and
         "8'hE1, 8'h00, 1'b1, 1'b0, ONEE_POWER_SENSE_PRESENT" in apple_top and
@@ -185,7 +193,9 @@ def static_checks() -> None:
         "ab_write.wr_addr_rw_en &&\n"
         "                             (inh_allowed || (gs_master_allowed && board_b1)) &&\n"
         "                             !physical_bus_isolate;",
-        "pad_drive_allowed = !physical_bus_isolate && !b1_drive_without_grant;",
+        "pad_drive_allowed = !data_isolate && !b1_drive_without_grant;",
+        ".permitted(rstn && !dma_isolate && res_clean &&",
+        ".I3(addr_isolate), .I4(addr_grant)",
         ".I0(bus_emit_state)",
         ".I5(pad_drive_allowed)",
         ".O(apple_data_enable)",

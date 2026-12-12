@@ -202,7 +202,8 @@ module apple_top(
     // reports that limit. All available raw clocks and control pins still feed
     // the activity interlock.
     localparam logic ONEE_POWER_SENSE_PRESENT = 1'b0;
-    logic onee_request_q;
+    logic onee_request_q = 1'b0;
+    wire onee_isolation_state_next;
     logic onee_enable_effective;
     logic onee_boot_target_disk2;
     logic boot_target_disk2;
@@ -242,6 +243,7 @@ module apple_top(
         .onee_enable_effective  (onee_enable_effective),
         .force_outputs_off      (onee_force_outputs_off),
         .physical_bus_isolate   (physical_bus_isolate),
+        .isolation_state_next   (onee_isolation_state_next),
         .physical_isolation_hold(onee_physical_isolation_hold),
         .apple_activity_now     (),
         .apple_activity_status  (onee_activity_status),
@@ -818,6 +820,33 @@ module apple_top(
         boot_menu_machine_id_fault || boot_menu_iigs_policy_fault;
     wire physical_bus_output_isolate = physical_bus_fault_isolate ||
         !rstn[1] || !rstn[2] || board_pad_isolate;
+
+    // Use the same write, clear priority and clock edge for the request
+    // and the pad copies. Only bit 0 of the low byte accepts writes.
+    wire onee_request_write = as_client.awvalid &&
+        as_common.awaddr == CARD_CTRL_REG_ONEE && as_common.wstrb[0];
+    wire onee_request_next = rstn[3] && !onee_activity_lockout &&
+        (onee_request_write ? as_common.wdata[0] : onee_request_q);
+    wire onee_pad_next = onee_request_next || onee_isolation_state_next;
+    (* DONT_TOUCH = "TRUE" *) logic onee_addr_q = 1'b0;
+    (* DONT_TOUCH = "TRUE" *) logic onee_data_q = 1'b0;
+    (* DONT_TOUCH = "TRUE" *) logic onee_dma_q = 1'b0;
+    (* DONT_TOUCH = "TRUE" *) logic onee_rdy_q = 1'b0;
+    always_ff @(posedge clk) begin
+        onee_request_q <= onee_request_next;
+        onee_addr_q <= onee_pad_next;
+        onee_data_q <= onee_pad_next;
+        onee_dma_q <= onee_pad_next;
+        onee_rdy_q <= onee_pad_next;
+    end
+
+    // Keep every fault, reset and board inhibit live between clock edges.
+    wire pad_inhibit = boot_menu_machine_id_fault || boot_menu_iigs_policy_fault ||
+        !rstn[1] || !rstn[2] || board_pad_isolate;
+    wire addr_isolate = onee_addr_q || pad_inhibit;
+    wire data_isolate = onee_data_q || pad_inhibit;
+    wire dma_isolate  = onee_dma_q  || pad_inhibit;
+    wire rdy_isolate  = onee_rdy_q  || pad_inhibit;
     assign board_parked = board_park_request &&
         (!board_b1_valid || b1_dmao_enable);
 
@@ -1668,7 +1697,8 @@ module apple_top(
     logic        vtw_iiplus_dma_refresh_active;
     wire pad_legacy_request, pad_gs_request;
     apple_bus_wrapper #(
-        .EXTERNAL_BOARD_PADS(1'b1), .SEPARATE_ADDR_REQUESTS(1'b1)
+        .EXTERNAL_BOARD_PADS(1'b1), .SEPARATE_ADDR_REQUESTS(1'b1),
+        .LOCAL_PAD_ISOLATION(1'b1)
     ) apple_bus_wrapper_i (
         .res_filtered_out(res_filtered_dbg),
         .data_tick_out(physical_data_tick),
@@ -1682,6 +1712,9 @@ module apple_top(
         .clk(clk),
         .rstn(rstn[1]),
         .physical_bus_isolate(physical_bus_output_isolate),
+        .pad_addr_isolate(addr_isolate),
+        .pad_data_isolate(data_isolate),
+        .pad_dma_isolate(dma_isolate),
         .pad_legacy_request(pad_legacy_request),
         .pad_gs_request(pad_gs_request),
         .inh_allowed(machine_inh_allowed_wrapper_q && machine_inh_allowed),
@@ -2113,7 +2146,7 @@ module apple_top(
     always_ff @(posedge clk)
         pct_rdy_low_q <= native_pct_wait_allowed && physical_ab_read.res &&
                          physical_ab_read.dma && pct_ab_write.assert_rdy;
-    assign apple_rdy_drive_low = pct_rdy_low_q && !physical_bus_output_isolate;
+    assign apple_rdy_drive_low = pct_rdy_low_q && !rdy_isolate;
 
     pc_transporter_card pc_transporter_card_i (
         .clk(clk),
@@ -3051,10 +3084,13 @@ module apple_top(
 
     // Mirror the three address grants. The final pad gate covers all
     // physical_bus_output_isolate terms, including ONE//e transitions.
+    // Only the Appli-Card can master the address bus in slot 5. Decode
+    // PC Transporter mode on the policy side, off the live request path.
+    (* KEEP = "TRUE" *) wire slot5_pad_visible = card_host_enable_mask[5] && !pct_mode;
     apple_bus_pad_requests pad_requests_i (
         .legacy(machine_inh_allowed), .vtw_drive(vtw_ab_write.wr_addr_rw_en),
-        .slot5_drive(slot5_ab_write.wr_addr_rw_en),
-        .slot5_enabled(card_slot5_enable), .slot5_visible(card_host_enable_mask[5]),
+        .slot5_drive(applicard_ab_write.wr_addr_rw_en),
+        .slot5_enabled(card_slot5_enable), .slot5_visible(slot5_pad_visible),
         .force_off(iigs_bus_permissions.force_off),
         .iigs(machine_identity_iigs), .identity_fault(machine_identity_fault),
         .b1(board_b1_valid), .onee(onee_enable_effective), .armed(gs_master_armed),
@@ -3216,7 +3252,6 @@ module apple_top(
             sdd_cfg_producer_ptr_addr_q     <= 32'h0;
             sdd_cfg_consumer_ptr_q          <= 32'h0;
             sdd_cfg_reset_pulse             <= 1'b0;
-            onee_request_q                  <= 1'b0;
             machine_mode_q                  <= 2'd0;
             machine_m2sel_active_high       <= 1'b0;
             aux_provide_en_q                <= 1'b0;
@@ -3453,12 +3488,6 @@ module apple_top(
                     8'h54: sdd_cfg_consumer_ptr_q <= globals::apply_wstrb(
                                  sdd_cfg_consumer_ptr_q, as_common.wdata, as_common.wstrb);
                     8'h55: sdd_cfg_reset_pulse <= as_common.wdata[0];
-                    CARD_CTRL_REG_ONEE: begin
-                        automatic logic [31:0] tmp = globals::apply_wstrb(
-                            {31'b0, onee_request_q},
-                            as_common.wdata, as_common.wstrb);
-                        onee_request_q <= tmp[0];
-                    end
                     8'h60: begin
                         /* A PS command may restrict an unknown/legacy host,
                          * but cannot downgrade a latched GS or invert its
@@ -3539,15 +3568,6 @@ module apple_top(
                     default: begin
                     end
                 endcase
-            end
-
-            // The guard sets the lockout asynchronously from every raw Apple
-            // activity input. Clear from that single registered state so raw
-            // slot pins never feed this central control block as data paths.
-            // This still has priority over a same-cycle software write and
-            // makes a new off/on selection mandatory after the quiet interval.
-            if (onee_activity_lockout) begin
-                onee_request_q <= 1'b0;
             end
 
             if (bm_aux_probe_pulse) begin

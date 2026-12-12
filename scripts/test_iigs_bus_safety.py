@@ -139,7 +139,8 @@ def static_checks() -> None:
             "                                   card_slot5_bus_enable && pct_mode && !vtw_bus_owned;" in top
         and "pct_rdy_low_q <= native_pct_wait_allowed && physical_ab_read.res &&" in top
         and "physical_ab_read.dma && pct_ab_write.assert_rdy;" in top
-        and "apple_rdy_drive_low = pct_rdy_low_q && !physical_bus_output_isolate;" in top,
+        and "apple_rdy_drive_low = pct_rdy_low_q && !rdy_isolate;" in top
+        and "rdy_isolate  = onee_rdy_q  || pad_inhibit;" in top,
         "only a II-family motherboard read may hold the physical RDY line",
     )
     require(

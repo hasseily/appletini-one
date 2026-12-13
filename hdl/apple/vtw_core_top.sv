@@ -507,6 +507,7 @@ module vtw_core_top (
     // The whole sampled words, offered to the CPU's own cache.
     logic [31:0] acc_fast_word_q, acc_fast_lword_q;
     wire acc_fast_complete;
+    logic acc_shadow_fill_q;
     // Write-map entry sampled with it, for a store.
     logic [18:0] acc_fast_map_q;
     logic acc_fast_wvalid_q;
@@ -542,14 +543,15 @@ module vtw_core_top (
     assign {acc_rw, acc_vda, acc_vpa, acc_active} =
         {acc_rw_q, acc_vda_q, acc_vpa_q, acc_active_q};
 
-    // A read that the cache lane completes also carries its whole word,
-    // which the CPU keeps. Every other reply carries the byte alone.
+    // The GS master can let the CPU consume fixed ROM and idle cycles
+    // locally. Keep probes locked and keep GS stores on the physical bus.
+    wire island_permit = gs_test_q ? gs_boot_run : acc_permit;
     assign acc_req_pop = core_en && !legacy_cpu_q;
     vtw_acc_island acc_island_i (
         .cclk(cpu_clock_source), .clk(clk), .res_n(acc_res_n || gs_test_q),
         .nmi_n((gs_test_q && !gs_boot_run) || ab_read.nmi),
         .irq_n(gs_test_q ? (!gs_boot_run || ab_read.irq) : core_irq_n),
-        .permit(acc_permit && !gs_test_q), .locked(acc_locked), .ready(island_ready),
+        .permit(island_permit), .locked(acc_locked), .ready(island_ready),
         .pace_clocks(gs_test_q ? 4'd0 : acc_pace_clocks),
         .req_valid(island_valid), .req_respond(req_respond),
         .req_addr(acc_pin_addr), .req_pc(acc_pin_pc), .req_wdata(acc_pin_wdata),
@@ -558,9 +560,10 @@ module vtw_core_top (
         .req_pop(gs_test_q ? gs_reply : acc_req_pop),
         .reply_valid(gs_test_q ? gs_reply : (acc_req_pop && acc_respond_q)),
         .reply_data(gs_test_q ? gs_test_rdata : (acc_fast_complete ? acc_fast_data : core_data_in)),
-        .reply_fill(!gs_test_q && acc_fast_complete),
-        .reply_word(acc_fast_low_q ? acc_fast_lword_q : acc_fast_word_q),
-        .reply_writable(acc_reply_writable), .reply_free(acc_permit && !gs_test_q),
+        .reply_fill(gs_test_q ? gs_boot_run : (acc_fast_complete || acc_shadow_fill_q)),
+        .reply_gs(gs_test_q && gs_boot_run),
+        .reply_word(acc_fast_low_q && !acc_shadow_fill_q ? acc_fast_lword_q : acc_fast_word_q),
+        .reply_writable(acc_reply_writable), .reply_free(island_permit),
         .invalidate(acc_invalidate)
     );
 
@@ -1528,7 +1531,7 @@ module vtw_core_top (
     // through the shadow host port or the copy engine, and each such write
     // drops its own word above. The request still blocks completion here.
     wire turbo_invalidate = turbo_remap || turbo_ext_write || arm_rw_flush_req;
-    wire turbo_map_fill = (xstate_q == X_ROUTE) && xl_shadow_valid &&
+    wire turbo_map_fill = (xstate_q == X_ROUTE) && !cycle_rw_q && xl_shadow_valid &&
                          core_res_n && cycle_addr_q[15:12] != 4'hC;
     wire turbo_byte_fill = (xstate_q == X_MEM_CAPTURE) && cycle_rw_q &&
                           xl_shadow_valid && cycle_addr_q[15:12] != 4'hC;
@@ -1670,10 +1673,9 @@ module vtw_core_top (
             ira_pending_q <= 1'b1;
         end
     end
-    // The 65816 pins settle before the fabric edge between CPU edges. The
-    // cache has a read port on the live pins, and its raw outputs are
-    // registered there. The pins hold while a request waits, so every
-    // later sample is for the same address as acc_addr_q.
+    // The CPUs never run together. Select the live FIFO head for a
+    // 65816 lookup, before capturing the request. It holds until pop.
+    wire [15:0] lookup_addr = legacy_cpu_q ? legacy_addr : acc_pin_addr[15:0];
     wire [7:0] lane_word_byte, lane_low_byte;
     wire [31:0] lane_word_data, lane_low_data;
     wire lane_word_valid, lane_low_valid, lane_map_valid;
@@ -1686,7 +1688,6 @@ module vtw_core_top (
     always_ff @(posedge clk) begin
         if (!acc_phase) begin
             acc_fast_wbyte_q <= lane_word_byte;
-            acc_fast_word_q <= lane_word_data;
             acc_fast_lword_q <= lane_low_data;
             acc_fast_lbyte_q <= lane_low_byte;
             acc_fast_tag_q <= lane_word_tag;
@@ -1705,6 +1706,19 @@ module vtw_core_top (
                                    turbo_flush_all || (shadow_a_en && shadow_a_we));
         end
     end
+    // Return the full word even on a fabric-cache miss. Capture it
+    // before read-ahead changes BRAM output. A remap, host write or hold
+    // cancels this offer, including while a response waits for pacing.
+    always_ff @(posedge clk) begin
+        if (!core_res_n || turbo_invalidate || core_en)
+            acc_shadow_fill_q <= 1'b0;
+        else if (xstate_q == X_MEM_CAPTURE)
+            acc_shadow_fill_q <= !legacy_cpu_q && turbo_byte_fill && acc_permit;
+        if (xstate_q == X_MEM_CAPTURE)
+            acc_fast_word_q <= shadow_a_rdata32;
+        else if (!acc_phase && !acc_shadow_fill_q)
+            acc_fast_word_q <= lane_word_data;
+    end
     wire acc_snoop_hit = !acc_fast_low_q && acc_fast_valid_q &&
         acc_fast_tag_q == {acc_addr_q[15:TURBO_BYTE_INDEX_BITS], acc_fast_map_q[9:0]};
     wire acc_snoop_low_hit = acc_fast_low_q && acc_fast_lvalid_q &&
@@ -1718,7 +1732,7 @@ module vtw_core_top (
         .clk(clk), .rstn(rstn), .invalidate(turbo_flush_all),
         .drop(cache_drop), .drop_addr(sh_addr[15:0]),
         .hold(turbo_invalidate),
-        .addr(core_addr), .rw(core_rwb),
+        .addr(lookup_addr),
         .read_valid(turbo_read_valid), .read_tag(turbo_read_tag),
         .write_valid(turbo_write_valid), .write_tag(turbo_write_tag),
         .write_fast(turbo_write_fast),
@@ -1729,14 +1743,13 @@ module vtw_core_top (
         .addr3(pf_next_addr), .read3_valid(pf_read1_valid),
         .read3_tag(pf_read1_tag), .rword3(pf_rword1),
         .map_fill(turbo_map_fill), .map_addr(cycle_addr_q),
-        .map_rw(cycle_rw_q), .map_phys(xl_shadow_phys),
+        .map_phys(xl_shadow_phys),
         .map_fast_write(turbo_map_fast_write),
         // The cache itself stops a fill on a flush, a hold or a CPU
         // store, so the late terms of ira_fill stay out of its write enable.
         .byte_fill(cache_byte_fill),
         .byte_addr(cache_fill_addr), .word_fill_set(cache_fill_set),
         .word_data(shadow_a_rdata32), .byte_phys(ira_return_q ? ira_phys : xl_shadow_phys),
-        .low_addr(9'd0), .low_data(), .low_read_hit(), .low_write_hit(), .low_write_page(),
         .snoop_select(shadow_a_en && shadow_a_we), .snoop_write(shadow_a_en && shadow_a_we),
         .snoop_addr(acc_store_port ? acc_addr_q[15:0] : cycle_addr_q),
         .snoop_phys(shadow_write_addr),
@@ -1745,7 +1758,6 @@ module vtw_core_top (
         .snoop_hit_aux(legacy_write_aux),
         .snoop_pre(acc_store_port), .snoop_pre_hit(acc_snoop_hit),
         .snoop_pre_low_hit(acc_snoop_low_hit),
-        .lane_addr(acc_pin_addr[15:0]),
         .lane_word_byte(lane_word_byte), .lane_word_data(lane_word_data),
         .lane_low_data(lane_low_data), .lane_word_valid(lane_word_valid),
         .lane_word_tag(lane_word_tag), .lane_low_byte(lane_low_byte),
@@ -2193,7 +2205,7 @@ module vtw_core_top (
     assign acc_invalidate = acc_res_n && turbo_invalidate;
     // The CPU may update its copy of a word on a store only if that store
     // would hit the same word here: writable page, same physical page.
-    assign acc_reply_writable = acc_fast_stable_q && acc_fast_wvalid_q && acc_fast_map_q[10] &&
+    assign acc_reply_writable = !acc_shadow_fill_q && acc_fast_stable_q && acc_fast_wvalid_q && acc_fast_map_q[10] &&
         acc_fast_map_q[18:11] == acc_addr_q[15:8] && !overlay_capture_armed &&
         (acc_fast_low_q ? acc_snoop_low_hit : acc_snoop_hit);
 

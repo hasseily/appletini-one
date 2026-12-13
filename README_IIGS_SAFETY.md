@@ -99,14 +99,13 @@ checks buffered replies against the live physical policy and applies
 reset, fault, and ONE//e isolation at the pad boundary. The private ONE//e
 arbiter stays separate.
 
-## Native IIgs SmartPort block DMA
+## B1 IIgs SmartPort block DMA
 
-With the motherboard CPU running, the slot 7 ROM can now use DMA even
-when vTW is off. This applies to ProDOS and standard SmartPort block
-reads and writes. The ARM still services each disk command. The new
-logic moves only the 512-byte payload. Other commands, A3 boards and
-the GS vTW keep the byte loop. The private //e vTW interface keeps
-its own direct-copy path.
+The slot 7 ROM can use DMA with either the motherboard 65816 or vTW.
+Both use one block engine for ProDOS and standard SmartPort block
+reads and writes. The ARM still services each disk command. The FPGA
+moves the 512-byte payload. Other commands and A3 boards keep the byte
+loop. The //e vTW can copy directly through its own shadow RAM.
 
 The card offers CTRL bit 4 only for a complete eligible frame. The
 ROM masks interrupts, checks the RAM mapping, saves `$C037`, selects
@@ -114,8 +113,18 @@ bank zero and reads it back. It writes the buffer address to `$CFF3/4`
 and the command to `$CFF5` (`$D1` to RAM or `$D2` from RAM). Hardware
 requires an observed bank-zero write, a buffer wholly in
 `$00/0200–BFFF` and a fresh `$CFF5` poll before each 64-byte burst.
-It parks on a read of `$FFFF` at each end of a burst. The wrapper
-uses the same B1 grant and write window as the GS probe.
+With vTW off, the engine parks on a read of `$FFFF` at each end of a
+burst and releases the bus between bursts. The wrapper uses the same
+B1 grant and write window as the GS probe.
+
+With vTW on, the boot master keeps sole control of the bus. A guest
+write of zero to its private `$C037` qualifies the request. The master
+selects physical bank zero and starts a burst only when it has at least
+64 PHI0 cycles left before handback. It parks at `$BFD2`, holds guest
+requests during the burst and invalidates RAM aliases at the start.
+The block engine allows up to two grant intervals for the next guest
+poll, including ROM fetches and bank switches. The native timeout stays
+at 4,096 fabric clocks.
 
 The ROM polls `$CFF5` while bit 7 is set. Only `$01` skips the CPU
 copy. The ROM restores the bank and interrupt state before it returns
@@ -898,9 +907,10 @@ port. Bits 31–24 read `$19`, 23–16 give the current DMA bank and 15–8
 give the guest DMA bank. Bits 7–5 give the error (0 none, 1 native
 loop timeout, 2 no grant, 3 read mismatch, 4 reset or revocation).
 Bits 4–1 give the state and bit 0 reports the running vTW core.
-Read `0x40000334` for the last physical opcode fetch and `0x40000338`
-for the completed physical reads and writes. These registers retain
-their observations after a UART stop.
+Read `0x40000334` for the last opcode fetch the GS controller saw and
+`0x40000338` for completed guest transfers through that controller.
+Local CPU hits and delegated SmartPort bytes do not count. These
+registers retain their observations after a UART stop.
 
 The simulation runs separate motherboard and vTW 65816 cores. The
 motherboard executes the assembled `GSBOOT` helper. With the supplied
@@ -997,8 +1007,14 @@ bank mapping and invalidates the warm reset vector checksum. The FPGA
 takes the bus after observing the native helper. The slot ROM uses the
 documented power-up byte for a disk reboot. [Apple IIgs Technical Note 49](https://apple2.gs/technotes/tn-iigs-049/)
 
-The 65816 uses one GS controller with separate direct-mapped byte
-caches. Fixed ROM banks `$FE–FF` use 2 KiB. Onboard fast RAM at
+The //e and IIgs share the 65816 and its 1 KiB tagged CPU cache.
+The IIgs reuses the write flag as a bank bit and the generation bits
+as four byte-valid flags. Only fixed ROM reads and internal CPU cycles
+can complete locally. A change of cache format clears the tags. The GS
+controller still handles every store, vector and RAM access.
+
+The controller has separate direct-mapped byte caches. Fixed ROM banks
+`$FE–FF` use 2 KiB. Onboard fast RAM at
 `$00–01/0200–BFDF` shares a 1 KiB cache with expansion code.
 Program fetches in expansion banks `$02–7F` can also hit. Expansion data
 reads, interrupt vectors, motherboard I/O and slow RAM always go to the
@@ -1010,7 +1026,13 @@ handback. On a long same-bank run the controller requests handback after
 Reset and a new takeover clear both caches. The single GS
 speed setting uses this path for both the menu and the UART bench entry.
 
-In the ROM 01 simulation the first 15,000 opcode fetches ended at
+When the current and requested banks both map motherboard I/O, the
+controller keeps the current bank for `$C000–C06F`. Flat RAM, vector
+pulls, the private DMA bank, native Sound GLU writes and slot accesses
+retain their own rules.
+
+Before the local CPU cache change, the first 15,000 opcode fetches in
+the ROM 01 simulation ended at
 `$FF/B670`. The split caches served 28,844 ROM bytes, including operands,
 and the controller completed 7,983 physical transfers. With the short
 PHI0 period in the regression, the shared cache served 23,020 ROM bytes
@@ -1020,7 +1042,9 @@ At 975 ns per PHI0 cycle, the split reduced the simulated time from
 137.49 ms to 72.52 ms over the same 15,000 opcodes. Physical transfers
 fell from 13,537 to 7,983 and bank selections from 3,914 to 1,993.
 All 36,827 guest addresses and their R/W, VPA and VDA flags matched.
-Consecutive hits still took 70 ns in the model.
+Consecutive hits still took 70 ns in that model. See the
+[latest simulation results](README_IIGS_VALIDATION.md) for the shared
+CPU cache and fewer bank changes.
 The RAM fixture also hit on code in expansion bank `$02`, observed a
 changed byte after releasing the bus, and ran through the periodic
 handback. These counts measure the model. Board speed and arbitration

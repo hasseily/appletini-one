@@ -3,9 +3,11 @@ module tb_apple_gs_boot_master;
     logic clk=0, cclk=0, reset_n=0, start=0, stop=0, allowed=1, revoke=0;
     always #3.75 clk = !clk;
     always #5 cclk = !cclk;
-    logic [3:0] phase=0;
-    always @(posedge clk) phase <= phase+1'b1;
-    wire phi=phase[3];
+    // Keep a short bus period for regression runs. 130 fabric clocks
+    // give a 975 ns PHI0 period for the optional boot measurement.
+    int period=16, phase=0;
+    always @(posedge clk) phase <= phase==period-1 ? 0 : phase+1;
+    wire phi=phase>=period/2;
     globals::AppleBus_read bus_in;
     globals::AppleBus_write bus_out, normal_bus;
     wire run, ack, busy, finished, valid, active, rw, vpa, vda, vector_n, write_cycle;
@@ -40,14 +42,34 @@ module tb_apple_gs_boot_master;
     wire doc=io && offset[15:2]==14'h300F;
     wire slot=io && !internal_cx && slot7_external &&
               (offset[15:8]==8'hC7 || (offset>=16'hC800 && c8_claim));
-    wire host_ce=phase==15 && !bus_out.assert_dma;
+    wire host_ce=phase==period-1 && !bus_out.assert_dma;
     logic [7:0] native_data, memory_data, reply;
+    logic [15:0] sp_base;
+    logic [7:0] sp_status=0;
+    logic sp_start=0;
+    bit pio, fault;
+    int sp_bytes, sp_bursts, sp_commits;
+    time disk_start, dma_start;
+    wire sp_request, sp_grant, sp_zero, sp_copy, sp_busy, sp_finished, sp_step, sp_success, sp_write;
+    wire [7:0] sp_wdata, sp_byte;
+    globals::AppleBus_write sp_bus;
+    wire sp_poll = bus_in.serve_en && slot && mem_rw && offset == 16'hCFF5;
+    apple_gs_smartport_dma dma (
+        .clk, .rstn(reset_n), .allowed(allowed && run), .bus_in, .data_tick(phase==period-2),
+        .guest(busy), .guest_zero(sp_zero), .guest_grant(sp_grant),
+        .guest_request(sp_request), .guest_copy(sp_copy),
+        .start(sp_start), .poll(sp_poll), .to_ram(1'b1), .base(sp_base),
+        .payload(block0[sp_bytes%512]), .busy(sp_busy), .finished(sp_finished),
+        .success(sp_success), .step(sp_step), .ram_byte(sp_byte), .bus_out(sp_bus),
+        .write_cycle(sp_write), .write_data(sp_wdata)
+    );
     always_comb begin
         reply = offset<16'hC800 ? cn[offset[7:0]] : c8[offset[10:0]];
         case (offset)
             16'hCFF0: reply = saved_command==8'h40 ? 1 :
                 (data_index<0 ? 0 : block0[data_index%512]);
-            16'hCFF1: reply = 8'h80;
+            16'hCFF1: reply = !pio && saved_command==1 && data_index==0 ? 8'h90 : 8'h80;
+            16'hCFF5: reply = sp_status;
             default: ;
         endcase
         if (selected==8'hFF || (io_bank && offset>=16'hD000 && !lc_ram))
@@ -89,8 +111,9 @@ module tb_apple_gs_boot_master;
         bus_in.data=mem_rw ? memory_data : byte_out;
         if (corrupt_doc_sample && doc && !owns && !mem_rw) bus_in.data=~byte_out;
         bus_in.m2sel=!(io || selected[7:1]==7'h70);
-        bus_in.serve_en=phase==10 && !bus_in.m2sel;
-        bus_in.data_en=phase==14 && !bus_in.m2sel && (owns || host_vda || host_vpa) &&
+        if (fault && sp_copy && sp_bytes==91) bus_in.m2sel=0;
+        bus_in.serve_en=phase==period-6 && !bus_in.m2sel;
+        bus_in.data_en=phase==period-2 && !bus_in.m2sel && (owns || host_vda || host_vpa) &&
                        !(drop_doc_sample && doc && !mem_rw);
     end
     P65C816 motherboard (
@@ -109,7 +132,9 @@ module tb_apple_gs_boot_master;
     );
     apple_gs_boot_master dut (
         .clk(clk), .rstn(reset_n), .start(start), .stop(stop), .allowed(allowed),
-        .bus_in(bus_in), .data_tick(phase==14), .slot_reply(slot), .slot_data(reply),
+        .bus_in(bus_in), .data_tick(phase==period-2), .slot_reply(slot), .slot_data(reply),
+        .sp_request, .sp_copy, .sp_finished, .sp_write, .sp_grant, .sp_zero,
+        .sp_addr(sp_bus.wr_addr), .sp_wdata,
         .bus_out(bus_out), .write_cycle(write_cycle), .write_data(write_data),
         .valid(valid), .active(active), .rw(rw), .vpa(vpa), .vda(vda), .vector_n(vector_n),
         .address(address), .wdata(wdata), .run(run), .ack(ack), .busy(busy),
@@ -118,6 +143,19 @@ module tb_apple_gs_boot_master;
     always @(posedge clk) begin
         if (!bus_out.assert_dma) owns<=0;
         else if (phase==0) owns<=1;
+        sp_start <= 0;
+        if (sp_step) sp_bytes <= sp_bytes+1;
+        if (sp_grant && !sp_copy && phase==0) sp_bursts++;
+        if (sp_finished) begin
+            sp_status <= {7'b0,sp_success};
+            if (sp_success) sp_commits++;
+            $display("TIMING SmartPort DMA bytes=%0d bursts=%0d success=%b elapsed_ns=%0d",
+                     sp_bytes,sp_bursts,sp_success,$time-dma_start);
+        end
+        if (sp_copy && (!owns || !run || !write_cycle || ack || dma_bank!=0 ||
+                        offset != sp_base+sp_bytes+sp_step || dut.grant_cycles[7]))
+            $fatal(1,"bad delegated copy at %h:%h, byte %0d",dma_bank,offset,sp_bytes);
+        if (sp_bus.assert_dma || sp_bus.wr_addr_rw_en) $fatal(1,"second GS master");
         if (bus_out.wr_addr_rw_en && !owns) $fatal(1,"drive without ownership");
         if (normal_bus.assert_dma || normal_bus.wr_addr_rw_en) $fatal(1,"legacy vTW drove bus");
         if (dut.state==dut.DISPATCH && dut.grant_cycles[7]) cache_handoffs++;
@@ -127,14 +165,14 @@ module tb_apple_gs_boot_master;
             else if (vpa && !address[23]) expansion_hits++;
             else $fatal(1,"unexpected cache hit at %h",address);
         end
-        if (!real_rom && owns && phase==15 && bus_out.wr_addr_rw_en && mem_rw &&
+        if (!real_rom && owns && phase==period-1 && bus_out.wr_addr_rw_en && mem_rw &&
             selected==0 && offset==16'h1234) test_ram_reads++;
         if (start) update_on_handback=0;
         if (!real_rom && valid && address==24'h021234 && !owns && !update_on_handback) begin
             main_ram['h1234]<=8'h94;
             update_on_handback=1;
         end
-        if (phase==15 && reset_n && (owns ? bus_out.wr_addr_rw_en : host_ce && (host_vda || host_vpa))) begin
+        if (phase==period-1 && reset_n && (owns ? bus_out.wr_addr_rw_en : host_ce && (host_vda || host_vpa))) begin
             if (doc && !mem_rw) begin
                 if (owns || !valid || rw || !active || !vda ||
                     address[15:0]!==offset || wdata!==byte_out || doc_stores!=doc_acks)
@@ -177,9 +215,21 @@ module tb_apple_gs_boot_master;
                     16'hCFF1: begin
                         saved_command<=byte_out;
                         data_index<=-1;
-                        if (byte_out==1) disk_commands++;
+                        if (byte_out==1) begin
+                            disk_commands++;
+                            disk_start=$time;
+                        end
                     end
                     16'hCFF2: data_index<=data_index+1;
+                    16'hCFF3: sp_base[7:0]<=byte_out;
+                    16'hCFF4: sp_base[15:8]<=byte_out;
+                    16'hCFF5: begin
+                        if (!slot || !sp_zero || byte_out!=8'hD1 || sp_busy || sp_base!=16'h0800)
+                            $fatal(1,"invalid slot ROM setup");
+                        sp_start<=1;
+                        sp_status<=8'h80;
+                        dma_start=$time;
+                    end
                     default: ;
                 endcase
                 else if (selected==1 || (selected==0 && aux_write && offset<16'hC000 && offset>=16'h0200))
@@ -205,21 +255,47 @@ module tb_apple_gs_boot_master;
             if (address[15:0]==16'hFFEA || address[15:0]==16'hFFEB) nmi_reads++;
             if (!shadow[6] && dma_bank!=8'hFF) $fatal(1,"wrong physical vector bank");
         end
-        if (ack && valid && vpa && vda && rw) begin
-            recent_pc[rom_fetches%16]=address;
-            rom_fetches++;
-            if (address[23:16]==8'hFF) watched_ff++;
-            if (address[23:16]==8'hFE) watched_fe++;
-        end
-        if (phase==15 && owns && bus_out.wr_addr_rw_en && io) last_io<=offset;
+        if (phase==period-1 && owns && bus_out.wr_addr_rw_en && io) last_io<=offset;
         if (irq_n==0 && main_ram[16'h0300]!=0) irq_n<=1;
+    end
+    // Count CPU completions, including the cycles that need no FIFO request.
+    // Trace only valid bus cycles. The sample includes data and vector pulls.
+    int trace_fd, guest_cycles, local_hits, internal_cycles;
+    wire [23:0] guest_addr = vtw.acc_island_i.a;
+    wire guest_opcode = vtw.acc_island_i.vpa && vtw.acc_island_i.vda && vtw.acc_island_i.rw;
+    always @(posedge cclk) if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce) begin
+        guest_cycles++;
+        if (vtw.acc_island_i.free_hit) begin
+            local_hits++;
+            if (!vtw.acc_island_i.vector_n || guest_addr[23:17] != 7'h7F ||
+                vtw.acc_island_i.l0_byte !== (guest_addr[16] ?
+                    rom_ff[guest_addr[15:0]] : rom_fe[guest_addr[15:0]]))
+                $fatal(1,"invalid local ROM read at %h",guest_addr);
+        end
+        if (vtw.acc_island_i.free_store || vtw.acc_island_i.tick_only)
+            $fatal(1,"guest posted a GS store or Disk II tick");
+        if (vtw.acc_island_i.free_idle) internal_cycles++;
+        if (trace_fd && (vtw.acc_island_i.is_read || vtw.acc_island_i.is_store))
+            $fdisplay(trace_fd,"%06h %b%b%b%b %02h",guest_addr,vtw.acc_island_i.rw,
+                vtw.acc_island_i.vpa,vtw.acc_island_i.vda,vtw.acc_island_i.vector_n,
+                vtw.acc_island_i.rw ? vtw.acc_island_i.accelerator_cpu.D_IN : vtw.acc_island_i.wdata);
+        if (guest_opcode) begin
+            recent_pc[rom_fetches%16]=guest_addr;
+            rom_fetches++;
+            if (guest_addr[23:16]==8'hFF) watched_ff++;
+            if (guest_addr[23:16]==8'hFE) watched_fe++;
+        end
     end
     task automatic pulse_start;
         @(negedge clk); start=1;
         @(negedge clk); start=0;
     endtask
     initial begin
+        pio=$test$plusargs("PIO");
+        fault=$test$plusargs("SP_FAULT");
         real_rom=$test$plusargs("ROM01");
+        if ($test$plusargs("PHI975")) period=130;
+        if ($test$plusargs("GUEST_TRACE")) trace_fd=$fopen("guest.trace","w");
         void'($value$plusargs("OPCODES%d",rom_goal));
         foreach (main_ram[i]) begin
             main_ram[i]=0; aux_ram[i]=0; slow_ram[i]=0; expansion[i]=0;
@@ -256,13 +332,19 @@ module tb_apple_gs_boot_master;
                     wait(last_fetch=={8'd0,8'd0,rom_ff['hFFFD],rom_ff['hFFFC]});
                     wait(rom_fetches>=rom_goal && selectors>=3);
                     $display("TIMING ROM01 reset=%h%h last=%h opcode_fetches=%d selectors=%d",
-                        rom_ff['hFFFD],rom_ff['hFFFC],last_fetch,rom_fetches,selectors);
+                        rom_ff['hFFFD],rom_ff['hFFFC],recent_pc[(rom_fetches-1)%16],rom_fetches,selectors);
                     if (rom_goal>100) begin
                         $display("ROM01 last_io=%h banks FF/FE=%d/%d", last_io,watched_ff,watched_fe);
                         for (int i=0;i<16;i++) $display("PC %h",recent_pc[(rom_fetches+i)%16]);
                     end
                 end else begin
                     wait(last_fetch==24'h000801);
+                    $display("TIMING SmartPort CTRL to $0801 pio=%b fault=%b elapsed_ns=%0d",
+                             pio,fault,$time-disk_start);
+                    if (sp_busy || (pio ? sp_bytes!=0 : fault ? sp_bytes!=91 : sp_bytes!=512) ||
+                        (pio || fault ? sp_commits!=0 || data_index!=512 : sp_commits!=1 ||
+                         data_index!=0 || sp_bursts!=8))
+                        $fatal(1,"SmartPort bytes=%0d commits=%0d pops=%0d",sp_bytes,sp_commits,data_index);
                     for (int i=0;i<512;i++) if (main_ram['h800+i]!==block0[i])
                         $fatal(1,"boot block differs at %d",i);
                     if (expansion['hC037]!=8'h79 || aux_ram['hBFE0]!=8'hA9 ||
@@ -278,13 +360,19 @@ module tb_apple_gs_boot_master;
                         expansion['hC03C]!==8'h79 || main_ram['hC03E]!==8'h40)
                         $fatal(1,"Sound GLU sequence count %d/%d/%d pointer %h control %h",
                             doc_stores,doc_acks,doc_reads,doc_pointer,doc_control);
-                    if (rom_hits==0 || ram_hits==0 || expansion_hits==0 || cache_handoffs==0 ||
+                    if (local_hits==0 || internal_cycles==0 || ram_hits==0 || expansion_hits==0 || cache_handoffs==0 ||
                         test_ram_reads!=3 || !update_on_handback)
-                        $fatal(1,"cache hits ROM/RAM=%d/%d, physical test reads=%d",rom_hits,ram_hits,test_ram_reads);
+                        $fatal(1,"local/ROM/RAM hits=%d/%d/%d, physical test reads=%d",local_hits,rom_hits,ram_hits,test_ram_reads);
                     $display("TIMING Sound GLU: %0d native writes, %0d acknowledgments, %0d guest data reads, pointer %h",
                         doc_stores,doc_acks,doc_reads,doc_pointer);
                 end
                 if (vector_reads!=2 || host_resets<2) $fatal(1,"missing vector or host handoff");
+                if (trace_fd) begin
+                    $fclose(trace_fd);
+                    trace_fd=0;
+                end
+                $display("TIMING guest ns=%0.2f cycles=%0d local_reads=%0d local_internal=%0d handoffs=%0d",
+                    $realtime,guest_cycles,local_hits,internal_cycles,cache_handoffs);
                 $display("TIMING GS cache ROM hits=%0d base RAM hits=%0d expansion code hits=%0d physical transfers=%0d",
                     rom_hits,ram_hits,expansion_hits,transfers);
                 @(negedge clk); stop=1;
@@ -314,7 +402,7 @@ module tb_apple_gs_boot_master;
                 $finish;
             end
             begin
-                repeat(4000000+rom_goal*500) @(posedge clk);
+                repeat(4000000+(rom_goal*16+30000)*period) @(posedge clk);
                 $fatal(1,"timeout status=%h bus=%h/%h host=%h guest=%h fetch=%h count=%d irq=%h nmi=%h disk=%d byte=%d",
                     status,dma_bank,offset,host_address,address,last_fetch,transfers,main_ram['h300],main_ram['h301],disk_commands,data_index);
             end

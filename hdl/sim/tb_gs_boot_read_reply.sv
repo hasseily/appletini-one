@@ -39,6 +39,8 @@ module tb_gs_boot_read_reply;
     apple_gs_boot_master dut (
         .clk, .rstn, .start, .stop, .allowed(1'b1), .bus_in, .data_tick,
         .slot_reply(sampling ? claim : !claim), .slot_data(sampling ? slot_byte : ~slot_byte),
+        .sp_request(1'b0), .sp_copy(1'b0), .sp_finished(1'b0), .sp_write(1'b0),
+        .sp_addr(16'd0), .sp_wdata(8'd0), .sp_zero(), .sp_grant(),
         .bus_out, .write_cycle(), .write_data(), .valid, .active(1'b1), .rw(1'b1),
         .vpa(1'b1), .vda(1'b1), .vector_n(1'b1), .address, .wdata(8'd0),
         .run, .ack, .busy(), .finished, .rdata, .status, .last_fetch(), .transfers

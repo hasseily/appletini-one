@@ -20,10 +20,9 @@
 // controller clocks, on average. A cycle that waited for a reply is made
 // up by the cycles after it, up to twelve CPU clocks of lost time.
 //
-// The cache holds bank-zero bytes outside $Cxxx, keyed by CPU address:
-// 128 words for pages 0 and 1 and 256 tagged words for the rest. The
-// controller fills a word with a reply. Entries carry a generation number;
-// a notice bumps the generation, which empties the cache in one clock.
+// The //e caches bank zero outside $Cxxx in 128 low words and 256
+// tagged words. On the IIgs the same tagged words hold fixed ROM bytes.
+// GS RAM, vectors, I/O and all stores still require a controller reply.
 module vtw_acc_island #(
     parameter bit STAGE_ADDRESS = 1'b1,
     // Take an address operand along with its opcode when both sit in one
@@ -74,6 +73,7 @@ module vtw_acc_island #(
     input  logic [31:0] reply_word,
     input  logic        reply_writable,
     input  logic        reply_free,
+    input  logic        reply_gs = 1'b0, // boot master only, never the diagnostic probe
     // Any clock: bytes the CPU may have cached changed, or the map did.
     input  logic        invalidate
 );
@@ -129,8 +129,8 @@ module vtw_acc_island #(
     assign {req_respond, req_addr, req_pc, req_wdata,
             req_rw, req_vpa, req_vda, req_active, req_vector_n, req_ticks} = req_head;
 
-    // {notice only, old bytes, free, fill, writable, byte, word}
-    localparam int MSG_WIDTH = 5 + 8 + 32;
+    // {notice only, old bytes, free, fill, writable, GS, byte, word}
+    localparam int MSG_WIDTH = 6 + 8 + 32;
     logic                 inv_pending_q;
     wire                  inv_now = inv_pending_q || invalidate;
     wire                  f2c_room;
@@ -139,7 +139,7 @@ module vtw_acc_island #(
     // word. Keep the late reply decision off the 40 payload inputs.
     wire [4:0] msg_header = reply_valid ?
         {1'b0, inv_now, reply_free, reply_fill, reply_writable} : 5'b11000;
-    wire [MSG_WIDTH-1:0] f2c_wdata = {msg_header, reply_data, reply_word};
+    wire [MSG_WIDTH-1:0] f2c_wdata = {msg_header, reply_gs, reply_data, reply_word};
     always_ff @(posedge clk) begin
         if (!fab_rstn)
             inv_pending_q <= 1'b0;
@@ -156,10 +156,10 @@ module vtw_acc_island #(
         .rd_clk(cclk), .rd_rstn(crst_n), .rd_valid(msg_valid), .rd_data(msg_head),
         .rd_pop(msg_pop)
     );
-    wire        msg_notice, msg_old, msg_free, msg_fill, msg_writable;
+    wire        msg_notice, msg_old, msg_free, msg_fill, msg_writable, msg_gs;
     wire [7:0]  msg_byte;
     wire [31:0] msg_word;
-    assign {msg_notice, msg_old, msg_free, msg_fill, msg_writable, msg_byte, msg_word} = msg_head;
+    assign {msg_notice, msg_old, msg_free, msg_fill, msg_writable, msg_gs, msg_byte, msg_word} = msg_head;
 
     // ------------------------------------------------------------------
     // CPU.
@@ -194,8 +194,12 @@ module vtw_acc_island #(
     logic       wiping_q = 1'b0;
     logic [7:0] wipe_index_q = 8'd0;
 
-    wire        low = a[15:9] == 7'd0;
-    wire        cacheable = a[23:16] == 8'h00 && a[15:12] != 4'hC;
+    // The first blocking reply carries the session type across the FIFO.
+    // Do not run locally until the tags have been cleared for their new use.
+    logic gs_q = 1'b0;
+    wire        low = !gs_q && a[15:9] == 7'd0;
+    wire        cacheable = !gs_q && a[23:16] == 8'h00 && a[15:12] != 4'hC;
+    wire        fixed_rom = gs_q && a[23:17] == 7'h7F && vector_n;
     // The main index folds in the tag, so that two buffers at the same
     // offset in different pages do not share an entry.
     wire [7:0]  main_slot = {a[9:4] ^ a[15:10], a[3:2]};
@@ -212,7 +216,12 @@ module vtw_acc_island #(
     wire [10:0] main_entry = main_meta[main_slot];
     wire        low_hit = low_entry[3:0] == epoch_q;
     wire        main_hit = main_entry[3:0] == epoch_q && main_entry[9:4] == a[15:10];
-    wire        present = cacheable && !wiping_q && (low ? low_hit : main_hit);
+    // A GS read supplies one byte. Reuse the writable bit for the
+    // bank tag and the four epoch bits as individual byte enables.
+    wire        same_rom_word = main_entry[10:4] == a[16:10];
+    wire        rom_hit = same_rom_word && main_entry[a[1:0]];
+    wire        present = !wiping_q && (fixed_rom ? rom_hit :
+                          cacheable && (low ? low_hit : main_hit));
     wire        writable = low ? low_entry[4] : main_entry[10];
 
     logic       fill_write, store_write, drop_write;
@@ -220,8 +229,9 @@ module vtw_acc_island #(
     for (genvar lane = 0; lane < 4; lane++) begin : g_lane
         (* ram_style = "distributed" *) logic [7:0] low_mem [0:127];
         (* ram_style = "distributed" *) logic [7:0] main_mem [0:255];
-        wire lane_write = fill_write || (store_write && a[1:0] == 2'(lane));
-        wire [7:0] lane_wdata = fill_write ? msg_word[8*lane +: 8] : wdata;
+        wire lane_write = (fill_write && !gs_q) ||
+                          ((store_write || fill_write) && a[1:0] == 2'(lane));
+        wire [7:0] lane_wdata = gs_q ? msg_byte : fill_write ? msg_word[8*lane +: 8] : wdata;
         assign low_word[8*lane +: 8] = low_mem[a[8:2]];
         assign main_word[8*lane +: 8] = main_mem[main_slot];
         always_ff @(posedge cclk) begin
@@ -237,11 +247,13 @@ module vtw_acc_island #(
 
     wire meta_write = wiping_q || fill_write || drop_write;
     wire [3:0] meta_epoch = (wiping_q || drop_write) ? 4'd0 : epoch_q;
+    wire [3:0] rom_mask = (same_rom_word ? main_entry[3:0] : 4'd0) | (4'b0001 << a[1:0]);
     always_ff @(posedge cclk) begin
         if (meta_write && (wiping_q || low))
             low_meta[low_index] <= {msg_writable, meta_epoch};
         if (meta_write && (wiping_q || !low))
-            main_meta[main_index] <= {msg_writable, a[15:10], meta_epoch};
+            main_meta[main_index] <= gs_q && !wiping_q ? {a[16:10], rom_mask} :
+                                     {msg_writable, a[15:10], meta_epoch};
     end
 
     // ------------------------------------------------------------------
@@ -294,7 +306,7 @@ module vtw_acc_island #(
     wire reply_now = sent_q && msg_valid && !msg_notice && !wiping_q && pace_ok_q;
     assign ce = free_hit || free_idle || free_store || reply_now;
 
-    assign l0_next_valid = FOLD_OPERANDS && free_q && present && !low && a[1:0] != 2'd3;
+    assign l0_next_valid = FOLD_OPERANDS && !gs_q && free_q && present && !low && a[1:0] != 2'd3;
 
     wire [3:0] cycle_ticks = (free_hit && fold) ? 4'd2 : 4'd1;
     wire [3:0] ticks_now = tick_q + cycle_ticks;
@@ -312,12 +324,21 @@ module vtw_acc_island #(
     wire store_done = ce && is_store && cacheable && present;
     assign store_write = store_done && writable;
     assign drop_write = store_done && !writable;
-    assign fill_write = reply_now && msg_fill && !msg_old && cacheable && is_read;
+    assign fill_write = reply_now && msg_fill && !msg_old && is_read &&
+                        (msg_gs ? fixed_rom : cacheable);
 
     // A notice at the head is taken at once, also while a reply is awaited.
     wire notice_now = msg_valid && msg_notice && !wiping_q;
     assign msg_pop = reply_now || notice_now || (msg_valid && !msg_notice && !sent_q && !wiping_q);
+    wire start_gs = reply_now && msg_gs && !gs_q;
     wire flush = notice_now || (reply_now && msg_old) || (boot_flush_q && crst_n);
+    // A reset during a scrub must finish clearing both interpretations.
+    always_ff @(posedge cclk) begin
+        if (boot_flush_q && crst_n)
+            gs_q <= 1'b0;
+        if (reply_now)
+            gs_q <= msg_gs;
+    end
 
     // The generation and the walk keep going through a CPU reset.
     always_ff @(posedge cclk) begin
@@ -327,8 +348,8 @@ module vtw_acc_island #(
                 wiping_q <= 1'b0;
                 epoch_q <= 4'd1;
             end
-        end else if (flush) begin
-            if (epoch_q == 4'd15) begin
+        end else if (flush || start_gs) begin
+            if (epoch_q == 4'd15 || start_gs || gs_q) begin
                 wiping_q <= 1'b1;
                 wipe_index_q <= 8'd0;
             end else begin
@@ -359,7 +380,9 @@ module vtw_acc_island #(
             else if (!permit_c)
                 free_q <= 1'b0;
 
-            if (c2f_push)
+            // Only the //e Disk II controller consumes elapsed ticks.
+            // The GS master accepts blocking requests exclusively.
+            if (c2f_push || gs_q || start_gs)
                 tick_q <= 4'd0;
             else if (ce && !reply_now)
                 tick_q <= ticks_now;

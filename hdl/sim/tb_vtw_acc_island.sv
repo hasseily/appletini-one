@@ -30,7 +30,7 @@ module tb_vtw_acc_island;
         .req_active(req_active), .req_ticks(req_ticks), .req_pop(req_pop),
         .reply_valid(reply_valid), .reply_data(reply_valid ? reply_data : 8'hA5), .reply_fill(reply_fill),
         .reply_word(reply_valid ? reply_word : 32'hDEAD_BEEF),
-        .reply_writable(reply_writable), .reply_free(reply_free),
+        .reply_writable(reply_writable), .reply_free(reply_free), .reply_gs(1'b0),
         .invalidate(invalidate)
     );
 

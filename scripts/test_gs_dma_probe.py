@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build" / "gs_dma_probe"
 SOURCES = (
     *VTW_SOURCES[:VTW_SOURCES.index("hdl/apple/vtw_core_top.sv") + 1],
-    "hdl/apple/apple_gs_dma_probe.sv",
+    "hdl/apple/apple_gs_dma_probe.sv", "hdl/apple/apple_gs_smartport_dma.sv",
     "hdl/apple/apple_gs_boot_master.sv", "hdl/sim/tb_gs_boot_read_reply.sv",
     "hdl/sim/tb_apple_gs_boot_master.sv",
     "hdl/sim/tb_apple_gs_dma_probe.sv", "hdl/apple/applicard_card.sv",
@@ -45,6 +45,8 @@ if __name__ == "__main__":
     parser.add_argument("--rom01", type=Path, help="private 131072-byte 342-0077-B chip dump (FF, FE)")
     parser.add_argument("--boot-only", action="store_true")
     parser.add_argument("--rom-opcodes", type=int, default=100, help="opcode fetches to observe on ROM 01")
+    parser.add_argument("--phi975", action="store_true", help="use 975 ns PHI0 for the boot, SmartPort and ROM 01 tests")
+    parser.add_argument("--trace", action="store_true", help="save ROM 01 memory cycles in build/gs_dma_probe/guest.trace")
     args = parser.parse_args()
     BUILD.mkdir(parents=True, exist_ok=True)
     (BUILD / "gs_vtw_slot.mem").write_text("".join(f"{b:02x}\n" for b in build_slot_rom()))
@@ -75,15 +77,26 @@ if __name__ == "__main__":
         if args.boot_only and bench not in ("tb_gs_boot_read_reply", "tb_apple_gs_boot_master"):
             continue
         run("xelab", bench, "work.glbl", "-s", bench + "_snap", "-L", "unisims_ver")
-        output = run("xsim", bench + "_snap", "--runall")
+        phi = ["--testplusarg", "PHI975"] if args.phi975 and bench == "tb_apple_gs_boot_master" else []
+        output = run("xsim", bench + "_snap", *phi, "--runall")
         if expected not in output or "Fatal:" in output:
             raise RuntimeError(output)
         for line in output.splitlines():
             if line.startswith(("TIMING", expected)):
                 print(bench, line)
+        if bench == "tb_apple_gs_boot_master":
+            for case in ("PIO", "SP_FAULT"):
+                output = run("xsim", bench + "_snap", *phi, "--testplusarg", case, "--runall")
+                if expected not in output or "Fatal:" in output:
+                    raise RuntimeError(output)
+                for line in output.splitlines():
+                    if line.startswith("TIMING SmartPort"):
+                        print(bench, case, line)
         if args.rom01 and bench == "tb_apple_gs_boot_master":
             output = run("xsim", bench + "_snap", "--testplusarg", "ROM01",
-                         "--testplusarg", f"OPCODES{args.rom_opcodes}", "--runall")
+                         "--testplusarg", f"OPCODES{args.rom_opcodes}",
+                         *phi,
+                         *(["--testplusarg", "GUEST_TRACE"] if args.trace else []), "--runall")
             if expected not in output or "Fatal:" in output:
                 raise RuntimeError(output)
             for line in output.splitlines():

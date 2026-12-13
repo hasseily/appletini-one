@@ -384,7 +384,7 @@ WRPAGE  LDA (ADDRL),Y
         BNE WRPAGE
         RTS
 
-; Native IIgs only. Keep the CPU in charge of the DMA bank across all
+; B1 IIgs with either CPU. Keep its DMA bank at zero across all
 ; bursts. The card leaves both FIFO positions intact on a failed transfer.
 GSDMA   PHP
         SEI

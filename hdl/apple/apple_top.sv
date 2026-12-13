@@ -1435,6 +1435,7 @@ module apple_top(
     wire [31:0] gs_boot_status, gs_boot_fetch, gs_boot_count;
     globals::AppleBus_write gs_sp_bus;
     wire gs_sp_start, gs_sp_poll, gs_sp_to_ram, gs_sp_busy, gs_sp_finished;
+    wire gs_sp_guest_zero, gs_sp_guest_grant, gs_sp_guest_request, gs_sp_guest_copy;
     wire gs_sp_success, gs_sp_step, gs_sp_write;
     wire [15:0] gs_sp_base;
     wire [7:0] gs_sp_payload, gs_sp_byte, gs_sp_wdata;
@@ -1453,9 +1454,10 @@ module apple_top(
     wire gs_probe_ps_write = as_client.awvalid && (&as_common.wstrb);
     wire gs_menu_launch;
     logic gs_menu_start_q;
-    wire gs_sp_available = gs_probe_host_ok && !gs_probe_armed_q &&
+    wire gs_sp_owner_ok = gs_boot_busy ? gs_boot_run && gs_probe_armed_q : !gs_probe_armed_q;
+    wire gs_sp_available = gs_probe_host_ok && gs_sp_owner_ok &&
                            !gs_probe_busy && !gs_probe_go_q && !gs_menu_start_q &&
-                           !gs_boot_busy && !vtw_enable_eff && vtw_smartport_visible &&
+                           !vtw_enable_eff && vtw_smartport_visible &&
                            iigs_rom_mask[7] && !iigs_bus_permissions.force_off;
     wire gs_menu_trigger = gs_menu_launch && gs_probe_host_ok && !gs_boot_busy && !gs_sp_reserved &&
                            !gs_probe_busy && !gs_probe_go_q && physical_ab_read.serve_en &&
@@ -1499,6 +1501,8 @@ module apple_top(
     apple_gs_smartport_dma gs_sp_dma_i (
         .clk(clk), .rstn(rstn[1] && rstn[2]), .allowed(gs_sp_available),
         .bus_in(physical_ab_read), .data_tick(physical_data_tick),
+        .guest(gs_boot_busy), .guest_zero(gs_sp_guest_zero), .guest_grant(gs_sp_guest_grant),
+        .guest_request(gs_sp_guest_request), .guest_copy(gs_sp_guest_copy),
         .start(gs_sp_start), .poll(gs_sp_poll), .to_ram(gs_sp_to_ram),
         .base(gs_sp_base), .payload(gs_sp_payload),
         .busy(gs_sp_busy), .finished(gs_sp_finished), .success(gs_sp_success),
@@ -1511,6 +1515,9 @@ module apple_top(
         .data_tick(physical_data_tick),
         .slot_reply(physical_slave_select_ok && ab_write_arb.wr_data_en),
         .slot_data(ab_write_arb.wr_data),
+        .sp_request(gs_sp_guest_request), .sp_copy(gs_sp_guest_copy),
+        .sp_finished(gs_sp_finished), .sp_zero(gs_sp_guest_zero), .sp_grant(gs_sp_guest_grant),
+        .sp_write(gs_sp_write), .sp_addr(gs_sp_bus.wr_addr), .sp_wdata(gs_sp_wdata),
         .bus_out(gs_boot_bus), .write_cycle(gs_boot_write), .write_data(gs_boot_wdata),
         .valid(gs_cpu_valid), .active(gs_cpu_active), .rw(gs_cpu_rw),
         .vpa(gs_cpu_vpa), .vda(gs_cpu_vda), .vector_n(gs_vector_n),
@@ -1724,7 +1731,7 @@ module apple_top(
                            machine_identity_iigs && !onee_enable_effective),
         .gs_scratch_cycle(gs_master_write),
         .gs_boot_write(gs_boot_busy && gs_boot_run && gs_boot_write),
-        .gs_sp_write(gs_sp_busy && gs_sp_write),
+        .gs_sp_write(!gs_boot_busy && gs_sp_busy && gs_sp_write),
         .gs_scratch_data(gs_boot_busy ? gs_boot_wdata : gs_sp_busy ? gs_sp_wdata : gs_scratch_data),
         .gs_mode(gs_boot_busy ? 3'd7 : gs_sp_busy ? 3'd0 : gs_active_mode),
         .physical_slave_select_ok(physical_slave_select_ok),

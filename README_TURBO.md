@@ -25,10 +25,10 @@ second route stage. The shared fabric clock stays at about 133 MHz.
 
 `vtw_turbo_cache.sv` adds three independent stores:
 
-- A 64-entry address table holds 32 read mappings and 32 write mappings
-  for 256-byte pages. Page tags distinguish entries that share an index.
-  Only shadow-backed pages outside `$C000–$CFFF` enter the table. A store
-  can hit this table without a byte-cache hit.
+- A 32-entry address table holds write mappings for 256-byte pages.
+  Only shadow-backed pages outside `$C000–$CFFF` enter the table.
+  A store can hit this table without a byte-cache hit. Reads use the
+  page tags on the cached words.
 - A 256-byte distributed-RAM cache holds 64 aligned four-byte words.
   A shadow read fills all four bytes through a real 32-bit BRAM port.
   Its index folds high address bits into low bits to reduce collisions
@@ -42,6 +42,13 @@ second route stage. The shared fabric clock stays at about 133 MHz.
   to distinguish main from auxiliary RAM under ALTZP. Higher RamWorks
   banks bypass shadow RAM. The store uses the word cache's invalidation
   rules. Code in these pages gets no prefetch.
+
+The //e 65816 and 65C02 share the primary fabric read port. The
+65816 also has 512 bytes for zero page and stack and 1 KiB of tagged
+words on its CPU clock. A shadow RAM miss now returns the whole word
+to that cache. A hold, remap or host write cancels a pending fill.
+The IIgs reuses the same 1 KiB for reads in ROM banks `$FE–FF`.
+Its 2 KiB controller ROM cache still handles local misses.
 
 A cache hit takes two fabric clocks: lookup captures the byte or write
 mapping and its tag, then execute checks the tag and completes the CPU

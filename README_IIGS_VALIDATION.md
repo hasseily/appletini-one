@@ -1,5 +1,92 @@
 # Apple IIgs support validation
 
+## F1.4.0dev22, 13 December 2026
+
+### FPGA timing
+
+Vivado 2025.2 full run `20261212T220215Z-78fec387-full` used the working
+tree based on `78fec38`. The final route met the 10 ns Apple output and
+8 ns PHI0 release limits with zero extra fabric and pixel uncertainty.
+All 63,707 routable nets connected. Vivado reported no missing
+constraint objects or unconstrained internal endpoints. The bus and
+video checks passed.
+
+| Check | Worst slack |
+| --- | ---: |
+| Setup, board park to `a2fpga_dir_d` | +71 ps |
+| Setup, 133 MHz fabric | +130 ps |
+| Setup, 100 MHz CPU | +253 ps |
+| Hold | +56 ps |
+| Pulse width | +265 ps |
+| Bus skew | +5.857 ns |
+
+The routed design occupies 11,531 of 13,300 slices (86.70%). It uses
+37,944 LUTs (71.32%), 28,211 registers (26.51%) and 112 of 140 block
+RAM tiles (80%). This test build used the positive
+setup criterion and also exceeded the usual +50 ps target. It still
+needs board tests.
+
+### Shared 65816 cache
+
+Vivado 2025.2 XSim ran the same 15,000 ROM 01 opcodes with a 975 ns
+PHI0 period. Both runs ended at `$FF/B670` after 46,504 guest cycles.
+All 36,827 valid cycles matched byte for byte, including address, data,
+R/W, VPA, VDA and vector state.
+
+| IIgs boot metric | `78fec38` | Shared accelerator |
+| --- | ---: | ---: |
+| Elapsed time | 73.047 ms | 32.217 ms |
+| Physical transfers | 7,983 | 7,983 |
+| Physical bank selects | 1,993 | 571 |
+| Local CPU ROM reads | 0 | 28,835 |
+| Local internal cycles | 0 | 9,677 |
+
+The CPU can now finish a fixed ROM hit without a request to the fabric.
+For mapped motherboard I/O it can also keep the current DMA bank.
+The 2 KiB controller ROM cache supplied the other nine ROM hits.
+To repeat, run `python scripts/test_gs_dma_probe.py --phi975 --trace --rom01 <private-dump> --rom-opcodes 15000`
+with a local 128 KiB ROM 01 dump in FF, FE order.
+
+A separate //e TURBO simulation ran 45,647 warm Mandelbrot opcodes.
+The 65816 took 1.954 ms, down from 2.110 ms. Blocking ROM requests
+fell from 8,393 to 5,560. The 65C02 took 1.183 ms in both runs.
+These times cover the sampled loop only.
+
+Out-of-context synthesis for the same XC7Z020-2 summed the three
+modules below. The total fell by 597 LUTs and 1,233 registers.
+Block RAM stayed at 74.5 tiles across these modules. Top-level
+placement and optimization can change those counts.
+
+| Module | LUTs before | LUTs after | Registers before | Registers after |
+| --- | ---: | ---: | ---: | ---: |
+| `vtw_core_top` | 8,538 | 7,863 | 5,318 | 4,081 |
+| `apple_gs_boot_master` | 464 | 533 | 235 | 236 |
+| `apple_gs_smartport_dma` | 130 | 139 | 74 | 77 |
+
+### SmartPort with and without vTW
+
+The B1 connector simulation in `python scripts/test_slot7_pads.py`
+checks both directions through the production FIFO and pin controls.
+With vTW off and continuous polls, each block took 537 PHI0 cycles
+(524 microseconds) in eight bursts. The guest test includes startup,
+a short bank and command sequence, polling and stop. It took 765
+cycles each way. The two tests have different start and stop points.
+
+In the separate IIgs boot fixture, the production slot ROM read ProDOS
+block zero. At 975 ns per PHI0, time from the CTRL command to the first
+opcode at `$0801` fell from 19.855 ms with the byte loop to 1.260 ms
+with DMA. The DMA portion took 816 microseconds. A bad RAM select after
+91 bytes cancelled the copy. The ROM retried with the byte loop and
+all 512 bytes matched the disk image.
+
+The ONE//e TURBO copy test took 7.048 ms for the ROM byte loop to
+`$9000` at 7.5 ns per fabric clock. That test shares the fabric clock
+with the CPU. It bypasses the normal direct shadow RAM transfer.
+None of these tests measures sustained file throughput or SD latency.
+BenchmarkeD runs only on the IIgs. Repeat the tests below on the same
+IIgs and media with vTW off and on. Record the ROM version and installed
+RAM for each run. Use a separate ProDOS block test for the //e.
+
 ## ROM 01 bench and timing results, 12 December 2026
 
 ### Native SmartPort baseline

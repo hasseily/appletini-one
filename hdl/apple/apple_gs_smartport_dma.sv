@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-// Native IIgs block copy. The slot ROM selects bank zero and polls $CFF5
+// Both IIgs CPUs use this block copy. The slot ROM selects bank zero and polls $CFF5
 // with interrupts masked. Take the bus only on that slow read. Return it
 // after 64 bytes and wait for a fresh CPU poll before each new burst.
 module apple_gs_smartport_dma (
@@ -9,6 +9,13 @@ module apple_gs_smartport_dma (
     input  logic                   allowed,
     input  globals::AppleBus_read  bus_in,
     input  logic                   data_tick,
+    // vTW already owns B1. Borrow one parked bank-zero interval,
+    // without requesting a second grant or driving a second bus.
+    input  logic                   guest,
+    input  logic                   guest_zero,
+    input  logic                   guest_grant,
+    output logic                   guest_request,
+    output logic                   guest_copy,
     input  logic                   start,
     input  logic                   poll,
     input  logic                   to_ram,
@@ -30,7 +37,8 @@ module apple_gs_smartport_dma (
     logic [8:0] index_q;
     logic [7:0] sample_q;
     logic [11:0] timeout_q;
-    logic bank_zero_q;
+    logic bank_zero_q, guest_q;
+    wire bank_ok = guest ? guest_zero : bank_zero_q;
     wire fall = phi_q && !bus_in.phi0;
     wire rise = !phi_q && bus_in.phi0;
     wire sample_ok = bus_in.m2sel && bus_in.addr == cursor_q &&
@@ -40,7 +48,7 @@ module apple_gs_smartport_dma (
     // Require a fresh bank selection for each command. A later bank
     // change during handback cancels the rest of the block.
     always_ff @(posedge clk) begin
-        if (!rstn || !allowed || !bus_in.res || finished)
+        if (!rstn || guest || !allowed || !bus_in.res || finished)
             bank_zero_q <= 0;
         else if (bus_in.data_en && !bus_in.m2sel && !bus_in.rw &&
                  bus_in.addr == 16'hC037)
@@ -68,34 +76,48 @@ module apple_gs_smartport_dma (
         write_data <= payload;
         if (!rstn || !bus_in.res) begin
             state_q <= IDLE;
+            guest_request <= 0;
+            guest_copy <= 0;
             request_q <= 0;
             drive_q <= 0;
             write_cycle <= 0;
         end else begin
             case (state_q)
                 IDLE: if (start) begin
+                    guest_q <= guest;
                     cursor_q <= base;
                     index_q <= 0;
                     to_ram_q <= to_ram;
                     timeout_q <= '1;
                     complete_q <= 0;
-                    if (allowed && bank_zero_q && base >= 16'h0200 && base <= 16'hBE00)
+                    if (allowed && bank_ok && base >= 16'h0200 && base <= 16'hBE00)
                         state_q <= REQUEST;
                     else
                         state_q <= DONE;
                 end
                 REQUEST: begin
-                    timeout_q <= timeout_q - 1'b1;
-                    if (request_q && !bus_in.b1_dma_wait) begin
+                    // Guest opcode fetches and a native bank handback can
+                    // span more than the native 4096 fabric clocks. Allow
+                    // two 128-PHI0 grant intervals for the guest poll.
+                    if (!guest_q || fall) timeout_q <= timeout_q - 1'b1;
+                    if (guest_request && guest_grant && fall) begin
+                        guest_copy <= 1;
+                        write_cycle <= to_ram_q;
+                        sampled_q <= 0;
+                        state_q <= COPY;
+                    end else if (request_q && !bus_in.b1_dma_wait) begin
                         drive_q <= 1;
                         sampled_q <= 0;
                         state_q <= PARK_IN;
-                    end else if (timeout_q == 0 || (request_q && rise)) begin
+                    end else if ((guest_q ? timeout_q[7:0] == 0 : timeout_q == 0) ||
+                                 (request_q && rise)) begin
                         request_q <= 0;
+                        guest_request <= 0;
                         state_q <= DONE;
                     end else if (poll && !bus_in.m2sel && bus_in.rw &&
                                  bus_in.addr == 16'hCFF5)
-                        request_q <= 1;
+                        if (guest_q) guest_request <= 1;
+                        else request_q <= 1;
                 end
                 PARK_IN: begin
                     if (data_tick) sampled_q <= 1;
@@ -124,6 +146,8 @@ module apple_gs_smartport_dma (
                         index_q <= index_q + 1'b1;
                         if (!valid_byte || &index_q[5:0]) begin
                             write_cycle <= 0;
+                            guest_copy <= 0;
+                            guest_request <= 0;
                             last_q <= !valid_byte || &index_q;
                             complete_q <= valid_byte && &index_q;
                             state_q <= PARK_OUT;
@@ -142,11 +166,14 @@ module apple_gs_smartport_dma (
                 end
                 default: state_q <= IDLE;
             endcase
-            if (busy && !finished && (!allowed || !bank_zero_q ||
+            if (busy && !finished && (!allowed || !bank_ok || guest_q != guest ||
+                (guest_q && bus_in.b1_dma_abort) || (guest_copy && (!guest_grant || bus_in.b1_dma_wait)) ||
                 (request_q && bus_in.b1_dma_abort) || (drive_q && bus_in.b1_dma_wait))) begin
                 request_q <= 0;
                 drive_q <= 0;
                 write_cycle <= 0;
+                guest_request <= 0;
+                guest_copy <= 0;
                 step <= 0;
                 complete_q <= 0;
                 state_q <= DONE;

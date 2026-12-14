@@ -103,9 +103,12 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     always @(negedge clk) begin
         if (reset_n && card.pct_ab_write.wr_addr_rw_en !== 1'b0)
             $fatal(1, "PC Transporter cannot drive the slot 5 address bus");
-        if (reset_n && {card.onee_addr_q,card.onee_data_q,card.onee_dma_q,card.onee_rdy_q}
-                       !== {4{card.physical_bus_isolate}})
-            $fatal(1, "ONE//e pad state changed on a different edge");
+        if ({card.onee_addr_q, card.onee_data_q, card.onee_dma_q, card.onee_rdy_q,
+             card.onee_bus_q, card.onee_vtw_q} !== {6{card.physical_bus_isolate}})
+            $fatal(1, "ONE//e isolation copies changed on a different edge");
+        if (card.vtw_enable_eff !== (card.vtw_ctrl_q[0] && (card.onee_enable_effective ||
+                                     (!card.physical_bus_isolate && card.vtw_machine_ok_q))))
+            $fatal(1, "vTW enable differs from the guard decision");
         if (card.physical_bus_output_isolate !==
             (card.physical_bus_fault_isolate || !card.rstn[1] || !card.rstn[2] || !valid || park))
             $fatal(1, "Connector isolation changed relative to ID and park");

@@ -818,11 +818,9 @@ module apple_top(
     // independent of the fabric resets while both PS cores start.
     wire physical_bus_fault_isolate = physical_bus_isolate ||
         boot_menu_machine_id_fault || boot_menu_iigs_policy_fault;
-    wire physical_bus_output_isolate = physical_bus_fault_isolate ||
-        !rstn[1] || !rstn[2] || board_pad_isolate;
 
     // Use the same write, clear priority and clock edge for the request
-    // and the pad copies. Only bit 0 of the low byte accepts writes.
+    // and each isolation copy. Only bit 0 of the low byte accepts writes.
     wire onee_request_write = as_client.awvalid &&
         as_common.awaddr == CARD_CTRL_REG_ONEE && as_common.wstrb[0];
     wire onee_request_next = rstn[3] && !onee_activity_lockout &&
@@ -832,17 +830,24 @@ module apple_top(
     (* DONT_TOUCH = "TRUE" *) logic onee_data_q = 1'b0;
     (* DONT_TOUCH = "TRUE" *) logic onee_dma_q = 1'b0;
     (* DONT_TOUCH = "TRUE" *) logic onee_rdy_q = 1'b0;
+    // Keep the guard's request/select/hold OR off the bus arbitration and
+    // vTW Disk II paths. Sampling physical_bus_isolate here would be late.
+    (* DONT_TOUCH = "TRUE" *) logic onee_bus_q = 1'b0;
+    (* DONT_TOUCH = "TRUE" *) logic onee_vtw_q = 1'b0;
     always_ff @(posedge clk) begin
         onee_request_q <= onee_request_next;
         onee_addr_q <= onee_pad_next;
         onee_data_q <= onee_pad_next;
         onee_dma_q <= onee_pad_next;
         onee_rdy_q <= onee_pad_next;
+        onee_bus_q <= onee_pad_next;
+        onee_vtw_q <= onee_pad_next;
     end
 
     // Keep every fault, reset and board inhibit live between clock edges.
     wire pad_inhibit = boot_menu_machine_id_fault || boot_menu_iigs_policy_fault ||
         !rstn[1] || !rstn[2] || board_pad_isolate;
+    wire physical_bus_output_isolate = onee_bus_q || pad_inhibit;
     wire addr_isolate = onee_addr_q || pad_inhibit;
     wire data_isolate = onee_data_q || pad_inhibit;
     wire dma_isolate  = onee_dma_q  || pad_inhibit;
@@ -2671,7 +2676,7 @@ module apple_top(
             vtw_machine_ok_q       <= 1'b0;
             vtw_host_is_iiplus_q   <= 1'b0;
         end
-        else if (!vtw_machine_ok_q && !physical_bus_isolate) begin
+        else if (!vtw_machine_ok_q && !onee_vtw_q) begin
             if (machine_is_iiplus) begin
                 vtw_machine_ok_q       <= 1'b1;
                 vtw_host_is_iiplus_q   <= 1'b1;
@@ -2699,7 +2704,7 @@ module apple_top(
     // run.
     assign vtw_enable_eff = vtw_ctrl_q[0] &&
         (onee_enable_effective ||
-         (!physical_bus_isolate && vtw_machine_ok_q));
+         (!onee_vtw_q && vtw_machine_ok_q));
     // The config menu uses the vTW pause bit to hold a live ONE//e machine.
     // Export a mute only for that stand-alone case; a normal card-mode vTW
     // pause must not silence audio from the physical Apple. Register this

@@ -764,8 +764,26 @@ void config_menu_draw_transwarp(uint16_t *fb,
                             iigs ? "Accelerate the Apple IIgs" : "Accelerate the Apple II");
     }
     if (iigs && !onee_running) {
-        hgr_draw_value_item_dimmed(fb, x, y + row_h, option_w, 0U, "Speed", "GS cached");
-        hgr_draw_value_item_dimmed(fb, option_x2, y + row_h, option_w2, 0U, "CPU", "65816");
+        const uint8_t can_edit = menu->vtw_enabled && !menu->usb_owned &&
+                                 boot_menu_service_gs_ram_available();
+        const uint8_t local = menu->vtw_iigs_ram != GS_RAM_MOTHERBOARD;
+        const char *size = menu->vtw_iigs_ram == GS_RAM_14MB ? "Appletini 14 MB" :
+                           menu->vtw_iigs_ram == GS_RAM_8MB ? "Appletini 8 MB" : "Motherboard";
+        const char *mirror = "Mirror video RAM to motherboard";
+        if (can_edit)
+            hgr_draw_value_item(fb, x, y + row_h, option_w,
+                                menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_RAM, "Fast RAM", size);
+        else
+            hgr_draw_value_item_dimmed(fb, x, y + row_h, option_w, 0U, "Fast RAM", size);
+        if (can_edit && local)
+            hgr_draw_check_item(fb, x, y + 2 * row_h, w,
+                                menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_MIRROR,
+                                menu->vtw_iigs_video_mirror, mirror);
+        else
+            hgr_draw_check_item_dimmed(fb, x, y + 2 * row_h, w, 0U,
+                                       !local || menu->vtw_iigs_video_mirror, mirror);
+        hgr_draw_value_item_dimmed(fb, x, y + 3 * row_h, option_w, 0U, "Speed", "GS cached");
+        hgr_draw_value_item_dimmed(fb, option_x2, y + 3 * row_h, option_w2, 0U, "CPU", "65816");
         return;
     }
     hgr_draw_value_item(fb, x, y + row_h, option_w,

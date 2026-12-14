@@ -25,6 +25,8 @@
 #define BOOT_MENU_REG_REBOOT           (BOOT_MENU_MMIO_BASE + 0x24U)
 #define BOOT_MENU_REBOOT_KEY           0x424F4F54UL
 #define BOOT_MENU_GS_VTW_SIGNATURE     0x47000000UL
+#define BOOT_MENU_GS_FAST_RAM          (1UL << 5)
+#define BOOT_MENU_GS_PRIVATE_VIDEO     (1UL << 6)
 /* Read side of the C8 patch port. The boot ROM publishes the IIgs $C02D
  * slot-owner byte here; writes still patch the C8 ROM as before. */
 #define BOOT_MENU_REG_IIGS_SLOT_CONFIG (BOOT_MENU_MMIO_BASE + 0x1CU)
@@ -58,6 +60,7 @@
 static uint8_t g_boot_menu_open_reported = 0U;
 static uint8_t g_vtw_boot_rom_installed;
 static uint8_t g_gs_boot_rom_installed;
+static uint8_t g_gs_ram_options;
 static uint8_t g_vtw_boot_gate_armed;
 static uint8_t g_native_boot_policy_pending;
 static uint8_t g_native_c3_select = 0xFFU;
@@ -251,6 +254,7 @@ void boot_menu_service_init(void)
     g_boot_menu_open_reported = 0U;
     g_vtw_boot_rom_installed = 0U;
     g_gs_boot_rom_installed = 0U;
+    g_gs_ram_options = 0U;
     g_vtw_boot_gate_armed = 0U;
     g_native_boot_policy_pending = 0U;
     g_native_c3_select = 0xFFU;
@@ -338,8 +342,33 @@ void boot_menu_service_install_vtw_boot_gate(uint8_t armed)
 
 void boot_menu_service_set_gs_vtw(uint8_t enabled)
 {
-    if (g_gs_boot_rom_installed != 0U)
-        REG_WRITE(BOOT_MENU_REG_GS_VTW, enabled != 0U ? 1U : 0U);
+    if (g_gs_boot_rom_installed != 0U) {
+        uint32_t control = 0U;
+        if (enabled != 0U) {
+            control = 1U;
+            if (REG_READ(BOOT_MENU_REG_GS_VTW) & BOOT_MENU_GS_FAST_RAM)
+                control |= g_gs_ram_options;
+        }
+        REG_WRITE(BOOT_MENU_REG_GS_VTW, control);
+    }
+}
+
+void boot_menu_service_set_gs_ram(uint8_t mode, uint8_t mirror)
+{
+    /* A saved profile can load before the slot ROM or host ID is ready. */
+    g_gs_ram_options = 0U;
+    if (mode == GS_RAM_8MB || mode == GS_RAM_14MB) {
+        g_gs_ram_options = (uint8_t)(mode << 3);
+        if (!mirror) g_gs_ram_options |= BOOT_MENU_GS_PRIVATE_VIDEO;
+    }
+    if (g_gs_boot_rom_installed)
+        boot_menu_service_set_gs_vtw(REG_READ(BOOT_MENU_REG_GS_VTW) & 1U);
+}
+
+uint8_t boot_menu_service_gs_ram_available(void)
+{
+    return boot_menu_service_gs_vtw_available() &&
+           (REG_READ(BOOT_MENU_REG_GS_VTW) & BOOT_MENU_GS_FAST_RAM) != 0U;
 }
 
 uint8_t boot_menu_service_gs_vtw_available(void)

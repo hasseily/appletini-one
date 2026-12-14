@@ -3,6 +3,7 @@
 #include <string.h>
 #include "config_menu_internal.h"
 #include "card_control_regs.h"
+#include "boot_menu_service.h"
 
 static uint8_t host, dimmed;
 static unsigned draws, saves, requests;
@@ -11,7 +12,12 @@ static vtw_cpu_t g_requested_cpu, g_active_cpu;
 static uint8_t g_boot_menu_speed_hold, g_ignore_c074, g_disable_fuse;
 static uint8_t g_iiplus_buttons_real;
 static uint8_t g_disable_disk2_accel, g_onee_pause_requested;
-static uint8_t boot_menu_service_machine_mode(void) { return host; }
+static uint8_t b1, ram, mirror, ram_dim, mirror_dim, mirror_checked;
+static const char *ram_label;
+uint8_t boot_menu_service_machine_mode(void) { return host; }
+uint8_t boot_menu_service_gs_vtw_available(void) { return b1; }
+uint8_t boot_menu_service_gs_ram_available(void) { return b1; }
+void boot_menu_service_set_gs_ram(uint8_t mode, uint8_t video) { ram = mode; mirror = video; }
 static unsigned vtw_eff_mode(void) { return 0; }
 static unsigned vtw_eff_divider(void) { return 0; }
 
@@ -23,11 +29,24 @@ static void capture_row(const char *label, const char *value, uint8_t disabled)
         cpu_label = value;
         dimmed = disabled;
     }
+    if (strcmp(label, "Fast RAM") == 0) {
+        ram_label = value;
+        ram_dim = disabled;
+    }
+}
+static void capture_check(const char *label, uint8_t checked, uint8_t disabled) {
+    if (strcmp(label, "Mirror video RAM to motherboard") == 0) {
+        mirror_dim = disabled;
+        mirror_checked = checked;
+    }
 }
 #define hgr_draw_value_item(f,x,y,w,s,l,v) capture_row((l),(v),0)
 #define hgr_draw_value_item_dimmed(f,x,y,w,s,l,v) capture_row((l),(v),1)
-#define hgr_draw_check_item(...) ((void)0)
-#define hgr_draw_check_item_dimmed(...) ((void)0)
+#define hgr_draw_check_item(f,x,y,w,s,c,l) capture_check((l),(c),0)
+#define hgr_draw_check_item_dimmed(f,x,y,w,s,c,l) capture_check((l),(c),1)
+#define hgr_draw_item(...) ((void)0)
+#define vtw_key_name(...) "key"
+#define config_menu_usb_binding_source_text(...) "key"
 #define cmui_caption(...) ((void)0)
 #define config_menu_phasor_slot_enabled(m,s) 0
 #define config_menu_vtw_speed_label(m) "1 MHz"
@@ -81,6 +100,33 @@ int main(void)
     assert(saves == previous_saves && requests == previous_requests);
     assert(menu.vtw_cpu == VTW_CPU_65C02 && g_requested_cpu == VTW_CPU_65C02);
     assert((vtw_ctrl_value(1,1,0) & CARD_CTRL_VTW_CTRL_65C02_BIT) == 0);
+    assert(ram_dim && mirror_dim && mirror_checked);
+    menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_RAM;
+    menu.vtw_enabled = 1;
+    menu.vtw_iigs_video_mirror = 1;
+    config_menu_adjust_gs_ram(&menu, 1);
+    assert(saves == previous_saves);
+    b1 = 1;
+    check_row(&menu, "65816", 1);
+    assert(!ram_dim && !strcmp(ram_label,"Motherboard") && mirror_dim);
+    config_menu_adjust_gs_ram(&menu, 1);
+    check_row(&menu, "65816", 1);
+    assert(ram == GS_RAM_8MB && !strcmp(ram_label,"Appletini 8 MB") && !mirror_dim && mirror_checked);
+    config_menu_adjust_gs_ram(&menu, 1);
+    menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_MIRROR;
+    config_menu_adjust_gs_ram(&menu, 1);
+    check_row(&menu, "65816", 1);
+    assert(ram == GS_RAM_14MB && !strcmp(ram_label,"Appletini 14 MB") && !mirror && !mirror_checked);
+    menu.usb_owned = 1;
+    config_menu_adjust_gs_ram(&menu, 1);
+    assert(!mirror && saves == previous_saves + 3);
+    menu.usb_owned = 0;
+    menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_RAM;
+    config_menu_adjust_gs_ram(&menu, 1);
+    check_row(&menu, "65816", 1);
+    assert(!ram && mirror_dim && mirror_checked);
+    config_menu_adjust_gs_ram(&menu, -1);
+    assert(ram == GS_RAM_14MB && !mirror);
     check_row(&menu, "65816", 1);
     host = CARD_MACHINE_MODE_IIE;
     check_row(&menu, "65C02", 0);

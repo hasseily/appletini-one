@@ -96,6 +96,7 @@ module boot_menu_card (
     // its bus path alone so other code can use it as intended.
     localparam int unsigned C8_ROM_BYTES = 512;
     logic [7:0] slot_c8_rom [0:C8_ROM_BYTES-1];
+    localparam logic [7:0] BM_REG_REBOOT = 8'h09;
     localparam logic [7:0] BM_REG_GS_VTW = 8'h08;
     logic [7:0] gs_slot_rom [0:127];
     logic gs_enabled_q, gs_redirect_q, gs_takeover_q;
@@ -257,6 +258,7 @@ module boot_menu_card (
         disk2_enabled &&
         ((slot7_mode_q == SLOT_MODE_SMARTPORT) ||
          (handoff_pending_q && handoff_disk2 && handoff_entry_read));
+    wire allow_reboot = !iigs_policy_fault && machine_id_q >= 1 && machine_id_q <= 3;
     assign apple_reset_release = !apple_res_prev_q && ab_read.res;
     assign pop_key = as_client.awvalid &&
                      (as_common.awaddr == BM_REG_CONTROL) &&
@@ -872,6 +874,14 @@ module boot_menu_card (
             // Apple in reset; otherwise cold-boot config writes are lost.
             if (as_client.awvalid) begin
                 case (as_common.awaddr)
+                    // Explicit PS cold boot only. A plain RESET preserves
+                    // the storage handoff, including on a floating II+ port.
+                    BM_REG_REBOOT: if (!ab_read.res && (&as_common.wstrb) &&
+                        as_common.wdata == 32'h424F4F54 && allow_reboot) begin
+                        slot7_mode_q <= SLOT_MODE_BOOTMENU;
+                        handoff_pending_q <= 1'b0;
+                        oa_window_q <= 1'b0;
+                    end
                     BM_REG_GS_VTW: if (as_common.wstrb[0]) gs_enabled_q <= as_common.wdata[0];
                     BM_REG_TIMEOUT_TICKS: begin
                         timeout_ticks_q <= globals::apply_wstrb(
@@ -901,6 +911,9 @@ module boot_menu_card (
 
     always_comb begin
         case (axi_read_addr_q)
+            BM_REG_REBOOT: as_client.rdata = allow_reboot ?
+                (32'h424F4F54 | {31'd0, !ab_read.res &&
+                    slot7_mode_q == SLOT_MODE_BOOTMENU && !handoff_pending_q}) : 32'd0;
             BM_REG_GS_VTW: as_client.rdata = {8'h47, 21'd0, gs_vtw_available, gs_vtw_busy, gs_enabled_q};
             BM_REG_STATUS:        as_client.rdata = status_word;
             BM_REG_TIMEOUT_TICKS: as_client.rdata = timeout_ticks_q;

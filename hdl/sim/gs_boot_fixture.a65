@@ -7,6 +7,72 @@
     jml $FFF804
     clc
     xce
+.ifdef FAST
+    ; Exercise the sizing operand fetches in both banks. The same bytes
+    ; read as data must still be the original $7F/$60.
+    jsl $FF0301
+    sta $0320
+    jsl $FC030A
+    cmp $0320
+    jne failed
+    lda f:$FF0302
+    cmp #$7F
+    jne failed
+    lda f:$FC0325
+    cmp #$60
+    jne failed
+    lda #$5A
+    sta f:$7FFFFF
+    lda $0320
+    cmp #$DF
+    bne no_high
+    lda #$C3
+    sta f:$DFFFFF
+    lda #$A5
+    sta f:$800000
+    lda f:$DFFFFF
+    cmp #$C3
+    jne failed
+    lda f:$800000
+    cmp #$A5
+    jne failed
+no_high:
+    lda f:$7FFFFF
+    cmp #$5A
+    jne failed
+    ; LC writes, read-only selection, and both aliases in flat RAM.
+    lda $C083
+    lda $C083
+    lda #$52
+    sta $D100
+    lda $C08B
+    lda $C08B
+    lda #$51
+    sta $D100
+    lda $C080
+    stz $D100
+    lda $D100
+    cmp #$52
+    jne failed
+    lda #$40
+    sta $C035
+    lda $C100
+    cmp #$52
+    jne failed
+    lda $D100
+    cmp #$51
+    jne failed
+    lda #0
+    sta f:$E0C035
+    lda $C082
+    ; Use the same IRQ/NMI handlers as the physical RAM fixture.
+    ldx #11
+copy_handlers:
+    lda f:$FF0000+handlers,x
+    sta $0460,x
+    dex
+    bpl copy_handlers
+.endif
     ldx #ram_test_end-ram_test-1
 copy_ram_test:
     lda f:$FF0000+ram_test,x
@@ -14,7 +80,11 @@ copy_ram_test:
     dex
     bpl copy_ram_test
     jsl $001A00
+.ifdef FAST
+    cmp #$72
+.else
     cmp #$94
+.endif
     jne failed
     ldx #expansion_end-expansion_loop-1
 copy_expansion:
@@ -109,6 +179,21 @@ doc_poll:
     cmp #$79
     jne failed
     sta f:$E0C002
+.ifdef FAST
+    ; Compare the same 1 KiB HGR fill on the two video paths.
+    ldx #0
+fill_hgr:
+    txa
+    sta $2000,x
+    sta $2100,x
+    sta $2200,x
+    sta $2300,x
+    inx
+    bne fill_hgr
+    lda f:$E023FE
+    cmp #$FE
+    jne failed
+.endif
     lda #$72
     sta f:$002400
     lda #$02
@@ -121,6 +206,18 @@ doc_poll:
     lda f:$002400
     cmp #$35
     jne failed
+.ifdef FAST
+    lda #$35
+    sta f:$E00400
+    lda f:$E00400
+    cmp #$35
+    jne failed
+    lda #$7B
+    sta f:$E19E00
+    lda f:$E19E00
+    cmp #$7B
+    jne failed
+.endif
     lda f:$00C700                 ; internal ROM still selected
     cmp #$42
     jne failed
@@ -137,6 +234,28 @@ wait_nmi:
     sei
     lda f:$E0C082
     sta f:$E0C006
+.ifdef FAST
+    ; Transfer a private buffer to the SmartPort block engine. The
+    ; physical RAM at these addresses still contains zeroes.
+    lda #$5C
+    sta $1000
+    lda #$81
+    sta $1040
+    lda #$DA
+    sta $11FF
+    lda $C700
+    stz $C037
+    stz $CFF3
+    lda #$10
+    sta $CFF4
+    lda #$D2
+    sta $CFF5
+wait_save:
+    lda $CFF5
+    bmi wait_save
+    cmp #1
+    jne failed
+.endif
     sec
     xce
     ldx #$FF
@@ -171,3 +290,7 @@ again:
     bne again
     rtl
 expansion_end:
+.ifdef FAST
+handlers:
+    .byte $EE,0,3,$40,0,0,0,0,$EE,1,3,$40
+.endif

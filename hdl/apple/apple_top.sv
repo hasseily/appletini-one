@@ -1259,6 +1259,10 @@ module apple_top(
     logic                                     vtw_video_sync_active;
     logic                                     vtw_video_sync_ramwrt;
     logic                                     vtw_video_sync_page2;
+    wire gs_video_valid, gs_video_ready, gs_video_local, gs_private_video;
+    wire [16:0] gs_video_addr;
+    wire [7:0] gs_video_data;
+    wire gs_sp_guest_copy;
     globals::SoftSwitchState                  capture_sss;
     logic                                     overlay_devsel_enabled;
     logic                                     overlay_capture_armed;
@@ -1318,6 +1322,8 @@ module apple_top(
         .direct_data(vtw_video_record_data),
         .direct_ready(vtw_video_record_ready),
         .direct_hold(egress_ring_busy),
+        .gs_video_valid, .gs_video_addr, .gs_video_data, .gs_video_ready,
+        .gs_video_dma(gs_sp_guest_copy),
         .suppress_bus_writes(vtw_video_direct_active),
         .cycle_capture_data(cycle_capture_data_internal),
         .cycle_capture_rd_en(cycle_capture_rd_en_internal),
@@ -1439,9 +1445,21 @@ module apple_top(
     wire gs_boot_busy, gs_boot_run, gs_boot_ack, gs_boot_write, gs_boot_finished, gs_vector_n;
     wire [7:0] gs_boot_rdata, gs_boot_wdata;
     wire [31:0] gs_boot_status, gs_boot_fetch, gs_boot_count;
+    wire [1:0] gs_ram_mode;
+    wire gs_fast_enabled, gs_fast_extended;
+    wire gs_sh_en, gs_sh_we, gs_sh_word_we;
+    wire [16:0] gs_sh_addr;
+    wire [7:0] gs_sh_wdata;
+    wire gs_line_valid, gs_line_rw;
+    wire [23:0] gs_line_addr;
+    wire [63:0] gs_line_wdata;
+    wire gs_fast_owner = gs_boot_busy && gs_fast_enabled;
+    wire [7:0] vtw_sh_rdata;
+    wire vtw_rw_req_ready, vtw_rw_resp_valid;
+    wire [63:0] vtw_rw_resp_rline;
     globals::AppleBus_write gs_sp_bus;
     wire gs_sp_start, gs_sp_poll, gs_sp_to_ram, gs_sp_busy, gs_sp_finished;
-    wire gs_sp_guest_zero, gs_sp_guest_grant, gs_sp_guest_request, gs_sp_guest_copy;
+    wire gs_sp_guest_zero, gs_sp_guest_grant, gs_sp_guest_request;
     wire gs_sp_success, gs_sp_step, gs_sp_write;
     wire [15:0] gs_sp_base;
     wire [7:0] gs_sp_payload, gs_sp_byte, gs_sp_wdata;
@@ -1510,6 +1528,8 @@ module apple_top(
         .clk(clk), .rstn(rstn[1] && rstn[2]), .allowed(gs_sp_available),
         .bus_in(physical_ab_read), .data_tick(physical_data_tick),
         .guest(gs_boot_busy), .guest_zero(gs_sp_guest_zero), .guest_grant(gs_sp_guest_grant),
+        .guest_local(gs_fast_owner), .guest_byte(vtw_sh_rdata),
+        .guest_private_video(gs_video_local),
         .guest_request(gs_sp_guest_request), .guest_copy(gs_sp_guest_copy),
         .start(gs_sp_start), .poll(gs_sp_poll), .to_ram(gs_sp_to_ram),
         .base(gs_sp_base), .payload(gs_sp_payload),
@@ -1518,6 +1538,16 @@ module apple_top(
         .bus_out(gs_sp_bus), .write_cycle(gs_sp_write), .write_data(gs_sp_wdata)
     );
     apple_gs_boot_master gs_boot_master_i (
+        .private_video(gs_private_video), .video_local(gs_video_local),
+        .bank_latch(native_gs_c029[0]), .sp_to_ram(gs_sp_to_ram),
+        .video_valid(gs_video_valid), .video_addr(gs_video_addr),
+        .video_data(gs_video_data), .video_ready(gs_video_ready),
+        .ram_mode(gs_ram_mode), .fast_enabled(gs_fast_enabled), .fast_extended(gs_fast_extended),
+        .sh_en(gs_sh_en), .sh_we(gs_sh_we), .sh_word_we(gs_sh_word_we),
+        .sh_addr(gs_sh_addr), .sh_wdata(gs_sh_wdata), .sh_rdata(vtw_sh_rdata),
+        .line_valid(gs_line_valid), .line_rw(gs_line_rw), .line_addr(gs_line_addr),
+        .line_wdata(gs_line_wdata), .line_accept(vtw_rw_req_ready),
+        .line_done(vtw_rw_resp_valid), .line_rdata(vtw_rw_resp_rline),
         .clk(clk), .rstn(rstn[1]), .start(gs_boot_start), .stop(gs_boot_stop),
         .allowed(gs_probe_allowed && !vtw_enable_eff), .bus_in(physical_ab_read),
         .data_tick(physical_data_tick),
@@ -1801,9 +1831,6 @@ module apple_top(
     logic        vtw_rw_req_rw;
     logic [23:0] vtw_rw_req_addr;
     logic [63:0] vtw_rw_req_wline;
-    logic        vtw_rw_req_ready;
-    logic        vtw_rw_resp_valid;
-    logic [63:0] vtw_rw_resp_rline;
 
     psram_simple psram_simple_i (
         .clk(clk),
@@ -1811,7 +1838,7 @@ module apple_top(
         .ab_read(data_phase_ab_read),
         .sss(sss),
         .aux_provide_en(aux_provide_en_q),
-        .vtw_bus_owned(vtw_bus_owned),
+        .vtw_bus_owned(vtw_bus_owned || gs_fast_owner),
         .ab_write(brain_transplant_write),
         .dma_line_addr(mc_dma_line_addr),
         .dma_rw(mc_dma_rw),
@@ -1820,10 +1847,10 @@ module apple_top(
         .dma_ready(mc_dma_ready),
         .dma_rdata(mc_dma_rdata),
         .dma_rvalid(mc_dma_rvalid),
-        .vtw_valid(vtw_rw_req_valid),
-        .vtw_rw(vtw_rw_req_rw),
-        .vtw_addr(vtw_rw_req_addr),
-        .vtw_wline(vtw_rw_req_wline),
+        .vtw_valid(gs_fast_owner ? gs_line_valid : vtw_rw_req_valid),
+        .vtw_rw(gs_fast_owner ? gs_line_rw : vtw_rw_req_rw),
+        .vtw_addr(gs_fast_owner ? gs_line_addr : vtw_rw_req_addr),
+        .vtw_wline(gs_fast_owner ? gs_line_wdata : vtw_rw_req_wline),
         .vtw_ready(vtw_rw_req_ready),
         .vtw_rvalid(vtw_rw_resp_valid),
         .vtw_rline(vtw_rw_resp_rline),
@@ -2509,6 +2536,8 @@ module apple_top(
 
     boot_menu_card boot_menu_card_i (
         .gs_vtw_available(gs_probe_host_ok), .gs_vtw_busy(gs_boot_busy),
+        .gs_ram_mode(gs_ram_mode),
+        .gs_private_video(gs_private_video),
         .gs_vtw_launch(gs_menu_launch),
         .accelerator_owns_bus(vtw_bus_owned && !onee_enable_effective),
         .clk(clk),
@@ -2566,7 +2595,6 @@ module apple_top(
     logic [31:0] vtw_ctrl_q;
     logic [31:0] vtw_slowdown_q;   // [9:0] region enables, [31:16] duration
     logic [17:0] vtw_sh_addr_q;
-    logic [7:0]  vtw_sh_rdata;
     logic [31:0] vtw_sh_rdata32;
     logic        vtw_sh_word_we;
     logic [31:0] vtw_sh_wdata32;
@@ -2911,6 +2939,7 @@ module apple_top(
     vtw_core_top vtw_core_top_i (
         .gs_test_run((gs_cpu_run || gs_boot_run) && gs_probe_allowed && !vtw_enable_eff),
         .gs_boot_run(gs_boot_run), .gs_disk_timing(gs_disk_timing), .gs_vector_n(gs_vector_n),
+        .gs_extended(gs_fast_extended),
         .gs_test_valid(gs_cpu_valid), .gs_test_rw(gs_cpu_rw),
         .gs_test_vpa(gs_cpu_vpa), .gs_test_vda(gs_cpu_vda), .gs_test_active(gs_cpu_active),
         .gs_test_addr(gs_cpu_addr), .gs_test_wdata(gs_cpu_wdata),
@@ -3001,14 +3030,14 @@ module apple_top(
         .sp_resp_valid(vtw_sp_resp_valid),
         .sp_resp_rdata(vtw_sp_resp_rdata),
         .sp_sss_snapshot(vtw_sp_sss_snapshot),
-        .sh_en(vtw_copy_busy ? vtw_copy_sh_en : vtw_sh_port_en),
-        .sh_addr(vtw_copy_busy ? vtw_copy_sh_addr : vtw_sh_addr_q),
-        .sh_we(vtw_copy_busy ? vtw_copy_sh_we : vtw_sh_port_we),
-        .sh_wdata(vtw_copy_busy ? vtw_copy_sh_wdata[7:0] : vtw_sh_port_wdata),
+        .sh_en(gs_fast_owner ? gs_sh_en : vtw_copy_busy ? vtw_copy_sh_en : vtw_sh_port_en),
+        .sh_addr(gs_fast_owner ? {1'b0, gs_sh_addr} : vtw_copy_busy ? vtw_copy_sh_addr : vtw_sh_addr_q),
+        .sh_we(gs_fast_owner ? gs_sh_we : vtw_copy_busy ? vtw_copy_sh_we : vtw_sh_port_we),
+        .sh_wdata(gs_fast_owner ? gs_sh_wdata : vtw_copy_busy ? vtw_copy_sh_wdata[7:0] : vtw_sh_port_wdata),
         .sh_rdata(vtw_sh_rdata),
         .sh_rdata32(vtw_sh_rdata32),
-        .sh_word_we(vtw_copy_busy ? vtw_copy_sh_word_we : vtw_sh_word_we),
-        .sh_wdata32(vtw_copy_busy ? vtw_copy_sh_wdata : vtw_sh_wdata32),
+        .sh_word_we(gs_fast_owner ? gs_sh_word_we : vtw_copy_busy ? vtw_copy_sh_word_we : vtw_sh_word_we),
+        .sh_wdata32(gs_fast_owner ? 32'b0 : vtw_copy_busy ? vtw_copy_sh_wdata : vtw_sh_wdata32),
         .turbo_perf(vtw_turbo_perf),
         .video_diag(vtw_video_diag),
         .arm_req_valid(vtw_arm_go_pulse_q),

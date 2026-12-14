@@ -39,6 +39,11 @@ module apple_cycle_capture (
     // The ARM is far behind with the ring: accept no direct byte. The
     // physical records then keep the ring and this FIFO for themselves.
     input  logic                            direct_hold = 1'b0,
+    input  logic                            gs_video_valid = 1'b0,
+    input  logic [16:0]                     gs_video_addr = 17'd0,
+    input  logic [7:0]                      gs_video_data = 8'd0,
+    input  logic                            gs_video_dma = 1'b0,
+    output logic                            gs_video_ready,
     input  logic                            suppress_bus_writes,
 
     output apple_cycle_capture_pkg::AppleCycleRecord cycle_capture_data,
@@ -196,8 +201,17 @@ module apple_cycle_capture (
     // Before the boot ROM confirms IIgs identity, preserve only the video
     // shadow. Untimed shadow records cannot start a synthetic video mode.
     wire shadow_only = native_gs_observe && !native_gs_active;
-    wire memory_valid = rule1_valid &&
-        (!(native_gs_observe || native_gs_active) || native_access);
+    // Local GS video writes use the native beam timestamp and state batch.
+    // Block transfers, like physical writes, arrive at one byte per PHI0.
+    // The CPU can wait, so reserve room for a full DMA burst and its ticks.
+    logic [12:0] fifo_write_count;
+    logic gs_room_q;
+    always_ff @(posedge clk)
+        gs_room_q <= !direct_hold && fifo_write_count < 13'(FIFO_DEPTH - 160);
+    assign gs_video_ready = gs_room_q || gs_video_dma;
+    wire gs_local_write = gs_video_valid && gs_video_ready && native_gs_observe;
+    wire memory_valid = gs_local_write || (rule1_valid &&
+        (!(native_gs_observe || native_gs_active) || native_access));
     wire time_valid = native_gs_active ?
         (native_gs_tick || memory_valid) : (!shadow_only && capture_frame_en);
     wire apple_push_request = native_gs_active ?
@@ -232,9 +246,9 @@ module apple_cycle_capture (
         end
 
         if (memory_valid) begin
-            apple_record_din.addr_decode    = cap_addr_decode;
+            apple_record_din.addr_decode    = gs_local_write ? {7'd0, gs_video_addr} : cap_addr_decode;
             apple_record_din.addr_decode_en = 1'b1;
-            apple_record_din.data           = ab_read.data;
+            apple_record_din.data           = gs_local_write ? gs_video_data : ab_read.data;
         end
     end
 
@@ -350,7 +364,6 @@ module apple_cycle_capture (
     logic [FIFO_WIDTH-1:0] fifo_dout;
     logic                  fifo_wr_en;
     logic                  fifo_rd_en;
-    logic [12:0]           fifo_write_count;
     AppleCycleRecord       record_din;
     AppleCycleRecord       direct_record;
     AppleCycleRecord       pending_record_q;

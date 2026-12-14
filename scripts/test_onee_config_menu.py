@@ -80,11 +80,11 @@ def test_menu_row_state_and_exact_help() -> None:
                                 "void config_menu_draw_video",
                                 "void config_menu_draw_clock")
 
-    require("CONFIG_MENU_BOOT_ONEE_ITEM 2U" in header and
-            "CONFIG_MENU_BOOT_USB_BIND_RESET_ITEM 6U" in header and
+    require("CONFIG_MENU_BOOT_ONEE_ITEM 4U" in header and
+            "CONFIG_MENU_BOOT_USB_BIND_RESET_ITEM 8U" in header and
             "#define CONFIG_MENU_BOOT_ONEE_STANDARD_ITEM \\\n"
             "    CONFIG_MENU_BOOT_USB_BIND_RESET_ITEM" in header,
-            "ONE//e must occupy Boot Settings row 2 before USB bindings")
+            "ONE//e must follow the computer actions")
     require("CONFIG_MENU_ONEE_MODE_OFF = 0" in header and
             "CONFIG_MENU_ONEE_MODE_RUNNING" in header and
             "CONFIG_MENU_ONEE_MODE_LOCKED" in header,
@@ -125,8 +125,8 @@ def test_menu_row_state_and_exact_help() -> None:
     require(all(position >= 0 for position in help_positions) and
             help_positions == sorted(help_positions) and
             onee_help.count('\n    "') == len(help_lines) and
-            "OVERRIDE(2,  boot_onee)" in help_source,
-            "row 2 help must match the stand-alone plan exactly")
+            "OVERRIDE(CONFIG_MENU_BOOT_ONEE_ITEM, boot_onee)" in help_source,
+            "ONE//e help must follow the stand-alone action")
     require("HELP(boot_onee_standard," in help_source and
             "OVERRIDE(CONFIG_MENU_BOOT_ONEE_STANDARD_HELP_ITEM, boot_onee_standard)" in
             help_source and

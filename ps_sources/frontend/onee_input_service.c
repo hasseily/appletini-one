@@ -1,4 +1,4 @@
-/* USB keyboard/joystick input for ONE//e, and joystick input for vTW. */
+/* USB keyboard and joystick input for ONE//e and physical vTW. */
 
 #include "onee_input_service.h"
 
@@ -82,6 +82,10 @@ static uint8_t g_key_queue_write;
 static uint8_t g_key_queue_count;
 static uint32_t g_key_queue_drop_count;
 static uint8_t g_caps_lock;
+static uint8_t g_num_lock;
+static uint8_t g_vtw_keys[VTW_KEY_COUNT] = VTW_KEY_DEFAULTS;
+static uint8_t g_vtw_keyboard_active;
+static uint8_t g_vtw_flush;
 static uint8_t g_session_active;
 static uint8_t g_live_dirty;
 static uint8_t g_paddles_dirty;
@@ -171,6 +175,16 @@ static uint8_t onee_ascii_from_usage(uint8_t usage,
     const uint8_t ctrl = (uint8_t)((modifier & HID_MOD_CTRL) != 0U);
     const uint8_t shift = (uint8_t)((modifier & HID_MOD_SHIFT) != 0U);
 
+    if (!g_num_lock) {
+        switch (usage) {
+        case HID_KBD_USAGE_KPDUP: return 0x0BU;
+        case HID_KBD_USAGE_KPDDOWN: return 0x0AU;
+        case HID_KBD_USAGE_KPDLEFT: return 0x08U;
+        case HID_KBD_USAGE_KPDRIGHT: return 0x15U;
+        case HID_KBD_USAGE_KPDDECIMALPT: return 0x7FU;
+        default: break;
+        }
+    }
     if (usage >= HID_KBD_USAGE_A && usage < HID_KBD_USAGE_A + 26U) {
         uint8_t letter = (uint8_t)(usage - HID_KBD_USAGE_A);
         if (ctrl != 0U) {
@@ -268,7 +282,7 @@ static void onee_repeat_reselect(void)
     uint8_t best_slot = 0U;
     uint8_t best_usage = 0U;
 
-    if (g_session_active == 0U) {
+    if (g_session_active == 0U && !g_vtw_keyboard_active) {
         onee_repeat_cancel();
         return;
     }
@@ -300,6 +314,8 @@ static void onee_repeat_reselect(void)
     }
 }
 
+static uint8_t vtw_keyboard_modifiers(void);
+
 static void onee_repeat_poll(void)
 {
     uint32_t now;
@@ -318,6 +334,7 @@ static void onee_repeat_poll(void)
      * state. Changing Shift or Control while a key stays down therefore
      * changes the next repeated character without creating a new key edge. */
     code = onee_ascii_from_usage(g_repeat_usage,
+                                  g_vtw_keyboard_active ? vtw_keyboard_modifiers() :
                                   g_slots[g_repeat_slot].modifier,
                                   g_caps_lock);
     if (code == 0U ||
@@ -331,8 +348,9 @@ static void onee_repeat_poll(void)
      * a program that reads the keyboard rarely does not collect a backlog
      * of repeats to work through after the key is released. */
     if (g_key_queue_count == 0U &&
-        (REG_READ(ONEE_INPUT_KEY_FIFO_REG) &
-         ONEE_INPUT_FIFO_STATUS_EMPTY_BIT) != 0U) {
+        (g_vtw_keyboard_active ?
+            !(REG_READ(CARD_CTRL_VTW_KEYBOARD_REG) & CARD_CTRL_VTW_KEYBOARD_PENDING) :
+            (REG_READ(ONEE_INPUT_KEY_FIFO_REG) & ONEE_INPUT_FIFO_STATUS_EMPTY_BIT) != 0U)) {
         onee_key_queue_push(code);
     }
     /* Schedule from now, not the old deadline. If other frontend work stalls
@@ -516,8 +534,8 @@ static void vtw_joystick_poll(void)
         g_vtw_joystick_active = 1U;
         g_vtw_joystick_dirty = 1U;
     }
-    /* Keep buttons on the first joystick, independent of paddle mappings. Alt,
-     * Apple keys, and keyboard events belong to the ONE//e bridge. */
+    /* Keep buttons on the first joystick, independent of paddle mappings.
+     * The FPGA adds the Apple keys from the separate keyboard register. */
     for (uint8_t i = 0U; i < ONEE_INPUT_DEVICE_SLOT_COUNT; ++i) {
         if (g_slots[i].joystick_seen != 0U && g_slots[i].joystick_generic_axes == 0U) {
             /* Menus keep the virtual port present and centered rather than
@@ -669,11 +687,134 @@ void onee_input_service_get_joystick_snapshot(
     }
 }
 
+uint8_t onee_input_service_keyboard_leds(uint8_t *leds)
+{
+    if (!g_session_active && !g_vtw_keyboard_active) return 0U;
+    *leds = (g_num_lock ? HID_KBD_OUTPUT_REPORT_NUMLOCK : 0U) |
+            (g_caps_lock ? HID_KBD_OUTPUT_REPORT_CAPSLOCK : 0U);
+    return 1U;
+}
+
+void onee_input_service_set_vtw_keys(const uint8_t keys[VTW_KEY_COUNT])
+{
+    if (memcmp(g_vtw_keys, keys, VTW_KEY_COUNT) != 0) {
+        memcpy(g_vtw_keys, keys, VTW_KEY_COUNT);
+        if (g_vtw_keyboard_active) onee_input_service_release_keyboard();
+    }
+}
+
+/* A confirmed menu request must work while the overlay owns the keyboard. */
+uint8_t onee_input_service_request_reset(uint8_t cold)
+{
+    if (!g_session_active || !onee_input_bridge_active()) return 0U;
+    onee_input_service_release_keyboard();
+    if (cold) {
+        g_cold_reboot_pending = 1U;
+    } else {
+        REG_WRITE(ONEE_INPUT_CONTROL_REG, ONEE_INPUT_CONTROL_RESET_BIT |
+                  ONEE_INPUT_CONTROL_FIFO_FLUSH_BIT | ONEE_INPUT_CONTROL_RELEASE_LIVE_BIT);
+        g_paddles_dirty = 1U;
+    }
+    return 1U;
+}
+
+/* Keep lock keys edge-triggered and consume bound keypad operators before
+ * ASCII translation. The ordinary keyboard and the keypad can coexist. */
+static uint8_t vtw_bound_action(uint8_t usage)
+{
+    for (uint8_t i = 0; i < VTW_KEY_COUNT; ++i) {
+        if (usage == g_vtw_keys[i]) return i;
+    }
+    if (g_vtw_keys[VTW_KEY_SHIFT] == HID_KBD_USAGE_LSHIFT &&
+        usage == HID_KBD_USAGE_RSHIFT) return VTW_KEY_SHIFT;
+    return VTW_KEY_COUNT;
+}
+
+static void vtw_map_keyboard(uint8_t *modifier, uint8_t *keys, uint8_t *count)
+{
+    const uint8_t raw = *modifier;
+    uint8_t mapped = 0U;
+    uint8_t n = 0U;
+    uint8_t caps = 0U;
+
+    for (unsigned i = 0; i < *count + 8U; ++i) {
+        const uint8_t mod = i >= *count;
+        const uint8_t bit = mod ? (uint8_t)(1U << (i - *count)) : 0U;
+        if (mod && !(raw & bit)) continue;
+        const uint8_t usage = mod ? (uint8_t)(HID_KBD_USAGE_LCTRL + i - *count) : keys[i];
+        switch (vtw_bound_action(usage)) {
+        case VTW_KEY_OPEN: mapped |= HID_MOD_LALT; break;
+        case VTW_KEY_CLOSED: mapped |= HID_MOD_RALT; break;
+        case VTW_KEY_SHIFT: mapped |= HID_MOD_LSHIFT; break;
+        case VTW_KEY_CAPS: caps = 1U; break;
+        default:
+            if (mod) mapped |= bit & HID_MOD_CTRL;
+            else if (usage != HID_KBD_USAGE_CAPSLOCK) keys[n++] = usage;
+            break;
+        }
+    }
+    if (caps && n < ONEE_INPUT_KEY_TRACK_COUNT) keys[n++] = HID_KBD_USAGE_CAPSLOCK;
+    *count = n;
+    *modifier = mapped;
+}
+
+static uint8_t vtw_keyboard_modifiers(void)
+{
+    uint8_t mods = 0;
+    for (unsigned i = 0; i < ONEE_INPUT_DEVICE_SLOT_COUNT; ++i)
+        mods |= g_slots[i].modifier;
+    return mods;
+}
+
+static void vtw_keyboard_poll(void)
+{
+    const uint32_t status = REG_READ(CARD_CTRL_VTW_KEYBOARD_REG);
+    const uint8_t active = (status & 0xFF000000U) == CARD_CTRL_VTW_KEYBOARD_SIGNATURE &&
+                           (status & CARD_CTRL_VTW_KEYBOARD_ACTIVE);
+    if (active != g_vtw_keyboard_active) {
+        onee_input_service_release_keyboard();
+        g_vtw_keyboard_active = active;
+        g_vtw_flush = 1U;
+        g_num_lock = 0U;
+        /* Keep the native II+ keyboard uppercase until the user toggles Caps. */
+        g_caps_lock = !!(status & CARD_CTRL_VTW_KEYBOARD_IIPLUS);
+    }
+    if (!active) return;
+
+    onee_repeat_poll();
+    if (!g_live_dirty && !g_vtw_flush && !g_key_queue_count) return;
+    uint32_t word = 0;
+    if (!g_input_blocked) {
+        const uint8_t mods = vtw_keyboard_modifiers();
+        if (mods & HID_MOD_LALT) word |= CARD_CTRL_VTW_KEYBOARD_OPEN;
+        if (mods & HID_MOD_RALT) word |= CARD_CTRL_VTW_KEYBOARD_CLOSED;
+        if (!(g_caps_lock ^ !!(mods & HID_MOD_SHIFT))) word |= CARD_CTRL_VTW_KEYBOARD_LOWER;
+        for (unsigned i = 0; i < ONEE_INPUT_DEVICE_SLOT_COUNT; ++i) {
+            if (g_slots[i].key_count) word |= CARD_CTRL_VTW_KEYBOARD_DOWN;
+        }
+    }
+    if (g_vtw_flush) {
+        word |= CARD_CTRL_VTW_KEYBOARD_FLUSH;
+        g_vtw_flush = 0U;
+    } else if (g_key_queue_count && !(status & CARD_CTRL_VTW_KEYBOARD_PENDING)) {
+        word |= CARD_CTRL_VTW_KEYBOARD_SEND | g_key_queue[g_key_queue_read];
+        g_key_queue_read = (uint8_t)((g_key_queue_read + 1U) % ONEE_INPUT_QUEUE_DEPTH);
+        --g_key_queue_count;
+    } else if (!g_live_dirty) {
+        return;
+    }
+    REG_WRITE(CARD_CTRL_VTW_KEYBOARD_REG, word);
+    g_live_dirty = 0U;
+}
+
 void onee_input_service_init(void)
 {
     memset(g_slots, 0, sizeof(g_slots));
     memset(g_key_queue, 0, sizeof(g_key_queue));
     g_key_queue_drop_count = 0U;
+    g_vtw_keyboard_active = 0U;
+    g_num_lock = 1U;
+    g_vtw_flush = 0U;
     g_caps_lock = 0U;
     g_session_active = 0U;
     g_live_dirty = 1U;
@@ -698,10 +839,13 @@ void onee_input_service_poll(void)
         if (g_session_active != 0U) {
             onee_input_session_stop();
         }
+        vtw_keyboard_poll();
         return;
     }
 
     if (g_session_active == 0U) {
+        g_vtw_keyboard_active = 0U;
+        g_num_lock = 1U;
         g_session_active = 1U;
         g_caps_lock = 0U;
         g_warm_reset_pending = 0U;
@@ -811,6 +955,10 @@ uint8_t onee_input_service_keyboard_report(uint8_t slot_index,
         }
         next_keys[next_count++] = usage;
     }
+    if (g_vtw_keyboard_active) {
+        if (g_input_blocked) return 0U;
+        vtw_map_keyboard(&modifier, next_keys, &next_count);
+    }
     for (uint8_t next = 0U; next < next_count; ++next) {
         for (uint8_t old = 0U; old < slot->key_count; ++old) {
             if (next_keys[next] == slot->keys[old]) {
@@ -871,7 +1019,7 @@ uint8_t onee_input_service_keyboard_report(uint8_t slot_index,
         }
     }
 
-    if (g_session_active != 0U) {
+    if (g_session_active != 0U || g_vtw_keyboard_active) {
         uint8_t stale_dropped = 0U;
 
         for (uint32_t i = 0U; i < next_count; ++i) {
@@ -883,6 +1031,10 @@ uint8_t onee_input_service_keyboard_report(uint8_t slot_index,
                                    slot->key_count) != 0U) {
                 continue;
             }
+            if (usage == HID_KBD_USAGE_KPDNUMLOCK) {
+                g_num_lock ^= 1U;
+                continue;
+            }
             if (usage == HID_KBD_USAGE_CAPSLOCK) {
                 g_caps_lock ^= 1U;
                 continue;
@@ -891,9 +1043,12 @@ uint8_t onee_input_service_keyboard_report(uint8_t slot_index,
                 slot->reset_delete_consumed != 0U) {
                 continue;
             }
-            code = onee_ascii_from_usage(usage,
-                                         apple_modifier,
-                                         g_caps_lock);
+            uint8_t mods = apple_modifier;
+            if (g_vtw_keyboard_active) {
+                slot->modifier = apple_modifier;
+                mods = vtw_keyboard_modifiers();
+            }
+            code = onee_ascii_from_usage(usage, mods, g_caps_lock);
             /* A real //e has one key latch: a new key replaces an unread
              * one. Drop keys that still wait in the queues when a new key
              * arrives, once per report so that keys pressed together all
@@ -901,7 +1056,9 @@ uint8_t onee_input_service_keyboard_report(uint8_t slot_index,
              * from here, so at most that one key comes before the new one. */
             if (code != 0U && stale_dropped == 0U) {
                 stale_dropped = 1U;
-                if (g_key_queue_count != 0U ||
+                if (g_vtw_keyboard_active) {
+                    onee_key_queue_clear();
+                } else if (g_key_queue_count != 0U ||
                     (REG_READ(ONEE_INPUT_KEY_FIFO_REG) &
                      ONEE_INPUT_FIFO_STATUS_EMPTY_BIT) == 0U) {
                     onee_key_queue_clear();
@@ -989,6 +1146,7 @@ void onee_input_service_disconnect(uint8_t slot_index)
 
 void onee_input_service_release_keyboard(void)
 {
+    g_vtw_flush = 1U;
     for (uint8_t i = 0U; i < ONEE_INPUT_DEVICE_SLOT_COUNT; ++i) {
         /* The keyboard fields precede the saved joystick state. */
         memset(&g_slots[i], 0, offsetof(onee_input_slot_t, joystick_seen));

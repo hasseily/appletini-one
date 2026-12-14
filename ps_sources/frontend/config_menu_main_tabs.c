@@ -77,6 +77,7 @@ void config_menu_draw_boot_settings(uint16_t *fb,
     const int row_h = CMUI_ROW_H + 1;
     const int column_gap = 20;
     const int column_w = (w - (2 * column_gap)) / 3;
+    const int half = (w - 8) / 2;
     static const uint8_t left_actions[] = {
         CONFIG_MENU_USB_BIND_ACTION_UP,
         CONFIG_MENU_USB_BIND_ACTION_DOWN,
@@ -98,7 +99,7 @@ void config_menu_draw_boot_settings(uint16_t *fb,
         CONFIG_MENU_USB_BIND_ACTION_VTW_SLUG_TOGGLE
     };
     const int heading_y = y + row_h *
-        ((int)CONFIG_MENU_BOOT_USB_BIND_RESET_ITEM + (onee_fixed != 0U));
+        (6 + (onee_fixed != 0U));
     const int heading_text_w =
         ((int)strlen(heading_text) *
          FB16_BUILTIN_FONT_ADVANCE_X *
@@ -119,20 +120,28 @@ void config_menu_draw_boot_settings(uint16_t *fb,
         return;
     }
 
-    hgr_draw_value_item(fb,
-                        x,
-                        y,
-                        w,
-                        (uint8_t)(menu->item_focus == 0U),
-                        "Boot menu",
-                        config_menu_boot_timeout_text(menu->boot_timeout_mode));
-    hgr_draw_value_item(fb,
-                        x,
-                        y + row_h,
-                        w,
-                        (uint8_t)(menu->item_focus == 1U),
-                        "Boot device",
-                        config_menu_boot_device_text(menu->boot_device));
+    /* Match the full rows on the left. At 1680 pixels, reserve room for
+     * the longest timeout plus the value inset and right padding. */
+    const int timeout_w = CMUI_VALUE_LABEL_W + 66 +
+        cmui_text_width("Always show menu", CMUI_BODY_SCALE);
+    const int left_w = (half < timeout_w && w > timeout_w + 8) ? timeout_w : half;
+    const int right_x = x + left_w + 8;
+    const int right_w = w - left_w - 8;
+    const uint8_t reset_focus = menu->item_focus == CONFIG_MENU_BOOT_RESET_COMPUTER_ITEM;
+    const uint8_t reboot_focus = menu->item_focus == CONFIG_MENU_BOOT_REBOOT_COMPUTER_ITEM;
+    const char *confirm = menu->computer_accept ? " Cancel  [Yes]" : "[Cancel]  Yes";
+
+    cmui_value_row_aligned(fb, x, y, left_w, (uint8_t)(menu->item_focus == 0U),
+                           0U, "Boot menu",
+                           config_menu_boot_timeout_text(menu->boot_timeout_mode),
+                           CMUI_VALUE_LABEL_W);
+    hgr_draw_value_item(fb, right_x, y, right_w, (uint8_t)(menu->item_focus == 1U),
+                        "Boot device", config_menu_boot_device_text(menu->boot_device));
+    cmui_value_row_aligned(fb, x, y + row_h, left_w, reset_focus, 0U, "Computer reset",
+                           reset_focus && menu->computer_confirm ? confirm : "Ctrl-Reset",
+                           CMUI_VALUE_LABEL_W);
+    hgr_draw_value_item(fb, right_x, y + row_h, right_w, reboot_focus, "Computer reboot",
+                        reboot_focus && menu->computer_confirm ? confirm : "Ctrl-OA-Reset");
     if (menu->onee_mode_state == CONFIG_MENU_ONEE_MODE_LOCKED) {
         hgr_draw_value_item_dimmed(
             fb,

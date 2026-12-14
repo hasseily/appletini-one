@@ -736,6 +736,8 @@ def test_usb0_storage_priority_over_usb1_hid_poll() -> None:
             "            config_menu_ethernet_ftp_sd_remote_active(menu) != 0U ||\n"
             "            menu->usb_binding_capture != CONFIG_MENU_USB_BIND_CAPTURE_NONE ||\n"
             "            menu->browser_active != 0U ||\n"
+            "            menu->keyboard_page_active != 0U ||\n"
+            "            menu->computer_confirm != CONFIG_COMPUTER_NONE ||\n"
             "            menu->joystick_page_active != 0U ||\n"
             "            menu->profile_carousel_active != 0U ||\n"
             "            menu->profile_name_editor_active != 0U" in frontend_main and

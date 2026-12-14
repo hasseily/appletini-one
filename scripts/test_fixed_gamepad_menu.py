@@ -58,6 +58,7 @@ typedef struct {
     uint8_t golden_boot_update_confirm, golden_boot_confirm_update;
     uint8_t online_update_confirm, online_update_confirm_update;
     uint8_t online_update_download_pending, online_update_install_pending;
+    uint8_t keyboard_page_active, computer_confirm;
     uint8_t about_credits_active, cogs_active, status_warning;
     char status[CONFIG_MENU_STATUS_LEN];
     online_update_snapshot_t online_update;

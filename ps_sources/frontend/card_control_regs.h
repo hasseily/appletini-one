@@ -390,6 +390,20 @@
 #define CARD_CTRL_VTW_SLOWDOWN_DUR_SHIFT   16U
 #define CARD_CTRL_VTW_SLOWDOWN_DUR_MASK    0xFFFFUL
 
+/* Physical vTW only. $D0 reads $4B in the high byte, II+ in bit 9,
+ * session active in bit 8 and pending key in bit 0. */
+#define CARD_CTRL_VTW_KEYBOARD_REG         CARD_CTRL_REG_ADDR(0xD0U)
+#define CARD_CTRL_VTW_KEYBOARD_SIGNATURE   0x4B000000UL
+#define CARD_CTRL_VTW_KEYBOARD_ACTIVE      (1UL << 8)
+#define CARD_CTRL_VTW_KEYBOARD_IIPLUS      (1UL << 9)
+#define CARD_CTRL_VTW_KEYBOARD_PENDING     1UL
+#define CARD_CTRL_VTW_KEYBOARD_SEND        (1UL << 7)
+#define CARD_CTRL_VTW_KEYBOARD_OPEN        (1UL << 8)
+#define CARD_CTRL_VTW_KEYBOARD_CLOSED      (1UL << 9)
+#define CARD_CTRL_VTW_KEYBOARD_DOWN        (1UL << 10)
+#define CARD_CTRL_VTW_KEYBOARD_LOWER       (1UL << 11)
+#define CARD_CTRL_VTW_KEYBOARD_FLUSH       (1UL << 15)
+
 #define CARD_CTRL_VTW_CTRL_ENABLE_BIT      (1UL << 0)
 #define CARD_CTRL_VTW_CTRL_CORE_RUN_BIT    (1UL << 1)
 #define CARD_CTRL_VTW_CTRL_SPEED_SHIFT     2U

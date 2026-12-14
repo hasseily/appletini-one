@@ -181,7 +181,7 @@ PRODOS: ; WRITE PARAMETERS
         LDA BLOCKH
         STA DATA
 
-        ; DISPATCH COMMAND
+PDDISP  ; DISPATCH COMMAND
         LDA #>$C800
         PHA
         LDA PDCMD,X
@@ -347,7 +347,7 @@ RDBLK2  ; vTW may have copied the whole payload directly into shadow RAM
         JSR GSDMA
         BEQ RDDIRECT
 RDPIO
-        JSR RDBLK1
+        JMP PIOREAD
 RDDIRECT
         RTS
 
@@ -370,7 +370,7 @@ WRNATIVE
         JSR GSDMA
         BEQ WRDIRECT
 WRPIO
-        JMP WRBLOCK
+        JMP PIOWRITE
 WRDIRECT
         RTS
 
@@ -573,4 +573,7 @@ GETKEY  LDA KBD
         STA KBDSTRB
         BMI LOOP
 
+        ; While idle even a declined bank request returns safely.
+        .RES $CB80-*
+PIOBANK RTS
         .RES $CF00-*

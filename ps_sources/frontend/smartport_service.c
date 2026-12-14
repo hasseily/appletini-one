@@ -29,6 +29,7 @@
 #include "xscugic.h"
 #include "xiltimer.h"
 #include "ff.h"
+#include "diskio.h"
 
 #include "../lib/common.h"
 #include "../lib/psdma.h"
@@ -56,6 +57,7 @@
 #define SP_R_IN_HEAD4           SP_REG(6)
 
 #define SP_ST_IN_COUNT(v)       ((v) & 0x7FFU)
+#define SP_ST_OUT_COUNT(v)      (((v) >> 16) & 0x7FFU)
 #define SP_ST_EXEC_PENDING      (1UL << 28)
 #define SP_ST_READY             (1UL << 29)
 #define SP_ST_EXEC_VTW          (1UL << 31)
@@ -125,7 +127,15 @@
 #define SP_RAMDISK_BITMAP_BLOCKS 16U
 #define SP_RAMDISK_USED_BLOCKS   (SP_RAMDISK_BITMAP_BLOCK + SP_RAMDISK_BITMAP_BLOCKS)
 #define SP_CACHE_BLOCK_COUNT    32U
-#define SP_VTW_READAHEAD_BLOCKS 8U
+#define SP_READAHEAD_BLOCKS     8U
+#define SP_PREFETCH             2U  /* read ahead after READY, not a demand miss */
+#define SP_SYNC_INTERVAL        64U
+#if FF_DEFINED == 5380 && FF_MIN_SS == SP_BLOCK_SIZE && FF_MAX_SS == SP_BLOCK_SIZE && \
+    !FF_FS_TINY && !FF_FS_NORTC && defined(FILE_SYSTEM_INTERFACE_SD)
+#define SP_DIRECT_SECTOR_SYNC   1
+#else
+#define SP_DIRECT_SECTOR_SYNC   0
+#endif
 #define SP_STATUS_DDR_BASE      (SP_CACHE_DDR_BASE + (SP_CACHE_BLOCK_COUNT * SP_BLOCK_SIZE))
 #define SP_DMA_DDR_TLB_BYTES    0x00100000U
 #define SP_MAX_DEVICES          8U
@@ -177,6 +187,9 @@ typedef struct {
     uint8_t  is_ram;           /* DDR-backed RAM disk, no file behind it */
     uint32_t image_data_offset;
     uint32_t image_blocks;
+    uint32_t next_read_block;  /* zero means no sequential read yet */
+    uint32_t synced_fattime;
+    uint8_t  writes_since_sync;
     char     image_path[SP_IMAGE_PATH_MAX];
 } sp_device_t;
 
@@ -219,6 +232,13 @@ static uint32_t g_vtw_write_fault_count = 0U;
 static uint32_t g_cache_hit_count = 0U;
 static uint32_t g_cache_miss_count = 0U;
 static uint32_t g_cache_bypass_count = 0U;
+static uint32_t g_fill_count;
+static uint32_t g_fill_blocks;
+static uint32_t g_prefetch_fills;
+static uint32_t g_prefetch_errors;
+static uint32_t g_write_sync_count;
+static uint32_t g_write_data_sync_count;
+static uint32_t g_write_error_count;
 static uint32_t g_post_credit_read_count = 0U;
 static uint8_t g_ramdisk_state = 0U;   /* 0 unknown, 1 mounted, 2 off */
 
@@ -235,6 +255,10 @@ static XTime g_dispatch_ticks_max = 0U;
 static XTime g_ready_ticks_last = 0U;
 static XTime g_ready_ticks_total = 0U;
 static XTime g_ready_ticks_max = 0U;
+static XTime g_read_ready_ticks;
+static XTime g_write_ready_ticks;
+static uint32_t g_read_samples;
+static uint32_t g_write_samples;
 
 /* Command-pending counter. The ISR increments this for each smartport
  * IRQ; smartport_service_poll() services one command per call as long
@@ -1173,6 +1197,12 @@ static void sp_cache_invalidate_device(uint8_t device_index)
 {
     uint32_t i;
 
+    for (i = 0U; i < SP_MAX_DEVICES; ++i) {
+        if (device_index == SMARTPORT_SERVICE_ALL_DEVICES || device_index == i) {
+            g_devices[i].next_read_block = 0U;
+            g_devices[i].writes_since_sync = 0U;
+        }
+    }
     for (i = 0U; i < SP_CACHE_BLOCK_COUNT; ++i) {
         if (device_index == SMARTPORT_SERVICE_ALL_DEVICES ||
             (g_cache[i].valid != 0U && g_cache[i].device_index == device_index)) {
@@ -1218,6 +1248,9 @@ static void sp_glyph_check_reset(void)
     const uint32_t sequence = REG_READ(CARD_CTRL_APPLE_RESET_STATUS_REG) &
                               CARD_CTRL_APPLE_RESET_SEQ_MASK;
     if (g_glyph_reset_sequence_valid == 0U || sequence != g_glyph_reset_sequence) {
+        for (uint32_t i = 0U; i < SP_MAX_DEVICES; ++i) {
+            g_devices[i].next_read_block = 0U;
+        }
         glyph_api_reset();
         net_transport_test_reset(sequence);
         net_service_reset();
@@ -1447,6 +1480,111 @@ static void sp_crclog_add(uint8_t dev, uint32_t block, const uint8_t *buf)
     sp_crclog_add2(dev, block, buf, 0U);
 }
 
+/* Avoid repeating FatFs cluster lookups on sequential transfers. Check the
+ * whole range before seeking: a writable FIL may grow on a seek past EOF. */
+static int sp_seek_image_blocks(sp_device_t *dev, uint32_t block_num, uint32_t count)
+{
+    FIL *file = &dev->image_file;
+    const FSIZE_t base = dev->image_data_offset;
+    const FSIZE_t size = f_size(file);
+    if (base > size || (size - base) / SP_BLOCK_SIZE < (FSIZE_t)block_num + count) {
+        return -1;
+    }
+    const FSIZE_t offset = base + (FSIZE_t)block_num * SP_BLOCK_SIZE;
+    if (f_tell(file) == offset) {
+        return 0;
+    }
+    return (f_lseek(file, offset) == FR_OK && f_tell(file) == offset) ? 0 : -1;
+}
+
+/* Keep the first random native read small. A second consecutive request
+ * earns the same eight-block fill as vTW. Track hits too, so a stream
+ * crossing a line boundary keeps reading ahead. */
+static int sp_read_command_block(sp_device_t *dev, uint32_t block_num,
+                                 uint8_t accelerated, uint32_t *cache_addr,
+                                 uint32_t *prefetch)
+{
+    const uint8_t sequential = dev->next_read_block != 0U &&
+                               dev->next_read_block == block_num;
+    const int rc = sp_cache_get_block(dev, block_num, 0U,
+                                      accelerated || sequential, cache_addr);
+    dev->next_read_block = (rc == 0) ? block_num + 1U : 0U;
+    *prefetch = (sequential && !accelerated && !dev->is_ram) ? dev->next_read_block : 0U;
+    return rc;
+}
+
+/* The FPGA already owns the whole reply. Use the time the IIe spends
+ * copying it for one SD read. Never queue work across commands or seek
+ * speculatively. At the last block of a line the file cursor is exactly
+ * at the next block, including short fills at a cluster boundary. */
+static void sp_prefetch_next(sp_device_t *dev, uint32_t next)
+{
+    uint32_t addr;
+    if (!dev->image_open || next != dev->next_read_block || next >= dev->image_blocks ||
+        dev->image_data_offset % SP_BLOCK_SIZE != 0U ||
+        f_tell(&dev->image_file) != dev->image_data_offset + (FSIZE_t)next * SP_BLOCK_SIZE) {
+        return;
+    }
+    if ((REG_READ(CARD_CTRL_MACHINE_MODE_REG) & 3U) != CARD_MACHINE_MODE_IIE) {
+        return;
+    }
+    const uint32_t status = sp_hw_status();
+    if ((status & (SP_ST_READY | SP_ST_EXEC_PENDING | SP_ST_EXEC_VTW)) != SP_ST_READY ||
+        SP_ST_IN_COUNT(status) != 0U || SP_ST_OUT_COUNT(status) == 0U) {
+        return;
+    }
+    if (sp_cache_get_block(dev, next, 0U, SP_PREFETCH, &addr) != 0) {
+        g_prefetch_errors++;
+    }
+}
+
+/* A failed FatFs read latches an error in its FIL. Advance the live
+ * cursor only on a complete speculative read. This temporary cursor
+ * shares the open file, runs serially and never opens or closes it. */
+static int sp_prefetch_read(sp_device_t *dev, uint8_t *dst, UINT bytes)
+{
+    FIL cursor = dev->image_file;
+    UINT br = 0U;
+    if (f_read(&cursor, dst, bytes, &br) != FR_OK || br != bytes) {
+        return -(int)FR_DISK_ERR;
+    }
+    dev->image_file = cursor;
+    g_prefetch_fills++;
+    return 0;
+}
+
+/* With a fixed 512-byte sector and a private file buffer, FatFs R0.15a
+ * sends an aligned sector overwrite straight to disk_write. The SD driver
+ * waits for the transfer. Still issue CTRL_SYNC before reporting success.
+ * A full sync writes the directory entry as well. Do that on the first
+ * write, on a timestamp change and at least once per 64 blocks. Keep the
+ * normal f_sync path for partial sectors (including unaligned 2MG data).
+ * Never touch FatFs's private dirty flags or defer any payload bytes. */
+static int sp_sync_overwrite(sp_device_t *dev)
+{
+#if SP_DIRECT_SECTOR_SYNC
+    const DWORD stamp = get_fattime();
+    if (dev->image_data_offset % SP_BLOCK_SIZE == 0U && dev->writes_since_sync != 0U &&
+        dev->writes_since_sync < SP_SYNC_INTERVAL && dev->synced_fattime == stamp) {
+        if (disk_ioctl(dev->image_file.obj.fs->pdrv, CTRL_SYNC, NULL) != RES_OK) {
+            return -1;
+        }
+        dev->writes_since_sync++;
+        g_write_data_sync_count++;
+        return 0;
+    }
+#endif
+    if (f_sync(&dev->image_file) != FR_OK) {
+        return -1;
+    }
+#if SP_DIRECT_SECTOR_SYNC
+    dev->synced_fattime = stamp;
+    dev->writes_since_sync = 1U;
+#endif
+    g_write_sync_count++;
+    return 0;
+}
+
 static int sp_write_block_to_image(sp_device_t *dev,
                                    uint32_t block_num,
                                    const uint8_t *data)
@@ -1454,24 +1592,27 @@ static int sp_write_block_to_image(sp_device_t *dev,
     uint32_t cache_addr;
     UINT bw = 0U;
 
+    if (dev == NULL || !dev->image_open || dev->read_only ||
+        block_num >= dev->image_blocks || data == NULL) {
+        return -1;
+    }
+    dev->next_read_block = 0U;
+    if (!dev->is_ram) {
+        if (sp_seek_image_blocks(dev, block_num, 1U) != 0 ||
+            f_write(&dev->image_file, data, SP_BLOCK_SIZE, &bw) != FR_OK ||
+            bw != SP_BLOCK_SIZE || sp_sync_overwrite(dev) != 0) {
+            /* A partial write can also invalidate a previously cached hit. */
+            sp_cache_invalidate_device(device_index_from_ptr(dev));
+            g_write_error_count++;
+            return -1;
+        }
+    }
+    /* Publish only committed data. A complete overwrite needs no read. */
     if (sp_cache_get_block(dev, block_num, 1U, 0U, &cache_addr) != 0) {
         return -1;
     }
     memcpy(cache_ptr_from_addr(cache_addr), data, SP_BLOCK_SIZE);
     sp_crclog_add2(device_index_from_ptr(dev), block_num, data, 1U);
-    if (dev->is_ram) {
-        return 0;   /* the memcpy above IS the storage */
-    }
-    /* Persist to the SD image. For raw .hdv/.po this is just
-     * block_num * 512; for .2mg image_data_offset skips the header. */
-    if (f_lseek(&dev->image_file,
-                (FSIZE_t)dev->image_data_offset +
-                ((FSIZE_t)block_num * SP_BLOCK_SIZE)) != FR_OK ||
-        f_write(&dev->image_file, data, SP_BLOCK_SIZE, &bw) != FR_OK ||
-        bw != SP_BLOCK_SIZE ||
-        f_sync(&dev->image_file) != FR_OK) {
-        return -1;
-    }
     return 0;
 }
 
@@ -1488,6 +1629,8 @@ static void execute_command(void)
     latency_valid = g_irq_tick_valid;
     if (latency_valid != 0U) {
         irq_tick = g_irq_tick;
+        /* A second IRQ can arrive immediately after READY. */
+        g_irq_tick_valid = 0U;
     }
 
     const uint32_t hw_status = sp_hw_status();
@@ -1506,6 +1649,7 @@ static void execute_command(void)
     uint8_t direct_write_requested = 0U;
     uint8_t activity_cmd = 0U;
     sp_device_t *dev = NULL;
+    uint32_t prefetch = 0U;
 
     sp_ctl(SP_CTL_CLR_OUT);
     sp_response_reset();
@@ -1595,8 +1739,8 @@ static void execute_command(void)
                 result = ERR_DEVICE_NOT_CONNECTED;
             } else if (block_num >= dev->image_blocks) {
                 result = ERR_DEVICE_IO_ERROR;
-            } else if (sp_cache_get_block(dev, block_num, 0U, accelerated,
-                                          &cache_addr) != 0) {
+            } else if (sp_read_command_block(dev, block_num, accelerated,
+                                             &cache_addr, &prefetch) != 0) {
                 result = ERR_DEVICE_IO_ERROR;
             } else {
                 uint8_t direct_rc = SP_VTW_COPY_FALLBACK;
@@ -1736,8 +1880,8 @@ static void execute_command(void)
                 result = ERR_DEVICE_NOT_CONNECTED;
             } else if (block_num >= dev->image_blocks) {
                 result = ERR_DEVICE_IO_ERROR;
-            } else if (sp_cache_get_block(dev, block_num, 0U, accelerated,
-                                          &cache_addr) != 0) {
+            } else if (sp_read_command_block(dev, block_num, accelerated,
+                                             &cache_addr, &prefetch) != 0) {
                 result = ERR_DEVICE_IO_ERROR;
             } else {
                 uint8_t direct_rc = SP_VTW_COPY_FALLBACK;
@@ -1901,9 +2045,18 @@ static void execute_command(void)
             if (ready_delta > g_ready_ticks_max) {
                 g_ready_ticks_max = ready_delta;
             }
+            if (activity_cmd == BLK_CMD_READ || activity_cmd == SP_CMD_READBLOCK) {
+                g_read_ready_ticks += ready_delta;
+                g_read_samples++;
+            } else if (activity_cmd == BLK_CMD_WRITE || activity_cmd == SP_CMD_WRITEBLOCK) {
+                g_write_ready_ticks += ready_delta;
+                g_write_samples++;
+            }
             g_latency_sample_count++;
         }
-        g_irq_tick_valid = 0U;
+    }
+    if (prefetch != 0U && result == ERR_DEVICE_OK) {
+        sp_prefetch_next(dev, prefetch);
     }
 }
 
@@ -2102,12 +2255,7 @@ static int sp_cache_get_block(sp_device_t *dev,
     uint32_t oldest = UINT32_MAX;
     uint32_t fill_index;
     uint32_t fill_blocks = 1U;
-    uint32_t fill_slots = 1U;
-    uint32_t fill_bytes;
     uint32_t stamp;
-    uint8_t *dst;
-    UINT br = 0U;
-    FRESULT fr;
 
     if (cache_addr == NULL || dev == NULL || dev->image_open == 0U ||
         block_num >= dev->image_blocks) {
@@ -2128,15 +2276,20 @@ static int sp_cache_get_block(sp_device_t *dev,
         if (g_cache[i].valid != 0U &&
             g_cache[i].device_index == device_index &&
             g_cache[i].block_num == block_num) {
-            g_cache_hit_count++;
-            g_cache[i].last_used = ++g_cache_clock;
+            if (allow_readahead != SP_PREFETCH) {
+                g_cache_hit_count++;
+                g_cache[i].last_used = ++g_cache_clock;
+            }
             *cache_addr = cache_addr_for_index(i);
             return 0;
         }
         if (g_cache[i].valid == 0U) {
-            victim = i;
+            /* A different drive may have left a hole before a hit. */
+            if (oldest != 0U) {
+                victim = i;
+            }
             oldest = 0U;
-            break;
+            continue;
         }
         if (g_cache[i].last_used < oldest) {
             oldest = g_cache[i].last_used;
@@ -2144,31 +2297,55 @@ static int sp_cache_get_block(sp_device_t *dev,
         }
     }
 
-    (void)oldest;
-    g_cache_miss_count++;
+    if (allow_readahead != SP_PREFETCH) {
+        g_cache_miss_count++;
+    }
     fill_index = victim;
     if (for_write == 0U && allow_readahead != 0U) {
-        uint32_t blocks_left = dev->image_blocks - block_num;
-
-        fill_blocks = (blocks_left < SP_VTW_READAHEAD_BLOCKS)
-                          ? blocks_left : SP_VTW_READAHEAD_BLOCKS;
-        fill_slots = SP_VTW_READAHEAD_BLOCKS;
-        /* Keep each fill contiguous in DDR so FatFs performs one multi-block
-         * read. Aligning the LRU victim to an eight-slot group preserves the
-         * existing 16 KB cache size while giving vTW four read-ahead lines. */
-        fill_index = victim & ~(SP_VTW_READAHEAD_BLOCKS - 1U);
+        const uint32_t blocks_left = dev->image_blocks - block_num;
+        fill_blocks = (blocks_left < SP_READAHEAD_BLOCKS)
+                          ? blocks_left : SP_READAHEAD_BLOCKS;
+#if FF_MIN_SS == SP_BLOCK_SIZE && FF_MAX_SS == SP_BLOCK_SIZE
+        /* FatFs splits a read at each cluster boundary. Stop the first
+         * short fill there so subsequent fills start on the boundary. */
+        const uint32_t cluster = dev->image_file.obj.fs->csize;
+        if (cluster >= SP_READAHEAD_BLOCKS) {
+            const uint32_t sector = dev->image_data_offset / SP_BLOCK_SIZE + block_num;
+            const uint32_t left = cluster - (sector & (cluster - 1U));
+            if (left < fill_blocks) {
+                fill_blocks = left;
+            }
+        }
+#endif
+        /* A free slot next to a hot block is a poor start for a whole
+         * line. Prefer the group whose most recent use was longest ago. */
+        oldest = UINT32_MAX;
+        for (i = 0U; i + fill_blocks <= SP_CACHE_BLOCK_COUNT; i += SP_READAHEAD_BLOCKS) {
+            uint32_t newest = 0U;
+            for (uint32_t j = i; j < i + fill_blocks; ++j) {
+                if (g_cache[j].valid && g_cache[j].last_used > newest) {
+                    newest = g_cache[j].last_used;
+                }
+            }
+            if (i == 0U || newest < oldest) {
+                fill_index = i;
+                oldest = newest;
+                if (newest == 0U) {
+                    break;
+                }
+            }
+        }
     }
 
-    for (i = 0U; i < fill_slots; ++i) {
+    for (i = 0U; i < fill_blocks; ++i) {
         g_cache[fill_index + i].valid = 0U;
     }
     /* A read-ahead group re-loads blocks that may already sit in slots
      * outside it. Retire those copies: with duplicates present, a write
      * would update only the first match, and evicting that one later
      * would expose the stale twin to reads. */
-    for (i = 0U; i < SP_CACHE_BLOCK_COUNT; ++i) {
-        if ((i < fill_index || i >= fill_index + fill_slots) &&
-            g_cache[i].valid != 0U &&
+    for (i = 0U; fill_blocks > 1U && i < SP_CACHE_BLOCK_COUNT; ++i) {
+        if (g_cache[i].valid != 0U &&
             g_cache[i].device_index == device_index &&
             g_cache[i].block_num >= block_num &&
             g_cache[i].block_num < block_num + fill_blocks) {
@@ -2176,18 +2353,26 @@ static int sp_cache_get_block(sp_device_t *dev,
         }
     }
 
-    fill_bytes = fill_blocks * SP_BLOCK_SIZE;
-    dst = cache_ptr_from_addr(cache_addr_for_index(fill_index));
-    fr = f_lseek(&dev->image_file,
-                 (FSIZE_t)dev->image_data_offset +
-                 ((FSIZE_t)block_num * SP_BLOCK_SIZE));
-    if (fr != FR_OK) {
-        return -(int)fr;
-    }
-
-    fr = f_read(&dev->image_file, dst, (UINT)fill_bytes, &br);
-    if (fr != FR_OK || br != (UINT)fill_bytes) {
-        return (fr != FR_OK) ? -(int)fr : -(int)FR_DISK_ERR;
+    if (for_write == 0U) {
+        const uint32_t fill_bytes = fill_blocks * SP_BLOCK_SIZE;
+        uint8_t *dst = cache_ptr_from_addr(cache_addr_for_index(fill_index));
+        UINT br = 0U;
+        FRESULT fr;
+        if (sp_seek_image_blocks(dev, block_num, fill_blocks) != 0) {
+            return -(int)FR_DISK_ERR;
+        }
+        if (allow_readahead == SP_PREFETCH) {
+            if (sp_prefetch_read(dev, dst, (UINT)fill_bytes) != 0) {
+                return -(int)FR_DISK_ERR;
+            }
+        } else {
+            fr = f_read(&dev->image_file, dst, (UINT)fill_bytes, &br);
+            if (fr != FR_OK || br != (UINT)fill_bytes) {
+                return (fr != FR_OK) ? -(int)fr : -(int)FR_DISK_ERR;
+            }
+        }
+        g_fill_count++;
+        g_fill_blocks += fill_blocks;
     }
 
     stamp = ++g_cache_clock;
@@ -2373,6 +2558,22 @@ void smartport_service_uart_status(uint32_t uart_base)
              (unsigned)psdma_current_owner());
     uart_puts(uart_base, line);
     snprintf(line, sizeof(line),
+             "sd: fills=%lu blocks=%lu full-sync=%lu data-sync=%lu write-errors=%lu\r\n",
+             (unsigned long)g_fill_count, (unsigned long)g_fill_blocks,
+             (unsigned long)g_write_sync_count, (unsigned long)g_write_data_sync_count,
+             (unsigned long)g_write_error_count);
+    uart_puts(uart_base, line);
+    snprintf(line, sizeof(line), "sd: prefetch fills=%lu errors=%lu\r\n",
+             (unsigned long)g_prefetch_fills, (unsigned long)g_prefetch_errors);
+    uart_puts(uart_base, line);
+    snprintf(line, sizeof(line),
+             "sd: ready us avg read=%lu n=%lu write=%lu n=%lu\r\n",
+             (unsigned long)sp_ticks_to_us(g_read_samples ? g_read_ready_ticks / g_read_samples : 0U),
+             (unsigned long)g_read_samples,
+             (unsigned long)sp_ticks_to_us(g_write_samples ? g_write_ready_ticks / g_write_samples : 0U),
+             (unsigned long)g_write_samples);
+    uart_puts(uart_base, line);
+    snprintf(line, sizeof(line),
              "sd: lat dispatch us last=%lu avg=%lu max=%lu samples=%lu\r\n",
              (unsigned long)sp_ticks_to_us(g_dispatch_ticks_last),
              (unsigned long)sp_ticks_to_us(
@@ -2461,6 +2662,13 @@ void smartport_service_poll(void)
     }
 }
 
+void smartport_service_poll_queued(void)
+{
+    if (g_cmd_pending_count != 0U) {
+        smartport_service_poll();
+    }
+}
+
 uint8_t smartport_service_has_pending(void)
 {
     /* An EXEC request may reach the mailbox before its IRQ reaches CPU0. */
@@ -2477,6 +2685,8 @@ int smartport_service_sync_sd(void)
             dev->read_only == 0U) {
             const FRESULT fr = f_sync(&dev->image_file);
             if (fr != FR_OK) {
+                sp_cache_invalidate_device(i);
+                g_write_error_count++;
                 return -(int)fr;
             }
         }

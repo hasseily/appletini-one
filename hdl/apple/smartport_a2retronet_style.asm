@@ -372,6 +372,29 @@ RESTORHOOK: PLA
         LDX MSLOT
         RTS
 
+        .res $C7B9-*
+; The Appletini builder redirects DISK here. Keep the Cn0D dispatcher,
+; boot vector, overlay probe and board ID in their original locations.
+PDFAST: LDX #$C0+SLOT
+        STX MSLOT
+        STA ROMSOFF
+        LDX CMD
+        STX DATA
+        LDA UNIT
+        STA DATA
+        LDA ADDRL
+        STA DATA
+        LDA ADDRH
+        STA DATA
+        LDA BLOCKL
+        STA DATA
+        LDA BLOCKH
+        STA DATA
+        CPX #$01
+        BNE PDOTHER
+        STX CTRL
+        JMP PDWAIT
+PDOTHER: JMP PDDISP
         .res $0100-$10-<*
 
 ;;;;;;;;;;;;;;;;;;
@@ -579,7 +602,7 @@ PRODOS: ; WRITE PARAMETERS
         LDA BLOCKH
         STA DATA
 
-        ; DISPATCH COMMAND
+PDDISP: ; DISPATCH COMMAND
         LDA #>$C800
         PHA
         LDA PDCMD,X
@@ -748,7 +771,7 @@ RDBLK2: ; vTW may have copied the whole payload directly into shadow RAM
         JSR GSDMA
         BEQ RDDIRECT
 RDPIO:
-        JSR RDBLK1
+        JMP PIOREAD
 RDDIRECT:
         RTS
 
@@ -771,7 +794,7 @@ WRNATIVE:
         JSR GSDMA
         BEQ WRDIRECT
 WRPIO:
-        JMP WRBLOCK
+        JMP PIOWRITE
 WRDIRECT:
         RTS
 
@@ -977,6 +1000,9 @@ GETKEY: LDA KBD
         STA KBDSTRB
         BMI LOOP
 
+        ; While idle even a declined bank request returns safely.
+        .res $CB80-*
+PIOBANK: RTS
         .res $CF00-*
 
 ; Reference CF00 common page.
@@ -1103,4 +1129,51 @@ BEXIT: LDA CHARACTER
         STA BLEAVE      ; LEAVE A2RETRONET BASIC MODE
         RTS
 
+        .res $CF94-*
+; ProDOS issued READ from the slot page. All errors and other hosts
+; use the normal status, direct-copy and IIgs DMA paths.
+PDWAIT: LDA CTRL
+        BPL PDWAIT
+        LDA DATA
+        STA DPOP
+        BEQ PDGOOD
+        JMP PDDONE
+PDGOOD: JSR RDBLK2
+        JMP PDOKAY
+
+; The native CPU executes each bank. An explicit store changes banks,
+; leaving A intact when a group of equal bytes spans two banks.
+PIOREAD: LDA CTRL
+        AND #$08
+        BEQ PIOSLOW
+        PHP
+        SEI
+        STA $CFF8
+        JSR PIOBANK
+        JSR PIOTWO
+        PLP
+        CMP #$01
+        BEQ PIOEXIT
+PIOSLOW: JMP RDBLK1
+
+PIOWRITE: LDA CTRL
+        AND #$04
+        BEQ PIOOLD
+        PHP
+        SEI
+        JSR PIOTWO
+        PLP
+        CMP #$01
+        BEQ PIOEXIT
+PIOOLD: JMP WRBLOCK
+PIOEXIT: RTS
+
+PIOTWO: STA $CFF8
+        JSR PIOBANK
+        STA $CFF8
+        JSR PIOBANK
+        STA $CFF8
+        LDA $CFF8
+        LDY #$00
+        RTS
         .res $D000-*

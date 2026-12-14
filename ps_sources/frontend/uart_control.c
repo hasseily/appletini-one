@@ -768,6 +768,10 @@ static int gs_probe_transfer(uint16_t addr, uint32_t count, uint16_t *samples,
     int result;
 
     const uint32_t boot_state = REG_READ(CARD_CTRL_GS_BOOT_REG);
+    if (mode == GS_PEEK &&
+        (count > 0x10000U - addr || (addr < 0xD000U && addr + count > 0xC000U))) {
+        return -4;
+    }
     if (boot_menu_service_gs_probe_allowed() == 0U ||
         ((boot_state >> 24) == 0x19U && (boot_state & 0x1EU) != 0U) ||
         count == 0U || count > CARD_CTRL_GS_PROBE_MAX_BYTES ||
@@ -895,10 +899,10 @@ static int gs_probe_diagnostic(enum gs_probe_mode mode, uint16_t *samples)
 static const char *gs_probe_error_text(int code)
 {
     switch (code) {
-    case -1: return "not allowed (needs a B1 board in a confirmed IIgs)";
+    case -1: return "probe denied (check B1, IIgs identity and floppy activity)";
     case -2: return "no grant or no slow helper poll";
     case -3: return "aborted: grant lost, reset or PHI0 stopped";
-    case -4: return "bad count";
+    case -4: return "invalid probe range (no $C000-$CFFF or address wrap)";
     case -5: return "marker mismatch, no write";
     case -6: return "verification failed, check host and bank before retry";
     case -7: return "65816 test stopped, check instruction fetches and clock";

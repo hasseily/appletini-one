@@ -45,6 +45,7 @@ module vtw_core_top (
     // in the probe, with the regular vTW controller still held in reset.
     input  logic                    gs_test_run = 1'b0,
     input  logic                    gs_boot_run = 1'b0,
+    input  logic                    gs_disk_timing = 1'b0,
     output logic                    gs_vector_n,
     input  logic                    gs_test_ack = 1'b0,
     input  logic [7:0]              gs_test_rdata = 8'd0,
@@ -545,7 +546,9 @@ module vtw_core_top (
 
     // The GS master can let the CPU consume fixed ROM and idle cycles
     // locally. Keep probes locked and keep GS stores on the physical bus.
-    wire island_permit = gs_test_q ? gs_boot_run : acc_permit;
+    // In disk time every CPU cycle, including an idle or ROM hit, must
+    // wait for one PHI0. The reply FIFO carries the permit change.
+    wire island_permit = gs_test_q ? gs_boot_run && !gs_disk_timing : acc_permit;
     assign acc_req_pop = core_en && !legacy_cpu_q;
     vtw_acc_island acc_island_i (
         .cclk(cpu_clock_source), .clk(clk), .res_n(acc_res_n || gs_test_q),

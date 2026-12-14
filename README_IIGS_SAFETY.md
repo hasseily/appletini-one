@@ -99,6 +99,36 @@ checks buffered replies against the live physical policy and applies
 reset, fault, and ONE//e isolation at the pad boundary. The private ONE//e
 arbiter stays separate.
 
+## B1 IIgs 5.25-inch disk timing
+
+GS vTW watches slot 6 accesses from the guest. It does no DMA slot search.
+Motor on (`$C0E9`) or Q7 high (`$C0EF`) starts stock timing on that cycle.
+Q7 low (`$C0EE`) ends write mode. Motor off (`$C0E8`) clears both flags.
+When both flags clear, vTW resumes acceleration without a restart. This
+also covers boot reads and the code that sets up a write. On the internal
+IWM, a write to `$C031` with bit 6 set selects 3.5-inch drives and clears
+the flags. An external slot 6 ignores that bit.
+
+The accelerated 65816 still runs the program. For a same-bank disk loop
+it advances once per PHI0, including internal cycles. The controller
+bypasses both caches and parks at `$BFD2` on internal cycles. Each disk
+switch restarts the 128-cycle handback count. The controller defers
+periodic handback while Q7 stays high. It still honors reset and lost
+grant. Bank changes and native Sound GLU calls still need extra cycles.
+
+The bus wrapper samples read data at tap 47 for this path. That lets
+the next CPU request reach the controller before PHI0 falls. The normal
+data strobe still drives card effects. Address, R/W and write data keep
+their normal hold times. See the [IIgs Hardware Reference, Table 8-11](https://downloads.reactivemicro.com/Apple%20II%20Items/Documentation/Manuals/IIgs/IIgs%20Hardware%20Reference.pdf#page=112).
+
+In simulation, `python scripts/test_gs_dma_probe.py` runs the same three
+write loops on the motherboard and vTW at 975 ns per PHI0. Each CPU
+wrote all 195 bytes with 32 PHI0 cycles between bytes in each loop.
+`python scripts/test_slot7_pads.py` checks nine writes with slot 6
+internal and nine with it external. Only the latter reach Appletini's
+Disk II. These tests check bus timing. Board validation still needs
+a B1, a spare disk, and readback on the motherboard CPU after a write.
+
 ## B1 IIgs SmartPort block DMA
 
 The slot 7 ROM can use DMA with either the motherboard 65816 or vTW.
@@ -155,6 +185,12 @@ gives the bus back. It drives `/DMA` and the address, holds R/W high and
 leaves the data bus alone. The [scratch test](#guarded-scratch-write)
 and [dev17 tests](#dev17-bench-order) each have a separate command.
 None of these commands can assert `/INH`.
+
+The probe refuses commands while it sees slot 6 motor or write activity
+or the virtual disk still spins. A slot 6 access also cancels a command
+waiting for a grant. For `dma gs read`, the UART and FPGA reject the
+whole request if any byte falls in `$C000–CFFF` or wraps past `$FFFF`.
+This covers soft switches and slot ROM selection in every bank.
 
 Its permission is separate from the legacy one and needs all of:
 
@@ -221,10 +257,6 @@ Apple's rules for the IIgs side:
 - A DMA read of `$D000-$FFFF` in banks `$00`, `$01`, `$E0` or `$E1` returns
   ROM if `/DMA` falls while the CPU pulls an interrupt vector. Turn
   interrupts off for exact results there.
-- A read in `$C000-$C0FF` acts on the soft switch it names. Read RAM first.
-
-While the probe holds the bus the card does not answer as a slot card, so
-a probe read of the card's own slot ROM or registers returns no data.
 
 ### UART commands
 
@@ -1022,7 +1054,8 @@ GS. Stores reach their physical destination before the guest continues,
 apart from the existing private helper and DMA-bank overlays. RAM cache
 entries expire on stores, on accesses to mapped `$Cxxx` and on bus
 handback. On a long same-bank run the controller requests handback after
-128 PHI0 cycles. ROM entries survive handback and RAM generation wrap.
+128 PHI0 cycles, except during [disk activity](#b1-iigs-525-inch-disk-timing).
+ROM entries survive handback and RAM generation wrap.
 Reset and a new takeover clear both caches. The single GS
 speed setting uses this path for both the menu and the UART bench entry.
 

@@ -20,7 +20,8 @@ module tb_gs_boot_read_reply;
     fault_t fault = GOOD;
     wire reading = run && bus_out.wr_addr_rw_en && bus_out.wr_rw && bus_out.wr_addr == address[15:0];
     wire data_tick = reading ? (fault != MISS_TICK && phase == (on_fall ? 0 : 14)) : phase == 14;
-    wire sampling = reading && data_tick;
+    wire disk_tick = phase == 12 && fault != MISS_TICK;
+    wire sampling = reading && (address[15:4] == 12'hC0E ? disk_tick : data_tick);
 
     // Both sources and their qualifiers change at the sample and again
     // immediately afterwards. Only values from the same tick may be used.
@@ -38,6 +39,7 @@ module tb_gs_boot_read_reply;
     end
     apple_gs_boot_master dut (
         .clk, .rstn, .start, .stop, .allowed(1'b1), .bus_in, .data_tick,
+        .disk_tick, .disk_data(sampling ? board_byte : ~board_byte), .external_disk(1'b0), .disk_timing(),
         .slot_reply(sampling ? claim : !claim), .slot_data(sampling ? slot_byte : ~slot_byte),
         .sp_request(1'b0), .sp_copy(1'b0), .sp_finished(1'b0), .sp_write(1'b0),
         .sp_addr(16'd0), .sp_wdata(8'd0), .sp_zero(), .sp_grant(),
@@ -137,6 +139,40 @@ module tb_gs_boot_read_reply;
         end
     endtask
 
+    task automatic check_disk(input bit claimed, input fault_t inject);
+        logic [31:0] count_before;
+        @(negedge clk);
+        address = 24'hE0C0E9;
+        on_fall = 0;
+        claim = claimed;
+        m2sel_n = 0;
+        board_byte = 8'hD5;
+        slot_byte = 8'hAA;
+        fault = inject;
+        count_before = transfers;
+        valid = 1;
+        wait (reading);
+        do @(negedge clk); while (phase != 12);
+        revoke = inject == REVOKE;
+        stop = inject == STOP;
+        @(posedge clk); #1;
+        if (inject == GOOD) begin
+            if (!ack || rdata !== (claimed ? slot_byte : board_byte) ||
+                transfers != count_before + 1 || !dut.disk_timing)
+                $fatal(1,"wrong early disk reply %h",rdata);
+            valid = 0;
+            do @(negedge clk); while (phase != 0);
+            if (!reading || ack) $fatal(1,"early disk release or duplicate ack");
+        end else begin
+            if (ack) $fatal(1,"bad disk reply accepted");
+            wait (finished); #1;
+            valid = 0;
+            if (ack || bus_out.assert_dma || transfers != count_before ||
+                status[7:5] !== (inject == REVOKE ? 3'd4 : inject == STOP ? 3'd0 : 3'd3))
+                $fatal(1,"disk fault %d retired or wrong status %h",inject,status);
+        end
+    endtask
+
     initial begin
         repeat (4) @(negedge clk);
         rstn = 1;
@@ -166,11 +202,20 @@ module tb_gs_boot_read_reply;
             check_read(24'h002840, 1, 1, 1, 1, f);
             if (f != STOP) start_master();
         end
+        start_master();
+        check_disk(0, GOOD);
+        check_disk(1, GOOD);
+        for (fault_t f = MISS_TICK; f != GOOD; f = f.next()) begin
+            check_disk(0, f);
+            if (f != STOP) start_master();
+        end
+        $display("TIMING early disk reply: motherboard, slot, hold and cancellation passed");
         $display("PASS GS read reply: missing tick, wrong address/RW, revocation and stop suppress completion");
         $finish;
     end
     initial begin
-        repeat (30000) @(posedge clk);
+        // Each fault restarts the master and clears 2048 ROM tags.
+        repeat (50000) @(posedge clk);
         $fatal(1,"timeout status=%h address=%h bus=%h",status,address,bus_out.wr_addr);
     end
 endmodule

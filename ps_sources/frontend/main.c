@@ -5570,6 +5570,9 @@ int main(void)
             usb_hid_service_poll();
         }
         ui_start_onee_cold_reboot(&ui, &config_menu);
+        /* Check for a waiting Apple between services, after reset handling.
+         * Keep the regular poll below for missed IRQs. */
+        smartport_service_poll_queued();
         usb1_boot_settle_poll(&config_menu);
         usb0_priority_checkpoint();
         ui_poll_sensors();
@@ -5586,6 +5589,7 @@ int main(void)
         usb0_priority_checkpoint();
         vtw_service_poll();
         usb0_priority_checkpoint();
+        smartport_service_poll_queued();
         ui_poll_sd_media_arrival(&config_menu);
         usb0_priority_checkpoint();
         screenshot_service_poll();
@@ -5650,6 +5654,7 @@ int main(void)
         }
         ui_sync_usb_menu_capture(&config_menu);
         usb0_priority_checkpoint();
+        smartport_service_poll_queued();
         do {
             uart_control_event_t control_event;
             ui_input_t in;

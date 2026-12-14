@@ -1444,6 +1444,8 @@ module apple_top(
     globals::AppleBus_write gs_nonboot_bus;
     assign gs_nonboot_bus = gs_sp_busy ? gs_sp_bus : gs_probe_ab_write;
     logic physical_data_tick;
+    wire gs_reply_tick, gs_disk_timing;
+    wire [7:0] gs_reply_data;
     wire gs_probe_host_ok = machine_identity_iigs && !machine_identity_fault &&
                             board_b1_valid && !onee_enable_effective &&
                             !physical_bus_output_isolate;
@@ -1513,6 +1515,8 @@ module apple_top(
         .clk(clk), .rstn(rstn[1]), .start(gs_boot_start), .stop(gs_boot_stop),
         .allowed(gs_probe_allowed && !vtw_enable_eff), .bus_in(physical_ab_read),
         .data_tick(physical_data_tick),
+        .disk_tick(gs_reply_tick), .disk_data(gs_reply_data),
+        .external_disk(iigs_io_mask[6]), .disk_timing(gs_disk_timing),
         .slot_reply(physical_slave_select_ok && ab_write_arb.wr_data_en),
         .slot_data(ab_write_arb.wr_data),
         .sp_request(gs_sp_guest_request), .sp_copy(gs_sp_guest_copy),
@@ -1528,6 +1532,7 @@ module apple_top(
     );
     apple_gs_dma_probe apple_gs_dma_probe_i (
         .clk(clk), .rstn(rstn[1]), .allowed(gs_probe_allowed),
+        .virtual_disk_spinning(disk2_sound_spinning),
         .ab_read(physical_ab_read), .data_tick(physical_data_tick),
         .ab_write(gs_probe_ab_write),
         .go(gs_probe_go_q), .start_addr(gs_probe_addr_q), .count(gs_probe_count_q),
@@ -1709,6 +1714,7 @@ module apple_top(
     ) apple_bus_wrapper_i (
         .res_filtered_out(res_filtered_dbg),
         .data_tick_out(physical_data_tick),
+        .gs_reply_tick(gs_reply_tick), .gs_reply_data(gs_reply_data),
         .dbg_lost_cycle_count(dbg_lost_cycle_count),
         .dbg_bus_quality(busdbg_quality),
         .dbg_tap_mismatch(busdbg_tap_mismatch),
@@ -2888,7 +2894,7 @@ module apple_top(
 
     vtw_core_top vtw_core_top_i (
         .gs_test_run((gs_cpu_run || gs_boot_run) && gs_probe_allowed && !vtw_enable_eff),
-        .gs_boot_run(gs_boot_run), .gs_vector_n(gs_vector_n),
+        .gs_boot_run(gs_boot_run), .gs_disk_timing(gs_disk_timing), .gs_vector_n(gs_vector_n),
         .gs_test_valid(gs_cpu_valid), .gs_test_rw(gs_cpu_rw),
         .gs_test_vpa(gs_cpu_vpa), .gs_test_vda(gs_cpu_vda), .gs_test_active(gs_cpu_active),
         .gs_test_addr(gs_cpu_addr), .gs_test_wdata(gs_cpu_wdata),

@@ -1,0 +1,70 @@
+; Simulation only. Three slot 6 byte streams with 32 CPU cycles per byte.
+; Run the identical RAM image on the native and accelerated 65816.
+    .setcpu "65816"
+    .a8
+    .i8
+    .code
+    sei
+    lda #$40
+    sta $C031               ; Internal IWM, 3.5-inch drive
+    bit $C0E9
+    bit $C0EF
+    bit $C0EE
+    bit $C0E8
+    stz $C031
+    bit $C0E9
+    bit $C0EF
+    ldx #$60
+    ; Immediate load and WRITE9 pattern from Beneath Apple DOS, 6-4.
+    .repeat 65, i
+        lda #$80+i
+        jsr write9
+    .endrepeat
+    bit $C0EE
+    bit $C0E8
+
+    ; Enter on Q7 alone. Exercise straight-line instruction fetches.
+    bit $C0EF
+    ldx #32                 ; Stay in write mode past the normal handback.
+wait_q7:
+    dex
+    bne wait_q7
+    ldy #65
+    lda #$D5
+straight:
+    sta $C0ED
+    bit $C0EC
+    .repeat 8
+        nop
+    .endrepeat
+    bit $00
+    dey
+    bne straight
+    bit $C0EE
+
+    ; Internal cycles and repeated fetches of the same instructions.
+    bit $C0E9
+    bit $C0EF
+    ldy #65
+    lda #$AA
+branch:
+    sta $C0ED
+    bit $C0EC
+    ldx #3
+delay:
+    dex
+    bne delay
+    bit $00
+    dey
+    bne branch
+    bit $C0E8
+    lda #$5A
+    sta $0302
+    bra *
+write9:
+    clc
+    pha
+    pla
+    sta $C08D,x
+    ora $C08C,x
+    rts

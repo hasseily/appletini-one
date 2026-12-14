@@ -58,6 +58,7 @@ if __name__ == "__main__":
             data = image[i*65536:(i+1)*65536]
             (BUILD / f"private_rom_{bank}.mem").write_text("\n".join(f"{b:02x}" for b in data)+"\n")
     for source, name, addr in (("software/gs_dma_probe/gsboot.a65", "GSBOOT", 0x2000),
+                               ("hdl/sim/gs_floppy_fixture.a65", "gs_floppy_fixture", 0x0800),
                                ("hdl/sim/gs_boot_fixture.a65", "gs_boot_fixture", 0xF800)):
         obj = BUILD / (name + ".o")
         binary = BUILD / (name + ("#062000" if name == "GSBOOT" else ".bin"))
@@ -85,6 +86,12 @@ if __name__ == "__main__":
             if line.startswith(("TIMING", expected)):
                 print(bench, line)
         if bench == "tb_apple_gs_boot_master":
+            for case in ("NATIVE", "ACCELERATED"):
+                output = run("xsim", bench + "_snap", "--testplusarg", "PHI975",
+                             "--testplusarg", "FLOPPY", "--testplusarg", case, "--runall")
+                if "PASS GS floppy" not in output or "Fatal:" in output:
+                    raise RuntimeError(output)
+                print(case, next(line for line in output.splitlines() if line.startswith("PASS GS floppy")))
             for case in ("PIO", "SP_FAULT"):
                 output = run("xsim", bench + "_snap", *phi, "--testplusarg", case, "--runall")
                 if expected not in output or "Fatal:" in output:

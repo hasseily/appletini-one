@@ -21,7 +21,10 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     tri bus_rw;
     logic sp_ram = 0, guest = 0, cclk = 0;
     always #5 cclk = !cclk;
-    logic [7:0] guest_code[0:27];
+    logic [7:0] guest_code[0:31];
+    logic floppy_test = 0, ram_ready = 0;
+    always @(posedge phi0) if (floppy_test) ram_ready <= #365 1;
+    always @(negedge phi0) ram_ready <= #30 0;
     wire guest_fast = guest && dir_a && addr[15:12] != 4'hC;
     function automatic logic [7:0] block_byte(input logic [15:0] a);
         return a[7:0] ^ {a[13:8], 2'b01};
@@ -31,7 +34,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     assign bus_rw = dir_a ? 1'bz : rw;
     assign data = !rw ? write_data : (address == 16'hC061 ? 8'h80 : 8'hzz);
     assign data = sp_ram && dir_a && bus_rw ? block_byte(addr) : 8'hzz;
-    assign data = guest_fast && bus_rw ?
+    assign data = guest_fast && bus_rw && (!floppy_test || ram_ready) ?
         (addr == 16'hFFFC ? 8'h00 : addr == 16'hFFFD ? 8'hF8 :
          addr[15:5] == 11'h7C0 ? guest_code[addr[4:0]] : block_byte(addr)) : 8'hzz;
     assign res_n = reset_release ? 1'bz : 1'b0;
@@ -233,7 +236,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             8'hA9, base[7:0], 8'h8D, 8'hF3, 8'hCF,
             8'hA9, base[15:8], 8'h8D, 8'hF4, 8'hCF,
             8'hA9, to_ram ? 8'hD1 : 8'hD2, 8'h8D, 8'hF5, 8'hCF,
-            8'hAD, 8'hF5, 8'hCF, 8'h30, 8'hFB, 8'h80, 8'hFE // poll, spin
+            8'hAD, 8'hF5, 8'hCF, 8'h30, 8'hFB, 8'h80, 8'hFE, // poll, spin
+            8'hEA, 8'hEA, 8'hEA, 8'hEA
         };
         guest = 1;
         rw = 1;
@@ -268,6 +272,62 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             $fatal(1,"guest block status=%h pc=%h bytes=%d bursts=%d DMA status=%h",
                 card.gs_boot_status,card.gs_boot_fetch,bytes,bursts,card.smartport_card_i.dma_status_q);
         $display("GS vTW SmartPort to_ram=%b bytes=%0d bursts=%0d cycles=%0d",to_ram,bytes,bursts,cycles);
+    endtask
+    // Same RAM loop as the branch case in gs_floppy_fixture.a65, here
+    // through the physical B1 grant, data taps, pin drivers and slot map.
+    int disk_stores;
+    always @(posedge clk) if (floppy_test && card.disk2_card_i.ab_io_write) begin
+        if (!card.disk2_card_i.q7_q || !card.disk2_card_i.motor_on_q ||
+            card.disk2_card_i.ab_read.data !== 8'hD5)
+            $fatal(1,"Disk II missed Q7, motor or byte");
+        disk_stores++;
+    end
+    task automatic guest_floppy(input bit external_slot);
+        int cycles, previous, stores, shifts;
+        bit released;
+        control_write(0, 'hC0);
+        write_byte('hC02D, external_slot ? 'hC0 : 'h80);
+        guest_code = '{
+            8'h2C, 8'hE9, 8'hC0, 8'h2C, 8'hEF, 8'hC0,
+            8'hA0, 8'h09, 8'hA9, 8'hD5,
+            8'h8D, 8'hED, 8'hC0, 8'h2C, 8'hEC, 8'hC0,
+            8'hA2, 8'h03, 8'hCA, 8'hD0, 8'hFD,
+            8'h24, 8'h00, 8'h88, 8'hD0, 8'hF0,
+            8'h2C, 8'hEE, 8'hC0, 8'h2C, 8'hE8, 8'hC0
+        };
+        disk_stores=0; stores=0; shifts=0; cycles=0; released=0;
+        guest=1; floppy_test=1; rw=1;
+        control_write('hC8, 32'h65D3_0001);
+        control_write('hCC, 32'h4753_1901);
+        while (card.gs_boot_busy && cycles<800) begin
+            phi0=0;
+            address=cycles[0] ? 16'hBFD5 : 16'hBFD4;
+            repeat (65) @(negedge clk);
+            phi0=1;
+            // 480, 487.5 and 495 ns high. Sweep the FIFO phase.
+            repeat (64+cycles%3) @(negedge clk);
+            cycles++;
+            if (dir_a && addr==16'hC0ED) begin
+                if (bus_rw || !dir_d || data!==8'hD5 || !card.gs_disk_timing ||
+                    b1_dma_n || (stores && cycles-previous!=32))
+                    $fatal(1,"GS floppy pad slot=%b byte=%d gap=%d data=%h",
+                           external_slot,stores,cycles-previous,data);
+                stores++;
+                previous=cycles;
+            end
+            if (dir_a && addr==16'hC0EC && bus_rw) shifts++;
+            if (dir_a && addr==16'hC0E8) begin
+                if (card.gs_disk_timing) $fatal(1,"motor off left GS timing active");
+                released=1;
+                control_write('hCC, 32'h4753_1900);
+            end
+        end
+        guest=0; floppy_test=0;
+        if (!released || stores!=9 || shifts!=9 || disk_stores!=(external_slot ? 9 : 0) ||
+            card.gs_boot_busy || card.gs_boot_status[7:5] || dir_a || !b1_dma_n)
+            $fatal(1,"GS floppy slot=%b status=%h writes=%d shifts=%d Disk II=%d",
+                   external_slot,card.gs_boot_status,stores,shifts,disk_stores);
+        $display("PASS GS floppy pads external=%b 9 bytes, 32 cycles each",external_slot);
     endtask
     task automatic gs_sp_block(input bit to_ram, input int fault, input bit accelerated = 0);
         logic [15:0] base;
@@ -511,6 +571,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                 gs_sp_block(0, 0);
                 gs_sp_block(1, 0, 1);
                 gs_sp_block(0, 0, 1);
+                guest_floppy(0);
+                guest_floppy(1);
             end
             if (b1) begin
                 incoming_grant = 0; foreign_dma = 1;

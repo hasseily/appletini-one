@@ -335,6 +335,10 @@ int main(void)
     commands = 0;
     assert(gs_probe_transfer(0x0341, 9, samples, 1) == -1);
     assert(gs_probe_transfer(0x0340, 8, samples, 1) == -1);
+    assert(gs_probe_transfer(0xBFFF, 2, samples, GS_PEEK) == -4);
+    assert(gs_probe_transfer(0xC0D8, 32, samples, GS_PEEK) == -4);
+    assert(gs_probe_transfer(0xCFFF, 1, samples, GS_PEEK) == -4);
+    assert(gs_probe_transfer(0xFFFF, 2, samples, GS_PEEK) == -4);
     assert(!armed && !commands);
     for (test_mode = GS_BLOCK; test_mode <= GS_BANKCPU; test_mode++) {
         fault = commands = attempts = status = 0;

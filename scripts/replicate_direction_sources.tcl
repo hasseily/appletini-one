@@ -73,6 +73,7 @@ namespace eval appletini_dir_twins {
         }
 
         set made {}
+        set output_names {}
         set skipped {}
         foreach start [all_fanin -flat -startpoints_only $pads] {
             set cell [get_cells -quiet -of_objects $start]
@@ -121,7 +122,19 @@ namespace eval appletini_dir_twins {
                 connect_net -hier -net $net -objects \
                     [get_pins $twin_name/[get_property REF_PIN_NAME $pin]]
             }
+            # connect_net -hier copies the leaf name into other scopes.
+            # The GS probe and SmartPort both have a drive_q_reg and can
+            # feed different inputs of one LUT in the SmartPort scope.
+            # Preserve net names for designs without collisions. A global
+            # rename can change placement even with the same connectivity.
             set twin_net "${twin_name}_q"
+            set leaf [file tail $twin_net]
+            dict incr output_names $leaf
+            set copies [dict get $output_names $leaf]
+            if {$copies > 1} {append twin_net "_$copies"}
+            if {[llength [get_nets -quiet $twin_net]] != 0} {
+                error "Direction-source net already exists: $twin_net"
+            }
             create_net $twin_net
             connect_net -net [get_nets $twin_net] -objects [get_pins $twin_name/Q]
             foreach load $cone_loads {
@@ -156,9 +169,13 @@ namespace eval appletini_dir_twins {
                     error "Twin input differs from its original: $twin_pin"
                 }
             }
-            set twin_loads [get_pins -quiet -leaf -of_objects \
-                [get_nets -of_objects [get_pins [get_property NAME $twin]/Q]] \
-                -filter {DIRECTION == IN}]
+            set output [get_pins [get_property NAME $twin]/Q]
+            set net [get_nets -of_objects $output]
+            set drivers [get_pins -leaf -of_objects $net -filter {DIRECTION == OUT}]
+            if {[llength $drivers] != 1 || [lindex $drivers 0] ne $output} {
+                error "Expected only $output to drive $net, found $drivers"
+            }
+            set twin_loads [get_pins -quiet -leaf -of_objects $net -filter {DIRECTION == IN}]
             if {[lsort $twin_loads] ne [lsort $cone_loads]} {
                 error "Twin loads differ from the moved loads: $twin"
             }

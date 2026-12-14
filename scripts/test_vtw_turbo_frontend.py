@@ -38,6 +38,8 @@ def main() -> int:
         loader = extract(source, start, end)
         assert loader.index("menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;") < loader.index("line = strtok(")
         assert loader.index("menu->vtw_turbo_enabled = CONFIG_DEFAULT_VTW_TURBO_ENABLED;") < loader.index("line = strtok(")
+        assert loader.index("menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;") < loader.index("line = strtok(")
+        assert loader.index("menu->vtw_iigs_video_mirror = 1U;") < loader.index("line = strtok(")
         assert loader.index("config_menu_parse_key_value(menu, key, value);") < loader.index("config_menu_coerce_vtw_speed(menu);")
 
     compiler = find_native_c_compiler()
@@ -51,7 +53,9 @@ def main() -> int:
                      "\n}\n") + "\n}\n"
     coerce = extract(source, "static void config_menu_coerce_vtw_speed(",
                      "/* Config 104 exposed")
-    parse = extract(source, 'strcmp(key, "vtw.speed.mode") == 0 ||',
+    parse = extract(source, 'strcmp(key, "vtw.iigs.local_ram")',
+                    '} else if (strcmp(key, "vtw.cpu")')
+    parse += extract(source, '} else if (strcmp(key, "vtw.speed.mode") == 0 ||',
                     '} else if (strcmp(key, "vtw.slug.key")')
     parse += extract(source, '} else if (strcmp(key, "vtw.pace.divider")',
                      '} else if (strcmp(key, "disk2.slot6.enabled")')
@@ -67,8 +71,10 @@ def main() -> int:
         #include <stdlib.h>
         #include <string.h>
         #include "config_menu.h"
+        #include "boot_menu_service.h"
+        #define config_menu_str_ieq(a,b) (strcasecmp((a),(b)) == 0)
         static uint8_t host_mode;
-        static uint8_t boot_menu_service_machine_mode(void) { return host_mode; }
+        uint8_t boot_menu_service_machine_mode(void) { return host_mode; }
         static char saved[1024];
         static unsigned saves, applied, gates;
         static uint8_t applied_mode, turbo_allowed;
@@ -126,6 +132,9 @@ def main() -> int:
             config_menu_t loaded = {0};
             const char *line;
             menu.vtw_enabled = 1U;
+            parse_setting(&menu, "vtw.iigs.local_ram", "14");
+            parse_setting(&menu, "vtw.iigs.video_mirror", "OFF");
+            assert(menu.vtw_iigs_ram == GS_RAM_14MB && !menu.vtw_iigs_video_mirror);
             menu.vtw_ignore_c074 = 1U;
             menu.vtw_disable_disk2_accel = 1U;
             menu.platform.set_vtw_speed = apply_speed;
@@ -141,6 +150,13 @@ def main() -> int:
             config_menu_vtw_cycle_speed(&menu, -1);
             assert(menu.vtw_65c02_speed.mode == CARD_CTRL_VTW_SPEED_FULL);
             assert(strstr(saved, "vtw.turbo.enabled=OFF\n"));
+            assert(strstr(saved, "vtw.iigs.local_ram=14\nvtw.iigs.video_mirror=OFF\n"));
+            parse_setting(&menu, "vtw.iigs.local_ram", "8");
+            parse_setting(&menu, "vtw.iigs.video_mirror", "ON");
+            assert(menu.vtw_iigs_ram == GS_RAM_8MB && menu.vtw_iigs_video_mirror);
+            parse_setting(&loaded, "vtw.iigs.local_ram", "16");
+            parse_setting(&loaded, "vtw.iigs.video_mirror", "invalid");
+            assert(loaded.vtw_iigs_ram == GS_RAM_MOTHERBOARD && loaded.vtw_iigs_video_mirror);
 
             config_menu_vtw_set_turbo_enabled(&menu, 1U);
             assert(turbo_allowed == 1U);

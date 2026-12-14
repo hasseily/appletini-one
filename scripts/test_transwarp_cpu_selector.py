@@ -19,7 +19,7 @@ def main():
     functions = []
     for file, names in [
         ("config_menu_device_tabs.c", ["config_menu_draw_transwarp"]),
-        ("config_menu.c", ["config_menu_vtw_cycle_cpu"]),
+        ("config_menu.c", ["config_menu_vtw_cycle_cpu", "config_menu_adjust_gs_ram"]),
         ("vtw_service.c", ["vtw_service_set_cpu", "vtw_ctrl_value", "vtw_onee_ctrl_value"]),
     ]:
         source = (FRONT / file).read_text(encoding="utf-8")

@@ -3642,6 +3642,7 @@ static void config_menu_apply_runtime_internal(config_menu_t *menu,
                                                   menu->applicard_resource_max);
     }
     config_menu_coerce_vtw_speed(menu);
+    boot_menu_service_set_gs_ram(menu->vtw_iigs_ram, menu->vtw_iigs_video_mirror);
     if (menu->platform.set_vtw_cpu != NULL) {
         menu->platform.set_vtw_cpu(menu->platform.ctx, menu->vtw_cpu);
     }
@@ -3945,6 +3946,11 @@ static void config_menu_parse_key_value(config_menu_t *menu, const char *key, co
         menu->applicard_resource_max = config_menu_bool_text(value);
     } else if (strcmp(key, "vtw.enabled") == 0) {
         menu->vtw_enabled = config_menu_bool_text(value);
+    } else if (strcmp(key, "vtw.iigs.local_ram") == 0) {
+        menu->vtw_iigs_ram = strcmp(value, "14") == 0 ? GS_RAM_14MB :
+                             strcmp(value, "8") == 0 ? GS_RAM_8MB : GS_RAM_MOTHERBOARD;
+    } else if (strcmp(key, "vtw.iigs.video_mirror") == 0) {
+        menu->vtw_iigs_video_mirror = !config_menu_str_ieq(value, "off");
     } else if (strcmp(key, "vtw.cpu") == 0) {
         menu->vtw_cpu = config_menu_str_ieq(value, "65C02") ? VTW_CPU_65C02 :
                         strcmp(value, "65816") == 0 ? VTW_CPU_65816 : VTW_CPU_DEFAULT;
@@ -4222,6 +4228,8 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                "slot5.processor=%s\n"
                "applicard.resource.max=%s\n"
                "vtw.enabled=%s\n"
+               "vtw.iigs.local_ram=%u\n"
+               "vtw.iigs.video_mirror=%s\n"
                "vtw.cpu=%s\n"
                "vtw.c074.ignore=%s\n"
                "vtw.disk2.acceleration.disabled=%s\n"
@@ -4243,6 +4251,9 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                    "AD8088" : "Z80",
                config_menu_on_off(menu->applicard_resource_max),
                config_menu_on_off(menu->vtw_enabled),
+               menu->vtw_iigs_ram == GS_RAM_14MB ? 14U :
+               menu->vtw_iigs_ram == GS_RAM_8MB ? 8U : 0U,
+               config_menu_on_off(menu->vtw_iigs_video_mirror),
                vtw_cpu_name(menu->vtw_cpu),
                config_menu_on_off(menu->vtw_ignore_c074),
                config_menu_on_off(menu->vtw_disable_disk2_accel),
@@ -4815,6 +4826,8 @@ static void config_menu_load_settings(config_menu_t *menu)
         return;
     }
 
+    menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
+    menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
     menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;
     /* Each file must opt in; a missing key never inherits TURBO permission. */
@@ -5112,6 +5125,8 @@ static void config_menu_reset_settings_only(config_menu_t *menu)
     menu->slot5_processor = CONFIG_DEFAULT_SLOT5_PROCESSOR;
     menu->applicard_resource_max = 0U;
     menu->vtw_enabled = CONFIG_DEFAULT_VTW_ENABLED;
+    menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
+    menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
     menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;
     menu->vtw_65c02_speed.mode = CONFIG_DEFAULT_VTW_SPEED_MODE;
@@ -5196,6 +5211,8 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
         config_menu_reset_settings_only(menu);
     }
 
+    menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
+    menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
     menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;
     /* Each file must opt in; a missing key never inherits TURBO permission. */
@@ -5952,8 +5969,11 @@ static uint32_t config_menu_tab_item_count(const config_menu_t *menu)
         return 3U;
     case CONFIG_TAB_TRANSWARP:
         if (boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS &&
-            menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING)
-            return 1U;
+            menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING) {
+            if (!menu->vtw_enabled || menu->usb_owned || !boot_menu_service_gs_ram_available())
+                return 1U;
+            return menu->vtw_iigs_ram == GS_RAM_MOTHERBOARD ? 2U : 3U;
+        }
         return CONFIG_TRANSWARP_ITEM_COUNT;
     case CONFIG_TAB_RAM:
         return 3U;
@@ -6605,6 +6625,24 @@ static void config_menu_toggle_onee_mode(config_menu_t *menu)
     }
 }
 
+/* The physical GS reuses the speed and CPU focus positions. */
+static void config_menu_adjust_gs_ram(config_menu_t *menu, int8_t delta)
+{
+    if (!menu->vtw_enabled || menu->usb_owned || !boot_menu_service_gs_ram_available()) {
+        config_menu_set_status(menu, 1U, "ENABLE IIgs ACCELERATION IN THE BOOT MENU");
+        return;
+    }
+    if (menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_MIRROR) {
+        if (menu->vtw_iigs_ram == GS_RAM_MOTHERBOARD) return;
+        menu->vtw_iigs_video_mirror ^= 1U;
+    } else {
+        menu->vtw_iigs_ram = (uint8_t)((menu->vtw_iigs_ram + (delta < 0 ? 2U : 1U)) % 3U);
+    }
+    boot_menu_service_set_gs_ram(menu->vtw_iigs_ram, menu->vtw_iigs_video_mirror);
+    config_menu_save_settings(menu);
+    config_menu_set_status(menu, 0U, "MEMORY SETTINGS APPLY AT NEXT IIgs BOOT");
+}
+
 static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delta)
 {
     uint32_t index;
@@ -6633,6 +6671,13 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
         return 1U;
     }
 
+    if (menu->tab == CONFIG_TAB_TRANSWARP &&
+        menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
+        boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS) {
+        if (menu->item_focus != CONFIG_TRANSWARP_ITEM_GS_RAM) return 0U;
+        config_menu_adjust_gs_ram(menu, delta);
+        return 1U;
+    }
     if (menu->tab == CONFIG_TAB_TRANSWARP &&
         menu->item_focus == CONFIG_TRANSWARP_ITEM_SPEED) {
         config_menu_vtw_cycle_speed(menu, delta);
@@ -8383,6 +8428,9 @@ static void config_menu_activate_item(config_menu_t *menu)
             }
             config_menu_set_vtw_enabled(menu,
                 menu->vtw_enabled ? 0U : 1U);
+        } else if (menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
+                   boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS) {
+            config_menu_adjust_gs_ram(menu, 1);
         } else if (menu->item_focus == CONFIG_TRANSWARP_ITEM_SPEED) {
             config_menu_vtw_cycle_speed(menu, 1);
         } else if (menu->item_focus == CONFIG_TRANSWARP_ITEM_CPU) {
@@ -8581,6 +8629,8 @@ void config_menu_init(config_menu_t *menu)
     menu->slot5_processor = CONFIG_DEFAULT_SLOT5_PROCESSOR;
     menu->applicard_resource_max = 0U;
     menu->vtw_enabled = CONFIG_DEFAULT_VTW_ENABLED;
+    menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
+    menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
     menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;
     menu->vtw_65c02_speed.mode = CONFIG_DEFAULT_VTW_SPEED_MODE;
@@ -10136,6 +10186,14 @@ static void config_menu_draw_help(uint16_t *fb,
      * centralized table in config_menu_help.c. The ONE//e standard reuses
      * the reset row's focus index while that reset row is hidden. */
     help_item = menu->item_focus;
+    if (menu->tab == CONFIG_TAB_TRANSWARP &&
+        menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
+        boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS) {
+        help_item = menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_MIRROR ?
+                    CONFIG_TRANSWARP_GS_MIRROR_HELP :
+                    menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_RAM ?
+                    CONFIG_TRANSWARP_GS_RAM_HELP : CONFIG_TRANSWARP_GS_ENABLE_HELP;
+    }
     if (menu->tab == CONFIG_TAB_BOOT_SETTINGS &&
         help_item == CONFIG_MENU_BOOT_ONEE_STANDARD_ITEM &&
         config_menu_onee_fixed_bindings_active(menu) != 0U) {

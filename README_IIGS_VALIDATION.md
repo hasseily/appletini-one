@@ -1,5 +1,74 @@
 # Apple IIgs support validation
 
+## F1.4.0dev28, 14 December 2026
+
+### FPGA timing
+
+Vivado 2025.2 exported the full build from `gv28c` at 18:39:51 UTC.
+The dev28 build used `42cf36a` with the IIgs changes and existing local
+edits to pad timing, the shared cache, disk logic and build scripts.
+The timing figures describe that specific bitstream.
+It used a 0.235 ns implementation margin. One route met the normal
+0.050 ns setup requirement with no extra clock uncertainty at signoff.
+The 10 ns direction and 8 ns PHI0 release limits held. The route had
+no errors, missing constraint objects or unconstrained internal endpoints.
+Bus skew and the video and Apple bus constraint checks passed.
+
+| Check | Worst slack |
+| --- | ---: |
+| Setup | +87 ps |
+| Hold | +69 ps |
+| Pulse width | +265 ps |
+
+The design used 133 of 140 block RAM tiles. The bitstream SHA-256 is
+`93b24adf93e9e88c2c77c6e78e3cb8ed0979a23225317a8dc30a40c4f3ec2a99`.
+
+### TransWarp RAM and video in simulation
+
+The [TransWarp settings](README_IIGS_SAFETY.md#iigs-transwarp-ram-and-video-on-b1)
+apply to a B1 with a physical IIgs. These tests use XSim. They do not
+measure a card or a monitor.
+
+At 975 ns per PHI0, the ROM 01 reset test reached `$FF/B670` after
+15,000 opcodes. All three guest traces matched for 36,827 bus cycles,
+including addresses, flags and data. This part of reset precedes the
+memory size test.
+
+| Fast RAM | Mirror | Physical transfers | Bank selects | Elapsed |
+| --- | --- | ---: | ---: | ---: |
+| Motherboard | On | 7,983 | 571 | 32.229 ms |
+| Appletini 14 MB | On | 3,680 | 220 | 14.078 ms |
+| Appletini 14 MB | Off | 3,680 | 220 | 14.078 ms |
+
+Separate tests ran the original 54-byte sizing routine from each ROM.
+Both ROM 01 and ROM 03 stored `$0080` at `$1624` for 8 MB and `$00E0`
+for 14 MB. X held `$0060` and `$0000` respectively. The boot fixture also
+checked writes at `$7FFFFF`, `$800000` and `$DFFFFF` against a PSRAM model.
+
+The HGR loop wrote 1,024 bytes to `$2000–23FF`. Both RAM sizes took
+2.683 ms with mirroring and 0.191 ms with local video. The test times
+the first store request through the last acknowledgement. It checks
+every address and byte and reads back through bank `$E0`. The model
+uses a simulated video-ready signal. The result excludes real capture
+FIFO load, the ARM renderer and display latency. A separate capture
+test checks a local palette write on the same clock as a scanner tick.
+
+SmartPort copied 512 bytes in each direction and retried a failed disk
+read through PIO. The floppy test checked 195 writes and three sets of
+64 intervals of 32 PHI0 cycles on the native CPU and all three guest
+RAM settings. The IIgs policy suite passed 11 benches and the shared
+vTW suite passed 33.
+
+Run `python scripts/test_gs_dma_probe.py --phi975` for the public fixtures.
+For the private checks, add `--sizing-rom01 <FE-FF dump>`,
+`--sizing-rom03 <FC-FF dump>` and `--compare-rom01`. Supply the ROM
+banks in ascending order. No ROM dump goes in the firmware.
+
+On a physical B1, check a cold boot and GS/OS memory size on each ROM
+revision. Check text, HGR, SHR pixels and palettes on both outputs with
+mirroring on, then check Appletini video alone with it off. Check disk
+reads and writes, an IRQ and a restart back to motherboard RAM.
+
 ## F1.4.0dev22, 13 December 2026
 
 ### FPGA timing

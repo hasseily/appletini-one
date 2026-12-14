@@ -1028,6 +1028,50 @@ Both capture windows are continuous. This puts a wrong control or
 pointer value before the data reads. The slot trace cannot measure
 the data setup and hold times at the Sound GLU.
 
+### IIgs TransWarp RAM and video on B1
+
+In the boot menu, open **TransWarp**, turn on **Accelerate the Apple
+IIgs** and choose **Fast RAM**. The choice applies when the guest starts.
+The menu locks both RAM settings while a guest runs.
+
+| Fast RAM | Banks the guest uses | Where the data lives |
+| --- | --- | --- |
+| Motherboard (default) | Installed GS memory | GS and its memory expansion card |
+| Appletini 8 MB | `$00–7F` | FPGA RAM for `$00–01`, Appletini PSRAM above it |
+| Appletini 14 MB | `$00–DF` | Same layout, with the extra six MiB above `$7F` |
+
+Both Appletini choices replace the GS fast RAM. The sizes include the
+first two banks. The 65816 has a 16 MiB address space. Slow RAM starts
+at `$E0` and the high banks also contain ROM. In 14 MB mode the guest
+sees three changed operands when executing the ROM 01 or ROM 03 sizing
+routine. The change follows Geoff Weiss's KEGS sizing fix. Data reads,
+including checksum reads, still see the original ROM bytes.
+
+**Mirror video RAM to motherboard** starts on. Leave it on for a monitor
+on the IIgs. The guest sends screen writes to the motherboard and
+Appletini captures them for its display. With the box clear, Appletini
+updates its own video memory and display directly. The motherboard
+screen can show old data. Video register writes still reach the IIgs.
+With motherboard RAM the menu keeps the box checked and locks it.
+
+The local video copy covers both text pages and `$2000–9FFF` in both
+slow banks, including SHR controls and palettes. Fast writes follow
+the shadow switches. A direct slow-bank read of a byte the guest has
+yet to write reads the motherboard. The guest keeps separate fast
+and slow values when it inhibits shadowing.
+
+The FPGA clears the two low fast banks at takeover. It uses a single
+eight-byte write-through line for PSRAM. Appletini SmartPort can copy
+blocks to and from the guest's low main bank. A separate physical DMA
+card cannot see private RAM. Use **Motherboard** for such cards. A
+restart discards guest state. Save work to disk before changing modes.
+
+The profile keys are `vtw.iigs.local_ram` (0, 8 or 14) and
+`vtw.iigs.video_mirror` (ON or OFF). Old profiles default to 0 and ON.
+The boot register at word offset `$08` reports support in bit 5.
+Bits 4–3 select motherboard, 8 MB or 14 MB (0, 1 or 2). Bit 6 requests
+local video only. Hardware samples the settings at takeover.
+
 ### Dev20 GS accelerator on B1
 
 Turn on **Accelerate the Apple IIgs** in the Appletini boot menu and
@@ -1045,7 +1089,7 @@ as four byte-valid flags. Only fixed ROM reads and internal CPU cycles
 can complete locally. A change of cache format clears the tags. The GS
 controller still handles every store, vector and RAM access.
 
-The controller has separate direct-mapped byte caches. Fixed ROM banks
+In motherboard mode the controller has separate direct-mapped byte caches. Fixed ROM banks
 `$FE–FF` use 2 KiB. Onboard fast RAM at
 `$00–01/0200–BFDF` shares a 1 KiB cache with expansion code.
 Program fetches in expansion banks `$02–7F` can also hit. Expansion data
@@ -1082,8 +1126,8 @@ The RAM fixture also hit on code in expansion bank `$02`, observed a
 changed byte after releasing the bus, and ran through the periodic
 handback. These counts measure the model. Board speed and arbitration
 with a second physical DMA card still need measurement.
-The controller's synthesis test checks for two RAMB36E1 blocks, one
-per cache. Run `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
+The controller's synthesis test checks for two RAMB36E1 blocks for
+the caches and 19 for video. Run `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
 when changing its memory ports.
 
 On a physical read, the GS controller captures the slot reply, motherboard

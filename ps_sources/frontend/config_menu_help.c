@@ -652,7 +652,24 @@ HELP(transwarp_slowdown_window,
     "or a long device loop. Pick the shortest window that works for your software.",
     "A window of 0 disables the slowdown for all regions, also for the slot of the virtual Phasor.");
 
+HELP(transwarp_gs,
+    "B1 can run the IIgs from the Appletini 65816. Choose Fast RAM before leaving the boot menu.",
+    "Turn acceleration off to use the motherboard CPU and its installed memory.");
+
+HELP(transwarp_gs_ram,
+    "Left and Right select motherboard RAM, 8 MB or 14 MB of Appletini RAM for the next boot.",
+    "The 14 MB setting changes the memory test as ROM 01 or ROM 03 runs. Try 8 MB for compatibility.",
+    "Other physical DMA cards cannot access Appletini RAM. Use Motherboard for those cards.");
+
+HELP(transwarp_gs_mirror,
+    "Keep this on for the IIgs video outputs. Turn it off to update only the Appletini display.",
+    "With mirroring off, the IIgs monitor can show stale pixels. Video switches still work.",
+    "This choice applies at the next accelerated boot with Appletini RAM.");
+
 static const help_override_t transwarp_overrides[] = {
+    OVERRIDE(CONFIG_TRANSWARP_GS_ENABLE_HELP, transwarp_gs),
+    OVERRIDE(CONFIG_TRANSWARP_GS_RAM_HELP, transwarp_gs_ram),
+    OVERRIDE(CONFIG_TRANSWARP_GS_MIRROR_HELP, transwarp_gs_mirror),
     OVERRIDE(CONFIG_TRANSWARP_ITEM_SPEED, transwarp_speed),
     OVERRIDE(CONFIG_TRANSWARP_ITEM_CPU, transwarp_cpu),
     OVERRIDE(CONFIG_TRANSWARP_ITEM_TURBO, transwarp_turbo),

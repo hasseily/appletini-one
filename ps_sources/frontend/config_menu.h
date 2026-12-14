@@ -284,6 +284,8 @@ typedef struct {
     uint8_t slot5_processor;         /* config_slot5_processor_t */
     uint8_t applicard_resource_max;  /* 0 = standard CPU share, 1 = maximum */
     uint8_t vtw_enabled;             /* virtual TransWarp accelerator */
+    uint8_t vtw_iigs_ram;            /* GS_RAM_* on the next IIgs boot */
+    uint8_t vtw_iigs_video_mirror;   /* keep motherboard video in sync */
     vtw_speed_t vtw_65c02_speed;
     vtw_speed_t vtw_65816_speed;
     vtw_cpu_t vtw_cpu;

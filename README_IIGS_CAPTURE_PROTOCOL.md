@@ -49,9 +49,17 @@ edge. If capture cannot retain a record, it must report a gap.
 Native timing records use the kind-0 frame half on the scanner update pulse,
 independent of `/M2SEL`. Native memory writes also carry their scan position.
 The kind-4 frame-selection bit preserves the configured frame decimation.
-Memory writes still require a qualified bus cycle, including writes made
+Motherboard writes require a qualified bus cycle, including writes made
 while SHR is off. The mirror covers both text pages and `$2000–$9FFF` in
 main and auxiliary memory, including native SHR pixels, controls, and palettes.
+
+When the IIgs TransWarp guest uses Appletini RAM and disables **Mirror
+video RAM to motherboard**, the FPGA feeds local screen writes into the
+same record stream. The address already includes the resolved main or
+auxiliary bank. A write and a scanner tick can share a record. The CPU
+waits for FIFO space before retiring the write. The controller reserves
+space before each 64-byte SmartPort burst, which can then run at PHI0
+speed. Physical register writes and scanner timing follow the usual path.
 
 ## Timing and memory
 

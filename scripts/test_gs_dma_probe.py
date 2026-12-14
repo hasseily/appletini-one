@@ -2,6 +2,7 @@
 """Check IIgs reads and guarded scratch writes at the modeled B1 pads."""
 from pathlib import Path
 import argparse
+import hashlib
 import shutil
 import subprocess
 from test_vtw import SOURCES as VTW_SOURCES
@@ -13,7 +14,7 @@ BUILD = ROOT / "build" / "gs_dma_probe"
 SOURCES = (
     *VTW_SOURCES[:VTW_SOURCES.index("hdl/apple/vtw_core_top.sv") + 1],
     "hdl/apple/apple_gs_dma_probe.sv", "hdl/apple/apple_gs_smartport_dma.sv",
-    "hdl/apple/apple_gs_boot_master.sv", "hdl/sim/tb_gs_boot_read_reply.sv",
+    "hdl/apple/apple_gs_fast_ram.sv", "hdl/apple/apple_gs_boot_master.sv", "hdl/sim/tb_gs_boot_read_reply.sv",
     "hdl/sim/tb_apple_gs_boot_master.sv",
     "hdl/sim/tb_apple_gs_dma_probe.sv", "hdl/apple/applicard_card.sv",
     "hdl/sim/tb_applicard_bus_master.sv",
@@ -40,15 +41,71 @@ def run(tool, *args):
     return result.stdout
 
 
+def compare_reset(snapshot, phi, image):
+    """Compare the first 15,000 opcodes, before the intentional size difference."""
+    for i, bank in enumerate(("fe", "ff")):
+        data = image[i*65536:(i+1)*65536]
+        (BUILD / f"private_rom_{bank}.mem").write_text(data.hex("\n") + "\n")
+    baseline = None
+    for mode, flags in (("motherboard", ()), ("mirrored", ("FAST14",)),
+                        ("private", ("FAST14", "PRIVATE_VIDEO"))):
+        options = [arg for flag in flags for arg in ("--testplusarg", flag)]
+        output = run("xsim", snapshot, *phi, "--testplusarg", "ROM01",
+                     "--testplusarg", "OPCODES15000", "--testplusarg", "GUEST_TRACE",
+                     *options, "--runall")
+        if "PASS GS boot:" not in output or "Fatal:" in output:
+            raise RuntimeError(output)
+        trace = (BUILD / "guest.trace").read_bytes()
+        if len(trace.splitlines()) != 36827 or (baseline is not None and trace != baseline):
+            raise RuntimeError(f"ROM 01 reset trace mismatch in {mode} mode")
+        baseline = trace
+        for line in output.splitlines():
+            if line.startswith("TIMING"):
+                print(mode, line)
+    print("PASS ROM 01 reset traces match", hashlib.sha256(baseline).hexdigest())
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rom01", type=Path, help="private 131072-byte 342-0077-B chip dump (FF, FE)")
     parser.add_argument("--boot-only", action="store_true")
+    parser.add_argument("--fast-only", action="store_true", help="run only the local GS RAM boots")
+    parser.add_argument("--sizing-rom01", type=Path, help="run the sizing routine from a private FE/FF dump")
+    parser.add_argument("--sizing-rom03", type=Path, help="run the sizing routine from a private FC-FF dump")
+    parser.add_argument("--compare-rom01", action="store_true",
+                        help="compare 15,000 reset opcodes across modes using --sizing-rom01")
     parser.add_argument("--rom-opcodes", type=int, default=100, help="opcode fetches to observe on ROM 01")
     parser.add_argument("--phi975", action="store_true", help="use 975 ns PHI0 for the boot, SmartPort and ROM 01 tests")
     parser.add_argument("--trace", action="store_true", help="save ROM 01 memory cycles in build/gs_dma_probe/guest.trace")
     args = parser.parse_args()
+    if args.compare_rom01 and (not args.sizing_rom01 or args.rom01):
+        parser.error("--compare-rom01 uses --sizing-rom01 in FE/FF order, without --rom01")
+    if args.fast_only:
+        BUILD = ROOT / "build" / "gs_fast_ram"
     BUILD.mkdir(parents=True, exist_ok=True)
+    sizing_cases = []
+    for path, version, bank, entry in ((args.sizing_rom01, 1, 0xFF, 0x02FC),
+                                        (args.sizing_rom03, 3, 0xFC, 0x0305)):
+        if not path:
+            continue
+        data = path.read_bytes()
+        if len(data) != (131072 if version == 1 else 262144) or data[-0x4A7] != version:
+            parser.error(f"expected ROM {version:02d} in ascending bank order")
+        offset = entry + (65536 if version == 1 else 0)
+        routine = data[offset:offset+54]
+        if routine[-4:] != bytes.fromhex("8D 24 16 60"):
+            parser.error("unexpected end of IIgs sizing routine")
+        # Jump to the target bank, enter native mode with 16-bit registers,
+        # call the unmodified subroutine and record X and a completion flag.
+        reset = bytes((0x5C, 0x10, 0xF8, bank))
+        stub = bytes((0x18, 0xFB, 0xC2, 0x30, 0x20, entry & 255, entry >> 8))
+        stub += bytes.fromhex("8E 26 16 A9 5A A5 8D 28 16 DB")
+        case = f"size{version:02d}"
+        (BUILD / (case + ".mem")).write_text(
+            f"@{entry:04X}\n{routine.hex(' ')}\n@F800\n{reset.hex(' ')}\n@F810\n{stub.hex(' ')}\n")
+        if version == 3:
+            (BUILD / "size03_reset.mem").write_text(reset.hex(" ") + "\n")
+        sizing_cases.append(case.upper())
     (BUILD / "gs_vtw_slot.mem").write_text("".join(f"{b:02x}\n" for b in build_slot_rom()))
     if args.rom01:
         image = args.rom01.read_bytes()
@@ -59,10 +116,12 @@ if __name__ == "__main__":
             (BUILD / f"private_rom_{bank}.mem").write_text("\n".join(f"{b:02x}" for b in data)+"\n")
     for source, name, addr in (("software/gs_dma_probe/gsboot.a65", "GSBOOT", 0x2000),
                                ("hdl/sim/gs_floppy_fixture.a65", "gs_floppy_fixture", 0x0800),
+                               ("hdl/sim/gs_boot_fixture.a65", "gs_fast_fixture", 0xF800),
                                ("hdl/sim/gs_boot_fixture.a65", "gs_boot_fixture", 0xF800)):
         obj = BUILD / (name + ".o")
         binary = BUILD / (name + ("#062000" if name == "GSBOOT" else ".bin"))
-        subprocess.run(["ca65", ROOT / source, "-o", obj], check=True)
+        defines = ["-D", "FAST=1"] if name == "gs_fast_fixture" else []
+        subprocess.run(["ca65", *defines, ROOT / source, "-o", obj], check=True)
         config = BUILD / (name + ".cfg")
         config.write_text(f"MEMORY {{ RAM: start=${addr:04X}, size=$0800; }}\n"
                           "SEGMENTS { CODE: load=RAM, type=ro; }\n")
@@ -75,10 +134,32 @@ if __name__ == "__main__":
     run("xvlog", "--sv", xsim_glbl("xvlog.bat" if shutil.which("xvlog.bat") else "xvlog"),
         *(str(ROOT / path) for path in SOURCES))
     for bench, expected in BENCHES:
+        if args.fast_only and bench != "tb_apple_gs_boot_master":
+            continue
         if args.boot_only and bench not in ("tb_gs_boot_read_reply", "tb_apple_gs_boot_master"):
             continue
         run("xelab", bench, "work.glbl", "-s", bench + "_snap", "-L", "unisims_ver")
         phi = ["--testplusarg", "PHI975"] if args.phi975 and bench == "tb_apple_gs_boot_master" else []
+        if bench == "tb_apple_gs_boot_master":
+            if args.compare_rom01:
+                compare_reset(bench + "_snap", phi, args.sizing_rom01.read_bytes())
+            for case in sizing_cases:
+                for mode in ("FAST8", "FAST14"):
+                    output = run("xsim", bench + "_snap", *phi, "--testplusarg", mode,
+                                 "--testplusarg", case, "--runall")
+                    if "PASS GS sizing" not in output or "Fatal:" in output:
+                        raise RuntimeError(output)
+                    print(mode, next(line for line in output.splitlines() if line.startswith("PASS GS sizing")))
+            for mode, other in (("FAST8", []), ("FAST14", []), ("FAST14", ["--testplusarg", "SP_FAULT"]),
+                                ("FAST8", ["--testplusarg", "PRIVATE_VIDEO"]),
+                                ("FAST14", ["--testplusarg", "PRIVATE_VIDEO"])):
+                output = run("xsim", bench + "_snap", *phi, "--testplusarg", mode, *other, "--runall")
+                if "PASS GS fast RAM" not in output or "Fatal:" in output:
+                    raise RuntimeError(output)
+                print(mode, *other[1:], next(line for line in output.splitlines() if line.startswith("TIMING HGR")))
+                print(mode, *other[1:], next(line for line in output.splitlines() if line.startswith("PASS GS fast RAM")))
+            if args.fast_only:
+                continue
         output = run("xsim", bench + "_snap", *phi, "--runall")
         if expected not in output or "Fatal:" in output:
             raise RuntimeError(output)
@@ -86,7 +167,7 @@ if __name__ == "__main__":
             if line.startswith(("TIMING", expected)):
                 print(bench, line)
         if bench == "tb_apple_gs_boot_master":
-            for case in ("NATIVE", "ACCELERATED"):
+            for case in ("NATIVE", "ACCELERATED", "FAST8", "FAST14"):
                 output = run("xsim", bench + "_snap", "--testplusarg", "PHI975",
                              "--testplusarg", "FLOPPY", "--testplusarg", case, "--runall")
                 if "PASS GS floppy" not in output or "Fatal:" in output:

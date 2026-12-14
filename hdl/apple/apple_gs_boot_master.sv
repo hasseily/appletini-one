@@ -1,8 +1,24 @@
 `timescale 1ns / 1ps
-// B1 GS accelerator. The motherboard decodes every cache miss and store.
+// B1 GS accelerator. The motherboard owns I/O, slow RAM and the ROM.
 // The native CPU resets $C037 through bank E0 when we need a new bank.
 module apple_gs_boot_master (
     input logic clk, rstn, start, stop, allowed,
+    input logic [1:0] ram_mode = 2'b00,
+    input logic private_video = 1'b0, bank_latch = 1'b1,
+    output logic video_local, video_valid,
+    output logic [16:0] video_addr,
+    output logic [7:0] video_data,
+    input logic video_ready = 1'b1, sp_to_ram = 1'b0,
+    output logic fast_enabled, fast_extended,
+    output logic sh_en, sh_we, sh_word_we,
+    output logic [16:0] sh_addr,
+    output logic [7:0] sh_wdata,
+    input logic [7:0] sh_rdata = 8'd0,
+    output logic line_valid, line_rw,
+    output logic [23:0] line_addr,
+    output logic [63:0] line_wdata,
+    input logic line_accept = 1'b0, line_done = 1'b0,
+    input logic [63:0] line_rdata = 64'd0,
     input globals::AppleBus_read bus_in,
     input logic data_tick, slot_reply,
     input logic [7:0] slot_data,
@@ -47,40 +63,94 @@ module apple_gs_boot_master (
     logic [31:0] replaced;
     wire fall = phi_q && !bus_in.phi0;
     wire rise = !phi_q && bus_in.phi0;
-    wire low_bank = address[23:17] == 0;
-    wire io_bank = (low_bank && !flat_low) || address[23:17] == 7'h70;
-    wire mapped_io = io_bank && address[15:8] == 8'hC0;
+    // DISPATCH already takes one edge before LOOKUP or ISSUE. Capture the
+    // same FIFO entry as the block RAM reads on that edge. Keep the live
+    // valid, stop and grant checks on the bus operation itself.
+    logic [23:0] issue_addr;
+    logic [7:0] issue_data;
+    logic issue_rw, issue_vector_n, issue_cycle;
     wire bus_cycle = active && (vpa || vda);
+    wire fast_cycle, fast_ready, clearing, mirror, all_banks;
+    wire [7:0] fast_data;
+    wire fast_range = fast_enabled && (!address[23] ||
+                      (fast_extended && address[23:21] != 3'b111));
+    wire slow_video_bank = video_local && address[23:17] == 7'h70;
+    wire capture = state == DISPATCH && valid && !ack && !disk_pending && !sp_request;
+    logic issue_mapped, issue_io;
+    logic [1:0] patch_operand;
+    logic [7:0] raw_data;
+    // Geoff Weiss's 14 MiB sizing fix (KEGS config.c). Patch only the
+    // operand fetch, after the raw controller ROM cache. Data reads and
+    // the ROM checksum see the original bytes, including after a cache hit.
+    assign rdata = patch_operand == 1 && raw_data == 8'h7F ? 8'hDF :
+                   patch_operand == 2 && raw_data == 8'h60 ? 8'h00 : raw_data;
+    wire map_bank = address[23:17] == 0 || (fast_range && all_banks);
+    apple_gs_fast_ram fast_ram_i (
+        .clk, .rstn, .start(state == IDLE && start && allowed && bus_in.res),
+        .bus_in, .private_video, .bank_latch, .video_local, .video_valid,
+        .video_addr, .video_data, .video_ready,
+        .busy, .run, .mode(ram_mode), .enabled(fast_enabled), .extended(fast_extended), .clearing,
+        .capture, .lookup(state == CACHE_LOOKUP), .retire(ack && valid && bus_cycle),
+        .io_cycle(issue_io), .address, .wdata, .rw, .vector_n, .ramrd, .ramwrt, .flat_low,
+        .local_cycle(fast_cycle), .mirror, .all_banks, .ready(fast_ready), .rdata(fast_data),
+        .sp_copy, .sp_write(sp_write || (video_local && sp_to_ram)), .data_tick, .sp_addr, .sp_wdata,
+        .sh_en, .sh_we, .sh_word_we, .sh_addr, .sh_wdata, .sh_rdata,
+        .line_valid, .line_rw, .line_addr, .line_wdata, .line_accept, .line_done, .line_rdata
+    );
+    always_ff @(posedge clk) begin
+        if (capture) begin
+            issue_mapped <= map_bank && !flat_low;
+            issue_io <= ((map_bank && !flat_low) || address[23:17] == 7'h70) &&
+                        address[15:8] == 8'hC0;
+            patch_operand <= 0;
+            if (fast_extended && rw && vpa && !vda) case (address)
+                24'hFF0302, 24'hFF0314, 24'hFC030B, 24'hFC031D: patch_operand <= 1;
+                24'hFF031C, 24'hFC0325: patch_operand <= 2;
+                default: ;
+            endcase
+            issue_addr <= address;
+            issue_data <= wdata;
+            issue_rw <= rw;
+            issue_vector_n <= vector_n;
+            issue_cycle <= bus_cycle;
+        end
+    end
+    wire issue_low = issue_addr[23:17] == 0;
+    wire io_bank = issue_mapped || issue_addr[23:17] == 7'h70;
+    wire mapped_io = issue_io;
     // The internal IWM and an external slot 6 controller use the same
     // switches. DISKREG.6 selects 3.5-inch drives on the IWM only.
-    wire disk_switch = mapped_io && address[7:4] == 4'hE &&
+    wire disk_switch = mapped_io && issue_addr[7:4] == 4'hE &&
                        (external_disk || !select_35);
-    wire disk_begin = disk_switch && (address[3:0] == 4'h9 || address[3:0] == 4'hF);
+    wire disk_begin = disk_switch && (issue_addr[3:0] == 4'h9 || issue_addr[3:0] == 4'hF);
     assign disk_timing = disk_motor || disk_write;
-    wire sound_write = mapped_io && address[7:2] == 6'h0F && !rw;
-    wire sound_operand = address[15:0] == SOUND_CMD || address[15:0] == SOUND_DATA;
+    wire sound_write = mapped_io && issue_addr[7:2] == 6'h0F && !issue_rw;
+    wire sound_operand = issue_addr[15:0] == SOUND_CMD || issue_addr[15:0] == SOUND_DATA;
     // The four mapped banks decode the same motherboard registers.
     // Keep the current DMA bank for a real $C000-$C06F cycle when both
     // addresses select I/O. Never alias flat RAM, slot space, the native
     // Sound GLU helper, or vector pulls. $C037 stays private in ISSUE.
     wire bank_has_io = bank[7:1] == 7'h70 || (bank[7:1] == 0 && !flat_low);
-    wire same_io = mapped_io && address[7:4] < 7 && bank_has_io && vector_n;
+    wire same_io = mapped_io && issue_addr[7:4] < 7 && bank_has_io && issue_vector_n;
     // The slot cannot drive the 65816 VP pin. Read the actual ROM bank
     // on vector pulls when the GS overlays the language-card window.
     wire [7:0] target_bank = sound_write ? 8'h01 : same_io ? bank :
-                             (!vector_n && !flat_low && address[23:16] == 0) ?
-                             8'hFF : address[23:16];
-    wire host_code = low_bank && address[15:5] == 11'h5FF &&
-                     (address[16] || (rw ? ramrd : ramwrt));
+                             (!issue_vector_n && !flat_low && issue_addr[23:16] == 0) ?
+                             8'hFF : ((mirror && issue_addr[23:17] != 7'h70) ||
+                                      (issue_mapped && !issue_low)) ?
+                             {7'd0, issue_addr[16]} : issue_addr[23:16];
+    wire host_code = issue_low && issue_addr[15:5] == 11'h5FF &&
+                     (issue_addr[16] || (issue_rw ? ramrd : ramwrt));
     // Both ROM 01 and ROM 3 have physical ROM at FE/FF and onboard fast
     // RAM at 00/01. In the expansion RAM range, cache program fetches only.
     // Data reads, including ROM memory sizing on an empty socket, go to the GS.
+    wire low_bank = address[23:17] == 0;
     wire fixed_rom = address[23:17] == 7'h7F;
     wire base_ram = low_bank && address[15:9] != 0 && address[15:8] < 8'hC0 &&
                     address[15:5] != 11'h5FF;
     wire expansion_code = !address[23] && !low_bank && vpa;
-    wire cache_read = rw && vector_n && (fixed_rom || base_ram || expansion_code);
-    wire map_access = io_bank && address[15:12] == 4'hC;
+    wire cache_read = rw && vector_n && (fixed_rom || (!fast_enabled && (base_ram || expansion_code)));
+    wire map_access = io_bank && issue_addr[15:12] == 4'hC;
     // The top seven bits of a fixed ROM address are all ones. Store the
     // remaining six tag bits and a valid bit with each of 2048 bytes.
     // Only reset and a fresh takeover clear ROM. RAM generation wrap and
@@ -90,7 +160,7 @@ module apple_gs_boot_master (
     logic rom_wiping, rom_ready;
     logic [10:0] rom_index;
     wire rom_hit = !rom_wiping && rom_ready && rom_q[14] &&
-                   rom_q[13:8] == address[16:11];
+                   rom_q[13:8] == issue_addr[16:11];
     // Stores, map accesses and handback invalidate RAM aliases.
     // Generation zero marks an empty RAM line.
     (* ram_style = "block" *) logic [29:0] lines [0:1023];
@@ -98,9 +168,10 @@ module apple_gs_boot_master (
     logic [7:0] generation;
     logic wiping, line_ready;
     logic [9:0] wipe_index;
-    wire ram_hit = !wiping && line_ready && line_q[29:16] == address[23:10] &&
+    wire ram_hit = !wiping && line_ready && line_q[29:16] == issue_addr[23:10] &&
                    line_q[15:8] == generation;
-    wire cache_hit = fixed_rom ? rom_hit : ram_hit;
+    wire issue_rom = issue_addr[23:17] == 7'h7F;
+    wire cache_hit = issue_rom ? rom_hit : ram_hit;
     wire live_ok = bus_in.addr == bus_addr && bus_in.rw;
     wire [7:0] read_byte = sampled_slot_reply ? sampled_slot_data : sampled_bus_data;
     wire read_due = state == COMPLETE_READ || (state == ACCESS_READ && fall && !data_tick);
@@ -112,19 +183,29 @@ module apple_gs_boot_master (
     wire [9:0] cache_waddr = wiping ? wipe_index : address[9:0];
     wire [29:0] cache_wdata = wiping ? 30'd0 :
                               {address[23:10], generation, read_byte};
-    assign busy = state != IDLE;
+`ifndef SYNTHESIS
+    always @(negedge clk) begin
+        if (rstn && busy !== (state != IDLE))
+            $fatal(1, "Boot bus ownership changed relative to the state");
+        if (rstn && valid && (state == ISSUE || state == CACHE_LOOKUP || disk_pending) &&
+            {issue_addr, issue_data, issue_rw, issue_vector_n, issue_cycle} !==
+            {address, wdata, rw, vector_n, bus_cycle})
+            $fatal(1, "GS request changed before retirement");
+    end
+`endif
     // Only a fresh guest bank write qualifies the ROM's block request.
     // Physical $C037 writes from the native helper are bank switches only.
     always_ff @(posedge clk) begin
         if (!rstn || !run || sp_finished) sp_zero <= 0;
         else if (state == ISSUE && fall && valid && mapped_io &&
-                 address[15:0] == 16'hC037 && !rw) sp_zero <= wdata == 0;
+                 issue_addr[15:0] == 16'hC037 && !issue_rw) sp_zero <= issue_data == 0;
     end
     // Reserve room for the whole 64-byte burst before our 128-cycle
     // handback. Leave the B1 grant and all pad enables under this master.
     assign sp_grant = state == DISPATCH && !disk_hold && sp_request &&
                       (sp_copy ? !(stopping && fall) :
-                       !stopping && !stop && !ramrd && !ramwrt && bank == 0 && grant_cycles[7:6] == 0);
+                       !stopping && !stop && !ramrd && !ramwrt && bank == 0 &&
+                       (!video_local || video_ready) && grant_cycles[7:6] == 0);
     assign write_cycle = sp_copy ? sp_write : cpu_write;
     assign write_data = sp_copy ? sp_wdata : cpu_wdata;
     // A cached loop can run indefinitely in one bank. Offer the slot bus
@@ -163,7 +244,7 @@ module apple_gs_boot_master (
             wipe_index <= wipe_index + 1'b1;
             if (&wipe_index) wiping <= 0;
         end else if (fall && ((sp_grant && !sp_copy) || state == YIELD_BUS ||
-                     (state == ISSUE && valid && bus_cycle && (!rw || map_access)))) begin
+                     (state == ISSUE && valid && issue_cycle && (!issue_rw || map_access)))) begin
             if (&generation) begin
                 wiping <= 1;
                 wipe_index <= 0;
@@ -175,7 +256,7 @@ module apple_gs_boot_master (
     // The first motor-on or Q7-high cycle itself uses the early reply.
     // This puts the following opcode on the very next PHI0, even if it
     // would normally execute entirely inside the CPU island.
-    wire disk_issue = state == ISSUE && fall && valid && bus_cycle &&
+    wire disk_issue = state == ISSUE && fall && valid && issue_cycle &&
                       target_bank == bank && disk_switch;
     wire io_store = mapped_io && (state == ACCESS_WRITE && fall ||
                     (disk_pending && disk_tick && cpu_write));
@@ -191,7 +272,7 @@ module apple_gs_boot_master (
                 disk_write <= 0;
             end
         end else if (disk_issue) begin
-            case (address[3:0])
+            case (issue_addr[3:0])
                 4'h9: disk_motor <= 1;
                 4'h8: begin disk_motor <= 0; disk_write <= 0; end
                 4'hF: disk_write <= 1;
@@ -215,6 +296,7 @@ module apple_gs_boot_master (
             disk_pending <= 0;
             disk_hold <= 0;
             state <= IDLE;
+            busy <= 0;
             run <= 0;
             drive <= 0;
             request <= 0;
@@ -250,7 +332,7 @@ module apple_gs_boot_master (
                         error <= 3;
                         state <= STOP_BUS;
                     end else if (can_retire) begin
-                        rdata <= slot_reply && !bus_in.m2sel ? slot_data : disk_data;
+                        raw_data <= slot_reply && !bus_in.m2sel ? slot_data : disk_data;
                         ack <= 1;
                         if (bus_cycle) transfers <= transfers + 1'b1;
                         if (vda && vpa) last_fetch <= {8'd0, address};
@@ -258,6 +340,7 @@ module apple_gs_boot_master (
                 end
             end else case (state)
                 IDLE: if (start && allowed && bus_in.res) begin
+                    busy <= 1;
                     run <= 0;
                     bus_addr <= PARK;
                     first_poll <= 0;
@@ -278,7 +361,7 @@ module apple_gs_boot_master (
                 FIND_HOST: begin
                     if (bus_in.serve_en && !bus_in.m2sel) begin
                         first_poll <= bus_in.rw && bus_in.addr == 16'hBFD4;
-                        if (first_poll && bus_in.rw && bus_in.addr == 16'hBFD5 &&
+                        if (!clearing && first_poll && bus_in.rw && bus_in.addr == 16'hBFD5 &&
                             (!sound_pending || sound_seen)) begin
                             bank <= 8'hE0;
                             request <= 1;
@@ -341,22 +424,31 @@ module apple_gs_boot_master (
                 end else if (grant_cycles[7] && !disk_write) begin
                     state <= YIELD_BUS;
                 end else if (valid && !ack && !sp_request) begin
-                    if (disk_timing) state <= ISSUE;
+                    if ((fast_range || slow_video_bank) && bus_cycle) state <= CACHE_LOOKUP;
+                    else if (disk_timing) state <= ISSUE;
                     else if (!bus_cycle) begin
                         ack <= 1;
-                        rdata <= 0;
+                        raw_data <= 0;
                     end else state <= cache_read ? CACHE_LOOKUP : ISSUE;
                 end
                 CACHE_LOOKUP: begin
-                    if (valid && cache_hit) begin
-                        rdata <= fixed_rom ? rom_q[7:0] : line_q[7:0];
+                    if (fast_cycle) begin
+                        if (fast_ready && mirror) state <= ISSUE;
+                        else if (fast_ready && valid && (!disk_timing || disk_tick)) begin
+                            raw_data <= fast_data;
+                            ack <= 1;
+                            if (vda && vpa) last_fetch <= {8'd0, address};
+                            state <= DISPATCH;
+                        end
+                    end else if (valid && cache_hit && (issue_rom || !fast_enabled)) begin
+                        raw_data <= issue_rom ? rom_q[7:0] : line_q[7:0];
                         ack <= 1;
                         if (vda && vpa) last_fetch <= {8'd0, address};
                         state <= DISPATCH;
                     end else state <= ISSUE;
                 end
                 ISSUE: if (fall && valid) begin
-                    if (!bus_cycle) begin
+                    if (!issue_cycle) begin
                         // Internal cycles consume one real tick but must
                         // never replay an address with I/O side effects.
                         bus_addr <= PARK;
@@ -364,17 +456,17 @@ module apple_gs_boot_master (
                         disk_hold <= 1;
                         disk_pending <= 1;
                         state <= DISPATCH;
-                    end else if (mapped_io && address[15:0] == 16'hC037) begin
-                        if (!rw) driver_bank <= wdata;
-                        rdata <= driver_bank;
+                    end else if (mapped_io && issue_addr[15:0] == 16'hC037) begin
+                        if (!issue_rw) driver_bank <= issue_data;
+                        raw_data <= driver_bank;
                         ack <= 1;
                         state <= DISPATCH;
-                    end else if (host_code && (!rw || replaced[address[4:0]] || sound_operand)) begin
-                        if (!rw) begin
-                            guest_aux[address[4:0]] <= wdata;
-                            replaced[address[4:0]] <= 1;
+                    end else if (host_code && (!issue_rw || replaced[issue_addr[4:0]] || sound_operand)) begin
+                        if (!issue_rw) begin
+                            guest_aux[issue_addr[4:0]] <= issue_data;
+                            replaced[issue_addr[4:0]] <= 1;
                         end
-                        rdata <= replaced[address[4:0]] ? guest_aux[address[4:0]] : 8'd0;
+                        raw_data <= replaced[issue_addr[4:0]] ? guest_aux[issue_addr[4:0]] : 8'd0;
                         ack <= 1;
                         state <= DISPATCH;
                     end else if (target_bank != bank) begin
@@ -386,22 +478,22 @@ module apple_gs_boot_master (
                         end else state <= YIELD_BUS;
                     end else if (sound_write) begin
                         bus_addr <= SOUND_DATA;
-                        cpu_wdata <= wdata;
+                        cpu_wdata <= issue_data;
                         cpu_write <= 1;
                         state <= SOUND_PAYLOAD;
                     end else if (disk_timing || disk_begin) begin
-                        bus_addr <= address[15:0];
-                        cpu_write <= !rw;
-                        cpu_wdata <= wdata;
+                        bus_addr <= issue_addr[15:0];
+                        cpu_write <= !issue_rw;
+                        cpu_wdata <= issue_data;
                         disk_hold <= 1;
                         disk_pending <= 1;
                         state <= DISPATCH;
                     end else begin
-                        bus_addr <= address[15:0];
+                        bus_addr <= issue_addr[15:0];
                         sampled_ok <= 0;
-                        if (rw) state <= ACCESS_READ;
+                        if (issue_rw) state <= ACCESS_READ;
                         else begin
-                            cpu_wdata <= wdata;
+                            cpu_wdata <= issue_data;
                             cpu_write <= 1;
                             state <= ACCESS_WRITE;
                         end
@@ -445,7 +537,7 @@ module apple_gs_boot_master (
                     end
                     if (read_due) begin
                         if (accept_read) begin
-                            rdata <= read_byte;
+                            raw_data <= read_byte;
                             ack <= 1;
                             transfers <= transfers + 1'b1;
                             if (vda && vpa) last_fetch <= {8'd0, address};
@@ -473,6 +565,7 @@ module apple_gs_boot_master (
                 STOP_BUS: if (!drive || fall) begin
                     finished <= 1;
                     state <= IDLE;
+                    busy <= 0;
                     run <= 0;
                     drive <= 0;
                     request <= 0;
@@ -496,6 +589,7 @@ module apple_gs_boot_master (
                 error <= 4;
                 finished <= 1;
                 state <= IDLE;
+                busy <= 0;
                 run <= 0;
                 drive <= 0;
                 request <= 0;

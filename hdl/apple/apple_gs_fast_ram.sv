@@ -1,0 +1,248 @@
+`timescale 1ns / 1ps
+
+// Private memory for a B1 GS takeover. All ports use the fabric clock.
+// The boot master holds the FIFO entry through lookup and any video copy.
+module apple_gs_fast_ram (
+    input  logic clk, rstn, start, busy, run,
+    input  globals::AppleBus_read bus_in,
+    input  logic [1:0] mode,
+    output logic enabled, extended, clearing,
+    input  logic private_video, bank_latch, video_ready,
+    output logic video_local, video_valid,
+    output logic [16:0] video_addr,
+    output logic [7:0] video_data,
+    input  logic capture, lookup, retire, io_cycle,
+    input  logic [23:0] address,
+    input  logic [7:0] wdata,
+    input  logic rw, vector_n, ramrd, ramwrt, flat_low,
+    output logic local_cycle, mirror, all_banks, ready,
+    output logic [7:0] rdata,
+    input  logic sp_copy, sp_write, data_tick,
+    input  logic [15:0] sp_addr,
+    input  logic [7:0] sp_wdata,
+    output logic sh_en, sh_we, sh_word_we,
+    output logic [16:0] sh_addr,
+    output logic [7:0] sh_wdata,
+    input  logic [7:0] sh_rdata,
+    output logic line_valid, line_rw,
+    output logic [23:0] line_addr,
+    output logic [63:0] line_wdata,
+    input  logic line_accept, line_done,
+    input  logic [63:0] line_rdata
+);
+    // Clear the two low banks before the native loop gives us the bus.
+    // In particular a stale $03F2 vector must never turn this into a warm boot.
+    logic [15:0] clear_index;
+    always_ff @(posedge clk) begin
+        if (!rstn || (!busy && !start)) begin
+            enabled <= 0;
+            extended <= 0;
+            clearing <= 0;
+            video_local <= 0;
+        end else if (start) begin
+            enabled <= mode == 1 || mode == 2;
+            extended <= mode == 2;
+            clearing <= mode == 1 || mode == 2;
+            video_local <= private_video && (mode == 1 || mode == 2);
+            clear_index <= 0;
+        end else if (clearing) begin
+            clear_index <= clear_index + 1'b1;
+            if (&clear_index || (!video_local && &clear_index[14:0])) clearing <= 0;
+        end
+    end
+
+    // GSBOOT starts with $C082, main ZP, 80STORE off and mapped I/O.
+    // Track only completed guest cycles. A native helper bank change must
+    // never change the guest's switches. Sample the native helper's SHADOW
+    // write and ROM version marker before its first BFD4/BFD5 pair.
+    logic store80, page2, hires, altzp, rdrom, lcram2, prewrite, lc_write;
+    logic [5:0] inhibit, initial_inhibit;
+    logic rom3;
+    always_ff @(posedge clk) begin
+        if (!rstn || !bus_in.res) begin
+            initial_inhibit <= 0;
+            rom3 <= 0;
+        end else if (!run && bus_in.data_en && !bus_in.m2sel) begin
+            if (!bus_in.rw && bus_in.addr == 16'hC035) initial_inhibit <= bus_in.data[5:0];
+            if (bus_in.rw && (bus_in.addr == 16'hBFD7 || bus_in.addr == 16'hBFD9))
+                rom3 <= bus_in.addr == 16'hBFD9;
+        end
+    end
+    always_ff @(posedge clk) begin
+        if (!run) begin
+            store80 <= 0;
+            page2 <= 0;
+            hires <= 0;
+            altzp <= 0;
+            rdrom <= 1;
+            lcram2 <= 1;
+            prewrite <= 0;
+            lc_write <= 0;
+            all_banks <= 0;
+            inhibit <= initial_inhibit;
+        end else if (retire && io_cycle) begin
+            casez (address[7:0])
+                8'h00, 8'h01: if (!rw) store80 <= address[0];
+                8'h08, 8'h09: if (!rw) altzp <= address[0];
+                8'h35: if (!rw) inhibit <= wdata[5:0];
+                8'h36: if (!rw) all_banks <= wdata[4];
+                8'h54, 8'h55: page2 <= address[0];
+                8'h56, 8'h57: hires <= address[0];
+                8'h68: if (!rw) begin
+                    {altzp, page2} <= wdata[7:6];
+                    {rdrom, lcram2} <= wdata[3:2];
+                end
+                8'h8?: begin
+                    lcram2 <= !address[3];
+                    rdrom <= address[1] ^ address[0];
+                    prewrite <= rw && address[0];
+                    if (!address[0]) lc_write <= 0;
+                    else if (rw && prewrite) lc_write <= 1;
+                end
+                default: ;
+            endcase
+        end
+    end
+
+    wire [7:0] bank = address[23:16];
+    wire base = bank[7:1] == 0;
+    wire installed = !bank[7] || (extended && bank < 8'hE0);
+    wire mapped = base || (all_banks && installed);
+    wire iolc = mapped && !flat_low;
+    wire cxxx = address[15:12] == 4'hC;
+    wire dxxx = address[15:12] == 4'hD;
+    wire lc = address[15:12] >= 4'hD;
+    wire text1 = address[15:10] == 1;
+    wire text2 = address[15:10] == 2;
+    wire hgr1 = address[15:13] == 1;
+    wire hgr2 = address[15:13] == 2;
+    wire shr = address[15:13] >= 1 && address[15:13] <= 4;
+    wire use_page = store80 && (text1 || (hires && hgr1));
+    wire use_aux = address[15:9] == 0 || lc || cxxx ? altzp :
+                   use_page ? page2 : rw ? ramrd : ramwrt;
+    wire slow = bank[7:1] == 7'h70;
+    wire odd = (bank[0] && (!slow || bank_latch)) ||
+               ((mapped || slow) && use_aux && !(base && flat_low && cxxx));
+    wire fold = (base && flat_low && (cxxx || dxxx)) || (iolc && dxxx && !lcram2);
+    wire display_write = (text1 && !inhibit[0]) || (text2 && !inhibit[5] && (rom3 || !video_local)) ||
+        (((hgr1 && !inhibit[1]) || (hgr2 && !inhibit[2])) && (!odd || !inhibit[4])) ||
+        (odd && shr && !inhibit[3]);
+
+    logic [23:0] phys;
+    logic low_q, read_q, slow_q, video_store_q, shadow_q;
+    wire slow_video = video_local && slow && (text1 || text2 || shr);
+    wire shadow_write = enabled && mapped && !rw && display_write;
+    logic [7:0] data_q;
+    always_ff @(posedge clk) begin
+        if (capture) begin
+            local_cycle <= slow_video || (enabled && installed &&
+                !(iolc && (cxxx || (lc && (rw ? (rdrom || !vector_n) : !lc_write)))));
+            shadow_q <= shadow_write && !video_local;
+            slow_q <= slow_video;
+            video_store_q <= video_local && (shadow_write || (slow_video && !rw));
+            phys <= {bank[7:1], odd, address[15:13], address[12] ^ fold, address[11:0]};
+            low_q <= base;
+            read_q <= rw;
+            data_q <= wdata;
+        end
+    end
+
+    // The slot ROM has already checked main RAM mapping for DMA. Mirror
+    // disk reads at the physical sample tick. Disk writes sample this port
+    // at PHI0 fall, after the synchronous read has settled.
+    typedef enum logic [2:0] {IDLE, BRAM, SEND, WAIT_LINE, MERGE, DONE} state_t;
+    state_t state;
+    wire low_access = lookup && local_cycle && low_q && state == IDLE;
+    assign sh_en = enabled && ((clearing && !clear_index[15]) || sp_copy || low_access);
+    assign sh_word_we = clearing;
+    assign sh_we = clearing || (sp_copy ? sp_write && data_tick : !read_q);
+    assign sh_addr = clearing ? {clear_index[14:0], 2'b00} :
+                     sp_copy ? {1'b0, sp_addr} : phys[16:0];
+    assign sh_wdata = sp_copy ? sp_wdata : data_q;
+
+    // Slow video RAM has its own copy. A write to an inhibited fast page
+    // must never leak through an E0/E1 read. Bit 8 means the guest has
+    // written the byte since takeover. Untouched bytes still read the GS.
+    (* ram_style = "block" *) logic [8:0] graphics [0:65535];
+    (* ram_style = "block" *) logic [8:0] text_pages [0:4095];
+    logic [8:0] graphics_q, text_q;
+    wire [16:0] screen = sp_copy ? {1'b0, sp_addr} : phys[16:0];
+    // $2000-$9FFF spans exactly 32 KiB. Dropping A15 gives a unique
+    // index even across $7FFF/$8000. The same holds for $0400-$0BFF.
+    wire [15:0] gfx_index = clearing ? clear_index : {screen[16],screen[14:0]};
+    wire [11:0] txt_index = clearing ? clear_index[11:0] : {screen[16],screen[10:0]};
+    wire [8:0] screen_byte = clearing ? 9'd0 : {1'b1, sh_wdata};
+    wire dma_video = sp_copy && sp_write && data_tick &&
+        ((sp_addr[15:10] == 1 && !inhibit[0]) ||
+         (sp_addr[15:10] == 2 && rom3 && !inhibit[5]) ||
+         (sp_addr[15:13] == 1 && !inhibit[1]) ||
+         (sp_addr[15:13] == 2 && !inhibit[2]));
+    wire cpu_video = lookup && local_cycle && state == IDLE && video_store_q && !video_valid;
+    wire video_write = video_local && (cpu_video || dma_video);
+    wire [8:0] slow_byte = phys[15:13] == 0 ? text_q : graphics_q;
+    logic slow_miss;
+    assign mirror = shadow_q || (slow_q && read_q && slow_miss);
+    always_ff @(posedge clk) begin
+        graphics_q <= graphics[gfx_index];
+        text_q <= text_pages[txt_index];
+        if ((clearing && video_local) || (video_write && screen[15:13] != 0))
+            graphics[gfx_index] <= screen_byte;
+        if ((clearing && video_local) || (video_write && screen[15:13] == 0))
+            text_pages[txt_index] <= screen_byte;
+        if (!run) video_valid <= 0;
+        else if (video_write) begin
+            video_addr <= screen;
+            video_data <= sh_wdata;
+            video_valid <= 1;
+        end else if (video_ready) video_valid <= 0;
+    end
+
+    // A single clean eight-byte line serves sequential code and data.
+    // Complete each store in PSRAM before replying, including on a miss.
+    logic cached;
+    logic [20:0] tag;
+    logic [63:0] line;
+    assign line_valid = state == SEND && run;
+    assign line_addr = {phys[23:3], 3'b000};
+    assign line_wdata = line;
+    assign ready = state == DONE && !video_valid;
+    always_ff @(posedge clk) begin
+        if (!rstn || !run) begin
+            state <= IDLE;
+            cached <= 0;
+        end else case (state)
+            IDLE: if (lookup && local_cycle && !video_valid) begin
+                if (low_q || slow_q) state <= BRAM;
+                else if (cached && tag == phys[23:3]) state <= MERGE;
+                else begin
+                    line_rw <= 1;
+                    state <= SEND;
+                end
+            end
+            BRAM: begin
+                rdata <= slow_q ? slow_byte[7:0] : sh_rdata;
+                slow_miss <= !slow_byte[8];
+                state <= DONE;
+            end
+            SEND: if (line_accept) state <= WAIT_LINE;
+            WAIT_LINE: if (line_done) begin
+                if (line_rw) begin
+                    line <= line_rdata;
+                    tag <= phys[23:3];
+                    cached <= 1;
+                    state <= MERGE;
+                end else state <= DONE;
+            end
+            MERGE: if (read_q) begin
+                rdata <= line[8*phys[2:0] +: 8];
+                state <= DONE;
+            end else begin
+                line[8*phys[2:0] +: 8] <= data_q;
+                line_rw <= 0;
+                state <= SEND;
+            end
+            DONE: if (!lookup) state <= IDLE;
+            default: state <= IDLE;
+        endcase
+    end
+endmodule

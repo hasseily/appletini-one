@@ -21,7 +21,7 @@ setup:
     sei
     sep #$30
     lda f:$E0C036
-    and #$7F
+    and #$6F                      ; normal speed, shadow only banks 00/01
     sta f:$E0C036
     lda f:$E0C035
     and #$BF
@@ -46,6 +46,11 @@ copy:
     dex
     bpl copy
 .endif
+    ; The slow read tells the FPGA whether TEXT2 can shadow. The slot
+    ; cannot see a native fast ROM read. ROM 01 reads BFD7, ROM 03 BFD9.
+    lda f:$FFFB59
+    tax
+    lda f:$E0BFD6,x
     lda #$E0
     pha
     plb                           ; all absolute I/O uses bank E0

@@ -45,6 +45,7 @@ module vtw_core_top (
     // in the probe, with the regular vTW controller still held in reset.
     input  logic                    gs_test_run = 1'b0,
     input  logic                    gs_boot_run = 1'b0,
+    input  logic                    gs_extended = 1'b0,
     input  logic                    gs_disk_timing = 1'b0,
     output logic                    gs_vector_n,
     input  logic                    gs_test_ack = 1'b0,
@@ -566,7 +567,10 @@ module vtw_core_top (
         .req_pop(gs_test_q ? gs_reply : acc_req_pop),
         .reply_valid(gs_test_q ? gs_reply : (acc_req_pop && acc_respond_q)),
         .reply_data(gs_test_q ? gs_test_rdata : (acc_fast_complete ? acc_fast_data : core_data_in)),
-        .reply_fill(gs_test_q ? gs_boot_run : (acc_fast_complete || acc_shadow_fill_q)),
+        // ROM 01 sizing operands differ on code and data reads in 14 MiB
+        // mode. Keep the raw page in the controller only. FC is uncached.
+        .reply_fill(gs_test_q ? gs_boot_run && !(gs_extended && acc_pin_addr[23:8] == 16'hFF03) :
+                    (acc_fast_complete || acc_shadow_fill_q)),
         .reply_gs(gs_test_q && gs_boot_run),
         .reply_word(acc_fast_low_q && !acc_shadow_fill_q ? acc_fast_lword_q : acc_fast_word_q),
         .reply_writable(acc_reply_writable), .reply_free(island_permit),

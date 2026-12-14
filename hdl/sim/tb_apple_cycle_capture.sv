@@ -39,6 +39,8 @@ module tb_apple_cycle_capture;
     logic [16:0]     direct_addr = '0;
     logic [7:0]      direct_data = '0;
     logic            direct_ready;
+    logic gs_video_valid = 0;
+    wire gs_video_ready;
     logic            suppress_bus_writes = 1'b0;
 
     int failures = 0;
@@ -62,6 +64,7 @@ module tb_apple_cycle_capture;
         .overlay_capture_base(overlay_capture_base),
         .overlay_capture_limit(overlay_capture_limit),
         .direct_valid(direct_valid),
+        .gs_video_valid, .gs_video_ready, .gs_video_addr(17'h19E00), .gs_video_data(8'h6B),
         .direct_addr(direct_addr),
         .direct_data(direct_data),
         .direct_ready(direct_ready),
@@ -681,6 +684,23 @@ module tb_apple_cycle_capture;
               "native C029 has its own IO kind and original bus byte");
         check(cycle_capture_empty && !capture_drop_sticky && !shr_capture_active,
               "three simultaneous native sources fit without synthetic SHR");
+
+        // A private GS palette write joins the simultaneous native tick,
+        // even though there is no memory write on the slot pins.
+        @(negedge clk);
+        check(gs_video_ready, "private GS video ready");
+        cycle_in_line = 1;
+        gs_video_valid = 1;
+        native_gs_tick = 1;
+        @(negedge clk);
+        gs_video_valid = 0;
+        native_gs_tick = 0;
+        pop_record(got);
+        check(got.record_kind == RECORD_KIND_LEGACY && got.frame_en &&
+              got.addr_decode_en && got.cycle_in_line == 1 &&
+              got.addr_decode == 24'h019E00 && got.data == 8'h6B,
+              "private GS palette write carries native scan position");
+        check(cycle_capture_empty && !capture_drop_sticky, "no duplicate private GS write");
 
         // The host clock still advances through an invalid M2SEL cycle.
         cycle_in_line = 7'd1;

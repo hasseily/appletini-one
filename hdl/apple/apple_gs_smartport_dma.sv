@@ -14,6 +14,9 @@ module apple_gs_smartport_dma (
     input  logic                   guest,
     input  logic                   guest_zero,
     input  logic                   guest_grant,
+    input  logic                   guest_local = 1'b0,
+    input  logic                   guest_private_video = 1'b0,
+    input  logic [7:0]             guest_byte = 8'd0,
     output logic                   guest_request,
     output logic                   guest_copy,
     input  logic                   start,
@@ -42,7 +45,7 @@ module apple_gs_smartport_dma (
     wire fall = phi_q && !bus_in.phi0;
     wire rise = !phi_q && bus_in.phi0;
     wire sample_ok = bus_in.m2sel && bus_in.addr == cursor_q &&
-                     bus_in.rw == !to_ram_q;
+                     bus_in.rw == !write_cycle;
     wire valid_byte = data_tick ? sample_ok : sampled_q;
 
     // Require a fresh bank selection for each command. A later bank
@@ -102,7 +105,10 @@ module apple_gs_smartport_dma (
                     if (!guest_q || fall) timeout_q <= timeout_q - 1'b1;
                     if (guest_request && guest_grant && fall) begin
                         guest_copy <= 1;
-                        write_cycle <= to_ram_q;
+                        // The local copy still takes place at data_tick.
+                        // In private video mode leave the physical bus on
+                        // reads, even for a block spanning a screen page.
+                        write_cycle <= to_ram_q && !guest_private_video;
                         sampled_q <= 0;
                         state_q <= COPY;
                     end else if (request_q && !bus_in.b1_dma_wait) begin
@@ -141,7 +147,8 @@ module apple_gs_smartport_dma (
                     if (fall) begin
                         sampled_q <= 0;
                         step <= valid_byte;
-                        ram_byte <= data_tick ? bus_in.data : sample_q;
+                        ram_byte <= guest_q && guest_local ? guest_byte :
+                                    data_tick ? bus_in.data : sample_q;
                         cursor_q <= cursor_q + 1'b1;
                         index_q <= index_q + 1'b1;
                         if (!valid_byte || &index_q[5:0]) begin

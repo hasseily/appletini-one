@@ -648,6 +648,12 @@ def apply_appletini_entries(slot_data: bytearray,
     # JMP absolute is opcode $4C, and Cn0B+$4C = Cn57.
     slot_data[0x0A:0x0D] = bytearray([0x4C, disk_off, 0xC7])
     slot_data[0x0D:0x10] = bytearray([0x4C, smartport_off, 0xC7])
+    # The new slot-page entry repeats DSETUP inline, then sends the
+    # original six-byte prefix. DISK+3 must still start with SEC.
+    fast = symbols["PDFAST"]
+    if fast != base + 0xB9 or symbols["PDOTHER"] + 3 > base + 0xF0:
+        raise ValueError("ProDOS entry overlaps reserved slot ROM")
+    slot_data[disk_off:disk_off + 3] = bytearray([0x4C, fast & 255, fast >> 8])
     slot_data[boot_trampoline_off:boot_trampoline_off + 3] = bytearray([
         0x4C, dentry_off, 0xC7
     ])

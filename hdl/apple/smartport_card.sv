@@ -38,7 +38,8 @@
 // the OUT FIFO and sets READY. The firmware then reads each result byte
 // from DATA and consumes it with a DPOP write (RDBLOCK is 512
 // LDA DATA / STA DPOP pairs). Block writes stream their 512 bytes into
-// DATA before the CTRL write.
+// DATA before the CTRL write. On a physical IIe, CTRL bits 3/2 offer
+// native read/write banks at $CB80. Only a store to $CFF8 advances them.
 //
 // FIFO sizing: a write command = ~16 param bytes + 512 data, so 1K
 // covers both directions with margin. Both rings use 256x32 BRAM. The
@@ -88,6 +89,7 @@ module smartport_card (
     output logic [15:0]              overlay_capture_base,
     output logic [15:0]              overlay_capture_limit,
 
+    input  logic                     native_enable = 1'b0,
     input  logic                     dma_available = 1'b0,
     output logic                     dma_start,
     output logic                     dma_poll,
@@ -431,6 +433,36 @@ module smartport_card (
     wire [2:0] out_push_count = axi_out_push4_accept ? 3'd4 :
                                 axi_out_push_accept  ? 3'd1 : 3'd0;
 
+    logic pio_port_q, pio_window_q, pio_allowed_q;
+    logic pio_active, pio_ok, pio_store, pio_read_done, pio_write_done;
+    logic [1:0] pio_offer;
+    logic [7:0] pio_code, pio_byte;
+    logic [9:0] pio_ptr;
+    always_ff @(posedge clk) begin
+        pio_allowed_q <= native_enable && apple_bus_enabled && !dma_available &&
+                         !sss.sw_ramrd && !sss.sw_ramwrt &&
+                         !(sss.sw_80store && sss.sw_page2);
+        pio_port_q <= c8_owner && ab_read.addr == 16'hCFF8;
+        pio_window_q <= pio_active && ab_read.addr >= 16'hCB80 &&
+                        ab_read.addr < 16'hCF00;
+    end
+    smartport_native_pio pio (
+        .clk(clk), .reset(!rstn || !ab_read.res),
+        .allowed(pio_allowed_q), .ab(ab_read), .step(sp_wr && pio_port_q),
+        .data_wr(ab_data_write), .execute(ab_ctrl_write),
+        .cancel(vtw_fire || dma_start || dma_busy),
+        .in_count(in_count_q), .in_wr(in_wr_q), .in_head(in_head),
+        .out_count(out_count_q), .out_wr(out_wr_q), .pending(exec_pending_q),
+        .push(axi_out_push_accept), .packed_push(axi_out_push4_accept),
+        .payload(as_common.wdata[7:0]), .ready(axi_set_ready),
+        .clear_out(axi_clear_out), .clear_in(axi_clear_in),
+        .pop(pop_write_ev), .drain(in_pop_count != 0),
+        .active(pio_active), .success(pio_ok),
+        .offer(pio_offer), .code(pio_code), .store(pio_store),
+        .byte_out(pio_byte), .ptr(pio_ptr),
+        .read_done(pio_read_done), .write_done(pio_write_done)
+    );
+
     // Walk the BRAM with a private pointer. Commit all 512 bytes only
     // after the final park. On abort the ROM can replay the whole block.
     logic [FIFO_AW-1:0] dma_ptr_q;
@@ -441,7 +473,7 @@ module smartport_card (
             dma_ptr_q <= dma_ptr_q + 1'b1;
     end
     wire dma_store = dma_step && !dma_to_ram;
-    wire [FIFO_AW-1:0] in_addr = dma_store ? dma_ptr_q : in_wr_q;
+    wire [FIFO_AW-1:0] in_addr = dma_store ? dma_ptr_q : pio_store ? pio_ptr : in_wr_q;
     wire [FIFO_AW-1:0] out_addr = dma_busy && dma_to_ram ? dma_ptr_q : out_rd_q;
     logic [3:0]  out_mem_we;
     logic [31:0] out_mem_wdata;
@@ -461,8 +493,8 @@ module smartport_card (
         in_mem_we    = 4'b0000;
         // Only the selected byte lane writes. Keep the lane and full checks
         // in its enable instead of adding them to the BRAM data path.
-        in_mem_wdata = {4{dma_store ? dma_ram_byte : data_write_byte}};
-        if (dma_store || (data_write_ev && !in_full)) begin
+        in_mem_wdata = {4{dma_store ? dma_ram_byte : pio_store ? pio_byte : data_write_byte}};
+        if (dma_store || pio_store || (data_write_ev && !in_full)) begin
             in_mem_we[in_addr[1:0]] = 1'b1;
         end
     end
@@ -520,7 +552,9 @@ module smartport_card (
                 ab_write_d.wr_data_en = 1'b1;
             end
             else if (ab_c8_read) begin
-                ab_write_d.wr_data    = dma_cmd_q ? dma_status_q : c8_rom_data_q;
+                ab_write_d.wr_data    = dma_cmd_q ? dma_status_q :
+                                        pio_port_q ? {7'd0, pio_ok} :
+                                        pio_window_q ? pio_code : c8_rom_data_q;
                 ab_write_d.wr_data_en = 1'b1;
             end
             else if (ab_data_read) begin
@@ -531,7 +565,7 @@ module smartport_card (
                 ab_write_d.wr_data_en = 1'b1;
             end
             else if (ab_ctrl_read) begin
-                ab_write_d.wr_data    = {ready_q, direct_q, 1'b0, dma_offer_q, 4'b0};
+                ab_write_d.wr_data    = {ready_q, direct_q, 1'b0, dma_offer_q, pio_offer, 2'b0};
                 ab_write_d.wr_data_en = 1'b1;
             end
             else if (!overlay_reply_hold_q) begin
@@ -647,6 +681,8 @@ module smartport_card (
                 else
                     in_wr_q <= dma_ptr_q;
             end
+            if (pio_read_done) out_rd_q <= out_wr_q;
+            if (pio_write_done) in_wr_q <= in_wr_q + 10'd512;
             if (axi_clear_in) begin
                 in_rd_q <= '0;
                 in_wr_q <= '0;
@@ -669,7 +705,7 @@ module smartport_card (
             // cycle; clears win).
             if (axi_clear_in) begin
                 in_count_q <= '0;
-            end else if (dma_success && !dma_to_ram) begin
+            end else if ((dma_success && !dma_to_ram) || pio_write_done) begin
                 in_count_q <= in_count_q + 11'd512;
             end else begin
                 in_count_q <= in_count_q
@@ -678,7 +714,7 @@ module smartport_card (
             end
             if (axi_clear_out) begin
                 out_count_q <= '0;
-            end else if (dma_success && dma_to_ram) begin
+            end else if ((dma_success && dma_to_ram) || pio_read_done) begin
                 out_count_q <= '0;
             end else begin
                 out_count_q <= out_count_q
@@ -751,4 +787,229 @@ module smartport_card (
         end
     end
 
+endmodule
+
+// The IIe owns every bus cycle. Generate three read banks of 171/171/170
+// stores or two write banks of 256 loads. No byte from disk can become an
+// opcode or an address. Banks wrap at the low ten bits of $CC00, so each
+// starts at offset $380 in its own 1 KiB page.
+module smartport_native_pio (
+    input logic clk, reset, allowed,
+    input globals::AppleBus_read ab,
+    input logic step, data_wr, execute, cancel,
+    input logic [10:0] in_count, out_count,
+    input logic [9:0] in_wr, out_wr,
+    input logic [7:0] in_head,
+    input logic pending, push, packed_push,
+    input logic [7:0] payload,
+    input logic ready, clear_out, clear_in, pop, drain,
+    output logic active, success,
+    output logic [1:0] offer,
+    output logic [7:0] code,
+    output logic store,
+    output logic [7:0] byte_out,
+    output logic [9:0] ptr,
+    output logic read_done, write_done
+);
+    // ProDOS has a six-byte prefix (unit, buffer at 2). SmartPort has
+    // ten bytes (parameter count 3, unit, buffer at 3). Require the
+    // matching family on EXECUTE and a complete scalar status+block.
+    logic smart_q, read_frame_q, good_q;
+    logic [15:0] base_q;
+    wire safe = base_q >= 16'h0200 && base_q <= 16'hBE00;
+    wire prefix = smart_q ? in_count == 10 : in_count == 6;
+    wire start_write = data_wr && allowed && !pending && safe && in_head == 2 &&
+                       out_count == 0 && (smart_q ? in_count == 9 : in_count == 5);
+    wire start_read = ready && read_frame_q && good_q && !clear_out &&
+                      out_count == 513 && out_wr == 513;
+    logic [7:0] block_data [0:511];
+    wire [8:0] push_index = out_wr[8:0] - 1'b1;
+    always_ff @(posedge clk) begin
+        if (data_wr) begin
+            if (in_count == 1) smart_q <= ab.data == 3;
+            if (in_count == (smart_q ? 3 : 2)) base_q[7:0] <= ab.data;
+            if (in_count == (smart_q ? 4 : 3)) base_q[15:8] <= ab.data;
+        end
+        if (reset || cancel || !allowed || ready || data_wr) begin
+            read_frame_q <= 0;
+            good_q <= 0;
+        end else if (execute) begin
+            read_frame_q <= prefix && safe && !pending && in_head == 1 &&
+                            ab.data == (smart_q ? 2 : 1);
+            good_q <= 0;
+        end else if (clear_out) begin
+            good_q <= 0;
+        end else if (packed_push || pop) begin
+            read_frame_q <= 0;
+        end else if (push && out_wr == 0) begin
+            good_q <= payload == 0;
+        end
+        if (push && read_frame_q && out_wr != 0)
+            block_data[push_index] <= payload;
+    end
+
+    // Link destination offsets by value. $200 terminates each list.
+    // Clear one head per clock to keep the lists in distributed RAM.
+    typedef enum logic [3:0] {IDLE, CLEAR, FETCH, LINK, SCAN, IMM,
+                              OP, LO, HI, RET, BUILT} state_t;
+    state_t state;
+    logic reading;
+    logic [9:0] heads [0:255], links [0:511];
+    logic [7:0] value, datum;
+    logic [9:0] count, offset, following;
+    logic [7:0] left;
+    logic [15:0] target;
+    logic [1:0] page, bank;
+    logic [9:0] pc;
+    logic [7:0] opcode;
+    logic emit;
+    (* ram_style = "block" *) logic [7:0] program_mem [0:4095];
+    wire [7:0] key = state == LINK ? datum : value;
+    wire [9:0] head = heads[key];
+    always_ff @(posedge clk) begin
+        datum <= block_data[count[8:0]];
+        if (state == CLEAR) heads[key] <= 10'h200;
+        if (state == LINK) begin
+            links[count[8:0]] <= head;
+            heads[key] <= count;
+        end
+        if (state == OP) begin
+            target <= base_q + {7'b0, offset[8:0]};
+            following <= links[offset[8:0]];
+        end
+        if (emit) program_mem[{page,pc}] <= opcode;
+        code <= program_mem[{bank,ab.addr[9:0]}];
+    end
+
+    always_comb begin
+        emit = 1;
+        case (state)
+            SCAN: begin emit = !head[9]; opcode = 8'hA9; end // LDA #value
+            IMM:  opcode = value;
+            OP:   opcode = reading ? 8'h8D : 8'hAD; // STA/LDA absolute
+            LO:   opcode = target[7:0];
+            HI:   opcode = target[15:8];
+            RET:  opcode = 8'h60;
+            default: begin emit = 0; opcode = 0; end
+        endcase
+    end
+
+    // Build while the CPU checks the return code or runs WRPREP. READY
+    // is unchanged. If the CPU gets here early the ROM uses the FIFO.
+    wire last_bank = bank == (reading ? 2 : 1);
+    wire finish = active && step && last_bank;
+    wire abort_io = reset || cancel || !allowed || execute || data_wr ||
+                    clear_out || clear_in || drain || (pop && out_count != 513);
+    always_ff @(posedge clk) begin
+        if (reset || cancel || !allowed) begin
+            state <= IDLE;
+        end else if (start_read || start_write) begin
+            state <= start_read ? CLEAR : OP;
+            reading <= start_read;
+            count <= 0;
+            offset <= 0;
+            value <= 0;
+            left <= start_read ? 8'd170 : 8'd255;
+            pc <= 10'h380;
+            page <= 0;
+        end else if (abort_io || finish) begin
+            state <= IDLE;
+        end else begin
+            if (emit) pc <= pc + 1'b1;
+            case (state)
+                CLEAR: begin
+                    value <= value + 1'b1;
+                    if (value == 255) state <= FETCH;
+                end
+                FETCH: state <= LINK;
+                LINK: begin
+                    count <= count + 1'b1;
+                    if (count == 511) begin
+                        count <= 0;
+                        state <= SCAN;
+                    end else state <= FETCH;
+                end
+                SCAN: begin
+                    if (!head[9]) begin
+                        offset <= head;
+                        state <= IMM;
+                    end else if (value == 255) begin
+                        state <= IDLE;
+                    end else value <= value + 1'b1;
+                end
+                IMM: state <= OP;
+                OP: state <= LO;
+                LO: state <= HI;
+                HI: begin
+                    count <= count + 1'b1;
+                    offset <= reading ? following : offset + 1'b1;
+                    left <= left - 1'b1;
+                    if (left == 0 || count == 511) state <= RET;
+                    else if (reading && following[9]) begin
+                        value <= value + 1'b1;
+                        state <= SCAN;
+                    end else state <= OP;
+                end
+                RET: begin
+                    if (count == 512) begin
+                        state <= BUILT;
+                    end else begin
+                        page <= page + 1'b1;
+                        pc <= 10'h380;
+                        left <= reading ? 8'd170 : 8'd255;
+                        if (reading && offset[9]) begin
+                            value <= value + 1'b1;
+                            state <= SCAN;
+                        end else state <= OP;
+                    end
+                end
+                default: ;
+            endcase
+        end
+    end
+    // Sample only completed physical CPU cycles. For writes the expected
+    // address advances on each accepted load. A missing byte leaves the
+    // prefix intact so WRBLOCK can overwrite the uncommitted bytes.
+    logic [15:0] expected;
+    logic [9:0] seen;
+    wire sample = active && ab.data_en && ab.cycle_valid && ab.dma && ab.rdy &&
+                  !seen[9] && (reading ? (!ab.rw && ab.addr >= 16'h0200 &&
+                  ab.addr < 16'hC000) : (ab.rw && ab.addr == expected));
+    always_ff @(posedge clk) begin
+        store <= 0;
+        read_done <= 0;
+        write_done <= 0;
+        offer <= 0;
+        if (abort_io) begin
+            success <= 0;
+            active <= 0;
+        end else if (step) begin
+            success <= 0;
+            if (!active) begin
+                if (|offer) begin
+                    bank <= 0;
+                    active <= 1;
+                    expected <= base_q;
+                    seen <= 0;
+                    ptr <= in_wr;
+                end
+            end else if (last_bank) begin
+                active <= 0;
+                success <= seen == 512;
+                read_done <= seen == 512 && reading;
+                write_done <= seen == 512 && !reading;
+            end else bank <= bank + 1'b1;
+        end else if (active) begin
+            if (sample) begin
+                seen <= seen + 1'b1;
+                expected <= expected + 1'b1;
+                byte_out <= ab.data;
+                store <= !reading;
+            end
+            if (store) ptr <= ptr + 1'b1;
+        end else if (state == BUILT && !pending) begin
+            if (reading && in_count == 0 && out_count == 512) offer <= 2'b10;
+            if (!reading && prefix && out_count == 0) offer <= 2'b01;
+        end
+    end
 endmodule

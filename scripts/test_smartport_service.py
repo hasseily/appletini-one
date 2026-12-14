@@ -136,10 +136,17 @@ def test_command_path_uses_cache_for_reads_and_writes() -> None:
 
     require("return (uint8_t *)(uintptr_t)cache_addr;" in source,
             "cache/RAM disk address translation must use absolute DDR pointers")
-    require("sp_cache_get_block(dev, block_num, 0U, accelerated," in source,
+    require("sp_cache_get_block(dev, block_num, 0U," in source,
             "READBLOCK must load/cache the requested device block")
-    require("sp_cache_get_block(dev, block_num, 1U, 0U, &cache_addr)" in source,
-            "WRITEBLOCK must load/cache the requested device block before updating media")
+    writer = source[source.index("static int sp_write_block_to_image("):
+                    source.index("static void execute_command(")]
+    require(0 <= writer.find("f_write(&dev->image_file,") <
+            writer.find("bw != SP_BLOCK_SIZE") <
+            writer.find("sp_sync_overwrite(dev)") <
+            writer.find("sp_cache_invalidate_device(device_index_from_ptr(dev))") <
+            writer.find("sp_cache_get_block(dev, block_num, 1U, 0U, &cache_addr)") <
+            writer.find("memcpy(cache_ptr_from_addr(cache_addr), data, SP_BLOCK_SIZE);"),
+            "WRITEBLOCK must check the write and sync before publishing to cache")
     require(source.count(
                 "sp_response_append_buf(\n"
                 "                            cache_ptr_from_addr(cache_addr), SP_BLOCK_SIZE);") == 2,
@@ -149,9 +156,10 @@ def test_command_path_uses_cache_for_reads_and_writes() -> None:
     require("sp_response_commit(accelerated);\n"
             "    smartport_note_activity" in source,
             "each command must publish one complete response before READY")
-    require("sp_write_block_to_image(dev, block_num," in source and
-            "memcpy(cache_ptr_from_addr(cache_addr), data, SP_BLOCK_SIZE);" in source,
-            "WRITEBLOCK must update the selected cached block before persisting media")
+    require(source.count("sp_write_block_to_image(dev, block_num,") == 2 and
+            "disk_ioctl(dev->image_file.obj.fs->pdrv, CTRL_SYNC, NULL) != RES_OK" in source and
+            "f_sync(&dev->image_file) != FR_OK" in source,
+            "both WRITEBLOCK paths must wait for a checked storage sync")
     require("f_write(&dev->image_file," in source and
             "data, SP_BLOCK_SIZE, &bw)" in source,
             "WRITEBLOCK must persist the Apple-supplied block to the selected image file")
@@ -161,17 +169,25 @@ def test_vtw_uses_readahead_and_word_wide_response_buffer() -> None:
     source = read(SMARTPORT_C)
     gateware = read(SMARTPORT_SV)
 
-    require("#define SP_VTW_READAHEAD_BLOCKS 8U" in source and
+    require("#define SP_READAHEAD_BLOCKS     8U" in source and
             "if (for_write == 0U && allow_readahead != 0U)" in source and
             "f_read(&dev->image_file, dst, (UINT)fill_bytes, &br)" in source,
             "vTW cache misses must fill one bounded multi-block read-ahead line")
     require("const uint8_t accelerated =\n"
             "        ((hw_status & SP_ST_EXEC_VTW) != 0U) ? 1U : 0U;" in source,
             "the PS must select acceleration from the command's latched origin")
-    require(source.count("sp_cache_get_block(dev, block_num, 0U, accelerated,") == 2,
-            "both ProDOS and SmartPort reads must allow vTW read-ahead")
+    require(source.count("sp_read_command_block(dev, block_num, accelerated,") == 2 and
+            "accelerated || sequential" in source,
+            "both command families must allow vTW and sequential native read-ahead")
     require("sp_cache_get_block(dev, block_num, 0U, 0U, &cache_addr)" in source,
             "non-command/debug reads must retain the single-block cache path")
+    command = source.split("static void execute_command(void)", 1)[1].split("\n}", 1)[0]
+    require(command.count("&cache_addr, &prefetch)") == 2 and
+            0 < command.find("sp_ctl(SP_CTL_SET_READY") <
+            command.find("g_latency_sample_count++") <
+            command.find("sp_prefetch_next(dev, prefetch)") and
+            "prefetch != 0U && result == ERR_DEVICE_OK" in command,
+            "both native read paths must prefetch only after a successful timed reply")
     require("#define SP_R_OUT_PUSH4" in source and
             "static void sp_response_commit(uint8_t accelerated)" in source and
             "REG_WRITE(SP_R_OUT_PUSH4, word);" in source,
@@ -429,8 +445,15 @@ def test_smartport_latency_and_cache_measurements() -> None:
             "cache hit, miss, and RAM-disk bypass paths must be counted")
     require("sd: lat dispatch us" in source and
             "sd: lat ready us" in source and
+            "sd: ready us avg read=" in source and
+            "sd: fills=" in source and "data-sync=" in source and
             "sd: cache hit=" in source,
             "sd status must report the new latency and cache measurements")
+    main = read(FRONTEND_MAIN_C)
+    require(main.count("smartport_service_poll_queued();") >= 2 and
+            "void smartport_service_poll_queued(void)\n{\n"
+            "    if (g_cmd_pending_count != 0U) {\n        smartport_service_poll();" in source,
+            "extra foreground polls should have no idle MMIO and recheck EXEC_PENDING")
 
 
 def test_vtw_direct_write_preflight_is_fail_closed() -> None:

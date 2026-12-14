@@ -120,4 +120,51 @@ BEXIT   LDA CHARACTER
         STA BLEAVE      ; LEAVE A2RETRONET BASIC MODE
         RTS
 
+        .RES $CF94-*
+; ProDOS issued READ from the slot page. All errors and other hosts
+; use the normal status, direct-copy and IIgs DMA paths.
+PDWAIT  LDA CTRL
+        BPL PDWAIT
+        LDA DATA
+        STA DPOP
+        BEQ PDGOOD
+        JMP PDDONE
+PDGOOD  JSR RDBLK2
+        JMP PDOKAY
+
+; The native CPU executes each bank. An explicit store changes banks,
+; leaving A intact when a group of equal bytes spans two banks.
+PIOREAD LDA CTRL
+        AND #$08
+        BEQ PIOSLOW
+        PHP
+        SEI
+        STA $CFF8
+        JSR PIOBANK
+        JSR PIOTWO
+        PLP
+        CMP #$01
+        BEQ PIOEXIT
+PIOSLOW JMP RDBLK1
+
+PIOWRITE LDA CTRL
+        AND #$04
+        BEQ PIOOLD
+        PHP
+        SEI
+        JSR PIOTWO
+        PLP
+        CMP #$01
+        BEQ PIOEXIT
+PIOOLD  JMP WRBLOCK
+PIOEXIT RTS
+
+PIOTWO  STA $CFF8
+        JSR PIOBANK
+        STA $CFF8
+        JSR PIOBANK
+        STA $CFF8
+        LDA $CFF8
+        LDY #$00
+        RTS
         .RES $D000-*

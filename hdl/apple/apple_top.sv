@@ -633,6 +633,7 @@ module apple_top(
     localparam logic [7:0] CARD_CTRL_REG_VIDEO_DIAG6 = 8'hBF;  // longest of those waits, clocks
     localparam logic [7:0] CARD_CTRL_REG_VIDEO_DIAG7 = 8'hC0;  // longest drain, clocks
     localparam logic [7:0] CARD_CTRL_REG_VIDEO_DIAG8 = 8'hC1;  // video records to the renderer
+    localparam logic [7:0] CARD_CTRL_REG_VTW_KEYBOARD = 8'hD0;
     localparam logic [7:0] CARD_CTRL_REG_VTW_JOYSTICK_PADDLES = 8'hAB;
     localparam logic [7:0] CARD_CTRL_REG_VTW_JOYSTICK_CONTROL = 8'hAC;
     localparam logic [7:0] CARD_CTRL_REG_SLOT2_CONTROL = 8'hAD;
@@ -2899,6 +2900,14 @@ module apple_top(
         .committed_paddles(vtw_usb_joystick_paddles)
     );
 
+    // Physical accelerated sessions only. Do not arm keys across reset,
+    // ONE//e, the native CPU, or the IIgs test/boot master.
+    wire vtw_keyboard_active = vtw_core_run_eff && !onee_selected &&
+                               machine_identity_legacy && physical_ab_read.res;
+    wire vtw_keyboard_pending;
+    wire vtw_keyboard_write = vtw_keyboard_active && as_client.awvalid &&
+        as_common.awaddr == CARD_CTRL_REG_VTW_KEYBOARD && (&as_common.wstrb[1:0]);
+
     vtw_core_top vtw_core_top_i (
         .gs_test_run((gs_cpu_run || gs_boot_run) && gs_probe_allowed && !vtw_enable_eff),
         .gs_boot_run(gs_boot_run), .gs_disk_timing(gs_disk_timing), .gs_vector_n(gs_vector_n),
@@ -2927,6 +2936,9 @@ module apple_top(
         .data_drive_value_in(virtual_ab_write_arb.wr_data),
         .dbg_clear(busdbg_clear_pulse),
         .iiplus_buttons_zero(vtw_ctrl_q[5]),
+        .usb_keyboard_write(vtw_keyboard_write),
+        .usb_keyboard_word(as_common.wdata[15:0]),
+        .usb_keyboard_pending(vtw_keyboard_pending),
         .usb_joystick_active(vtw_usb_joystick_active),
         .usb_joystick_buttons(vtw_usb_joystick_buttons),
         .usb_joystick_paddles(vtw_usb_joystick_paddles),
@@ -3816,6 +3828,9 @@ module apple_top(
                 CARD_CTRL_REG_TURBO_PERF10: as_client_rdata_q <= vtw_turbo_perf[351:320];
                 CARD_CTRL_REG_TURBO_PERF11: as_client_rdata_q <= vtw_turbo_perf[383:352];
                 CARD_CTRL_REG_TURBO_PERF12: as_client_rdata_q <= vtw_turbo_perf[415:384];
+                CARD_CTRL_REG_VTW_KEYBOARD:
+                    as_client_rdata_q <= {8'h4B, 14'd0, machine_is_iiplus,
+                                          vtw_keyboard_active, 7'd0, vtw_keyboard_pending};
                 CARD_CTRL_REG_VTW_JOYSTICK_PADDLES,
                 CARD_CTRL_REG_VTW_JOYSTICK_CONTROL:
                     as_client_rdata_q <= vtw_joystick_ps_rdata;

@@ -426,6 +426,7 @@ module tb_boot_menu_iigs_policy;
         // storage mapping rather than reviving the boot command decoder.
         fabric_reset();
         open_boot_window();
+        apple_command(8'h21);
         apple_command(8'h02);
         check(!dut.report_session_q && !dut.boot_entry_seen_q,
               "handoff command cancels incomplete reports");
@@ -438,6 +439,19 @@ module tb_boot_menu_iigs_policy;
         apple_reset_release();
         check(dut.slot7_mode_q == 2'd1 && !dut.report_session_q,
               "warm reset preserves handed-off storage and closed reports");
+
+        ps_write(8'h09, 32'h424F4F54);
+        check(dut.slot7_mode_q == 2'd1, "reboot command ignored outside RESET");
+        ab_read.res = 0;
+        ps_write(8'h09, 32'h00000001);
+        check(dut.slot7_mode_q == 2'd1, "bad reboot key ignored during RESET");
+        ps_write(8'h09, 32'h424F4F54);
+        as_common.araddr = 8'h09;
+        repeat (2) @(posedge clk);
+        check(as_if.rdata == 32'h424F4F55 && !dut.handoff_pending_q,
+              "explicit II+ reboot restores slot 7 during RESET");
+        apple_reset_release();
+        boot_entry();
 
         fabric_reset();
         open_boot_window();

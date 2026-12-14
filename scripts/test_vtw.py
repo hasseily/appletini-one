@@ -98,6 +98,8 @@ BENCHES = [
     ("tb_apple_timing_gen_wrap", "APPLE TIMING GEN WRAP PASS"),
     ("tb_vtw_engine_unit", "VTW ENGINE UNIT PASS"),
     ("tb_vtw_pc_event_pipeline", "VTW PC EVENT PIPELINE PASS"),
+    ("tb_vtw_native_reboot", "II+ MENU REBOOT PASS B1=0"),
+    ("tb_vtw_native_reboot_b1", "II+ MENU REBOOT PASS B1=1"),
     ("tb_vtw_system", "VTW SYSTEM PASS"),
     ("tb_vtw_system_b1", "VTW SYSTEM PASS"),
     ("tb_smartport_reset", "SP RESET PASS"),

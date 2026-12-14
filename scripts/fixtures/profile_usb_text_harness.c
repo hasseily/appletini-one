@@ -2,6 +2,7 @@
  * inserted directly from production; only filesystem and unrelated pages stub. */
 #include "config_menu_internal.h"
 #include "profile_manager.h"
+#include <stdlib.h>
 #include <assert.h>
 
 typedef struct {uint32_t frame,key_count,input_seq;ui_key_t last_key;} ui_state_t;
@@ -23,6 +24,7 @@ static void ui_request_boot_menu_close(config_menu_t *m){m->active=0;}
 static void ui_handle_input(ui_state_t *s,ui_input_t in){(void)s;(void)in;}
 static void ui_set_boot_menu_visible(ui_state_t *s,config_menu_t *m,uint8_t on){(void)s;m->active=on;}
 static void ui_toggle_usb_gamepad_menu(ui_state_t *s,config_menu_t *m){(void)s;m->active=!m->active;}
+void onee_input_service_set_vtw_keys(const uint8_t keys[VTW_KEY_COUNT]){(void)keys;}
 static void ui_sync_onee_standby(config_menu_t *m){(void)m;}
 static uint8_t ui_onee_selected(void){return (mock_onee_status&CARD_CTRL_ONEE_STATUS_SELECTED_BIT)!=0;}
 static void ui_sync_onee_menu_pause(config_menu_t *m){(void)m;}
@@ -72,7 +74,29 @@ static void setup(uint8_t fixed,uint8_t standby,uint8_t owned){
 static void open_save(void){config_menu_profiles_save_as(&menu);ui_sync_usb_menu_capture(&menu);}
 static unsigned pad(uint32_t buttons){g_hid_slots[1].gamepad_buttons=buttons;gamepad_menu_process_buttons(&g_hid_slots[1]);return drain();}
 
+static void keyboard_profile_roundtrip(void)
+{
+    config_menu_t m = {0};
+    const uint8_t sets[][VTW_KEY_COUNT] = { VTW_KEY_DEFAULTS, {0x54, 0x55, 0x56, 0x57} };
+    for (unsigned set = 0; set < 2; ++set) {
+        for (unsigned i = 0; i < VTW_KEY_COUNT; ++i) {
+            const char *value = config_menu_usb_binding_source_config(CONFIG_USB_KEY_SOURCE(sets[set][i]));
+            assert(config_menu_parse_usb_binding(&m, k_vtw_key_names[i], value));
+            assert(m.vtw_keys[i] == sets[set][i]);
+        }
+    }
+    assert(config_menu_parse_usb_binding(&m, "vtw.keyboard.open", "KEY.0X53"));
+    assert(config_menu_parse_usb_binding(&m, "vtw.keyboard.closed", "MOUSE.LEFT"));
+    assert(m.vtw_keys[0] == 0x54 && m.vtw_keys[1] == 0x55);
+    m.keyboard_page_active = 1;
+    m.usb_binding_capture = CONFIG_MENU_USB_BIND_ACTION_COUNT + VTW_KEY_CAPS;
+    config_menu_set_usb_owned(&m, 1);
+    config_menu_set_usb_bindings_editable(&m, 0);
+    assert(config_menu_usb_binding_capture_action(&m) == CONFIG_MENU_USB_BIND_ACTION_COUNT + VTW_KEY_CAPS);
+}
+
 int main(void){
+ keyboard_profile_roundtrip();
  for(unsigned mode=0;mode<2;mode++){
   setup(!mode,mode,1);open_save();
   CHECK(menu.profile_name_editor_active&&g_menu_text_capture&&menu.profile_name_editor_virtual==mode,"running native editor and standby virtual editor both capture USB text");

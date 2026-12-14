@@ -293,7 +293,8 @@ def test_boot_handoff_manufactures_target_slot_stack_frame() -> None:
     require("if (handoff_pending_q && c8_ram_offset == 4'h2) begin\n"
             "                    ab_write_d.wr_data = {4'hC, 1'b0, boot_target_slot};\n"
             "                end else if (handoff_pending_q && c8_ram_offset == 4'h1) begin\n"
-            "                    ab_write_d.wr_data = {4'hC, 1'b0, boot_target_slot} - 8'h01;" in hdl,
+            "                    ab_write_d.wr_data = gs_selected ? 8'hCA :\n"
+            "                                         {4'hC, 1'b0, boot_target_slot} - 8'h01;" in hdl,
             "PL scratch RAM must expose only the dynamic $Cn and $Cn-1 handoff bytes")
 
 

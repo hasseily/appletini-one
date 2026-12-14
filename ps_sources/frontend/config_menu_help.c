@@ -192,12 +192,21 @@ HELP(boot_bind_tw_slug,
     "Toggles the 0.05 MHz slug speed for debugging, active at all times.",
     "The key works only when the slug debug key is armed on the TransWarp tab.");
 
+HELP(boot_reset_computer,
+    "Computer reset sends Ctrl-Reset. The running program controls what happens next.",
+    "You may lose unsaved work. Choose Right and press Return to confirm.");
+HELP(boot_reboot_computer,
+    "Computer reboot starts a fresh boot, like Ctrl-Open Apple-Reset.",
+    "You may lose unsaved work. Choose Right and press Return to confirm.");
+
 /* Startup firmware is in flash, outside profiles. ONE//e shares its standard
  * row with the USB reset row. */
 static const help_override_t boot_settings_overrides[] = {
     OVERRIDE(0,  boot_timeout),
     OVERRIDE(1,  boot_device),
-    OVERRIDE(2,  boot_onee),
+    OVERRIDE(CONFIG_MENU_BOOT_RESET_COMPUTER_ITEM, boot_reset_computer),
+    OVERRIDE(CONFIG_MENU_BOOT_REBOOT_COMPUTER_ITEM, boot_reboot_computer),
+    OVERRIDE(CONFIG_MENU_BOOT_ONEE_ITEM, boot_onee),
     OVERRIDE(CONFIG_MENU_BOOT_GOLDEN_UPDATER_ITEM, boot_golden_updater),
     OVERRIDE(CONFIG_MENU_BOOT_STARTUP_FIRMWARE_ITEM, boot_startup_firmware),
     OVERRIDE(CONFIG_MENU_BOOT_SWITCH_FIRMWARE_ITEM, boot_switch_firmware),
@@ -593,6 +602,12 @@ HELP(transwarp_ignore_c074,
     "$C074 and keeps the speed chosen here or by USB. This can break copy protection, disk",
     "access, sound, serial I/O, and other code that uses $C074 to protect timed operations.");
 
+HELP(transwarp_keyboard,
+    "Use a USB keyboard or keypad on a physical II, II+ or //e with TransWarp running.",
+    "Press Return and then a USB key to bind it. Esc cancels. A key in use swaps places.",
+    "Num Lock starts off. For a keypad, try / and * for the Apple keys, - for Shift and + for Caps Lock.",
+    "The II+ starts with Caps Lock on. Toggle it to type lowercase on the Apple keyboard.");
+
 HELP(transwarp_iiplus_buttons,
     "For a II or II+ host only. Where the //e has its Apple keys, a II+ has game port buttons,",
     "and with no joystick plugged in they read as pressed. vTW runs //e software, so it reads",
@@ -654,6 +669,7 @@ static const help_override_t transwarp_overrides[] = {
     OVERRIDE(CONFIG_TRANSWARP_ITEM_SLOT_FIRST + 5U, transwarp_slowdown_slots),
     OVERRIDE(CONFIG_TRANSWARP_ITEM_SLOT_LAST, transwarp_slowdown_slots),
     OVERRIDE(CONFIG_TRANSWARP_ITEM_WINDOW, transwarp_slowdown_window),
+    OVERRIDE(CONFIG_TRANSWARP_ITEM_KEYBOARD, transwarp_keyboard),
     OVERRIDE(CONFIG_TRANSWARP_ITEM_IIPLUS_BUTTONS, transwarp_iiplus_buttons),
 };
 

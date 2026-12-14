@@ -29,12 +29,14 @@
 #define CONFIG_BROWSER_CAT_COUNT     6U
 #define CONFIG_MENU_USB_BIND_ACTION_COUNT 14U
 #define CONFIG_MENU_USB_BIND_CAPTURE_NONE 0xFFU
-#define CONFIG_MENU_BOOT_ONEE_ITEM 2U
-#define CONFIG_MENU_BOOT_GOLDEN_UPDATER_ITEM 3U
-#define CONFIG_MENU_BOOT_STARTUP_FIRMWARE_ITEM 4U
-#define CONFIG_MENU_BOOT_SWITCH_FIRMWARE_ITEM 5U
-#define CONFIG_MENU_BOOT_USB_BIND_RESET_ITEM 6U
-/* The reset row is hidden while ONE//e owns the menu, so its focus index can
+#define CONFIG_MENU_BOOT_RESET_COMPUTER_ITEM 2U
+#define CONFIG_MENU_BOOT_REBOOT_COMPUTER_ITEM 3U
+#define CONFIG_MENU_BOOT_ONEE_ITEM 4U
+#define CONFIG_MENU_BOOT_GOLDEN_UPDATER_ITEM 5U
+#define CONFIG_MENU_BOOT_STARTUP_FIRMWARE_ITEM 6U
+#define CONFIG_MENU_BOOT_SWITCH_FIRMWARE_ITEM 7U
+#define CONFIG_MENU_BOOT_USB_BIND_RESET_ITEM 8U
+/* The USB reset row is hidden while ONE//e owns the menu, so its focus index can
  * select the ONE//e-only video-standard row in that mode. */
 #define CONFIG_MENU_BOOT_ONEE_STANDARD_ITEM \
     CONFIG_MENU_BOOT_USB_BIND_RESET_ITEM
@@ -45,6 +47,8 @@
 #define CONFIG_MENU_PROFILE_ITEM_COUNT 5U
 #define CONFIG_MENU_ETHERNET_ADDRESS_STATIC 0U
 #define CONFIG_MENU_ETHERNET_ADDRESS_DHCP 1U
+
+enum { CONFIG_COMPUTER_NONE, CONFIG_COMPUTER_RESET, CONFIG_COMPUTER_REBOOT };
 
 typedef enum {
     CONFIG_MENU_ONEE_MODE_OFF = 0,
@@ -287,6 +291,12 @@ typedef struct {
     uint8_t vtw_ignore_c074;         /* ignore every $C074 speed-switch write */
     uint8_t vtw_disable_disk2_accel; /* force Disk II onto physical 1MHz path */
     uint8_t vtw_slug_key_enabled;    /* arm the 0.05 MHz slug USB key (def off) */
+    uint8_t vtw_keys[VTW_KEY_COUNT];
+    uint8_t keyboard_page_active;
+    uint8_t keyboard_focus;
+    uint8_t computer_confirm;
+    uint8_t computer_accept;
+    uint8_t computer_request;
     uint8_t vtw_iiplus_buttons;      /* II/II+: read real game-port buttons (def off) */
     uint16_t vtw_slowdown_mask;      /* per-region 1MHz: [6:0] slots, [7] float/video, [8] paddle */
     uint16_t vtw_slowdown_cycles;    /* 1 MHz window per region access (0 = off) */

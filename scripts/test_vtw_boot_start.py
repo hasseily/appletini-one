@@ -354,6 +354,8 @@ void smartport_service_poll(void) {}
 void apple_fb_load_get(apple_fb_load_t *load) { *load = (apple_fb_load_t){0}; }
 static uint32_t card_regs[256], boot_regs[9];
 static uint8_t c8_rom[512], gs_rom[128];
+static unsigned reset_test, sync_count, sync_fail, rearm_count;
+static uint32_t sync_addr[4];
 static XTime now_ticks, enabled_at;
 static unsigned ctrl_sticks,core_echo,core_writes,reset_writes,shadow_writes;
 static unsigned first_core_ctrl,first_core_target,slot7_hidden,restore_before_echo;
@@ -362,6 +364,12 @@ static uint8_t configured_ram, aux_write_sticks = 1U, isolated;
 static uint8_t expect_native_c3_before_release;
 static uint32_t reg_index(uint32_t address) { return (address-APPLE_DEBUG_BASE)/4U; }
 static uint32_t test_reg_read(uint32_t address) {
+    if(address==BOOT_MENU_REG_REBOOT)
+        return BOOT_MENU_REBOOT_KEY | (rearm_count &&
+            (card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)] & CARD_CTRL_VTW_CTRL_APPLE_RES_BIT));
+    if(address==CARD_CTRL_APPLE_RESET_STATUS_REG)
+        return (card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)] & CARD_CTRL_VTW_CTRL_APPLE_RES_BIT) ?
+               0 : CARD_CTRL_APPLE_RESET_RES_BIT;
     if(address>=BOOT_MENU_MMIO_BASE&&address<=BOOT_MENU_REG_GS_VTW)
         return boot_regs[(address-BOOT_MENU_MMIO_BASE)/4U];
     assert(reg_index(address)<256U);
@@ -380,6 +388,22 @@ static uint32_t test_reg_read(uint32_t address) {
     return card_regs[reg_index(address)];
 }
 static void test_reg_write(uint32_t address,uint32_t value) {
+    if(address==BOOT_MENU_REG_REBOOT) {
+        assert(value==BOOT_MENU_REBOOT_KEY);
+        assert(card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)]==CARD_CTRL_VTW_CTRL_APPLE_RES_BIT);
+        ++rearm_count;
+        return;
+    }
+    if(address==CARD_CTRL_VTW_SYNC_CMD_REG) {
+        assert((test_reg_read(CARD_CTRL_VTW_STATUS_REG) &
+               (CARD_CTRL_VTW_STATUS_BUS_OWNED|CARD_CTRL_VTW_STATUS_CORE_RUN))
+               ==CARD_CTRL_VTW_STATUS_BUS_OWNED);
+        assert(sync_count<4);
+        sync_addr[sync_count++]=value;
+        card_regs[reg_index(CARD_CTRL_VTW_SYNC_STATUS_REG)]=sync_fail ?
+            CARD_CTRL_VTW_SYNC_STATUS_BUSY : CARD_CTRL_VTW_SYNC_STATUS_DONE;
+        return;
+    }
     if(address==BOOT_MENU_REG_GS_VTW) {
         boot_regs[8]=(boot_regs[8]&~1U)|(value&1U);
         return;
@@ -431,7 +455,10 @@ static void test_reg_write(uint32_t address,uint32_t value) {
     if(address==CARD_CTRL_VTW_SHADOW_DATA_REG) ++shadow_writes;
     card_regs[reg_index(address)]=value;
 }
-void XTime_GetTime(XTime *value) { *value=now_ticks; }
+void XTime_GetTime(XTime *value) {
+    if(reset_test) now_ticks+=1000;
+    *value=now_ticks;
+}
 void uart_puts(uint32_t base,const char *text) { (void)base;(void)text; }
 void uart_puthex(uint32_t base,uint32_t value) { (void)base;(void)value; }
 void uart_putdec(uint32_t base,uint32_t value) { (void)base;(void)value; }
@@ -707,7 +734,40 @@ static void gs_boot(void) {
     assert(!(boot_regs[8]&1U) && card_regs[reg_index(CARD_CTRL_GS_BOOT_REG)]==CARD_CTRL_GS_BOOT_STOP);
     puts("PASS B1 GS menu intent, ROM upload, GS session status and stop");
 }
-int main(void) { single_boot();failures();safety();native_policy();gs_boot();return 0; }
+static void computer_reset(void) {
+    reset_test=1;
+    for(unsigned id=1;id<=3;id++) {
+        fixture(1);report(id,0);vtw_service_set_enabled(0);
+        rearm_count=sync_count=0;
+        assert(vtw_service_reset_host(0));
+        assert(reset_writes==1&&!rearm_count&&!sync_count&&!core_writes);
+        assert(vtw_service_reset_host(1));
+        assert(reset_writes==2&&rearm_count==1&&!core_writes&&!g_intent_enabled);
+        assert(!card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)]&&!g_vtw_boot_gate_armed);
+        assert(sync_count==(id==1 ? 2 : 4));
+        if(id!=1) assert(sync_addr[0]==0xC004 && sync_addr[1]==0xC002);
+        assert(sync_addr[sync_count-2]==0x03F3 && sync_addr[sync_count-1]==0x03F4);
+    }
+    fixture(2);report(1,0);vtw_service_set_enabled(0);
+    rearm_count=sync_count=0;
+    ctrl_sticks=0;
+    assert(!vtw_service_reset_host(1)&&!sync_count&&!reset_writes);
+    ctrl_sticks=1;sync_fail=1;
+    assert(!vtw_service_reset_host(1)&&sync_count==1&&!rearm_count);
+    assert(!card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)]);
+    sync_fail=0;
+    fixture(1);report(4,0);
+    assert(!vtw_service_reset_host(1)&&!vtw_service_reset_host(0)&&!reset_writes);
+    reset_test=0;
+    fixture(1);report(3,0);reach_load();vtw_service_poll();
+    uint32_t ctrl=card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)];
+    sync_count=0;reset_test=1;
+    assert(vtw_service_reset_host(0)&&g_state==VTW_ST_RUN&&!sync_count);
+    assert(card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)]==ctrl);
+    assert(vtw_service_reset_host(1)&&g_state==VTW_ST_IDLE&&rearm_count==1);
+    assert(g_intent_enabled&&g_vtw_boot_gate_armed&&core_writes==1);
+}
+int main(void) { single_boot();failures();safety();native_policy();gs_boot();computer_reset();return 0; }
 '''
 
 

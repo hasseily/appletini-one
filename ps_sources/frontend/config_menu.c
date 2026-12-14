@@ -328,6 +328,11 @@ static void config_menu_about_reset_scroll(void)
     cmui_compact_scroll(-1000000);
 }
 
+static const uint8_t k_vtw_key_defaults[VTW_KEY_COUNT] = VTW_KEY_DEFAULTS;
+static const char * const k_vtw_key_names[VTW_KEY_COUNT] = {
+    "vtw.keyboard.open", "vtw.keyboard.closed", "vtw.keyboard.shift", "vtw.keyboard.caps"
+};
+
 static const char * const k_usb_binding_config_keys[CONFIG_MENU_USB_BIND_ACTION_COUNT] = {
     "usb.menu.bind.up",
     "usb.menu.bind.down",
@@ -1962,12 +1967,29 @@ static usb_hid_menu_source_t config_menu_usb_binding_source_value(const char *va
     return USB_HID_MENU_SOURCE_NONE;
 }
 
+static uint8_t config_menu_vtw_key_valid(usb_hid_menu_source_t source)
+{
+    /* Only keyboard-page usages have a reliable held/released state here.
+     * Keep Num Lock available even on a keypad with no dedicated arrows. */
+    return source >= CONFIG_USB_KEY_SOURCE(0x04U) &&
+           source <= CONFIG_USB_KEY_SOURCE(0xE7U) &&
+           source != CONFIG_USB_KEY_SOURCE(0x53U);
+}
+
 static uint8_t config_menu_parse_usb_binding(config_menu_t *menu,
                                              const char *key,
                                              const char *value)
 {
     if (menu == NULL || key == NULL || value == NULL) {
         return 0U;
+    }
+
+    for (uint32_t i = 0U; i < VTW_KEY_COUNT; ++i) {
+        if (strcmp(key, k_vtw_key_names[i]) == 0) {
+            usb_hid_menu_source_t source = config_menu_usb_binding_source_value(value);
+            if (config_menu_vtw_key_valid(source)) menu->vtw_keys[i] = (uint8_t)source;
+            return 1U;
+        }
     }
 
     for (uint32_t i = 0U; i < CONFIG_MENU_USB_BIND_ACTION_COUNT; ++i) {
@@ -2106,6 +2128,10 @@ const char *config_menu_usb_binding_source_text(usb_hid_menu_source_t source)
 
 uint8_t config_menu_usb_binding_capture_action(const config_menu_t *menu)
 {
+    if (menu != NULL && menu->keyboard_page_active &&
+        menu->usb_binding_capture >= CONFIG_MENU_USB_BIND_ACTION_COUNT &&
+        menu->usb_binding_capture < CONFIG_MENU_USB_BIND_ACTION_COUNT + VTW_KEY_COUNT)
+        return menu->usb_binding_capture;
     if (menu == NULL ||
         menu->usb_binding_capture >= CONFIG_MENU_USB_BIND_ACTION_COUNT) {
         return CONFIG_MENU_USB_BIND_CAPTURE_NONE;
@@ -2121,6 +2147,28 @@ uint8_t config_menu_capture_usb_binding(config_menu_t *menu,
 
     if (menu == NULL || action == CONFIG_MENU_USB_BIND_CAPTURE_NONE) {
         return 0U;
+    }
+    if (action >= CONFIG_MENU_USB_BIND_ACTION_COUNT) {
+        const uint8_t selected = action - CONFIG_MENU_USB_BIND_ACTION_COUNT;
+        if (source == CONFIG_USB_KEY_SOURCE(CONFIG_USB_KEY_USAGE_ESCAPE)) {
+            menu->usb_binding_capture = CONFIG_MENU_USB_BIND_CAPTURE_NONE;
+            config_menu_set_status(menu, 0U, "KEY BINDING CANCELLED");
+            return 1U;
+        }
+        if (!config_menu_vtw_key_valid(source)) {
+            config_menu_set_status(menu, 1U, "USE A KEYBOARD OR KEYPAD KEY EXCEPT NUM LOCK");
+            return 1U;
+        }
+        /* Swap occupied keys, so each function remains reachable. */
+        for (uint8_t i = 0; i < VTW_KEY_COUNT; ++i) {
+            if (menu->vtw_keys[i] == (uint8_t)source)
+                menu->vtw_keys[i] = menu->vtw_keys[selected];
+        }
+        menu->vtw_keys[selected] = (uint8_t)source;
+        menu->usb_binding_capture = CONFIG_MENU_USB_BIND_CAPTURE_NONE;
+        config_menu_set_status(menu, 0U, "TRANSWARP KEY ASSIGNED");
+        config_menu_save_settings(menu);
+        return 1U;
     }
     if (menu->usb_bindings_editable == 0U) {
         menu->usb_binding_capture = CONFIG_MENU_USB_BIND_CAPTURE_NONE;
@@ -4214,6 +4262,11 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
         APPEND_CFG("%s", joystick_line);
     }
 
+    for (uint32_t i = 0U; i < VTW_KEY_COUNT; ++i) {
+        APPEND_CFG("%s=%s\n", k_vtw_key_names[i],
+                   config_menu_usb_binding_source_config(CONFIG_USB_KEY_SOURCE(menu->vtw_keys[i])));
+    }
+
     for (uint32_t binding = 0U;
          binding < CONFIG_MENU_USB_BIND_ACTION_COUNT;
          ++binding) {
@@ -5068,6 +5121,7 @@ static void config_menu_reset_settings_only(config_menu_t *menu)
     menu->vtw_disable_disk2_accel = CONFIG_DEFAULT_VTW_DISABLE_D2_ACCEL;
     menu->vtw_slug_key_enabled = CONFIG_DEFAULT_VTW_SLUG_KEY;
     menu->vtw_iiplus_buttons = CONFIG_DEFAULT_VTW_IIPLUS_BUTTONS;
+    memcpy(menu->vtw_keys, k_vtw_key_defaults, sizeof(menu->vtw_keys));
     menu->vtw_slowdown_mask = CONFIG_DEFAULT_VTW_SLOWDOWN_MASK;
     menu->vtw_slowdown_cycles = CONFIG_DEFAULT_VTW_SLOWDOWN_CYCLES;
     menu->disk2_activity_visible = CONFIG_DEFAULT_DISK2_ACTIVITY_VISIBLE;
@@ -6560,6 +6614,14 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
     }
 
     if (menu->tab == CONFIG_TAB_BOOT_SETTINGS &&
+        (menu->item_focus == CONFIG_MENU_BOOT_RESET_COMPUTER_ITEM ||
+         menu->item_focus == CONFIG_MENU_BOOT_REBOOT_COMPUTER_ITEM)) {
+        menu->item_focus = delta < 0 ? CONFIG_MENU_BOOT_RESET_COMPUTER_ITEM :
+                                      CONFIG_MENU_BOOT_REBOOT_COMPUTER_ITEM;
+        return 1U;
+    }
+
+    if (menu->tab == CONFIG_TAB_BOOT_SETTINGS &&
         menu->item_focus == CONFIG_MENU_BOOT_STARTUP_FIRMWARE_ITEM) {
         (void)delta;
         config_menu_cycle_startup_firmware(menu);
@@ -7925,6 +7987,13 @@ static void config_menu_activate_item(config_menu_t *menu)
         } else if (menu->item_focus == CONFIG_MENU_BOOT_ONEE_ITEM) {
             config_menu_toggle_onee_mode(menu);
             break;
+        } else if (menu->item_focus == CONFIG_MENU_BOOT_RESET_COMPUTER_ITEM ||
+                   menu->item_focus == CONFIG_MENU_BOOT_REBOOT_COMPUTER_ITEM) {
+            menu->computer_confirm = menu->item_focus == CONFIG_MENU_BOOT_RESET_COMPUTER_ITEM ?
+                CONFIG_COMPUTER_RESET : CONFIG_COMPUTER_REBOOT;
+            menu->computer_accept = 0U;
+            config_menu_set_status(menu, 1U, "UNSAVED WORK MAY BE LOST. RIGHT THEN RETURN TO CONFIRM");
+            break;
         } else if (menu->item_focus == CONFIG_MENU_BOOT_GOLDEN_UPDATER_ITEM) {
             config_menu_reboot_golden_updater(menu);
             break;
@@ -8358,6 +8427,9 @@ static void config_menu_activate_item(config_menu_t *menu)
                 ? "SLUG DEBUG KEY ARMED"
                 : "SLUG DEBUG KEY DISABLED");
             config_menu_save_settings(menu);
+        } else if (menu->item_focus == CONFIG_TRANSWARP_ITEM_KEYBOARD) {
+            menu->keyboard_page_active = 1U;
+            menu->keyboard_focus = 0U;
         } else if (menu->item_focus == CONFIG_TRANSWARP_ITEM_IIPLUS_BUTTONS) {
             /* Only a II/II+ has game-port buttons where the //e has its
              * Apple keys. ONE//e and every other host ignore the setting. */
@@ -8518,6 +8590,7 @@ void config_menu_init(config_menu_t *menu)
     menu->vtw_disable_disk2_accel = CONFIG_DEFAULT_VTW_DISABLE_D2_ACCEL;
     menu->vtw_slug_key_enabled = CONFIG_DEFAULT_VTW_SLUG_KEY;
     menu->vtw_iiplus_buttons = CONFIG_DEFAULT_VTW_IIPLUS_BUTTONS;
+    memcpy(menu->vtw_keys, k_vtw_key_defaults, sizeof(menu->vtw_keys));
     menu->vtw_slowdown_mask = CONFIG_DEFAULT_VTW_SLOWDOWN_MASK;
     menu->vtw_slowdown_cycles = CONFIG_DEFAULT_VTW_SLOWDOWN_CYCLES;
     menu->disk2_activity_visible = CONFIG_DEFAULT_DISK2_ACTIVITY_VISIBLE;
@@ -8720,6 +8793,8 @@ void config_menu_set_active(config_menu_t *menu, uint8_t active)
         config_menu_stop_usb0_sd_remote(menu);
         config_menu_stop_ethernet_ftp_sd_remote(menu);
         menu->joystick_page_active = 0U;
+        menu->keyboard_page_active = 0U;
+        menu->computer_confirm = CONFIG_COMPUTER_NONE;
         menu->usb_owned = 0U;
         menu->usb_binding_capture = CONFIG_MENU_USB_BIND_CAPTURE_NONE;
         config_menu_browser_close(menu);
@@ -8747,7 +8822,7 @@ void config_menu_set_usb_bindings_editable(config_menu_t *menu, uint8_t editable
     }
 
     menu->usb_bindings_editable = (editable != 0U) ? 1U : 0U;
-    if (menu->usb_bindings_editable == 0U) {
+    if (!menu->keyboard_page_active && menu->usb_bindings_editable == 0U) {
         menu->usb_binding_capture = CONFIG_MENU_USB_BIND_CAPTURE_NONE;
     }
 }
@@ -8759,7 +8834,7 @@ void config_menu_set_usb_owned(config_menu_t *menu, uint8_t usb_owned)
     }
 
     menu->usb_owned = (usb_owned != 0U) ? 1U : 0U;
-    if (menu->usb_owned != 0U &&
+    if (!menu->keyboard_page_active && menu->usb_owned != 0U &&
         config_menu_onee_fixed_bindings_active(menu) == 0U) {
         menu->usb_binding_capture = CONFIG_MENU_USB_BIND_CAPTURE_NONE;
     }
@@ -8781,6 +8856,8 @@ uint8_t config_menu_handle_usb_fixed_tab(config_menu_t *menu, int direction)
     }
     /* Leave child views without accepting edits or confirming an operation. */
     config_menu_browser_close(menu);
+    menu->keyboard_page_active = 0U;
+    menu->computer_confirm = CONFIG_COMPUTER_NONE;
     menu->joystick_page_active = 0U;
     menu->profile_carousel_active = 0U;
     menu->profile_name_editor_active = 0U;
@@ -9026,6 +9103,48 @@ uint8_t config_menu_handle_input(config_menu_t *menu, ui_input_t input)
         if (input.key == UI_KEY_ESC || input.key == UI_KEY_BACK) {
             menu->usb_binding_capture = CONFIG_MENU_USB_BIND_CAPTURE_NONE;
             config_menu_set_status(menu, 0U, "USB BIND CANCELLED");
+        }
+        return 1U;
+    }
+
+    if (menu->computer_confirm) {
+        if (input.key == UI_KEY_LEFT || input.key == UI_KEY_RIGHT) {
+            menu->computer_accept = input.key == UI_KEY_RIGHT;
+        } else if (input.key == UI_KEY_ESC || input.key == UI_KEY_BACK ||
+                   input.key == UI_KEY_ENTER) {
+            if (input.key == UI_KEY_ENTER && menu->computer_accept)
+                menu->computer_request = menu->computer_confirm;
+            menu->computer_confirm = CONFIG_COMPUTER_NONE;
+            config_menu_set_status(menu, 0U, "");
+        }
+        return 1U;
+    }
+    if (menu->keyboard_page_active) {
+        switch (input.key) {
+        case UI_KEY_BACK:
+        case UI_KEY_ESC:
+            menu->keyboard_page_active = 0U;
+            break;
+        case UI_KEY_TAB:
+        case UI_KEY_DOWN:
+        case UI_KEY_PAGE_DOWN:
+            menu->keyboard_focus = (menu->keyboard_focus + 1U) % (VTW_KEY_COUNT + 1U);
+            break;
+        case UI_KEY_SHIFT_TAB:
+        case UI_KEY_UP:
+        case UI_KEY_PAGE_UP:
+            menu->keyboard_focus = (menu->keyboard_focus + VTW_KEY_COUNT) % (VTW_KEY_COUNT + 1U);
+            break;
+        case UI_KEY_ENTER:
+            if (menu->keyboard_focus == VTW_KEY_COUNT) {
+                memcpy(menu->vtw_keys, k_vtw_key_defaults, sizeof(menu->vtw_keys));
+                config_menu_save_settings(menu);
+            } else {
+                menu->usb_binding_capture = CONFIG_MENU_USB_BIND_ACTION_COUNT + menu->keyboard_focus;
+                config_menu_set_status(menu, 0U, "PRESS A USB KEY OR ESC TO CANCEL");
+            }
+            break;
+        default: break;
         }
         return 1U;
     }

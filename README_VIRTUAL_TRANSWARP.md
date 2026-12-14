@@ -1,5 +1,16 @@
 # Virtual TransWarp
 
+For the four USB keyboard bindings, Num Lock and the two Boot Settings
+commands, see [USB keypad with TransWarp](README_USB1.md#usb-keypad-with-transwarp).
+
+On a physical II+ or //e, **Computer reset** pulses RESET and leaves the
+current CPU and slot 7 handoff in place. **Computer reboot** gives the
+ARM the bus with the accelerated CPU stopped. The ARM selects main RAM
+on the //e and zeros the warm vector high byte and check byte at $03F3
+and $03F4. It then asserts RESET, gives the bus back, restores the slot
+7 boot ROM, and releases RESET. The saved acceleration setting controls
+the next boot. A native II+ needs no running TransWarp CPU for this.
+
 The fastest fixed preset is **33 MHz** for the 65C02 and **44.4 MHz** for
 the 65816. Enabling **TURBO** adds one more choice after the fixed presets.
 See [README_TURBO.md](README_TURBO.md) for the cache design, compatibility
@@ -10,7 +21,8 @@ the II, II+, IIe and in ONE//e. The profile stores the choice in `vtw.cpu`.
 It takes effect at the next accelerator start or ONE//e cold restart.
 Profiles without a CPU setting use 65C02 on a physical Apple and 65816 in
 ONE//e. A physical IIgs always shows **65816** with the selector dimmed.
-Acceleration and slot DMA on the IIgs remain disabled on A3 and B1.
+On a physical IIgs, only B1 supports GS vTW and slot DMA. GS vTW
+automatically uses [stock timing for 5.25-inch disk access](README_IIGS_SAFETY.md#b1-iigs-525-inch-disk-timing).
 
 Each CPU saves its own speed. The 65816 starts at **2.8 MHz** (IIgs) and
 offers 1, 2.8, 7 (TransWarp GS), 14, 28, 33 and 44.4 MHz, plus TURBO when enabled.

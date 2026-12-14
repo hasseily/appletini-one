@@ -27,6 +27,9 @@ uint8_t vtw_service_is_enabled(void);
  * Apple RESET. A saved ON holds only the physical IIe ROM after its identity
  * report, so the first prompt/menu and storage boot run on vTW. ONE//e entry
  * clears this hold before releasing its private core. */
+/* Pulse the physical Apple RESET line. A cold boot also invalidates the
+ * motherboard warm vector and restores the slot 7 boot ROM. */
+uint8_t vtw_service_reset_host(uint8_t cold);
 void vtw_service_prepare_boot_start(void);
 /* CPU0 gives this cold-start transition priority over USB and storage. */
 uint8_t vtw_service_boot_start_pending(void);

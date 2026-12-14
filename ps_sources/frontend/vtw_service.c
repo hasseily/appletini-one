@@ -476,6 +476,88 @@ void vtw_service_prepare_boot_start(void)
     boot_menu_service_install_vtw_boot_gate(g_intent_enabled);
 }
 
+/* Boot Settings runs only on a user command. Bound every bus wait so an
+ * absent clock or a failed takeover cannot leave RESET or DMA asserted. */
+static uint8_t vtw_wait_status(uint32_t reg, uint32_t mask, uint32_t value)
+{
+    XTime start;
+    XTime_GetTime(&start);
+    do {
+        if ((REG_READ(reg) & mask) == value) return 1U;
+    } while (!vtw_ms_elapsed(start, 10U));
+    return 0U;
+}
+
+static uint8_t vtw_host_zero(uint16_t address)
+{
+    REG_WRITE(CARD_CTRL_VTW_SYNC_CMD_REG, address);
+    return vtw_wait_status(CARD_CTRL_VTW_SYNC_STATUS_REG,
+                           CARD_CTRL_VTW_SYNC_STATUS_BUSY | CARD_CTRL_VTW_SYNC_STATUS_DONE,
+                           CARD_CTRL_VTW_SYNC_STATUS_DONE);
+}
+
+uint8_t vtw_service_reset_host(uint8_t cold)
+{
+    const uint32_t saved = REG_READ(CARD_CTRL_VTW_CTRL_REG);
+    const uint32_t res = CARD_CTRL_VTW_CTRL_APPLE_RES_BIT;
+    const uint32_t owned = CARD_CTRL_VTW_STATUS_ENABLE_EFF | CARD_CTRL_VTW_STATUS_BUS_OWNED;
+    const uint8_t id = boot_menu_service_machine_id();
+    const uint8_t mode = boot_menu_service_machine_mode();
+    uint32_t ctrl = saved;
+    uint8_t ok = 1U;
+    XTime start;
+
+    if (vtw_onee_control_active() || !boot_menu_service_host_bus_master_allowed() ||
+        !((id == 1U && mode == CARD_MACHINE_MODE_IIPLUS) ||
+          ((id == 2U || id == 3U) && mode == CARD_MACHINE_MODE_IIE)) ||
+        (g_state != VTW_ST_IDLE && g_state != VTW_ST_RUN) ||
+        (saved & res) || !(REG_READ(CARD_CTRL_APPLE_RESET_STATUS_REG) &
+                            CARD_CTRL_APPLE_RESET_RES_BIT)) return 0U;
+
+    if (cold) {
+        if (!boot_menu_service_can_reboot()) return 0U;
+        /* Take only the bus engine. Even a native II+ can use it without
+         * running an accelerated CPU or changing the saved vTW setting. */
+        ctrl = vtw_ctrl_value(1U, 0U, 0U);
+        REG_WRITE(CARD_CTRL_VTW_CTRL_REG, ctrl);
+        if (!vtw_wait_status(CARD_CTRL_VTW_STATUS_REG,
+                             owned | CARD_CTRL_VTW_STATUS_CORE_RUN, owned)) {
+            REG_WRITE(CARD_CTRL_VTW_CTRL_REG, saved);
+            return 0U;
+        }
+        /* Let the last core cycle retire before the first ARM command. */
+        XTime_GetTime(&start);
+        while (!vtw_ms_elapsed(start, 1U)) {}
+        /* Select main RAM on the IIe. The Autostart ROM requires the
+         * high byte of the warm vector XOR $A5 to match $03F4. */
+        ok = (mode != CARD_MACHINE_MODE_IIE ||
+              (vtw_host_zero(0xC004U) && vtw_host_zero(0xC002U))) &&
+             vtw_host_zero(0x03F3U) && vtw_host_zero(0x03F4U);
+    }
+
+    REG_WRITE(CARD_CTRL_VTW_CTRL_REG, ctrl | res);
+    ok &= vtw_wait_status(CARD_CTRL_APPLE_RESET_STATUS_REG,
+                          CARD_CTRL_APPLE_RESET_RES_BIT, 0U);
+    XTime_GetTime(&start);
+    if (cold) {
+        /* Hand back the bus under RESET. The next boot follows the same
+         * native/accelerated startup policy as power-on. */
+        REG_WRITE(CARD_CTRL_VTW_CTRL_REG, res);
+        g_state = VTW_ST_IDLE;
+        g_boot_start_active = 0U;
+        g_boot_menu_speed_hold = 0U;
+        vtw_override_clear();
+        boot_menu_service_end_vtw_boot_scan();
+        boot_menu_service_release_vtw_boot_gate();
+        if (ok) ok = boot_menu_service_rearm();
+        if (ok) vtw_service_prepare_boot_start();
+    }
+    while (!vtw_ms_elapsed(start, 10U)) {}
+    REG_WRITE(CARD_CTRL_VTW_CTRL_REG, cold ? 0U : saved);
+    return vtw_wait_status(CARD_CTRL_APPLE_RESET_STATUS_REG,
+                           CARD_CTRL_APPLE_RESET_RES_BIT, CARD_CTRL_APPLE_RESET_RES_BIT) && ok;
+}
+
 uint8_t vtw_service_boot_start_pending(void)
 {
     return (g_boot_start_active != 0U ||

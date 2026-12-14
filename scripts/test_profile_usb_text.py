@@ -32,8 +32,13 @@ def main():
     fixture=(ROOT/'scripts/fixtures/profile_usb_text_harness.c').read_text(encoding='utf-8')
     menu=sources['config_menu.c'];profiles=sources['config_menu_profiles.c'];front=sources['main.c']
     definitions='\n'.join(line for line in profiles.splitlines() if line.startswith('#define CONFIG_PROFILE_'))
+    definitions+='\n'+menu[menu.index('#define CONFIG_USB_KEY_USAGE_A '):menu.index('#define CONFIG_SMARTPORT_ALL_DEVICES')]
+    definitions+=array(menu,'k_vtw_key_names')+array(menu,'k_usb_binding_config_keys')
     tables='\n'.join(array(menu,n) for n in ('k_usb_binding_keys','k_usb_binding_source_order','k_usb_binding_button_source_order'))
-    menu_names=('config_menu_is_active','config_menu_onee_fixed_bindings_active','config_menu_set_usb_owned','config_menu_set_usb_bindings_editable',
+    menu_names=('config_menu_ascii_lower','config_menu_ascii_upper','config_menu_str_ieq','config_menu_str_starts_ieq',
+                'config_menu_usb_key_usage_config','config_menu_usb_binding_source_config','config_menu_usb_key_usage_value',
+                'config_menu_usb_binding_source_value','config_menu_vtw_key_valid','config_menu_parse_usb_binding',
+                'config_menu_is_active','config_menu_onee_fixed_bindings_active','config_menu_set_usb_owned','config_menu_set_usb_bindings_editable',
                 'config_menu_usb_binding_capture_action','config_menu_usb_binding_source_valid','config_menu_translate_usb_fixed_action',
                 'config_menu_translate_usb_binding_explicit','config_menu_translate_usb_binding','config_menu_set_status','config_menu_basename')
     profile_names=('profiles_copy_text','profile_name_trim_copy','profile_name_char_allowed','profile_name_editor_start','profile_name_editor_cancel',

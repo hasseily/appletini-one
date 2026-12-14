@@ -40,8 +40,12 @@ void boot_menu_service_debug_snapshot(boot_menu_debug_snapshot_t *snapshot);
 boot_menu_event_t boot_menu_service_poll(void);
 void boot_menu_service_refresh_machine_policy(void);
 
-/* Firmware-only C8 startup hold. Install once before CPU0_READY releases the
- * initial Apple RESET. The physical IIe report waits for the applied aux
+/* Check support before taking the bus. Rearm slot 7 only under RESET. */
+uint8_t boot_menu_service_can_reboot(void);
+uint8_t boot_menu_service_rearm(void);
+
+/* Install the C8 startup hold before releasing RESET on each cold boot.
+ * The physical IIe report waits for the applied aux
  * policy, then selects internal slot-3 ROM only when Appletini supplies RAM.
  * The armed argument and queries describe the separate saved-vTW takeover;
  * II/II+, IIgs, and an unidentified host keep their original ROM path. */

@@ -102,6 +102,14 @@ typedef struct {
     uint8_t ps4;
     uint8_t boot_mouse;
     uint8_t boot_keyboard;
+    /* One control transfer per port. Keep its DMA data on its own cache line. */
+    uint8_t led_data[HID_REPORT_BYTES] __attribute__((aligned(CONFIG_USB_ALIGN_SIZE)));
+    XTime led_started;
+    uint8_t led_pending;  /* one-based output report index */
+    uint8_t led_value;
+    uint8_t led_valid;
+    uint8_t led_sent[APPLETINI_USB_LED_REPORTS];
+    uint8_t led_failures[APPLETINI_USB_LED_REPORTS];
     uint8_t keyboard_keys_down;
     uint8_t keyboard_caps_lock;
     uint8_t raw_buttons_down;
@@ -125,6 +133,7 @@ typedef struct {
     uint8_t fixed_hat;
     uint8_t gamepad_dpad;
     uint8_t apple_buttons;
+    uint8_t menu_keys_held;
     usb_hid_menu_source_t prev_sources[HID_SOURCE_TRACK_COUNT];
     uint8_t prev_hat;
     int8_t prev_x_dir;
@@ -1483,6 +1492,14 @@ static void keyboard_menu_start_ok_hold(usb_hid_slot_t *slot,
     XTime_GetTime(&slot->ok_down_tick);
 }
 
+static uint8_t hid_keyboard_shortcut(uint8_t usage)
+{
+    const usb_hid_menu_source_t source = usb_hid_menu_source_from_keyboard_usage(usage);
+    return source == g_menu_open_close_source || source == g_screenshot_a2_source ||
+           source == g_screenshot_1080p_source ||
+           hid_source_in_list(source, g_vtw_sources, USB_HID_VTW_SOURCE_COUNT);
+}
+
 static uint8_t hid_forward_keyboard_usages(usb_hid_slot_t *slot, uint8_t modifier,
     const uint8_t *keys, uint32_t count)
 {
@@ -1501,14 +1518,28 @@ static uint8_t hid_forward_keyboard_usages(usb_hid_slot_t *slot, uint8_t modifie
             onee_usb_apple_usage_allowed(key, fixed_keyboard_mode) == 0U) {
             continue;
         }
+        if (!fixed_keyboard_mode && hid_keyboard_shortcut(key)) continue;
         onee_keys[onee_key_count++] = key;
     }
     if (fixed_keyboard_mode != 0U) {
         onee_modifier = onee_usb_fixed_apple_modifier(onee_modifier);
+    } else {
+        /* Keep global shortcuts out of the Apple keyboard. Menu directions
+         * remain ordinary keys when the menu is closed. */
+        for (unsigned i = 0; i < 8; ++i) {
+            if (!(modifier & (1U << i))) continue;
+            if (hid_keyboard_shortcut(HID_KBD_USAGE_LCTRL + i))
+                onee_modifier &= (uint8_t)~(1U << i);
+        }
     }
     bool pct_capture = pc_transporter_service_keyboard_report(slot->index,
         modifier, keys, count, g_menu_capture == 0U && g_onee_input_blocked == 0U);
-    if (g_onee_input_blocked != 0U || pct_capture) {
+    /* Some keypads repeat the full report while a key stays down. Do
+     * not replay the last menu key when the overlay closes. */
+    if (g_menu_capture || slot->menu_keys_held)
+        slot->menu_keys_held = !fixed_keyboard_mode && (modifier != 0U || count != 0U);
+    if (g_onee_input_blocked != 0U || pct_capture ||
+        (!g_menu_capture && slot->menu_keys_held)) {
         onee_modifier = 0U;
         onee_key_count = 0U;
     }
@@ -2741,6 +2772,109 @@ static void cherry_event_handler(uint8_t busid,
     uart_puts(UART0_BASE, "\r\n");
 }
 
+/* CherryUSB's synchronous SET_REPORT can wait a second on a silent device.
+ * Queue the same request on EP0 with a zero timeout. The polled EHCI driver
+ * clears hcpriv only after retiring the queue head. Port removal also kills
+ * this URB before calling usbh_hid_stop. */
+static void hid_led_cancel(usb_hid_slot_t *slot)
+{
+    if (!slot->led_pending) return;
+    struct usbh_urb *urb = &slot->hid->hport->ep0_urb;
+    if (urb->hcpriv && urb->transfer_buffer == slot->led_data)
+        (void)usbh_kill_urb(urb);
+    slot->led_pending = 0U;
+}
+
+static void hid_led_set_bit(uint8_t *payload, unsigned position)
+{
+    if (!position) return;
+    --position;
+    payload[position / 8U] |= (uint8_t)(1U << (position % 8U));
+}
+
+static void hid_poll_keyboard_leds(void)
+{
+    /* Reserve at most one extra EHCI queue head across all keyboards.
+     * Stay on the submitting slot until completion, then rotate fairly. */
+    static unsigned next;
+    uint8_t locks = 0U;
+    const uint8_t active = onee_input_service_keyboard_leds(&locks);
+    for (unsigned scanned = 0; scanned < USB_HID_SLOT_COUNT; ++scanned) {
+        const unsigned index = next;
+        next = (index + 1U) % USB_HID_SLOT_COUNT;
+        usb_hid_slot_t *slot = &g_hid_slots[index];
+        const appletini_usb_hid_descriptor_meta_t *meta = &slot->descriptor_meta;
+        if (!slot->active || !slot->hid || !meta->led_count) continue;
+        struct usbh_hubport *port = slot->hid->hport;
+        if (!port || !port->connected || !port->setup) continue;
+        struct usbh_urb *urb = &port->ep0_urb;
+        XTime now;
+        if (!active) slot->led_valid = 0U;
+        if (slot->led_pending) {
+            XTime_GetTime(&now);
+            const unsigned n = slot->led_pending - 1U;
+            const uint8_t ours = urb->transfer_buffer == slot->led_data;
+            if (ours && urb->hcpriv) {
+                if (now - slot->led_started < COUNTS_PER_SECOND / 10U) {
+                    next = index;
+                    return;
+                }
+                hid_led_cancel(slot);
+                ++slot->led_failures[n];
+            } else if (ours && !urb->errorcode && urb->actual_length == meta->leds[n].bytes) {
+                slot->led_sent[n] = slot->led_value;
+                if (active) slot->led_valid |= 1U << n;
+                slot->led_failures[n] = 0U;
+            } else if (ours && urb->errorcode == -USB_ERR_STALL) {
+                slot->led_failures[n] = 3U;
+            } else {
+                ++slot->led_failures[n];
+            }
+            slot->led_pending = 0U;
+            continue;
+        }
+        if (!active || urb->hcpriv || urb->errorcode == -USB_ERR_BUSY) continue;
+        for (unsigned n = 0; n < meta->led_count; ++n) {
+            const appletini_usb_led_report_t *led = &meta->leds[n];
+            const uint8_t wanted = locks &
+                ((led->num ? HID_KBD_OUTPUT_REPORT_NUMLOCK : 0U) |
+                 (led->caps ? HID_KBD_OUTPUT_REPORT_CAPSLOCK : 0U));
+            if (led->bytes > sizeof(slot->led_data) || slot->led_failures[n] >= 3U ||
+                ((slot->led_valid & (1U << n)) && slot->led_sent[n] == wanted))
+                continue;
+            XTime_GetTime(&now);
+            if (slot->led_failures[n] && now - slot->led_started < COUNTS_PER_SECOND / 4U)
+                continue;
+            memset(slot->led_data, 0, led->bytes);
+            uint8_t *payload = slot->led_data;
+            if (led->id) *payload++ = led->id;
+            if (wanted & HID_KBD_OUTPUT_REPORT_NUMLOCK) hid_led_set_bit(payload, led->num);
+            if (wanted & HID_KBD_OUTPUT_REPORT_CAPSLOCK) hid_led_set_bit(payload, led->caps);
+
+            struct usb_setup_packet *setup = port->setup;
+            setup->bmRequestType = USB_REQUEST_DIR_OUT | USB_REQUEST_CLASS | USB_REQUEST_RECIPIENT_INTERFACE;
+            setup->bRequest = HID_REQUEST_SET_REPORT;
+            setup->wValue = (HID_REPORT_OUTPUT << 8U) | led->id;
+            setup->wIndex = slot->hid->intf;
+            setup->wLength = led->bytes;
+            usbh_control_urb_fill(urb, port, setup, slot->led_data, led->bytes, 0U, NULL, NULL);
+            const int rc = usbh_submit_urb(urb);
+            slot->led_started = now;
+            if (rc == 0) {
+                /* A timed-out write may still have reached the device. */
+                slot->led_valid &= (uint8_t)~(1U << n);
+                slot->led_value = wanted;
+                slot->led_pending = (uint8_t)(n + 1U);
+                next = index;
+            } else {
+                if (rc == -USB_ERR_NOMEM && !urb->hcpriv) urb->errorcode = 0;
+                ++slot->led_failures[n];
+            }
+            return;
+        }
+    }
+}
+
 void usbh_hid_run(struct usbh_hid *hid_class)
 {
     usb_hid_slot_t *slot;
@@ -2815,6 +2949,16 @@ void usbh_hid_run(struct usbh_hid *hid_class)
         }
     }
 
+    /* Boot protocol fixes the layout even if the report descriptor uses IDs. */
+    if (slot->boot_keyboard) {
+        slot->descriptor_meta.led_count = 1U;
+        slot->descriptor_meta.leds[0] = (appletini_usb_led_report_t){
+            .bytes = 1U, .num = 1U, .caps = 2U
+        };
+    } else if (!slot->report_info_valid) {
+        slot->descriptor_meta.led_count = 0U;
+    }
+
     hid_log_connected(slot);
     if (slot->mouse_capable != 0U) {
         if (!slot->report_info_valid)
@@ -2843,6 +2987,7 @@ void usbh_hid_stop(struct usbh_hid *hid_class)
     uart_putdec(UART0_BASE, slot->index);
     uart_puts(UART0_BASE, "\r\n");
 
+    hid_led_cancel(slot);
     mouse_release_slot(slot);
     onee_input_service_disconnect(slot->index);
     slot2_gamepad_service_disconnect(slot->index);
@@ -3342,6 +3487,19 @@ static void usb_hid_service_dump_slot(uint32_t uart_base,
         }
         uart_puts(uart_base, "\r\n");
     }
+    for (unsigned i = 0; i < slot->descriptor_meta.led_count; ++i) {
+        const appletini_usb_led_report_t *led = &slot->descriptor_meta.leds[i];
+        const char *state = slot->led_pending == i + 1U ? "pending" :
+            slot->led_failures[i] >= 3U || led->bytes > sizeof(slot->led_data) ? "disabled" :
+            slot->led_failures[i] ? "retry" : (slot->led_valid & (1U << i)) ? "sent" : "idle";
+        char line[104];
+        (void)snprintf(line, sizeof(line),
+            "  keyboard LEDs id=%u bytes=%u %s num=%s caps=%s\r\n",
+            led->id, led->bytes, state,
+            !led->num ? "-" : (slot->led_sent[i] & HID_KBD_OUTPUT_REPORT_NUMLOCK) ? "on" : "off",
+            !led->caps ? "-" : (slot->led_sent[i] & HID_KBD_OUTPUT_REPORT_CAPSLOCK) ? "on" : "off");
+        uart_puts(uart_base, line);
+    }
     char detail[160];
     usb_controller_device_t device;
     if (usb_controller_identity_get(slot->index, &device)) {
@@ -3526,6 +3684,7 @@ void usb_hid_service_poll(void)
         hid_slots_retry_reports();
         hid_slots_poll_holds();
         onee_input_service_poll();
+        hid_poll_keyboard_leds();
     }
     slot2_gamepad_service_poll();
 }

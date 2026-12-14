@@ -34,6 +34,13 @@ typedef struct {
     struct usbh_hid_report_item item;
     uint8_t usage_index, usage_count, has_keys;
 } appletini_usb_hid_keyboard_item_t;
+/* LED positions are one-based, excluding the optional report ID byte.
+ * Some keyboards put the two indicators in different output reports. */
+#define APPLETINI_USB_LED_REPORTS 2U
+typedef struct {
+    uint8_t id;
+    uint16_t bytes, num, caps;
+} appletini_usb_led_report_t;
 typedef struct {
     appletini_usb_hid_application_t applications[APPLETINI_USB_HID_MAX_APPLICATIONS];
     uint8_t application_count;
@@ -45,6 +52,8 @@ typedef struct {
     uint8_t keyboard_item_count, keyboard_usage_count, has_keyboard_controls;
     /* One-based cache index for each report ID with keyboard inputs. */
     uint8_t keyboard_report_index[256];
+    appletini_usb_led_report_t leds[APPLETINI_USB_LED_REPORTS];
+    uint8_t led_count;
     uint16_t input_bits[256];
 } appletini_usb_hid_descriptor_meta_t;
 
@@ -146,6 +155,35 @@ static inline uint8_t appletini_usb_hid_application_kind(uint32_t usage)
     }
 }
 
+/* Only write complete keyboard LED reports. Even one vendor field on the
+ * same report ID would make zeroing the rest of that report unsafe. */
+static inline bool appletini_usb_hid_led_fields(appletini_usb_hid_descriptor_meta_t *meta,
+    uint8_t app, const struct usbh_hid_report_item_attribute *globals, uint32_t flags,
+    uint32_t offset, const appletini_usb_usage_range_t *usages, unsigned count)
+{
+    if (app >= meta->application_count ||
+        !(meta->applications[app].capabilities & APPLETINI_USB_HID_APPLICATION_KEYBOARD) ||
+        globals->report_size != 1U || !(flags & HID_MAINITEM_VARIABLE) ||
+        (flags & HID_MAINITEM_RELATIVE)) return false;
+    for (unsigned i = 0; i < globals->report_count; ++i) {
+        const uint32_t usage = appletini_usb_hid_usage_at(usages, count, i, 1U);
+        const uint16_t id = (uint16_t)usage;
+        if ((usage >> 16) != HID_USAGE_PAGE_LED || id < 1U || id > 5U) return false;
+        if (id > 2U) continue;  /* Scroll Lock, Compose and Kana stay off. */
+        unsigned n = 0;
+        while (n < meta->led_count && meta->leds[n].id != globals->report_id) ++n;
+        if (n == APPLETINI_USB_LED_REPORTS) return false;
+        if (n == meta->led_count) {
+            meta->leds[n].id = globals->report_id;
+            ++meta->led_count;
+        }
+        uint16_t *bit = id == 1U ? &meta->leds[n].num : &meta->leds[n].caps;
+        if (*bit != 0U) return false;
+        *bit = (uint16_t)(offset + i + 1U);
+    }
+    return true;
+}
+
 /* Discover applications before retaining fields: a wheel can follow hundreds
  * of unrelated keys or precede the application's buttons in another report.
  * Collection ancestry is separate from global Push/Pop. Every main data item
@@ -155,6 +193,7 @@ static inline int appletini_usb_hid_descriptor_pass(const uint8_t *data,
     appletini_usb_hid_descriptor_meta_t *meta, uint8_t retain)
 {
     struct usbh_hid_report_item_attribute globals = {0}, stack[8];
+    uint8_t skip_output[256] = {0};
     uint32_t offsets[256][3] = {{0}};
     appletini_usb_usage_range_t usages[64];
     uint32_t usage_min = 0, usage_max = 0;
@@ -245,6 +284,11 @@ static inline int appletini_usb_hid_descriptor_pass(const uint8_t *data,
                 uint32_t *offset = &offsets[globals.report_id][report_type];
                 const uint32_t bits = globals.report_count * globals.report_size;
                 if (bits > 32768U || *offset > 32768U - bits) return -1;
+                if (retain && tag == 9U && !(value & HID_MAINITEM_CONSTANT) &&
+                    !appletini_usb_hid_led_fields(meta, application, &globals, value,
+                                                 *offset, usages, usage_count)) {
+                    skip_output[globals.report_id] = 1U;
+                }
                 if (tag == 8U && (value & HID_MAINITEM_CONSTANT) == 0U &&
                     globals.report_size != 0U && application != APPLETINI_USB_HID_NO_APPLICATION) {
                     appletini_usb_hid_application_t *app = &meta->applications[application];
@@ -300,6 +344,16 @@ static inline int appletini_usb_hid_descriptor_pass(const uint8_t *data,
             have_range = 0;
             usage_min = usage_max = 0;
         } else return -1;
+    }
+    if (retain) {
+        unsigned kept = 0;
+        for (unsigned i = 0; i < meta->led_count; ++i) {
+            appletini_usb_led_report_t led = meta->leds[i];
+            if (skip_output[led.id] || (!led.id && info->using_report_id)) continue;
+            led.bytes = (uint16_t)((offsets[led.id][1] + 7U) / 8U + (led.id != 0U));
+            meta->leds[kept++] = led;
+        }
+        meta->led_count = (uint8_t)kept;
     }
     return stack_count == 0U && depth == 0U ? 0 : -1;
 }

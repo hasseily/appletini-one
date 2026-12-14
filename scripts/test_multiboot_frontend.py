@@ -22,10 +22,10 @@ def main():
     tabs = (FRONT / "config_menu_main_tabs.c").read_text()
     amp = (ROOT / "ps_sources/lib/amp.c").read_text()
     smartport = (FRONT / "smartport_service.c").read_text()
-    assert "CONFIG_MENU_BOOT_GOLDEN_UPDATER_ITEM 3U" in header
-    assert "CONFIG_MENU_BOOT_STARTUP_FIRMWARE_ITEM 4U" in header
-    assert "CONFIG_MENU_BOOT_SWITCH_FIRMWARE_ITEM 5U" in header
-    assert "CONFIG_MENU_BOOT_USB_BIND_RESET_ITEM 6U" in header
+    assert "CONFIG_MENU_BOOT_GOLDEN_UPDATER_ITEM 5U" in header
+    assert "CONFIG_MENU_BOOT_STARTUP_FIRMWARE_ITEM 6U" in header
+    assert "CONFIG_MENU_BOOT_SWITCH_FIRMWARE_ITEM 7U" in header
+    assert "CONFIG_MENU_BOOT_USB_BIND_RESET_ITEM 8U" in header
     activate = function(menu, "config_menu_activate_item")
     assert "CONFIG_MENU_BOOT_STARTUP_FIRMWARE_ITEM" in activate
     assert "CONFIG_MENU_BOOT_SWITCH_FIRMWARE_ITEM" in activate
@@ -207,6 +207,8 @@ typedef int FRESULT;
 enum { FR_OK=0, SP_MAX_DEVICES=4 };
 typedef struct { uint8_t image_open, is_ram, read_only; unsigned image_file; } sp_device_t;
 static sp_device_t g_devices[SP_MAX_DEVICES];
+static unsigned g_write_error_count, invalidated;
+static void sp_cache_invalidate_device(uint8_t index) { assert(index==0); ++invalidated; }
 static void smartport_devices_ensure_defaults(void) {}
 static FRESULT f_sync(unsigned *file) { assert(*file==7); ++sync_calls; event('F'); return (int)sync_error; }
 static void compositor_set_paused(uint8_t paused) { assert(paused==1); }
@@ -271,6 +273,7 @@ static config_menu_t prepare(void) {
     screenshot_busy=printer_busy=printer_queued=usb_remote=ftp_remote=download_busy=hold_timeout=0;
     isolated=host_allowed=pause_ok=settings_ok=1;
     disk_rc=sync_error=pending_count=0;
+    g_write_error_count=invalidated=0;
     default_calls=menu_request_calls=requests=clears=resets=holds=disk_calls=sync_calls=settings_calls=golden_checks=stop_calls=worker_calls=0;
     g_firmware_switch_fault=g_firmware_switch_active=0; g_firmware_switch_request=MB_PRODUCT_MULTITINI;
     g_golden_boot_update_request=0;
@@ -343,6 +346,7 @@ int main(void) {
     assert(!requests && !clears && !default_calls && live_status.default_product==MB_PRODUCT_APPLETINI);
     menu=prepare(); g_firmware_switch_request=CONFIG_MENU_FIRMWARE_TARGET_GOLDEN_UPDATER;
     sync_error=1; control_service_firmware_switch(&menu); cancelled(&menu);
+    assert(invalidated==1 && g_write_error_count==1);
     assert(!requests && !clears && !multiboot_writes);
 
     /* A terminal GitHub response can leave only Ethernet restore pending.
@@ -555,7 +559,9 @@ int main(void) {
 #define CONFIG_MENU_USB_BIND_ACTION_COUNT 14U
 #define MB_PRODUCT_MULTITINI 0x200U
 '''
-    draw_code += header[header.index("#define CONFIG_MENU_BOOT_ONEE_ITEM"):
+    ui_header = (FRONT / "config_menu_ui.h").read_text()
+    draw_code += re.search(r"^#define CMUI_VALUE_LABEL_W .*", ui_header, re.M).group(0) + "\n"
+    draw_code += header[header.index("#define CONFIG_MENU_BOOT_RESET_COMPUTER_ITEM"):
                         header.index("#define CONFIG_MENU_PROFILE_ITEM_COUNT")]
     draw_code += re.search(r"typedef enum \{\s+CONFIG_MENU_ONEE_MODE_OFF.*?\} config_menu_onee_mode_state_t;", header, re.S).group(0) + "\n"
     draw_code += re.search(r"typedef enum \{\s+CONFIG_MENU_USB_BIND_ACTION_UP.*?\} config_menu_usb_bind_action_t;", header, re.S).group(0) + "\n"
@@ -564,14 +570,20 @@ int main(void) {
 typedef struct {
     uint8_t fixed, usb_bindings_editable, usb_binding_capture;
     uint8_t boot_timeout_mode, boot_device, onee_mode_state;
+    uint8_t computer_confirm, computer_accept;
     uint8_t multiboot_ready, multiboot_present_mask;
     uint32_t startup_firmware, item_focus;
     uint8_t usb_menu_bindings[14];
 } config_menu_t;
 static unsigned screen_w, help_y, focus_count, saw_startup, saw_switch, switch_dim;
 static int golden_y, startup_y;
+static unsigned value_count, active_item;
+static int value_x[8];
+static int cmui_text_width(const char *text, int scale) {
+    return (int)strlen(text)*FB16_BUILTIN_FONT_ADVANCE_X*scale;
+}
 static uint8_t config_menu_onee_fixed_bindings_active(const config_menu_t *menu) { return menu->fixed; }
-static const char *config_menu_boot_timeout_text(unsigned value) { (void)value; return "3 seconds"; }
+static const char *config_menu_boot_timeout_text(unsigned value) { return value ? "Always show menu" : "3 seconds"; }
 static const char *config_menu_boot_device_text(unsigned value) { (void)value; return "SmartPort"; }
 static const char *config_menu_onee_mode_text(const config_menu_t *menu) { (void)menu; return "OFF"; }
 static const char *config_menu_onee_video_standard_text(const config_menu_t *menu) { (void)menu; return "NTSC"; }
@@ -596,15 +608,21 @@ static void hgr_draw_item(uint16_t *fb,int x,int y,int w,uint8_t focus,const cha
 static void hgr_draw_item_dimmed(uint16_t *fb,int x,int y,int w,uint8_t focus,const char *text) {
     (void)fb; record_item(x,y,w,focus,1,text);
 }
-static void value(uint16_t *fb,int x,int y,int w,uint8_t focus,const char *label,const char *text,uint8_t dimmed) {
+static void cmui_value_row_aligned(uint16_t *fb,int x,int y,int w,uint8_t focus,uint8_t dimmed,
+                                   const char *label,const char *text,int label_w) {
+    static const char *labels[]={"Boot menu","Boot device","Computer reset","Computer reboot",
+                                "ONE//e standalone","Golden updater","Startup firmware","Switch to Multitini"};
+    static const int rows[]={0,0,1,1,2,3,4,5};
+    if(value_count<8) {
+        assert(!strcmp(labels[value_count],label));
+        assert(y==154+rows[value_count]*(CMUI_ROW_H+1));
+        assert(!!focus==(value_count==active_item));
+        value_x[value_count]=x+48+label_w;
+        assert(cmui_text_width(text,CMUI_BODY_SCALE)<=w-48-label_w);
+    }
+    ++value_count;
     char combined[128]; (void)fb; snprintf(combined,sizeof(combined),"%s: %s",label,text);
     record_item(x,y,w,focus,dimmed,combined);
-}
-static void hgr_draw_value_item(uint16_t *fb,int x,int y,int w,uint8_t focus,const char *label,const char *text) {
-    value(fb,x,y,w,focus,label,text,0);
-}
-static void hgr_draw_value_item_dimmed(uint16_t *fb,int x,int y,int w,uint8_t focus,const char *label,const char *text) {
-    value(fb,x,y,w,focus,label,text,1);
 }
 static void cmui_text(uint16_t *fb,int x,int y,const char *text,uint32_t fg,uint32_t bg,int scale) {
     (void)fb; (void)fg; (void)bg;
@@ -614,7 +632,8 @@ static void fb16_fill_rect(uint16_t *fb,int x,int y,int w,int h,uint32_t color) 
     (void)fb; (void)color; assert(x+w<=(int)screen_w && y+h<(int)help_y);
 }
 '''
-    for name in ("config_menu_boot_usb_binding_item_for_action",):
+    draw_code += function((FRONT / "config_menu_ui.c").read_text(), "cmui_value_row") + "\n"
+    for name in ("hgr_draw_value_item", "hgr_draw_value_item_dimmed", "config_menu_boot_usb_binding_item_for_action"):
         draw_code += function(menu, name) + "\n"
     for name in ("usb_binding_draw_label", "hgr_draw_usb_binding_item", "config_menu_draw_boot_settings"):
         draw_code += function(tabs, name) + "\n"
@@ -626,15 +645,21 @@ int main(void) {
         unsigned height=mode?1080:1050;
         help_y=height-38-58-18-210;
         for(unsigned fixed=0;fixed<2;++fixed) for(unsigned ready=0;ready<2;++ready)
-        for(unsigned present=0;present<4;++present) for(unsigned focus=0;focus<CONFIG_MENU_BOOT_ITEM_COUNT;++focus) {
+        for(unsigned present=0;present<4;++present) for(unsigned focus=0;focus<CONFIG_MENU_BOOT_ITEM_COUNT;++focus)
+        for(unsigned confirm=0;confirm<3;++confirm) {
             config_menu_t menu={0}; menu.fixed=(uint8_t)fixed;
             menu.usb_bindings_editable=1; menu.usb_binding_capture=0xff;
             menu.multiboot_ready=(uint8_t)ready; menu.multiboot_present_mask=(uint8_t)present;
             menu.startup_firmware=0x100; menu.item_focus=focus;
+            menu.computer_confirm=confirm!=0; menu.computer_accept=confirm==2;
+            menu.boot_timeout_mode=confirm!=0;
+            active_item=focus; value_count=0;
             focus_count=saw_startup=saw_switch=0;
             golden_y=startup_y=0;
             config_menu_draw_boot_settings(NULL,&menu,380,154,(int)screen_w-428);
             assert(focus_count==1 && saw_startup==1 && saw_switch==1);
+            assert(value_count>=8 && value_x[0]==value_x[2] && value_x[1]==value_x[3]);
+            for(unsigned i=4;i<8;++i) assert(value_x[0]==value_x[i]);
             assert(golden_y!=0 && startup_y-golden_y==CMUI_ROW_H+1);
             assert(switch_dim==(!ready || !(present&2)));
             ++checks;

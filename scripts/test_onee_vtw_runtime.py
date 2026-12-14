@@ -690,6 +690,10 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
         const char *boot_menu_service_machine_name(void);
         uint8_t boot_menu_service_slot7_handed_off(void);
         void boot_menu_service_apply_video_rom_patch(void);
+        void boot_menu_service_set_gs_vtw(uint8_t enabled) { (void)enabled; }
+        uint8_t boot_menu_service_gs_vtw_available(void) { return 0; }
+        uint8_t boot_menu_service_can_reboot(void) { return 0; }
+        uint8_t boot_menu_service_rearm(void) { return 0; }
         void boot_menu_service_install_vtw_boot_gate(uint8_t armed);
         void boot_menu_service_release_vtw_boot_gate(void);
         uint8_t boot_menu_service_vtw_boot_gate_waiting(void);

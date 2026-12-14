@@ -15,6 +15,8 @@
 #include "usb_ps4_report.h"
 #include "slot2_gamepad_service.h"
 
+#define CONFIG_USB_ALIGN_SIZE 64U
+#define COUNTS_PER_SECOND 1000U
 #define USB_HID_SLOT_COUNT ONEE_INPUT_DEVICE_SLOT_COUNT
 #define HID_REPORT_BYTES 64U
 #define HID_SOURCE_TRACK_COUNT 72U
@@ -168,10 +170,36 @@ static void usbh_control_urb_fill(struct usbh_urb *urb, struct usbh_hubport *por
     (void)port; (void)length; (void)complete; (void)argument;
     urb->setup = setup; urb->transfer_buffer = buffer; urb->timeout = timeout;
 }
+static uint8_t mock_led_active, mock_locks;
+static unsigned mock_led_writes, mock_led_cancel;
+static int mock_led_submit_error;
+static struct usbh_urb *mock_led_urb;
+uint8_t onee_input_service_keyboard_leds(uint8_t *leds)
+{
+    *leds = mock_locks;
+    return mock_led_active;
+}
+static int usbh_kill_urb(struct usbh_urb *urb)
+{
+    ++mock_led_cancel;
+    urb->hcpriv = NULL;
+    urb->errorcode = -USB_ERR_SHUTDOWN;
+    return 0;
+}
+
 static int usbh_submit_urb(struct usbh_urb *urb)
 {
     const uint8_t index = (uint8_t)urb->setup->wValue;
     uint8_t *data = urb->transfer_buffer;
+    if (urb->setup->bRequest == HID_REQUEST_SET_REPORT) {
+        ++mock_led_writes;
+        mock_led_urb = urb;
+        urb->errorcode = -USB_ERR_BUSY;
+        urb->actual_length = 0;
+        if (mock_led_submit_error) return mock_led_submit_error;
+        urb->hcpriv = urb;
+        return 0;
+    }
     ++mock_string_calls; mock_string_timeout = urb->timeout;
     if (mock_string_error) {
         urb->errorcode = mock_string_error == -USB_ERR_NOMEM ? -USB_ERR_BUSY : mock_string_error;
@@ -352,6 +380,13 @@ static int test_captured_descriptors(void)
             "captured descriptors preserve bindable fields and compact key chunks");
         usb_hid_slot_t *slot = connect_descriptor(fixture->descriptor, fixture->length,
             fixture->subclass, fixture->protocol);
+        CHECK(slot->descriptor_meta.led_count == (i == 0U ? 1U : i == 5U ? 2U : 0U),
+              "only the two captured keyboards get LED updates");
+        if (i == 0U || i == 5U) {
+            const appletini_usb_led_report_t *led = &slot->descriptor_meta.leds[0];
+            CHECK(led->num == 1 && led->caps == 2 && led->id == (i == 5U) &&
+                  led->bytes == 1U + (i == 5U), "captured keyboard LED report layout");
+        }
         if (i == 0U) CHECK(slot->boot_keyboard && !slot->onee_joystick, "pure captured keyboard retains boot protocol");
         if (i == 2U) CHECK(slot->onee_joystick && !slot->generic_axes && !slot->mouse_capable,
             "button-only gamepad interface retains controller identity");
@@ -400,6 +435,136 @@ static int take_source(usb_hid_menu_source_t source, usb_hid_menu_action_t actio
     usb_hid_menu_event_t event;
     return usb_hid_service_pop_menu_event(&event) && event.source == source &&
         event.action == action && !event.ascii && !event.fixed_action;
+}
+
+static void finish_led(int err)
+{
+    mock_led_urb->actual_length = err ? 0U : mock_led_urb->setup->wLength;
+    mock_led_urb->errorcode = err;
+    mock_led_urb->hcpriv = NULL;
+    hid_poll_keyboard_leds();
+}
+
+static int test_keyboard_leds(void)
+{
+    /* Report ID 4 carries input. ID 7 has seven constant padding bits,
+     * then Caps Lock and Num Lock in reverse order across two bytes. */
+    const uint8_t keypad[] = {
+        5,1,9,7,0xa1,1,0x85,4,5,7,0x19,0,0x29,0x65,0x15,0,0x25,0x65,
+        0x75,8,0x95,1,0x81,0,0x85,7,5,8,0x25,1,0x75,1,
+        0x95,7,0x91,1,9,2,9,1,0x95,2,0x91,2,0x95,7,0x91,1,0xc0
+    };
+    usb_hid_slot_t *boot = connect_descriptor(NULL, 0, HID_SUBCLASS_BOOTIF, HID_PROTOCOL_KEYBOARD);
+    struct usb_setup_packet setup = {0};
+    struct usbh_hubport port = {.port=2, .connected=1, .setup=&setup};
+    struct usbh_hid second = {.minor=1, .intf=3, .hport=&port, .report_size=sizeof(keypad)};
+    mock_descriptor = keypad;
+    mock_descriptor_size = sizeof(keypad);
+    usbh_hid_run(&second);
+    CHECK(boot->boot_keyboard && g_hid_slots[1].descriptor_meta.led_count == 1,
+          "boot keyboard plus report-mode keypad");
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 0, "no Apple keyboard session leaves LEDs alone");
+    mock_led_active = 1;
+    mock_locks = 2;
+    port.ep0_urb.errorcode = -USB_ERR_BUSY;
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 1 && mock_led_urb == &boot->hid->hport->ep0_urb &&
+          mock_led_urb->setup->bmRequestType == 0x21 && mock_led_urb->setup->wValue == 0x200 &&
+          mock_led_urb->setup->wLength == 1 && !mock_led_urb->timeout &&
+          !( (uintptr_t)mock_led_urb->transfer_buffer % CONFIG_USB_ALIGN_SIZE) &&
+          mock_led_urb->transfer_buffer[0] == 2, "II+ initial Caps Lock only");
+    mock_locks = 3;
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 1 && mock_led_urb->transfer_buffer[0] == 2,
+          "changed locks cannot modify an in-flight USB buffer");
+    finish_led(0);
+    CHECK(mock_led_writes == 1 && !setup.bRequest, "busy EP0 untouched");
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 2 && mock_led_urb->transfer_buffer[0] == 3,
+          "latest change follows the completed write");
+    port.ep0_urb.errorcode = 0;
+    finish_led(0);
+    CHECK(mock_led_writes == 3 && mock_led_urb == &port.ep0_urb && setup.wValue == 0x207 &&
+          setup.wIndex == 3 && setup.wLength == 3 &&
+          !memcmp(mock_led_urb->transfer_buffer, (uint8_t[]){7,128,1}, 3),
+          "numbered keypad output uses descriptor positions and lengths");
+    finish_led(0);
+    for (int i = 0; i < 100; ++i) hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 3, "no duplicate LED requests");
+    usbh_hid_stop(&second);
+    mock_locks = 0;
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 4 && !mock_led_urb->transfer_buffer[0], "both locks off");
+    finish_led(-USB_ERR_STALL);
+    mock_time += 1000;
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 4, "stall disables unsupported LED report");
+    usbh_hid_stop(boot->hid);
+    usbh_hid_run(&second);
+    mock_led_submit_error = -USB_ERR_NOMEM;
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 5 && !port.ep0_urb.errorcode, "allocation failure releases EP0");
+    mock_led_submit_error = 0;
+    mock_time += 260;
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 6 && mock_led_urb->hcpriv, "retry after allocation failure");
+    mock_time += 110;
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_cancel == 1 && !port.ep0_urb.hcpriv, "silent keypad times out");
+    mock_time += 260;
+    hid_poll_keyboard_leds();
+    usbh_hid_stop(&second);
+    CHECK(mock_led_cancel == 2 && !port.ep0_urb.hcpriv, "disconnect retires active LED output");
+    usbh_hid_run(&second);
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 8 && !memcmp(mock_led_urb->transfer_buffer,
+          (uint8_t[]){7,0,0}, 3), "reconnected keypad receives the current state");
+    finish_led(0);
+    usbh_hid_stop(&second);
+
+    const uint8_t mixed[] = {
+        5,1,9,6,0xa1,1,5,8,9,1,0x75,1,0x95,1,0x91,2,
+        6,0,0xff,9,1,0x95,7,0x91,2,0xc0
+    };
+    usb_hid_slot_t *slot = connect_descriptor(mixed, sizeof(mixed), 0, 0);
+    hid_poll_keyboard_leds();
+    CHECK(!slot->descriptor_meta.led_count && mock_led_writes == 8,
+          "mixed vendor data and LED reports must not be overwritten");
+    const uint8_t separate[] = {
+        5,1,9,6,0xa1,1,5,8,0x75,1,0x95,1,0x85,2,9,1,0x91,2,
+        0x85,3,9,2,0x91,2,0xc0
+    };
+    slot = connect_descriptor(separate, sizeof(separate), 0, 0);
+    mock_locks = 1;
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 9 && mock_led_urb->transfer_buffer[0] == 2 &&
+          mock_led_urb->transfer_buffer[1] == 1, "split Num Lock report");
+    finish_led(0);
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 10 && mock_led_urb->transfer_buffer[0] == 3 &&
+          !mock_led_urb->transfer_buffer[1], "split Caps Lock report");
+    finish_led(0);
+    mock_locks = 3;
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 11 && mock_led_urb->transfer_buffer[0] == 3 &&
+          mock_led_urb->transfer_buffer[1] == 1, "only changed report updates");
+    finish_led(0);
+    usbh_hid_stop(slot->hid);
+    const usb_hid_live_fixture_t *combo = &hid_live_fixtures[5];
+    slot = connect_descriptor(combo->descriptor, combo->length, combo->subclass, combo->protocol);
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 12 && !memcmp(mock_led_urb->transfer_buffer,
+          (uint8_t[]){1,3}, 2), "captured composite keyboard first LED bank");
+    finish_led(0);
+    hid_poll_keyboard_leds();
+    CHECK(mock_led_writes == 13 && !memcmp(mock_led_urb->transfer_buffer,
+          (uint8_t[]){4,3}, 2), "captured composite keyboard second LED bank");
+    finish_led(0);
+    usbh_hid_stop(slot->hid);
+    mock_led_active = 0;
+    puts("PASS keyboard LED sync, report IDs, reconnect, error handling and output isolation");
+    return 0;
 }
 
 static int test_keyboard_media_bindings(void)
@@ -467,6 +632,19 @@ static int test_keyboard_media_bindings(void)
     CHECK(!g_menu_event_count, "long hold consumes short OK");
     usb_hid_service_set_menu_ok_source(USB_HID_MENU_ACTION_SELECT);
     usb_hid_service_set_menu_open_close_source(USB_HID_MENU_ACTION_SELECT);
+    usb_hid_service_set_menu_capture(0);
+    hid_process_report(slot, a_down, sizeof(a_down));
+    CHECK(!mock_key_count, "held menu key does not type after the overlay closes");
+    const uint8_t release[] = {1,0,0,0,0,0,0,0,0};
+    hid_process_report(slot, release, sizeof(release));
+    hid_process_report(slot, a_down, sizeof(a_down));
+    CHECK(mock_keys[4], "fresh press types after menu key release");
+    hid_process_report(slot, release, sizeof(release));
+    g_vtw_sources[0] = USB_HID_MENU_SOURCE_KEY_BASE + 4;
+    hid_process_report(slot, a_down, sizeof(a_down));
+    CHECK(!mock_key_count && take_event(USB_HID_MENU_ACTION_VTW_SPEED_TOGGLE),
+          "global vTW shortcut does not also type a letter");
+    g_vtw_sources[0] = USB_HID_MENU_SOURCE_NONE;
     puts("PASS captured keyboard media bitmap, 16-bit array, system/vendor keys, global action and cross-ID holds");
     return 0;
 }
@@ -1951,6 +2129,7 @@ int main(void)
     CHECK(test_gamepad_shortcuts_and_capture() == 0, "32button binding and shoulder coverage");
     CHECK(test_input_kind_state_boundaries() == 0, "input-kind hold and capture boundaries");
     CHECK(test_captured_descriptors() == 0, "captured descriptors and runtime");
+    CHECK(test_keyboard_leds() == 0, "keyboard LED output");
     CHECK(test_keyboard_media_bindings() == 0, "keyboard media bindings");
     CHECK(test_keyboard_dial_and_protocol() == 0, "keyboard dial and protocol");
     CHECK(test_mouse_source() == 0, "Slot 2 mouse source");

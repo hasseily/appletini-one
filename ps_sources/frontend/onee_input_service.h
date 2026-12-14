@@ -9,6 +9,14 @@
  * use the first free slot for keyboard aggregation and joystick ownership. */
 #define ONEE_INPUT_DEVICE_SLOT_COUNT 8U
 
+/* USB keyboard page usages. Left Shift as the default accepts either Shift. */
+enum { VTW_KEY_OPEN, VTW_KEY_CLOSED, VTW_KEY_SHIFT, VTW_KEY_CAPS, VTW_KEY_COUNT };
+#define VTW_KEY_DEFAULTS { 0xE2U, 0xE6U, 0xE1U, 0x39U }
+void onee_input_service_set_vtw_keys(const uint8_t keys[VTW_KEY_COUNT]);
+/* Return the Apple session's HID LED mask when it owns the keyboard. */
+uint8_t onee_input_service_keyboard_leds(uint8_t *leds);
+uint8_t onee_input_service_request_reset(uint8_t cold);
+
 typedef enum {
     ONEE_INPUT_AXIS_X = 0,
     ONEE_INPUT_AXIS_Y,

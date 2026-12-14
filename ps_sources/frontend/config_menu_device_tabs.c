@@ -2,8 +2,7 @@
 
 #include <stdio.h>
 
-extern uint8_t boot_menu_service_aux_card_present(void);
-extern uint8_t boot_menu_service_machine_mode(void);
+#include "boot_menu_service.h"
 #include "card_control_regs.h"   /* CARD_MACHINE_MODE_* */
 
 void config_menu_draw_smartport(uint16_t *fb,
@@ -709,6 +708,32 @@ void config_menu_draw_transwarp(uint16_t *fb,
         return;
     }
 
+    if (menu->keyboard_page_active) {
+        static const char * const labels[VTW_KEY_COUNT] = {
+            "Open Apple", "Closed Apple", "Shift", "Caps Lock"
+        };
+        cmui_caption(fb, x + 18, y + 10, w - 36, "TransWarp Keyboard");
+        for (unsigned i = 0U; i < VTW_KEY_COUNT; ++i) {
+            const char *value = config_menu_usb_binding_source_text(
+                USB_HID_MENU_SOURCE_KEY_BASE | menu->vtw_keys[i]);
+            if (i == VTW_KEY_SHIFT && menu->vtw_keys[i] == 0xE1U &&
+                menu->vtw_keys[VTW_KEY_OPEN] != 0xE5U &&
+                menu->vtw_keys[VTW_KEY_CLOSED] != 0xE5U && menu->vtw_keys[VTW_KEY_CAPS] != 0xE5U)
+                value = "Either Shift";
+            if (menu->usb_binding_capture == CONFIG_MENU_USB_BIND_ACTION_COUNT + i)
+                value = "Press a USB key";
+            hgr_draw_value_item(fb, x, y + ((int)i + 1) * row_h, w,
+                                menu->keyboard_focus == i, labels[i], value);
+        }
+        hgr_draw_item(fb, x, y + 5 * row_h, w, menu->keyboard_focus == VTW_KEY_COUNT,
+                      "Restore defaults", HGR_WHITE);
+        cmui_caption(fb, x + 18, y + 6 * row_h + 10, w - 36,
+                     "Num Lock off    8  2  4  6 for arrows, decimal for Delete");
+        cmui_caption(fb, x + 18, y + 7 * row_h + 10, w - 36,
+                     "Num Lock on     Type numbers and the decimal point");
+        return;
+    }
+
     /* A physical GS uses its B1 boot handoff and a fixed 65816. */
     iigs =
         (boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS) ? 1U : 0U;
@@ -771,6 +796,9 @@ void config_menu_draw_transwarp(uint16_t *fb,
                                   CONFIG_TRANSWARP_ITEM_DISABLE_D2),
                         menu->vtw_disable_disk2_accel,
                         "Disable DiskII Acceleration");
+    hgr_draw_item(fb, x, y + 8 * row_h, w,
+                  menu->item_focus == CONFIG_TRANSWARP_ITEM_KEYBOARD,
+                  "Keyboard", HGR_WHITE);
     /* Per-region slowdown (TransWarp DIP block 2): each enabled region
      * drops the core to 1 MHz for a window after it is touched, so
      * timing-sensitive I/O keeps working at high core speeds. */

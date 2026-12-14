@@ -22,6 +22,8 @@
 #define BOOT_MENU_REG_APPLE_TIMING     (BOOT_MENU_MMIO_BASE + 0x18U)
 #define BOOT_MENU_REG_C8_PATCH         (BOOT_MENU_MMIO_BASE + 0x1CU)
 #define BOOT_MENU_REG_GS_VTW           (BOOT_MENU_MMIO_BASE + 0x20U)
+#define BOOT_MENU_REG_REBOOT           (BOOT_MENU_MMIO_BASE + 0x24U)
+#define BOOT_MENU_REBOOT_KEY           0x424F4F54UL
 #define BOOT_MENU_GS_VTW_SIGNATURE     0x47000000UL
 /* Read side of the C8 patch port. The boot ROM publishes the IIgs $C02D
  * slot-owner byte here; writes still patch the C8 ROM as before. */
@@ -294,6 +296,18 @@ void boot_menu_service_set_handoff(boot_menu_handoff_t handoff)
 void boot_menu_service_request_rom_close(void)
 {
     REG_WRITE(BOOT_MENU_REG_CONTROL, BOOT_MENU_CONTROL_REQUEST_ROM_CLOSE);
+}
+
+uint8_t boot_menu_service_can_reboot(void)
+{
+    return REG_READ(BOOT_MENU_REG_REBOOT) == BOOT_MENU_REBOOT_KEY;
+}
+
+/* The PL accepts this command only under RESET on an identified II+/IIe. */
+uint8_t boot_menu_service_rearm(void)
+{
+    REG_WRITE(BOOT_MENU_REG_REBOOT, BOOT_MENU_REBOOT_KEY);
+    return REG_READ(BOOT_MENU_REG_REBOOT) == (BOOT_MENU_REBOOT_KEY | 1U);
 }
 
 void boot_menu_service_install_vtw_boot_gate(uint8_t armed)

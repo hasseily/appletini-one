@@ -1178,6 +1178,95 @@ def run_native_behavior_test() -> bool:
             return 0;
         }
 
+        static int test_vtw_keyboard(void)
+        {
+            const uint32_t port = CARD_CTRL_VTW_KEYBOARD_REG;
+            const uint8_t keys[] = {0x60, 0x5A, 0x5C, 0x5E, 0x63};
+            const uint8_t arrows[] = {11, 10, 8, 21, 127};
+            const uint8_t digits[] = {'8','2','4','6','.'};
+            const uint8_t ops[] = {0x54, 0x55, 0x56, 0x57};
+            const uint8_t num = 0x53, a = 4;
+            uint8_t leds = 0xFF;
+            memset(registers, 0, sizeof(registers));
+            write_count = 0;
+            onee_input_service_init();
+            if (onee_input_service_keyboard_leds(&leds)) return 1;
+            registers[0xD0] = 0x4B000100UL;
+            onee_input_service_poll();
+            if (!onee_input_service_keyboard_leds(&leds) || leds) {
+                fail("physical //e defaults to both LEDs off"); return 1;
+            }
+            registers[0xD0] = 0;
+            onee_input_service_poll();
+            registers[0xD0] = 0x4B000300UL;
+            onee_input_service_poll();
+            if (last_write(port) != CARD_CTRL_VTW_KEYBOARD_FLUSH) return 1;
+            for (unsigned n = 0; n < 2; ++n) {
+                if (!onee_input_service_keyboard_leds(&leds) || leds != (2U | n)) {
+                    fail("II+ Caps and Num LEDs disagree with the keypad"); return 1;
+                }
+                for (unsigned i = 0; i < sizeof(keys); ++i) {
+                    onee_input_service_keyboard_report(0, 0, &keys[i], 1);
+                    onee_input_service_poll();
+                    if (last_write(port) != (0x480U | (n ? digits[i] : arrows[i]))) {
+                        fail("Num Lock keypad translation"); return 1;
+                    }
+                    release_keys(0);
+                    onee_input_service_poll();
+                }
+                onee_input_service_keyboard_report(0, 0, &num, 1);
+                onee_input_service_keyboard_report(0, 0, &num, 1);
+                release_keys(0);
+            }
+            onee_input_service_keyboard_report(0, 0x44, NULL, 0);
+            onee_input_service_poll();
+            if (last_write(port) != 0x300U) { fail("left/right Alt"); return 1; }
+            onee_input_service_set_vtw_keys(ops);
+            onee_input_service_poll();
+            onee_input_service_keyboard_report(0, 0, ops, 3);
+            onee_input_service_poll();
+            if (last_write(port) != 0xB00U) { fail("bound OA/CA/Shift"); return 1; }
+            onee_input_service_keyboard_report(1, 0, &a, 1);
+            onee_input_service_poll();
+            if (last_write(port) != (0xF80U | 'a')) { fail("cross-keyboard Shift"); return 1; }
+            release_keys(1);
+            onee_input_service_keyboard_report(0, 0, ops+3, 1);
+            release_keys(0);
+            onee_input_service_poll();
+            if (!onee_input_service_keyboard_leds(&leds) || leds) {
+                fail("remapped keypad Caps Lock must update the LEDs"); return 1;
+            }
+            if (last_write(port) != 0x800U) { fail("bound Caps Lock"); return 1; }
+            onee_input_service_set_blocked(1);
+            onee_input_service_keyboard_report(0, 0, ops, 3);
+            onee_input_service_poll();
+            if (last_write(port) != 0x8000U) { fail("menu leaked keypad"); return 1; }
+            onee_input_service_set_blocked(0);
+            onee_input_service_poll();
+            if (last_write(port) != 0x8800U) return 1;
+            registers[0xD0] = 0;
+            onee_input_service_poll();
+            if (onee_input_service_keyboard_leds(&leds)) return 1;
+            reset_chord_fixture();
+            if (!onee_input_service_keyboard_leds(&leds) || leds != 1U) {
+                fail("ONE//e starts with Num Lock only"); return 1;
+            }
+            const uint8_t caps = 0x39;
+            onee_input_service_keyboard_report(0, 0, &caps, 1);
+            onee_input_service_keyboard_report(1, 0, &num, 1);
+            onee_input_service_disconnect(0);
+            onee_input_service_set_blocked(1);
+            if (!onee_input_service_keyboard_leds(&leds) || leds != 2U) {
+                fail("lock state must survive disconnect and menu capture"); return 1;
+            }
+            if (!onee_input_service_request_reset(0) || !warm_reset_writes() ||
+                !onee_input_service_request_reset(1) ||
+                !onee_input_service_take_cold_reboot_request()) {
+                fail("ONE//e menu reset while paused"); return 1;
+            }
+            return 0;
+        }
+
         int main(void)
         {
             uint8_t boot_keys[6] = { HID_KBD_USAGE_A, 0U, 0U, 0U, 0U, 0U };
@@ -1628,7 +1717,7 @@ def run_native_behavior_test() -> bool:
             }
 
             if (test_reset_chords() != 0 || test_vtw_joystick() != 0 ||
-                test_nkro_capacity() != 0) {
+                test_nkro_capacity() != 0 || test_vtw_keyboard() != 0) {
                 return 1;
             }
             puts("ONEE AND VTW INPUT SERVICE NATIVE PASS");

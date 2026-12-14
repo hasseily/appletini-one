@@ -4281,6 +4281,7 @@ static void ui_start_onee_cold_reboot(ui_state_t *s, config_menu_t *menu)
     if (vtw_service_onee_cold_reboot() == 0U) {
         uart_puts(UART0_BASE,
                   "ONE//e cold reboot refused: runtime is not safe\r\n");
+        if (menu) config_menu_set_status(menu, 1U, "ONE//e REBOOT UNAVAILABLE");
         return;
     }
 
@@ -4298,6 +4299,48 @@ static void ui_start_onee_cold_reboot(ui_state_t *s, config_menu_t *menu)
     if (config_menu_is_active(menu)) {
         ui_set_boot_menu_visible(s, menu, 0U);
     }
+}
+
+static void ui_service_computer_reset(ui_state_t *s, config_menu_t *menu)
+{
+    const uint8_t request = menu->computer_request;
+    const uint8_t cold = request == CONFIG_COMPUTER_REBOOT;
+    if (!request) return;
+    menu->computer_request = CONFIG_COMPUTER_NONE;
+
+    if (g_firmware_switch_active || g_firmware_switch_request != MB_PRODUCT_NONE ||
+        g_golden_boot_update_request || http_download_active() ||
+        smartport_service_has_pending() || vtw_service_boot_start_pending()) {
+        config_menu_set_status(menu, 1U, "COMPUTER BUSY - TRY AGAIN");
+        return;
+    }
+    /* Finish buffered writes before resetting either computer. */
+    int rc = -1;
+    for (unsigned attempt = 0; attempt < 64U && rc != 0; ++attempt)
+        rc = disk2_service_flush_dirty_now();
+    if (rc != 0 || smartport_service_sync_sd() != 0) {
+        config_menu_set_status(menu, 1U, "DISK SAVE FAILED - RESET CANCELLED");
+        return;
+    }
+
+    if (ui_onee_selected()) {
+        if (!onee_input_service_request_reset(cold)) {
+            config_menu_set_status(menu, 1U, "ONE//e RESET UNAVAILABLE");
+            return;
+        }
+        if (cold) {
+            ui_start_onee_cold_reboot(s, menu);
+            return;
+        }
+    } else {
+        if (cold) config_menu_apply_boot_runtime(menu);
+        if (!vtw_service_reset_host(cold)) {
+            config_menu_set_status(menu, 1U, "RESET FAILED OR HOST UNSUPPORTED");
+            return;
+        }
+        ui_handle_apple_reset(s, menu);
+    }
+    if (config_menu_is_active(menu)) ui_set_boot_menu_visible(s, menu, 0U);
 }
 
 static ui_input_t ui_make_input(ui_key_t key)
@@ -4325,6 +4368,8 @@ static uint8_t ui_config_menu_has_close_consumer(const config_menu_t *menu)
             config_menu_ethernet_ftp_sd_remote_active(menu) != 0U ||
             menu->usb_binding_capture != CONFIG_MENU_USB_BIND_CAPTURE_NONE ||
             menu->browser_active != 0U ||
+            menu->keyboard_page_active != 0U ||
+            menu->computer_confirm != CONFIG_COMPUTER_NONE ||
             menu->joystick_page_active != 0U ||
             menu->profile_carousel_active != 0U ||
             menu->profile_name_editor_active != 0U ||
@@ -4355,6 +4400,7 @@ static ui_key_t ui_key_from_usb_menu_source(const config_menu_t *menu,
 
 static void ui_sync_usb_menu_capture(config_menu_t *menu)
 {
+    onee_input_service_set_vtw_keys(menu->vtw_keys);
     ui_sync_onee_standby(menu);
     if (!config_menu_is_active(menu)) {
         g_usb_menu_owned = 0U;
@@ -5679,6 +5725,7 @@ int main(void)
         } while (uart_budget != 0U);
         ui_sync_usb_menu_capture(&config_menu);
 
+        ui_service_computer_reset(&ui, &config_menu);
         control_service_golden_boot_update(&config_menu);
         control_service_firmware_switch(&config_menu);
         ui_apply_output_mode(&config_menu, 0U);

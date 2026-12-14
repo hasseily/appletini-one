@@ -68,17 +68,91 @@ mouse, and system and vendor buttons. A separate dial test covers repeated
 turns and changes in absolute brightness. The usage names follow the
 [USB-IF HID Usage Tables](https://www.usb.org/hid).
 
+## USB keypad with TransWarp
+
+On a physical II+ or //e, plug a USB HID keypad into USB1. With TransWarp
+running, the Apple keyboard and keypad work together. Open **TransWarp >
+Keyboard**, pick a function, press Return or USB OK, then press the USB key.
+Esc cancels. If another function uses that key, the two swap keys. Settings
+and profiles save all four bindings. **Restore defaults** resets them.
+
+| Function | Default USB key | Suggested keypad key |
+| --- | --- | --- |
+| Open Apple | Left Alt | / |
+| Closed Apple | Right Alt | * |
+| Shift | Either Shift | - |
+| Caps Lock | Caps Lock | + |
+
+Hold an Apple key or Shift while typing on the Apple keyboard. On a II+,
+Caps Lock starts on. Toggle it for lowercase. Shift reverses the case of
+letters. The card sees the characters the II+ keyboard sends, so USB Shift
+cannot change the punctuation layout of the physical keyboard.
+
+**Num Lock starts off** in physical TransWarp sessions. Keypad 8, 2, 4 and
+6 send Up, Down, Left and Right. Decimal sends Delete. Press Num Lock for
+digits and the decimal point. Dedicated arrows work in both modes. Choose
+a keypad that sends the standard Num Lock key to the host.
+
+The menu keeps its mouse and navigation bindings. Closing the menu returns
+the keypad to the Apple. Keep the four keys clear of the menu open shortcut,
+screenshots and speed shortcuts. The Apple keys add to the joystick buttons
+and leave the physical paddles available.
+
+### Num Lock and Caps Lock lights
+
+Appletini sends the active Apple session's lock state to each compatible
+USB keyboard and keypad. This includes keys you remap in **TransWarp >
+Keyboard**. Plugging in a second keyboard or reconnecting a keypad updates
+its lights without changing the Apple session.
+
+| Session | Num Lock at startup | Caps Lock at startup |
+| --- | --- | --- |
+| TransWarp on II+ | Off | On |
+| TransWarp on //e | Off | Off |
+| Standalone ONE//e | On | Off |
+
+Firmware uses the boot keyboard LED byte or the output report IDs and
+bit positions from the device's HID descriptor. It skips reports that also
+control unrelated device functions. A keypad that handles Num Lock locally
+or ignores host output may show a different state.
+
+To check a device, run `usb1 status` on the control UART. Each supported
+output report has a `keyboard LEDs` line. The `sent` state means the USB
+transfer completed. The device gives no feedback about the light itself.
+A stall or three failed transfers disable that report until reconnection.
+Input continues while the USB host waits for a reply.
+
+## Reset or reboot from Boot Settings
+
+Choose an action in the row below **Boot menu**. Press Right to select
+**Yes**, then press Return or USB OK. Both actions can lose unsaved work.
+
+- **Computer reset** sends Ctrl-Reset. It keeps the storage mapping and
+  lets the running software handle the reset.
+- **Computer reboot** starts a fresh boot like Ctrl-Open Apple-Reset.
+  Appletini uses the boot device and prompt settings you selected.
+
+Both commands support an identified II+ or //e with TransWarp on or off.
+They also use the private reset controls in standalone ONE//e. The commands
+do not target a physical IIgs. Neither command needs a USB keypad.
+
+Host tests cover key mapping, lock changes, LED packets, saved profiles
+and reset commands. They replay the captured boot keyboard and composite
+keyboard descriptors and simulate transport failures. FPGA simulation
+covers keyboard strobes, joystick input and native II+ reboot on A3 and
+B1. Physical keypad, LED and reset checks remain pending. The keypad and
+reset features need both the new FPGA design and the ARM frontend.
+
 ## Standalone ONE//e keyboard controls
 
-In an active standalone ONE//e session, the USB keyboard provides:
+Standalone ONE//e starts with Num Lock on. The same keypad arrow and
+Delete mappings apply when you turn it off. ONE//e keeps its fixed
+keyboard shortcuts.
 
 - **Ctrl+Delete**: warm reset, like Apple Control-Reset.
 - **Ctrl+Alt+Delete**: cold reboot, like Apple Control-OpenApple-Reset.
 
-Both shortcuts use forward Delete, not Backspace. These reset shortcuts apply
-only to standalone ONE//e. The added warm-reset shortcut changes ARM firmware
-only: rebuild the frontend and `FIRMWARE.BIN`; no HDL or FPGA binary rebuild
-is needed.
+Both shortcuts use forward Delete and apply only to standalone ONE//e.
 
 ONE//e also provides fixed keyboard menu controls:
 
@@ -159,6 +233,11 @@ python scripts/test_cherryusb_time.py
 python scripts/test_boot_menu_usb_keybindings.py
 python scripts/test_onee_usb_controls.py
 python scripts/test_onee_input_service.py
+python scripts/test_profile_usb_text.py
+python scripts/test_vtw_usb_joystick.py
+python scripts/test_vtw_boot_start.py
+python scripts/test_boot_menu_reset.py
+python scripts/test_vtw.py
 python scripts/test_onee_standby.py
 ```
 

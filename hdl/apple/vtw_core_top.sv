@@ -205,6 +205,9 @@ module vtw_core_top (
     /* Physical-host USB joystick takeover. ONE//e keeps its motherboard
      * input responder. The PS publishes presence/buttons/paddles together;
      * loss of presence restores the physical game connector immediately. */
+    input  logic                    usb_keyboard_write = 1'b0,
+    input  logic [15:0]             usb_keyboard_word = 16'd0,
+    output logic                    usb_keyboard_pending,
     input  logic                    usb_joystick_active,
     input  logic [2:0]              usb_joystick_buttons,
     input  logic [31:0]             usb_joystick_paddles,
@@ -804,6 +807,19 @@ module vtw_core_top (
                                              post_main_wide_eff) ||
                          xl_is_overlay_post);
 
+    // $D0 holds one USB key until the CPU clears its strobe. Leave the
+    // motherboard strobe alone when acknowledging USB, and vice versa.
+    logic [6:0] usb_code_q;
+    logic [3:0] usb_live_q;  // lower-case II+ letters, key down, CA, OA
+    logic       physical_key_q, physical_lower_q, last_usb_q;
+    wire keyboard_read = xl_is_bus && cycle_rw_q && cycle_addr_q[15:4] == 12'hC00;
+    wire keyboard_clear = xl_is_bus && cycle_addr_q[15:4] == 12'hC01 &&
+                          (!cycle_rw_q || cycle_addr_q[3:0] == 0);
+    wire usb_key_owned = usb_keyboard_pending && !physical_key_q;
+    wire usb_key_access = usb_key_owned && (keyboard_read || keyboard_clear);
+    wire [2:0] usb_buttons = (usb_joystick_active ? usb_joystick_buttons : 3'd0) |
+                             {1'b0, usb_live_q[1:0]};
+
     /* Synthesized //e status reads ($C011-$C01F). On a real //e the IOU
      * answers these over the bus; an accelerated II+ has no IOU, so the
      * core serves them internally from its own tracked switch state (and
@@ -832,7 +848,9 @@ module vtw_core_top (
     wire xl_usb_status_rd = usb_joystick_enabled && xl_is_bus && cycle_rw_q &&
         (cycle_addr_q[15:4] == 12'hC06) && (cycle_addr_q[2:0] != 3'd0);
     wire xl_usb_paddle_rd = xl_usb_status_rd && cycle_addr_q[2];
-    wire xl_usb_button_rd = xl_usb_status_rd && !cycle_addr_q[2];
+    wire xl_usb_button_rd = (xl_usb_status_rd && !cycle_addr_q[2]) ||
+        (xl_is_bus && cycle_rw_q && cycle_addr_q[15:4] == 12'hC06 &&
+         (cycle_addr_q[2:0] == 1 || cycle_addr_q[2:0] == 2) && (|usb_live_q[1:0]));
     wire xl_usb_private_rd = xl_usb_paddle_rd ||
         (xl_usb_button_rd && iiplus_buttons_zero);
     wire xl_usb_trigger = usb_joystick_enabled && xl_is_bus &&
@@ -844,7 +862,7 @@ module vtw_core_top (
     logic cycle_usb_button_q, cycle_usb_button_value_q;
     wire usb_status_bit = cycle_addr_q[2] ?
         usb_paddle_active_q[cycle_addr_q[1:0]] :
-        usb_joystick_buttons[cycle_addr_q[1:0] - 2'd1];
+        usb_buttons[cycle_addr_q[1:0] - 2'd1];
 
     // Same native-cycle calibration as onee_motherboard_io. The maximum
     // reload is 2809, so each timer needs only twelve bits.
@@ -868,9 +886,7 @@ module vtw_core_top (
         .selector   (cycle_addr_q[3:0]),
         .sss        (vsss),
         .vbl_bar    (~status_video_vbl),
-        // The physical-host shortcut has no keyboard-latch input. Keep its
-        // prior low-bit behavior; ONE//e supplies its real key code.
-        .low_bits   (7'b0000000),
+        .low_bits   ((usb_key_owned || last_usb_q) ? usb_code_q : 7'd0),
         .status_byte(status_byte)
     );
     /* RamWorks banks 2..255: CACHE-routed decodes with no shadow backing
@@ -1166,7 +1182,7 @@ module vtw_core_top (
 
     // ARM request latch (single outstanding, resp mirrors engine's).
     always_ff @(posedge clk) begin
-        if (!rstn) begin
+        if (!rstn || !enable || !ab_read.res) begin
             arm_pending_q    <= 1'b0;
             arm_addr_q       <= '0;
             arm_rw_q         <= 1'b1;
@@ -2228,6 +2244,55 @@ module vtw_core_top (
     // other completion logic out of the paddle counters.
     wire core_en_dead = core_res_n && !pause && !rw_hold_q &&
                         d2_time_ready && complete_dead;
+    // A physical key already read by the CPU keeps priority until $C010.
+    // Freeze its case across repeated polls even if USB Shift changes.
+    wire physical_lower = physical_key_q ? physical_lower_q : usb_live_q[3];
+    wire lower_letter = host_is_iiplus && physical_lower &&
+        eng_resp_rdata[6:0] >= 7'h41 && eng_resp_rdata[6:0] <= 7'h5A;
+    wire [6:0] physical_code = eng_resp_rdata[6:0] | {1'b0, lower_letter, 5'b0};
+    always_ff @(posedge clk) begin
+        if (!rstn || !enable || !core_run || !ab_read.res || virtual_motherboard) begin
+            usb_code_q <= '0;
+            usb_live_q <= '0;
+            usb_keyboard_pending <= 1'b0;
+            physical_key_q <= 1'b0;
+            physical_lower_q <= 1'b0;
+            last_usb_q <= 1'b0;
+            cycle_usb_button_q <= 1'b0;
+            cycle_usb_button_value_q <= 1'b0;
+        end else begin
+            if (!usb_joystick_enabled && !(|usb_live_q[1:0]))
+                cycle_usb_button_q <= 1'b0;
+            if (xstate_q == X_ROUTE) begin
+                cycle_usb_button_q <= xl_usb_button_rd && !iiplus_buttons_zero;
+                cycle_usb_button_value_q <= usb_status_bit;
+                if (keyboard_clear) begin
+                    physical_key_q <= 1'b0;
+                    if (usb_key_owned) begin
+                        usb_keyboard_pending <= 1'b0;
+                        last_usb_q <= 1'b1;
+                    end
+                end
+            end
+            if (xstate_q == X_BUS && eng_resp_valid && !video_sync_active &&
+                keyboard_read && eng_resp_rdata[7]) begin
+                physical_key_q <= 1'b1;
+                physical_lower_q <= physical_lower;
+                last_usb_q <= 1'b0;
+            end
+            if (usb_keyboard_write) begin
+                usb_live_q <= usb_keyboard_word[11:8];
+                if (usb_keyboard_word[15]) begin
+                    usb_keyboard_pending <= 1'b0;
+                    last_usb_q <= 1'b0;
+                end else if (usb_keyboard_word[7]) begin
+                    usb_code_q <= usb_keyboard_word[6:0];
+                    usb_keyboard_pending <= 1'b1;
+                end
+            end
+        end
+    end
+
     wire usb_paddle_trigger = usb_joystick_enabled &&
         (((xstate_q == X_DEAD) && cycle_usb_trigger_q && core_en_dead) ||
          ((xstate_q == X_BUS) && cycle_addr_q[15:4] == 12'hC07 &&
@@ -2240,18 +2305,13 @@ module vtw_core_top (
             usb_paddle_poll_q <= 1'b0;
             cycle_usb_native_q <= 1'b0;
             cycle_usb_trigger_q <= 1'b0;
-            cycle_usb_button_q <= 1'b0;
-            cycle_usb_button_value_q <= 1'b0;
         end else begin
             if (xstate_q == X_CAPTURE) begin
                 cycle_usb_native_q <= 1'b0;
                 cycle_usb_trigger_q <= 1'b0;
-                cycle_usb_button_q <= 1'b0;
             end else if (xstate_q == X_ROUTE) begin
                 cycle_usb_native_q <= xl_usb_paddle_rd || xl_usb_trigger;
                 cycle_usb_trigger_q <= xl_usb_trigger;
-                cycle_usb_button_q <= xl_usb_button_rd && !iiplus_buttons_zero;
-                cycle_usb_button_value_q <= usb_status_bit;
             end
             if (!(|usb_paddle_active_q)) usb_paddle_poll_q <= 1'b0;
             if (((xstate_q == X_ROUTE) && xl_usb_paddle_rd &&
@@ -2812,6 +2872,10 @@ module vtw_core_top (
                             private_d2_q    <= 1'b0;
                             xstate_q        <= X_SP_ISSUE;
                         end
+                        else if (usb_key_access) begin
+                            core_data_in_q <= {keyboard_read || usb_live_q[2], usb_code_q};
+                            xstate_q <= X_DEAD;
+                        end
                         else if (xl_c01x_rd) begin
                             core_data_in_q <= status_byte;
                             status_vbl_data_phase_q <=
@@ -2947,7 +3011,14 @@ module vtw_core_top (
                          * The physical bus cycle still performed any side
                          * effect. The BRAM read was issued at data_en one
                          * fabric clock before this response is observed. */
-                        if (cycle_usb_button_q) begin
+                        if (!virtual_motherboard && keyboard_read) begin
+                            core_data_in_q <= !eng_resp_rdata[7] && last_usb_q ?
+                                {1'b0, usb_code_q} : {eng_resp_rdata[7], physical_code};
+                        end else if (!virtual_motherboard && keyboard_clear &&
+                                     (last_usb_q || usb_live_q[2])) begin
+                            core_data_in_q <= {usb_live_q[2] | (!host_is_iiplus && eng_resp_rdata[7]),
+                                               last_usb_q ? usb_code_q : eng_resp_rdata[6:0]};
+                        end else if (cycle_usb_button_q) begin
                             // Preserve physical joystick/Apple-key input
                             // and floating low bits on hosts without the
                             // II+ forced-zero policy. USB adds pressed bits.

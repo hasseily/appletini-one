@@ -13,6 +13,10 @@ module tb_vtw_usb_joystick;
     logic host_is_iiplus = 0;
     logic virtual_motherboard = 0;
     logic iiplus_buttons_zero = 0;
+    logic usb_keyboard_write = 0;
+    logic [15:0] usb_keyboard_word = 0;
+    logic [7:0] physical_key = 8'h35;
+    wire usb_keyboard_pending;
     logic usb_joystick_active = 0;
     logic [2:0] usb_joystick_buttons = 0;
     logic [31:0] usb_joystick_paddles = 32'h80808080;
@@ -124,6 +128,7 @@ module tb_vtw_usb_joystick;
         .data_drive_value_in(virtual_motherboard ? ab_read.data : vtw_ab_write.wr_data),
         .dbg_clear(1'b0),
         .iiplus_buttons_zero(iiplus_buttons_zero),
+        .usb_keyboard_write, .usb_keyboard_word, .usb_keyboard_pending,
         .usb_joystick_active(usb_joystick_active), .usb_joystick_buttons(usb_joystick_buttons),
         .usb_joystick_paddles(usb_joystick_paddles),
         .slow_region_en(sd_region_en),
@@ -178,6 +183,7 @@ module tb_vtw_usb_joystick;
     logic [7:0] mb_rdata;
     always_comb begin
         mb_rdata = 8'h35;
+        if (apple_addr_pin[15:4] == 12'hC00) mb_rdata = physical_key;
         if (apple_addr_pin[15:4] == 12'hC06)
             mb_rdata = {physical_status[apple_addr_pin[2:0]], 7'h35};
     end
@@ -298,6 +304,57 @@ module tb_vtw_usb_joystick;
             @(posedge clk); #1ps; guard++;
         end
         check(marker_count[index] == 1, $sformatf("marker %0d missing or repeated", index));
+    endtask
+
+    task automatic keyboard_write(input logic [15:0] word);
+        @(negedge clk); usb_keyboard_word = word; usb_keyboard_write = 1;
+        @(negedge clk); usb_keyboard_write = 0;
+    endtask
+
+    task automatic keyboard_case(input bit plus);
+        begin_program(2'd2);
+        host_is_iiplus = plus;
+        iiplus_buttons_zero = plus;
+        usb_joystick_active = 0;
+        physical_status = 8'h10;
+        save_read(16'hC000, 0);
+        save_read(16'hC000, 1);
+        save_read(16'hC010, 2);
+        save_read(16'hC000, 3);
+        save_read(16'hC061, 4);
+        save_read(16'hC062, 5);
+        save_read(16'hC064, 6);
+        save_read(16'hC000, 7);
+        save_read(16'hC000, 8);
+        save_read(16'hC010, 9);
+        save_read(16'hC000, 10);
+        absolute(8'h8D, 16'hC010);
+        save_read(16'hC000, 11);
+        halt_loop();
+        start_program();
+        keyboard_write(16'h0F8B); // up arrow, both Apples, key down, lowercase
+        wait_marker(3);
+        check(marker_value[0] == 8'h8B && marker_value[1] == 8'h8B &&
+              marker_value[2] == 8'h8B && marker_value[3] == 8'h0B &&
+              !usb_keyboard_pending, "USB strobe/ack or retained code");
+        check(physical_reads[8'h10] == 0, "USB ack cleared physical strobe");
+        physical_key = 8'hC1;
+        wait_marker(7);
+        check(marker_value[4][7] && marker_value[5][7] && marker_value[6][7] &&
+              physical_reads[8'h64] == 1, "USB Apples changed paddle ownership");
+        keyboard_write(16'h0095); // new right arrow while CPU owns a physical A
+        wait_marker(9);
+        check(marker_value[7] == (plus ? 8'hE1 : 8'hC1) &&
+              marker_value[8] == marker_value[7] && usb_keyboard_pending,
+              "physical strobe lost priority or changed case");
+        physical_key = 8'h35;
+        wait_marker(11);
+        check(marker_value[10] == 8'h95 && marker_value[11] == 8'h15 &&
+              !usb_keyboard_pending, "physical ack lost queued arrow");
+        keyboard_write(16'h0188);
+        res_drive_low = 1;
+        #5us;
+        check(!usb_keyboard_pending && dut.usb_live_q == 0, "RESET left USB input held");
     endtask
 
     task automatic status_case(input integer kind);
@@ -574,6 +631,8 @@ module tb_vtw_usb_joystick;
 
     integer measured[0:3];
     initial begin
+        keyboard_case(1);
+        keyboard_case(0);
         for (int i = 0; i < 6; i++) status_case(i);
         for (int i = 0; i < 4; i++) measurement_case(2'(i), measured[i]);
         for (int i = 1; i < 4; i++)

@@ -18,6 +18,7 @@
 // routes, and the 1 MHz lock paces the core to one cycle per Apple cycle.
 
 module tb_vtw_system #(
+    parameter bit MENU_REBOOT = 1'b0,
     parameter bit BOARD_B1 = 1'b0,
     parameter logic [2:0] CONNECTOR = 3'd7
 );
@@ -25,6 +26,10 @@ module tb_vtw_system #(
     timeunit 1ns;
     timeprecision 1ps;
 
+    logic enable = 0;
+    logic arm_issue = 0;
+    logic [15:0] arm_target = 0;
+    wire arm_done;
     logic clk = 0;
     always #3.75 clk = ~clk;   // 133.333 MHz
 
@@ -91,8 +96,8 @@ module tb_vtw_system #(
         .physical_irq_allowed(1'b1),
         .gs_m2_qualify(1'b0),
         .m2sel_active_high(1'b0),
-        .host_is_iiplus(1'b0),
-        .iiplus_dma_refresh_active(1'b0),
+        .host_is_iiplus(MENU_REBOOT),
+        .iiplus_dma_refresh_active(MENU_REBOOT && enable),
         .board_b1_valid(BOARD_B1),
         .board_is_b1(BOARD_B1),
         .apple_iosel_n_pin(!(apple_addr_pin[15:8] == {5'b11000, CONNECTOR})),
@@ -130,7 +135,6 @@ module tb_vtw_system #(
         .ab_write(ab_write)
     );
 
-    logic        enable = 0;
     logic        core_run = 0;
     logic        tb_assert_res = 0;
     logic [1:0]  speed_mode = 2'd0;
@@ -233,7 +237,7 @@ module tb_vtw_system #(
         .cpu_clock_source(clk), .clk(clk),
         .rstn(rstn),
         .enable(enable),
-        .host_is_iiplus(1'b0),
+        .host_is_iiplus(MENU_REBOOT),
         .virtual_motherboard(1'b0), .cpu_65c02(1'b1),
         .core_run(core_run),
         .pause(1'b0),
@@ -291,12 +295,12 @@ module tb_vtw_system #(
         .sh_we(sh_we),
         .sh_wdata(sh_wdata),
         .sh_rdata(sh_rdata),
-        .arm_req_valid(1'b0),
-        .arm_req_addr('0),
-        .arm_req_rw(1'b1),
+        .arm_req_valid(arm_issue),
+        .arm_req_addr(arm_target),
+        .arm_req_rw(!MENU_REBOOT),
         .arm_req_wdata('0),
         .arm_req_busy(),
-        .arm_resp_valid(),
+        .arm_resp_valid(arm_done),
         .arm_resp_rdata(),
         .arm_post_we(arm_post_we),
         .arm_post_addr(arm_post_addr),
@@ -571,9 +575,20 @@ module tb_vtw_system #(
 
     /* Acquisition must start during PHI1. B1 can release asynchronously
      * when reset revokes permission, and the bus can rise later. */
+    realtime refresh_start = 0;
     always @(apple_dma_pin) begin
         if (rstn) begin
-            if (!BOARD_B1 || apple_dma_pin === 1'b0)
+            // A3 pulses /DMA high for four fabric clocks on a II+ only.
+            // Distinguish that refresh from a change of bus ownership.
+            if (MENU_REBOOT && !BOARD_B1 && phi0 && wrapper_i.apple_dma_requested) begin
+                if (apple_dma_pin) begin
+                    check(wrapper_i.dma_rearm_release_q, "unexpected /DMA release");
+                    refresh_start = $realtime;
+                end else begin
+                    check($realtime - refresh_start == 30.0, "II+ /DMA refresh width");
+                    refresh_start = 0;
+                end
+            end else if (!BOARD_B1 || apple_dma_pin === 1'b0)
                 check(phi0 === 1'b0, "/DMA transition outside PHI1");
             if (BOARD_B1 && apple_dma_pin === 1'b0)
                 check(dmao_enable === 1'b0, "DMA asserted before the grant was blocked");
@@ -860,10 +875,50 @@ module tb_vtw_system #(
         end
     end
 
+    task automatic clear_warm_byte(input logic [15:0] address);
+        @(negedge clk); arm_target = address; arm_issue = 1;
+        @(negedge clk); arm_issue = 0;
+        wait (arm_done === 1'b1);
+        @(negedge clk);
+    endtask
+
+    task automatic native_reboot;
+        mb_ram[16'h03F2] = 8'h12;
+        mb_ram[16'h03F3] = 8'h20;
+        mb_ram[16'h03F4] = 8'h85;
+        #10us;
+        res_drive_low = 0;
+        #20us;
+        check(apple_dma_pin && ab_read.res, "native CPU starts on the bus");
+        enable = 1;
+        wait (bus_owned === 1'b1);
+        #8us;
+        clear_warm_byte(16'h03F3);
+        clear_warm_byte(16'h03F4);
+        #3us;
+        check(mb_ram[16'h03F2] === 8'h12 && mb_ram[16'h03F3] === 0 &&
+              mb_ram[16'h03F4] === 0 && wrecs.size() == 2, "warm vector invalidated");
+        tb_assert_res = 1;
+        wait (ab_read.res === 1'b0);
+        #5us;
+        enable = 0;
+        #15us;
+        check(apple_dma_pin && !tini_addr_dir_pin && !apple_res_pin,
+              "DMA and address pins released under RESET");
+        tb_assert_res = 0;
+        #15us;
+        check(ab_read.res && apple_dma_pin && wrecs.size() == 2 &&
+              !core_run && cnt_core_cycles == 0, "native CPU alone resumes");
+        check(refresh_start == 0, "no incomplete refresh");
+        if (fails == 0) $display("II+ MENU REBOOT PASS B1=%b", BOARD_B1);
+        $finish;
+    endtask
+
     initial begin
         repeat (20) @(posedge clk);
         rstn = 1;
 
+        if (MENU_REBOOT) native_reboot();
         load_program();
 
         /* Session start with the Apple still in reset: the engine must NOT
@@ -1567,4 +1622,12 @@ endmodule
 
 module tb_vtw_system_b1;
     tb_vtw_system #(.BOARD_B1(1'b1)) system_bench();
+endmodule
+
+module tb_vtw_native_reboot;
+    tb_vtw_system #(.MENU_REBOOT(1'b1)) system_bench();
+endmodule
+
+module tb_vtw_native_reboot_b1;
+    tb_vtw_system #(.MENU_REBOOT(1'b1), .BOARD_B1(1'b1)) system_bench();
 endmodule

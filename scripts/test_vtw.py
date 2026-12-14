@@ -232,7 +232,8 @@ def static_checks() -> None:
             "if (machine_is_iiplus)" in top and
             "else if (machine_identity_legacy)" in top and
             "vtw_machine_ok_q       <= 1'b1;" in top and
-            "(!physical_bus_isolate && vtw_machine_ok_q)" in top and
+            "onee_vtw_q <= onee_pad_next;" in top and
+            "(!onee_vtw_q && vtw_machine_ok_q)" in top and
             "onee_enable_effective ||" in top,
             "vTW enable must latch the direct PL machine verdict while also "
             "allowing a guarded virtual //e session")

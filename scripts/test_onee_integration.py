@@ -78,9 +78,18 @@ def static_checks() -> None:
         ".LOCAL_PAD_ISOLATION(1'b1)" in apple_top,
         "pad copies must take next state on the same edge and keep immediate inhibits",
     )
+    copies = re.search(
+        r"always_ff @\(posedge clk\) begin\s+onee_request_q <= onee_request_next;(.*?)\bend\b",
+        apple_top, re.S,
+    )
+    for dest in ("addr", "data", "dma", "rdy", "bus", "vtw"):
+        require(
+            f'(* DONT_TOUCH = "TRUE" *) logic onee_{dest}_q = 1\'b0;' in apple_top and
+            copies and f"onee_{dest}_q <= onee_pad_next;" in copies.group(1),
+            f"missing same-edge isolation register for {dest}",
+        )
     for pad in ("addr", "data", "dma", "rdy"):
         require(
-            f"onee_{pad}_q <= onee_pad_next;" in apple_top and
             re.search(rf"{pad}_isolate\s*= onee_{pad}_q\s*\|\| pad_inhibit;", apple_top) and
             (pad == "rdy" or (f".pad_{pad}_isolate({pad}_isolate)" in apple_top and
                                f"LOCAL_PAD_ISOLATION ? pad_{pad}_isolate" in wrapper)),
@@ -174,6 +183,7 @@ def static_checks() -> None:
     require(
         ".ab_read(physical_ab_read)" in apple_top and
         ".physical_bus_isolate(physical_bus_output_isolate)" in apple_top and
+        "physical_bus_output_isolate = onee_bus_q || pad_inhibit;" in apple_top and
         "physical_bus_fault_isolate = physical_bus_isolate ||" in apple_top,
         "physical wrapper must remain separate and receive the direct kill",
     )
@@ -184,7 +194,8 @@ def static_checks() -> None:
     )
     require(
         "onee_enable_effective ||" in apple_top and
-        "(!physical_bus_isolate && vtw_machine_ok_q)" in apple_top and
+        "(!vtw_machine_ok_q && !onee_vtw_q)" in apple_top and
+        "(!onee_vtw_q && vtw_machine_ok_q)" in apple_top and
         ".host_is_iiplus(vtw_host_is_iiplus_eff)" in apple_top,
         "vTW must run as a virtual //e without bypassing the host safety gate",
     )

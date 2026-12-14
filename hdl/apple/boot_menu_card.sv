@@ -13,6 +13,8 @@ module boot_menu_card (
     input  logic                    accelerator_owns_bus,
     input  logic                    gs_vtw_available = 1'b0,
     input  logic                    gs_vtw_busy = 1'b0,
+    output logic [1:0]              gs_ram_mode,
+    output logic                    gs_private_video,
     output logic                    gs_vtw_launch,
     input  globals::AppleBus_read   ab_read,
     input  globals::SoftSwitchState sss,
@@ -491,6 +493,8 @@ module boot_menu_card (
             slot7_mode_q <= SLOT_MODE_BOOTMENU;
             handoff_mode_q <= SLOT7_HANDOFF_SMARTPORT;
             gs_enabled_q <= 0;
+            gs_ram_mode <= 0;
+            gs_private_video <= 0;
             gs_redirect_q <= 0;
             gs_takeover_q <= 0;
             handoff_pending_q <= 1'b0;
@@ -882,7 +886,11 @@ module boot_menu_card (
                         handoff_pending_q <= 1'b0;
                         oa_window_q <= 1'b0;
                     end
-                    BM_REG_GS_VTW: if (as_common.wstrb[0]) gs_enabled_q <= as_common.wdata[0];
+                    BM_REG_GS_VTW: if (as_common.wstrb[0]) begin
+                        gs_enabled_q <= as_common.wdata[0];
+                        gs_ram_mode <= as_common.wdata[4:3] == 3 ? 0 : as_common.wdata[4:3];
+                        gs_private_video <= as_common.wdata[6];
+                    end
                     BM_REG_TIMEOUT_TICKS: begin
                         timeout_ticks_q <= globals::apply_wstrb(
                             timeout_ticks_q,
@@ -914,7 +922,8 @@ module boot_menu_card (
             BM_REG_REBOOT: as_client.rdata = allow_reboot ?
                 (32'h424F4F54 | {31'd0, !ab_read.res &&
                     slot7_mode_q == SLOT_MODE_BOOTMENU && !handoff_pending_q}) : 32'd0;
-            BM_REG_GS_VTW: as_client.rdata = {8'h47, 21'd0, gs_vtw_available, gs_vtw_busy, gs_enabled_q};
+            BM_REG_GS_VTW: as_client.rdata = {8'h47, 17'd0, gs_private_video, 1'b1, gs_ram_mode,
+                                              gs_vtw_available, gs_vtw_busy, gs_enabled_q};
             BM_REG_STATUS:        as_client.rdata = status_word;
             BM_REG_TIMEOUT_TICKS: as_client.rdata = timeout_ticks_q;
             BM_REG_KEYDATA:       as_client.rdata = keydata_word;

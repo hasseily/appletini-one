@@ -457,11 +457,24 @@ module tb_boot_menu_iigs_policy;
         open_boot_window();
         apple_command(8'h24); apple_command(8'h27); apple_command(8'h80);
         ps_write(8'h07,32'h00020078); // GS page byte 0: SEI
+        as_common.araddr = 8'h08;
+        @(posedge clk);
+        #1;
+        check(as_if.rdata == 32'h47000020, "default uses motherboard RAM with mirroring");
+        ps_write(8'h08,32'h19);
+        #1;
+        check(as_if.rdata == 32'h47000021, "reserved RAM mode uses motherboard");
+        ps_write(8'h08,32'h09);
+        #1;
+        check(as_if.rdata == 32'h47000029, "8 MB and mirrored video");
         ps_write(8'h08,1);
         apple_command(8'h02);
         read_launch(16'hCA01,1,8'hC6); // A3 still boots the selected disk
         read_launch(16'hCB00,0,0);
         gs_b1=1;
+        ps_write(8'h08,32'h51);
+        #1;
+        check(as_if.rdata == 32'h47000075, "B1 selects 14 MB and private video");
         read_launch(16'hCA01,1,8'hCA);
         sss.io_select=0;
         read_launch(16'hCB00,0,0);

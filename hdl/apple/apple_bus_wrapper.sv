@@ -30,6 +30,9 @@ module apple_bus_wrapper #(
     output logic                  res_filtered_out,
     // Same phase as data_en, including cycles unselected by /M2SEL.
     output logic                  data_tick_out,
+    // Dedicated reply tap for consecutive IIgs DMA cycles.
+    output wire                   gs_reply_tick,
+    output wire [7:0]             gs_reply_data,
     output logic [31:0]           dbg_lost_cycle_count,
 
     /* Bus-capture forensics (II+ ghost-write investigation). Saturating
@@ -162,6 +165,11 @@ module apple_bus_wrapper #(
      * whose assert deadline falls mid-PHI1. */
     localparam int TAP_ADDR_SNAP_LATE   = 8;
     localparam int TAP_DATA_SNAP        = 59; // sample data from bus
+    // Table 8-11 gives 125 ns of DMA read setup. Including the PHI0
+    // filter, tap 47 sees the input about 390 ns after the rise. This
+    // leaves time for both CPU FIFOs before the next address change.
+    // Keep the late data strobe for card effects and ordinary reads.
+    localparam int TAP_GS_REPLY         = 47;
     /* II+ IRQ re-arm: release the otherwise level-low IRQ for four fabric
      * clocks (~30 ns), then reassert at the hardware-proven falling-edge
      * point. This gives the translator enough recovery time while keeping its
@@ -371,6 +379,8 @@ module apple_bus_wrapper #(
     wire data_phase_emit         = data_pipe[TAP_DATA_EMIT];
     wire addr_phase_snap_late    = data_pipe[TAP_ADDR_SNAP_LATE];
     wire data_phase_snap_bus     = data_pipe[TAP_DATA_SNAP];
+    assign gs_reply_tick = data_pipe[TAP_GS_REPLY];
+    assign gs_reply_data = data_clean;
     wire addr_phase_drive        = addr_pipe[TAP_DRIVE_ADDR];
 
     // Same conditions as the ab_read_r load chain below.

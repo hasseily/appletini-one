@@ -19,6 +19,7 @@ module tb_apple_gs_dma_probe;
     logic go = 0;
     logic scratch = 0, drop_write = 0, slow_bank = 0, skip_sample = 0;
     logic boot_mode = 0, boot_run = 0;
+    logic virtual_disk_spinning = 0;
     wire scratch_cycle, write_attempted;
     logic [2:0] diag = 0;
     wire [2:0] active_mode;
@@ -117,6 +118,7 @@ module tb_apple_gs_dma_probe;
     end
     apple_gs_dma_probe probe (
         .clk(clk), .rstn(rstn), .allowed(gs_allowed), .ab_read(ab_read),
+        .virtual_disk_spinning,
         .data_tick(data_tick && !(skip_sample && addr == 16'h0347)),
         .ab_write(probe_write), .go(go), .mode(scratch ? 3'd1 : diag),
         .active_mode(active_mode), .scratch_data(scratch_data),
@@ -290,6 +292,17 @@ module tb_apple_gs_dma_probe;
         end
     endtask
 
+    task automatic denied(input logic [15:0] a, input logic [5:0] n,
+                          input logic [2:0] reason);
+        int before_count;
+        before_count = seen_count;
+        start(a,n);
+        finish();
+        if (error !== reason || done_count != 0 || seen_count != before_count ||
+            dma_low || addr_dir || probe_write.assert_dma)
+            $fatal(1,"unsafe request %h length %d, error %d",a,n,error);
+    endtask
+
     task automatic scratch_test(input logic [2:0] expected_error, input int expected_writes);
         int before_writes, before_windows;
         before_writes = writes;
@@ -374,24 +387,58 @@ module tb_apple_gs_dma_probe;
         repeat (3) @(posedge phi0);
         if (dma_low || addr_dir) $fatal(1, "the IIgs permission let another master drive");
         seen_count = 0;
-        start(16'hBFFE, 6'd4);
+        denied(16'hBFFE,4,4);
+        denied(16'hC0D8,32,4);
+        denied(16'hC0E9,1,4);
+        denied(16'hCFFF,1,4);
+        denied(16'hFFFF,2,4);
+        virtual_disk_spinning = 1;
+        denied(16'h0800,32,1);
+        virtual_disk_spinning = 0;
+        cpu_addr = 16'hC0E9;
+        repeat (2) @(negedge phi0);
+        cpu_addr = 16'h0800;
+        denied(16'h0800,32,1);
+        cpu_addr = 16'hC0E8;
+        repeat (2) @(negedge phi0);
+        cpu_addr = 16'h0800;
+        // A request already waiting for the grant must also give up.
+        grant = 0;
+        start(16'h0800,32);
+        repeat (2) @(negedge phi0);
+        cpu_addr = 16'hC0EF;
+        finish();
+        if (error != 1 || dma_low || addr_dir || seen_count != 0)
+            $fatal(1,"missed disk access while waiting for grant");
+        grant = 1;
+        cpu_addr = 16'hC0EE;
+        repeat (2) @(negedge phi0);
+        cpu_addr = 16'h1234;
+        $display("PASS probe range, motor, Q7 and pending grant guards");
+        start(16'hBFFC, 6'd4);
         finish();
         if (error != 3'd0 || done_count != 6'd4) $fatal(1, "read failed, error %0d", error);
-        if (seen_count != 6 || seen[0] != 16'hFFFF || seen[1] != 16'hBFFE ||
-            seen[2] != 16'hBFFF || seen[3] != 16'hC000 || seen[4] != 16'hC001 ||
+        if (seen_count != 6 || seen[0] != 16'hFFFF || seen[1] != 16'hBFFC ||
+            seen[2] != 16'hBFFD || seen[3] != 16'hBFFE || seen[4] != 16'hBFFF ||
             seen[5] != 16'hFFFF)
             $fatal(1, "wrong address sequence, %0d cycles", seen_count);
         for (int i = 0; i < 4; i++) begin
             logic [15:0] a;
-            a = 16'hBFFE + 16'(i);
+            a = 16'hBFFC + 16'(i);
             read_index = 5'(i);
             #1;
             if (read_sample[7:0] !== (a[7:0] ^ a[15:8] ^ 8'h5A))
                 $fatal(1, "byte %0d read %02x", i, read_sample[7:0]);
-            // /M2SEL is high for RAM and low for the I/O page.
-            if (read_sample[8] !== (i < 2))
+            if (read_sample[8] !== 1'b1)
                 $fatal(1, "/M2SEL sample %0d wrong", i);
         end
+        slow_bank = 1;
+        start(16'h0800,1);
+        finish();
+        read_index = 0;
+        #1;
+        if (read_sample[8] !== 1'b0) $fatal(1,"slow RAM /M2SEL high");
+        slow_bank = 0;
         quiet("after read");
 
         // 3. A full 32-byte read, then a second one straight after.

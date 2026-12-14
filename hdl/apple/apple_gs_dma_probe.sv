@@ -33,6 +33,7 @@ module apple_gs_dma_probe #(
     input  logic clk, rstn, allowed,
     input  globals::AppleBus_read ab_read,
     input  logic data_tick,
+    input  logic virtual_disk_spinning = 1'b0,
     output globals::AppleBus_write ab_write,
     input  logic        go,
     input  logic [2:0]  mode,
@@ -134,6 +135,30 @@ module apple_gs_dma_probe #(
     (* ram_style = "distributed" *) logic [9:0] samples [0:31];
     wire phi0_fell = phi0_q && !ab_read.phi0;
     wire phi0_rose = !phi0_q && ab_read.phi0;
+    // A read can change controller state. Check the whole range before
+    // requesting the bus, including a crossing into I/O or past $FFFF.
+    wire [16:0] end_addr = {1'b0,start_addr} + {11'd0,count};
+    wire unsafe_read = (start_addr < 16'hD000 && end_addr > 17'h0C000) ||
+                       end_addr > 17'h10000;
+    // Observe the motherboard IWM even when Appletini does not own slot 6.
+    // A switch during acquisition cancels the request before /DMA falls.
+    logic disk_motor, disk_write;
+    wire disk_access = ab_read.serve_en && !ab_read.m2sel && ab_read.addr[15:4] == 12'hC0E;
+    wire disk_busy = disk_access || disk_motor || disk_write || virtual_disk_spinning;
+    always_ff @(posedge clk) begin
+        if (!rstn || !ab_read.res) begin
+            disk_motor <= 0;
+            disk_write <= 0;
+        end else if (disk_access) begin
+            case (ab_read.addr[3:0])
+                4'h9: disk_motor <= 1;
+                4'h8: begin disk_motor <= 0; disk_write <= 0; end
+                4'hF: disk_write <= 1;
+                4'hE: disk_write <= 0;
+                default: ;
+            endcase
+        end
+    end
     wire slow_poll = ab_read.serve_en && !ab_read.m2sel && ab_read.rw &&
                      ab_read.addr == 16'hC000;
     wire sample_ok = ab_read.m2sel && ab_read.rw && ab_read.addr == addr_q;
@@ -203,9 +228,10 @@ module apple_gs_dma_probe #(
                     aux_store_q <= 0;
                     aux_fetch_q <= 0;
                     done <= 1;
-                    if (!allowed) begin
+                    if (!allowed || disk_busy) begin
                         error <= ERR_DENIED;
                     end else if (count == 0 || count > 32 || mode > BANKCPU ||
+                        (mode == PEEK && unsafe_read) ||
                         ((mode == SCRATCH || mode == BANK) &&
                          (start_addr != 16'h0340 || count != 9)) ||
                         ((mode == BLOCK || mode == HANDOFF || mode == CPU || mode == BANKCPU) &&
@@ -488,13 +514,14 @@ module apple_gs_dma_probe #(
                 end
             endcase
             if (state_q != IDLE && state_q != RELEASE &&
-                (!allowed || (dma_q && ab_read.b1_dma_abort))) begin
+                (!allowed || (state_q == REQUEST && disk_busy) ||
+                 (dma_q && ab_read.b1_dma_abort))) begin
                 drive_q <= 0;
                 dma_q <= 0;
                 scratch_cycle <= 0;
                 cpu_run <= 0;
                 cpu_ack <= 0;
-                error <= allowed ? ERR_ABORT : ERR_DENIED;
+                error <= allowed && !disk_busy ? ERR_ABORT : ERR_DENIED;
                 state_q <= RELEASE;
             end
         end

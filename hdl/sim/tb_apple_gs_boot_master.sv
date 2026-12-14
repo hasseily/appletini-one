@@ -11,6 +11,7 @@ module tb_apple_gs_boot_master;
     globals::AppleBus_read bus_in;
     globals::AppleBus_write bus_out, normal_bus;
     wire run, ack, busy, finished, valid, active, rw, vpa, vda, vector_n, write_cycle;
+    wire disk_timing;
     wire [23:0] address, host_address;
     wire [7:0] wdata, rdata, write_data, host_wdata;
     wire [31:0] status, last_fetch, transfers;
@@ -47,7 +48,7 @@ module tb_apple_gs_boot_master;
     logic [15:0] sp_base;
     logic [7:0] sp_status=0;
     logic sp_start=0;
-    bit pio, fault;
+    bit pio, fault, floppy, native_floppy;
     int sp_bytes, sp_bursts, sp_commits;
     time disk_start, dma_start;
     wire sp_request, sp_grant, sp_zero, sp_copy, sp_busy, sp_finished, sp_step, sp_success, sp_write;
@@ -98,7 +99,8 @@ module tb_apple_gs_boot_master;
         if (!real_rom && !owns && host_address[23:7]==17'h00196)
             native_data=gs_slot[host_address[6:0]];
         if (!owns && host_address==24'h00FFFC) native_data=0;
-        if (!owns && host_address==24'h00FFFD) native_data=real_rom ? 8'h20 : 8'hCB;
+        if (!owns && host_address==24'h00FFFD)
+            native_data=native_floppy ? 8'h08 : real_rom ? 8'h20 : 8'hCB;
         bus_in='0;
         bus_in.phi0=phi;
         bus_in.res=reset_n;
@@ -126,12 +128,15 @@ module tb_apple_gs_boot_master;
         .enable(1'b0), .core_run(1'b0), .cpu_65c02(1'b0), .virtual_motherboard(1'b0),
         .pause(1'b0), .assert_apple_res(1'b0), .host_is_iiplus(1'b0),
         .ab_read(bus_in), .ab_write(normal_bus), .gs_test_run(run), .gs_boot_run(run),
+        .gs_disk_timing(disk_timing),
         .gs_vector_n(vector_n), .gs_test_valid(valid), .gs_test_addr(address),
         .gs_test_wdata(wdata), .gs_test_rw(rw), .gs_test_vda(vda),
         .gs_test_vpa(vpa), .gs_test_active(active), .gs_test_ack(ack), .gs_test_rdata(rdata)
     );
     apple_gs_boot_master dut (
         .clk(clk), .rstn(reset_n), .start(start), .stop(stop), .allowed(allowed),
+        .disk_tick(phase==period-12), .disk_data(memory_data),
+        .external_disk(1'b0), .disk_timing,
         .bus_in(bus_in), .data_tick(phase==period-2), .slot_reply(slot), .slot_data(reply),
         .sp_request, .sp_copy, .sp_finished, .sp_write, .sp_grant, .sp_zero,
         .sp_addr(sp_bus.wr_addr), .sp_wdata,
@@ -290,7 +295,48 @@ module tb_apple_gs_boot_master;
         @(negedge clk); start=1;
         @(negedge clk); start=0;
     endtask
+    // Count actual writes on the motherboard bus. The guest can finish
+    // 32 cycles while the controller sees a much longer interval.
+    task automatic check_floppy;
+        int writes, previous, shifts, mode_changes;
+        bit drive35;
+        logic [7:0] expected;
+        writes=0; shifts=0; mode_changes=0; drive35=0;
+        if (!native_floppy) pulse_start();
+        for (int tick=0; tick<15000; tick++) begin
+            do @(negedge clk); while (phase!=period-1);
+            if (disk_timing && (drive35 || !owns || native_floppy))
+                $fatal(1,"unexpected timing mode or premature handback");
+            if ((owns ? bus_out.wr_addr_rw_en : host_ce && host_vda) && io) begin
+                if (!mem_rw && offset==16'hC031) begin
+                    drive35=byte_out[6];
+                    mode_changes++;
+                end
+                if (offset==16'hC0EC && mem_rw) shifts++;
+                if (offset==16'hC0ED && !mem_rw) begin
+                    expected=writes<65 ? 8'h80+writes : writes<130 ? 8'hD5 : 8'hAA;
+                    if (owns==native_floppy || disk_timing==native_floppy ||
+                        byte_out!==expected || shifts!=writes)
+                        $fatal(1,"floppy byte %0d data=%h shifts=%0d",writes,byte_out,shifts);
+                    if (writes%65 && tick-previous!=32)
+                        $fatal(1,"floppy byte %0d took %0d PHI0 cycles",writes,tick-previous);
+                    previous=tick;
+                    writes++;
+                end
+            end
+            if (main_ram[16'h0302]==8'h5A) begin
+                if (writes!=195 || shifts!=195 || disk_timing || mode_changes!=2 ||
+                    (!native_floppy && (!run || !vtw.acc_island_i.free_q)))
+                    $fatal(1,"floppy exit writes=%0d shifts=%0d timing=%b",writes,shifts,disk_timing);
+                $display("PASS GS floppy: 3 x 64 intervals of 32 PHI0 cycles, 195 bytes and release");
+                return;
+            end
+        end
+        $fatal(1,"floppy timeout status=%h fetch=%h writes=%0d",status,last_fetch,writes);
+    endtask
     initial begin
+        floppy=$test$plusargs("FLOPPY");
+        native_floppy=floppy && $test$plusargs("NATIVE");
         pio=$test$plusargs("PIO");
         fault=$test$plusargs("SP_FAULT");
         real_rom=$test$plusargs("ROM01");
@@ -321,6 +367,12 @@ module tb_apple_gs_boot_master;
         end
         repeat(30) @(negedge clk);
         reset_n=1;
+        if (floppy) begin
+            $readmemh("gs_floppy_fixture.mem",main_ram,16'h0800);
+            rom_ff[16'hFFFD]=8'h08;
+            check_floppy();
+            $finish;
+        end
         allowed=0;
         pulse_start();
         if (busy || bus_out.assert_dma) $fatal(1,"started without permission");

@@ -405,7 +405,7 @@ static void test_reg_write(uint32_t address,uint32_t value) {
         return;
     }
     if(address==BOOT_MENU_REG_GS_VTW) {
-        boot_regs[8]=(boot_regs[8]&~1U)|(value&1U);
+        boot_regs[8]=(boot_regs[8]&~0x59U)|(value&0x59U);
         return;
     }
     if(address==BOOT_MENU_REG_C8_PATCH) {
@@ -727,6 +727,22 @@ static void gs_boot(void) {
     boot_regs[8]|=4U;
     vtw_service_poll();
     assert(boot_menu_service_gs_vtw_available() && (boot_regs[8]&1U));
+    assert(!boot_menu_service_gs_ram_available());
+    boot_menu_service_set_gs_ram(GS_RAM_14MB,0);
+    assert((boot_regs[8]&0x59U)==1U);
+    boot_regs[8]|=0x20U;
+    assert(boot_menu_service_gs_ram_available());
+    boot_menu_service_set_gs_ram(GS_RAM_14MB,0);
+    assert((boot_regs[8]&0x59U)==0x51U);
+    boot_menu_service_set_gs_ram(GS_RAM_8MB,1);
+    assert((boot_regs[8]&0x59U)==9U);
+    boot_menu_service_set_gs_ram(GS_RAM_MOTHERBOARD,0);
+    assert((boot_regs[8]&0x59U)==1U);
+    boot_menu_service_set_gs_ram(GS_RAM_8MB,0);
+    vtw_service_set_enabled(0);
+    assert(!(boot_regs[8]&0x59U));
+    vtw_service_set_enabled(1);
+    assert((boot_regs[8]&0x59U)==0x49U);
     assert(g_state==VTW_ST_IDLE && !core_writes && !shadow_writes);
     card_regs[reg_index(CARD_CTRL_GS_BOOT_REG)]=0x19000009U;
     assert(vtw_service_session_active());

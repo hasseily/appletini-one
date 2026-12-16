@@ -1266,7 +1266,9 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
     const int native_gs = display_mode == APPLE_FB_DISPLAY_MODE_GS;
     const comp_viewport_t view = apple_picture_viewport(display_mode);
     const uint8_t scale = view.scale;
-    const uint8_t border_color = apple_fb_reader_border_color();
+    const uint8_t border_index = apple_fb_reader_border_color();
+    const uint32_t border_color = native_gs ? apple_video_iigs_border_bgra(border_index) :
+                                             apple_video_legacy_border_bgra(border_index);
     const uint32_t format_detail = apple_fb_reader_format_detail();
     const uint32_t mono_detail = format_detail & APPLE_FB_FORMAT_MONO_MASK;
     const int synthetic_legacy_border =
@@ -1321,8 +1323,7 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
         (const uint32_t *)(uintptr_t)comp_apple_slot_addr[slot];
     if (display_mode == APPLE_FB_DISPLAY_MODE_SHR) {
         if (s_border_enabled != 0u) {
-            const uint16_t color = fb16_from_bgra32(
-                apple_video_iigs_border_bgra(border_color));
+            const uint16_t color = fb16_from_bgra32(border_color);
 
             if (s_border_flood != 0u) {
                 draw_border_flood(fb,
@@ -1384,8 +1385,7 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
         /* A2Li weave and flip-merge frames contain only active pixels.
          * Use their published border color while leaving the captured,
          * cycle-positioned border of ordinary legacy frames untouched. */
-        const uint16_t color = fb16_from_bgra32(
-            apple_video_iigs_border_bgra(border_color));
+        const uint16_t color = fb16_from_bgra32(border_color);
         const uint8_t vertical_scale =
             (display_mode == APPLE_FB_DISPLAY_MODE_LEGACY_I) ?
                 scale : (uint8_t)(2U * scale);
@@ -1463,8 +1463,7 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
                 draw_border_flood(fb,
                                   view.border_x, view.border_y,
                                   view.border_width, view.border_height,
-                                  fb16_from_bgra32(
-                                      apple_video_iigs_border_bgra(border_color)),
+                                  fb16_from_bgra32(border_color),
                                   s_scanlines_mode, (uint8_t)(2U * scale));
             }
             src = src_base;
@@ -1487,8 +1486,7 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
                               (int)COMP_BORDER_Y_OFF,
                               (int)COMP_BORDER_WIDTH,
                               (int)COMP_BORDER_HEIGHT,
-                              fb16_from_bgra32(
-                                  apple_video_iigs_border_bgra(border_color)),
+                              fb16_from_bgra32(border_color),
                               s_scanlines_mode,
                               (uint8_t)(2U * scale));
         }
@@ -1752,7 +1750,9 @@ static void pixel_mask_stage(uint8_t slot)
 
     /* Only the free output slot is changed. Its bank stays immutable while
      * pending or scanning; the PL matches this tag to its latched FB base. */
-    REG_WRITE(FB_MASK_BANK_REG(slot, 1), frame->mode | ((uint32_t)frame->exclusion_count << 4));
+    uint32_t control = frame->mode | ((uint32_t)frame->exclusion_count << 4) |
+        ((uint32_t)frame->phase_x << 12) | ((uint32_t)frame->phase_y << 16);
+    REG_WRITE(FB_MASK_BANK_REG(slot, 1), control);
     REG_WRITE(FB_MASK_BANK_REG(slot, 2), pixel_mask_bounds(frame->viewport.x0, frame->viewport.x1));
     REG_WRITE(FB_MASK_BANK_REG(slot, 3), pixel_mask_bounds(frame->viewport.y0, frame->viewport.y1));
     for (unsigned i = 0; i < VIDEO_PIXEL_MASK_EXCLUSIONS; ++i) {
@@ -2203,12 +2203,21 @@ int compositor_tick(void)
         s_picture_rect[s_writer_idx].width = s_border_enabled ? view.border_width : view.width;
         s_picture_rect[s_writer_idx].height = s_border_enabled ? view.border_height : view.height;
         s_picture_rect[s_writer_idx].valid = 1;
-        /* Borders can extend off-screen at Max/2x. Anchor the mask to the
-         * visible clipped viewport, just as a cropped screenshot does. */
-        (void)video_pixel_mask_clip_rect(&s_pixel_mask[s_writer_idx].viewport,
+        video_pixel_mask_frame_t *mask = &s_pixel_mask[s_writer_idx];
+        (void)video_pixel_mask_clip_rect(&mask->viewport,
             s_picture_rect[s_writer_idx].x, s_picture_rect[s_writer_idx].y,
             s_picture_rect[s_writer_idx].width, s_picture_rect[s_writer_idx].height,
             COMP_OUT_WIDTH, COMP_OUT_HEIGHT);
+        mask->phase_x = mask->phase_y = 0;
+        if (s_border_enabled && s_border_flood) {
+            /* Extend the clipped border's mask backwards to screen zero.
+             * RGB and grid repeat every three dots, shadow rows every two. */
+            mask->phase_x = (3u - mask->viewport.x0 % 3u) % 3u;
+            mask->phase_y = (6u - mask->viewport.y0 % 6u) % 6u;
+            mask->viewport = (video_pixel_mask_rect_t){
+                0, COMP_OUT_WIDTH, 0, COMP_OUT_HEIGHT
+            };
+        }
         g_compositor_apple_frames_drawn++;
         s_composited_apple_seq = apple_seq;
     } else {

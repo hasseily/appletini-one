@@ -1324,7 +1324,7 @@ static void emit_border_cycle(uint32_t line, uint32_t cycle)
         const uint32_t index = cycle -
             (ATN_SCANNER_HORZ_START - ATN_BORDER_H_CYCLES);
         s_border_preroll_colors[index] =
-            apple_video_iigs_border_bgra(s_vidhd_border_color);
+            apple_video_legacy_border_bgra(s_vidhd_border_color);
         s_border_preroll_mask |= (uint8_t)(1u << index);
         return;
     }
@@ -1357,7 +1357,7 @@ static void emit_border_cycle(uint32_t line, uint32_t cycle)
         }
     }
 
-    const uint32_t color = apple_video_iigs_border_bgra(s_vidhd_border_color);
+    const uint32_t color = apple_video_legacy_border_bgra(s_vidhd_border_color);
     if (save_left != 0u) {
         s_left_border_colors[left_index] = color;
     }
@@ -3249,8 +3249,9 @@ static void gs_render_mono_cell(uint16_t bits)
     }
 }
 
-/* Both native modes share a cell grid and one bordered frame. */
-static void gs_raster_cell(uint32_t *row, uint32_t line, uint32_t cycle, uint32_t sw)
+/* Return zero for an exposed border cell on legacy lines 192..199.
+ * Its color arrives later than the mode decision. */
+static int gs_raster_cell(uint32_t *row, uint32_t line, uint32_t cycle, uint32_t sw)
 {
     const uint32_t x = cycle - ATN_SCANNER_HORZ_START;
     uint32_t *const dst = row + x * 16u;
@@ -3273,8 +3274,6 @@ static void gs_raster_cell(uint32_t *row, uint32_t line, uint32_t cycle, uint32_
         }
         s_shr_badge_family_mask |= 1u;
     } else {
-        const uint32_t border = apple_video_iigs_border_bgra(s_vidhd_border_color);
-
         if (line < ATN_SCANNER_Y_DISPLAY) {
             static uint32_t legacy[14];
             g_nVideoClockVert = (int)line;
@@ -3304,15 +3303,17 @@ static void gs_raster_cell(uint32_t *row, uint32_t line, uint32_t cycle, uint32_
             case MODE_LORES:  step_lores_crisp(sw); break;
             case MODE_DLORES: step_dlores_crisp(sw); break;
             default:
-                for (uint32_t i = 0u; i < 14u; ++i) legacy[i] = border;
-                break;
+                s_gs_previous_shr_cell = 0u;
+                return 0;
             }
             for (uint32_t i = 0u; i < 16u; ++i) dst[i] = legacy[i * 14u / 16u];
         } else {
-            for (uint32_t i = 0u; i < 16u; ++i) dst[i] = border;
+            s_gs_previous_shr_cell = 0u;
+            return 0;
         }
     }
     s_gs_previous_shr_cell = (uint8_t)shr;
+    return 1;
 }
 
 /* The exact VGC fetch position is unmeasured. Use one pre-pixel
@@ -3331,19 +3332,21 @@ static void gs_latch_scanline(uint32_t line)
     s_gs_previous_shr_cell = 0u;
 }
 
+/* Split's settled $C034 transitions lead the picture by two slow cells.
+ * The pre-write tick first sees a change one cycle after its timestamp.
+ * Sample three ticks later for the same dot, without retiming the bus. */
+#define GS_BORDER_SAMPLE_DELAY 3u
+#define GS_BORDER_LAST_CYCLE (GS_BORDER_SAMPLE_DELAY + COMP_APPLE_GS_ACTIVE_X / 16u - 1u)
+
 static void gs_raster_visible_cycle(uint32_t line, uint32_t cycle, uint32_t sw)
 {
-    uint32_t x;
-
-    if (line < COMP_APPLE_GS_ACTIVE_HEIGHT && cycle == GS_LINE_FETCH_CYCLE)
-        gs_latch_scanline(line);
-
-    if (cycle < 2u) {
+    static uint8_t picture_history;
+    const uint32_t first = ATN_SCANNER_HORZ_START - COMP_APPLE_GS_ACTIVE_X / 16u;
+    uint32_t tick = cycle;
+    if (cycle <= GS_BORDER_LAST_CYCLE) {
         line = (line == 0u) ? s_scanner_frame_lines - 1u : line - 1u;
-        x = COMP_APPLE_GS_ACTIVE_X + COMP_APPLE_GS_ACTIVE_WIDTH + cycle * 16u;
-    } else if (cycle >= ATN_SCANNER_HORZ_START - 2u) {
-        x = (cycle - (ATN_SCANNER_HORZ_START - 2u)) * 16u;
-    } else {
+        tick += ATN_SCANNER_MAX_HORZ;
+    } else if (cycle < first) {
         return;
     }
 
@@ -3357,14 +3360,22 @@ static void gs_raster_visible_cycle(uint32_t line, uint32_t cycle, uint32_t sw)
     }
 
     uint32_t *const pixels = g_atn_framebuffer + row * COMP_APPLE_GS_WIDTH;
-    if (line < COMP_APPLE_GS_ACTIVE_HEIGHT && cycle >= ATN_SCANNER_HORZ_START) {
-        gs_raster_cell(pixels + COMP_APPLE_GS_ACTIVE_X, line, cycle, sw);
-    } else {
-        const uint32_t color = apple_video_iigs_border_bgra(s_vidhd_border_color);
+    if (cycle == first) picture_history = 0u;
+    if (line < COMP_APPLE_GS_ACTIVE_HEIGHT && cycle == GS_LINE_FETCH_CYCLE)
+        gs_latch_scanline(line);
 
+    /* Keep the original coverage across mode changes and the line wrap.
+     * A later border sample must never paint over a captured SHR cell. */
+    const int picture = cycle >= ATN_SCANNER_HORZ_START && line < COMP_APPLE_GS_ACTIVE_HEIGHT &&
+        gs_raster_cell(pixels + COMP_APPLE_GS_ACTIVE_X, line, cycle, sw);
+    if (tick >= first + GS_BORDER_SAMPLE_DELAY &&
+        !(picture_history & (1u << (GS_BORDER_SAMPLE_DELAY - 1u)))) {
+        const uint32_t x = (tick - first - GS_BORDER_SAMPLE_DELAY) * 16u;
+        const uint32_t color = apple_video_iigs_border_bgra(s_vidhd_border_color);
         for (uint32_t i = 0u; i < 16u; ++i) pixels[x + i] = color;
     }
-    g_acr_cycles_rendered++;
+    picture_history = (uint8_t)((picture_history << 1) | picture);
+    if (tick >= first + GS_BORDER_SAMPLE_DELAY) g_acr_cycles_rendered++;
 }
 
 static void gs_raster_begin_frame(void)
@@ -3417,8 +3428,8 @@ static void gs_raster_time(uint32_t line, uint32_t cycle, uint32_t sw)
     if (s_gs_raster_armed || s_gs_raster_finish) {
         gs_raster_visible_cycle(line, cycle, sw);
     }
-    /* The first two clocks of line zero finish the old top border. */
-    if (time == 1u) {
+    /* Publish only when the preceding top border has its final sample. */
+    if (time == GS_BORDER_LAST_CYCLE) {
         if (s_gs_raster_finish) {
             s_frame_format_detail = s_shr_badge_family_mask != 0u ?
                 shr_badge_detail(APPLE_FB_FORMAT_PAGE_NONE) : APPLE_FB_FORMAT_UNKNOWN;

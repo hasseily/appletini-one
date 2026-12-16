@@ -237,12 +237,17 @@ int main(void)
     for(unsigned i=0;i<256;++i) if(i<96 || i>=116) assert(registers[i]==0);
     pixel_mask_stage(1); assert(writes==20);
     s_pixel_mask[1].mode=3; pixel_mask_stage(1); assert(writes==40 && registers[97]==0x13);
+    s_pixel_mask[0].viewport=(video_pixel_mask_rect_t){0,1920,0,1080};
+    s_pixel_mask[0].phase_x=2;
+    s_pixel_mask[0].phase_y=5;
+    pixel_mask_stage(0);
+    assert(registers[FB_MASK_BANK_REG(0,1)]==((2U<<12) | (5U<<16)));
     puts("PASS 5,898,240 mask values, viewport phase/exclusions, clipping, overflow, frozen slots, bank caching and legacy PL bypass");
 }
 '''
     tick = function(source, "compositor_tick")
     assert tick.index("pixel_mask_stage(s_writer_idx)") < tick.index('"dsb sy"') < tick.index("REG_WRITE(FB_BASE_ADDR_REG")
-    assert "video_pixel_mask_clip_rect(&s_pixel_mask[s_writer_idx].viewport" in tick
+    assert "video_pixel_mask_clip_rect(&mask->viewport" in tick
     assert tick.index("s_picture_rect[s_writer_idx].output_mode = s_output_mode") < tick.index("REG_WRITE(FB_BASE_ADDR_REG")
     compiler = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "E:/AMDDesignTools/2025.2/tps/mingw/10.0.0/win64.o/nt/bin/gcc.exe"
     env = dict(os.environ, PATH=str(Path(compiler).parent)+os.pathsep+os.environ.get("PATH", ""))

@@ -11,6 +11,10 @@ module video_pixel_mask (
 );
     wire [1:0] mode = config_data[1:0];
     wire [3:0] count = config_data[7:4];
+    // Only full-screen Flood has a nonzero starting phase. Select between
+    // two parallel offsets to keep the existing pixel pipeline latency.
+    wire [1:0] phase_x = config_data[13:12];
+    wire [2:0] phase_y = config_data[18:16];
     wire [11:0] x0 = config_data[32 +: 12], x1 = config_data[48 +: 12];
     wire [11:0] y0 = config_data[64 +: 12], y1 = config_data[80 +: 12];
     logic [7:0] excluded;
@@ -74,7 +78,8 @@ module video_pixel_mask (
             x_sum1 <= 0; y_sum1 <= 0; x_phase2 <= 0; y_phase2 <= 0;
             pixel_out <= 0; de_out <= 0; hsync_out <= 0; vsync_out <= 0;
         end else begin
-            local_x0 <= x - x0; local_y0 <= y - y0;
+            local_x0 <= |phase_x ? x + {10'd0,phase_x} : x - x0;
+            local_y0 <= |phase_y ? y + {9'd0,phase_y} : y - y0;
             excluded0 <= excluded;
             viewport0 <= x >= x0 && x < x1 && y >= y0 && y < y1;
             pixels[0] <= pixel_in; modes[0] <= mode;

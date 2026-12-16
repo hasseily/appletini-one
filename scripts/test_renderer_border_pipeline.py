@@ -100,7 +100,7 @@ static void verify_composited_border(void)
                 ? &comp_shr_viewport : &comp_legacy_viewport;
             const unsigned sy = (s_pub_mode == APPLE_FB_DISPLAY_MODE_LEGACY)
                 ? 2 * v->scale : v->scale;
-            const uint16_t border = fb16_from_bgra32(apple_video_iigs_border_bgra(s_pub_border));
+            const uint16_t border = fb16_from_bgra32(apple_video_legacy_border_bgra(s_pub_border));
             for (unsigned effects = 0; effects < 8; ++effects) {
                 s_video_blur_strength = effects ? (effects >= 4 ? APPLETINI_VIDEO_BLUR_MEDIUM : APPLETINI_VIDEO_BLUR_LIGHT) : 0;
                 s_video_ghosting_strength = effects ? APPLETINI_VIDEO_GHOSTING_LIGHT : 0;

@@ -237,14 +237,21 @@ module vtw_turbo_cache #(
     // Give each lane one inferred LUT-RAM write port. Separate arrays and
     // an explicit address mux prevent fill/snoop from becoming two ports
     // on a shared word array and falling back to registers.
-    wire data_fill = byte_fill && !snoop_select && !fill_low;
+    // Decode the page and the store lane in parallel with CPU permission.
+    // Keep the late select, write and hold in the final RAM enable LUT.
+    (* KEEP = "TRUE" *) wire data_fill_request, low_fill_request;
+    assign data_fill_request = byte_fill && !fill_low;
+    assign low_fill_request = byte_fill && fill_low;
     wire [LOW_INDEX_BITS-1:0] low_write_index =
         snoop_select ? low_snoop_index : low_fill_index;
     wire [WORD_INDEX_BITS-1:0] data_write_index = snoop_select ? snoop_index : fill_index;
     for (genvar lane = 0; lane < 4; lane++) begin : data_lane
         (* ram_style = "distributed" *) logic [7:0] byte_mem [0:WORD_COUNT-1];
+        (* KEEP = "TRUE" *) wire data_store_hit, low_store_hit;
+        assign data_store_hit = snoop_hit && snoop_addr[1:0] == 2'(lane);
+        assign low_store_hit = low_snoop_hit && snoop_addr[1:0] == 2'(lane);
         wire lane_write = !block &&
-            (data_fill || (snoop_write && snoop_hit && snoop_addr[1:0] == 2'(lane)));
+            ((!snoop_select && data_fill_request) || (snoop_write && data_store_hit));
         wire [7:0] lane_wdata = snoop_select ? snoop_data : word_data[8*lane +: 8];
         assign read_word[8*lane +: 8] = byte_mem[word_index];
         assign read2_word[8*lane +: 8] = byte_mem[word2_index];
@@ -256,7 +263,7 @@ module vtw_turbo_cache #(
 
         (* ram_style = "distributed" *) logic [7:0] low_mem [0:LOW_COUNT-1];
         wire low_lane_write = !block &&
-            (low_fill || (snoop_write && low_snoop_hit && snoop_addr[1:0] == 2'(lane)));
+            ((!snoop_select && low_fill_request) || (snoop_write && low_store_hit));
         assign low_word[8*lane +: 8] = low_mem[low_index];
         always_ff @(posedge clk) begin
             if (low_lane_write)

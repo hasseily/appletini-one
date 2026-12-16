@@ -23,7 +23,9 @@ module no_slot_clock (
     output globals::AppleBus_write  ab_write
 );
 
-    localparam logic [63:0] ACCESS_PATTERN = 64'h5CA3_3AC5_5CA3_3AC5;
+    // The 64-bit key repeats the same 32 bits, LSB first. Index it with
+    // the existing counter so a ROM strobe need not reload 64 flip-flops.
+    localparam logic [31:0] ACCESS_HALF = 32'h5CA3_3AC5;
 
     typedef enum logic [1:0] {
         NSC_IDLE,
@@ -33,9 +35,8 @@ module no_slot_clock (
 
     nsc_state_t state_q;
     logic [5:0] bit_count_q;
-    logic [63:0] pattern_q;
     logic [63:0] shift_q;
-    logic [63:0] write_shift_q;
+    logic [62:0] write_shift_q;
 
     globals::AppleBus_write ab_write_d;
     globals::AppleBus_write ab_write_q;
@@ -89,9 +90,8 @@ module no_slot_clock (
         if (!rstn) begin
             state_q      <= NSC_MATCH;
             bit_count_q  <= 6'd0;
-            pattern_q    <= ACCESS_PATTERN;
             shift_q      <= 64'd0;
-            write_shift_q <= 64'd0;
+            write_shift_q <= '0;
             write_time_bcd <= 64'd0;
             write_time_strobe <= 1'b0;
             ab_write_q   <= '0;
@@ -99,71 +99,60 @@ module no_slot_clock (
             ab_write_q <= ab_write_d;
             write_time_strobe <= 1'b0;
 
+            // Every transfer has 63 positions before the final A0 sample.
+            // A read contributes zero to its write position. Shifting on
+            // both types replaces all old bits before any write can commit.
+            if (state_q == NSC_TRANSFER && (rom_input_cycle || rom_output_read))
+                write_shift_q <= {rom_input_cycle && ab_read.addr[0], write_shift_q[62:1]};
+
             if (!enabled || slot_mask == 8'h00 || !ab_read.res) begin
                 state_q       <= NSC_MATCH;
                 bit_count_q   <= 6'd0;
-                pattern_q     <= ACCESS_PATTERN;
                 shift_q       <= 64'd0;
-                write_shift_q <= 64'd0;
             end else if (rom_output_read) begin
                 if (state_q == NSC_TRANSFER) begin
                     shift_q <= {1'b0, shift_q[63:1]};
                     if (bit_count_q == 6'd63) begin
                         state_q       <= NSC_MATCH;
                         bit_count_q   <= 6'd0;
-                        pattern_q     <= ACCESS_PATTERN;
-                        write_shift_q <= 64'd0;
                     end else begin
                         bit_count_q <= bit_count_q + 6'd1;
                     end
                 end else begin
                     state_q       <= NSC_MATCH;
                     bit_count_q   <= 6'd0;
-                    pattern_q     <= ACCESS_PATTERN;
-                    write_shift_q <= 64'd0;
                 end
             end else if (rom_input_cycle) begin
                 if (state_q == NSC_MATCH) begin
-                    if (ab_read.addr[0] == pattern_q[0]) begin
+                    if (ab_read.addr[0] == ACCESS_HALF[bit_count_q[4:0]]) begin
                         if (bit_count_q == 6'd63) begin
                             state_q       <= NSC_TRANSFER;
                             bit_count_q   <= 6'd0;
-                            pattern_q     <= ACCESS_PATTERN;
                             shift_q       <= time_bcd;
-                            write_shift_q <= 64'd0;
                         end else begin
                             state_q       <= NSC_MATCH;
                             bit_count_q   <= bit_count_q + 6'd1;
-                            pattern_q     <= {1'b0, pattern_q[63:1]};
                         end
                     end else begin
                         state_q       <= NSC_IDLE;
                         bit_count_q   <= 6'd0;
-                        pattern_q     <= ACCESS_PATTERN;
-                        write_shift_q <= 64'd0;
                     end
                 end else if (state_q == NSC_TRANSFER) begin
                     if (bit_count_q == 6'd63) begin
-                        write_time_bcd <= {ab_read.addr[0], write_shift_q[62:0]};
+                        write_time_bcd <= {ab_read.addr[0], write_shift_q};
                         write_time_strobe <= 1'b1;
                         state_q       <= NSC_MATCH;
                         bit_count_q   <= 6'd0;
-                        write_shift_q <= 64'd0;
                     end else begin
-                        write_shift_q[bit_count_q] <= ab_read.addr[0];
                         bit_count_q <= bit_count_q + 6'd1;
                     end
                 end
             end else if (rom_reset_cycle) begin
                 state_q       <= NSC_MATCH;
                 bit_count_q   <= 6'd0;
-                pattern_q     <= ACCESS_PATTERN;
-                write_shift_q <= 64'd0;
             end else if (ab_read.serve_en && rom_hit) begin
                 state_q       <= NSC_IDLE;
                 bit_count_q   <= 6'd0;
-                pattern_q     <= ACCESS_PATTERN;
-                write_shift_q <= 64'd0;
             end
         end
     end

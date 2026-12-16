@@ -2,6 +2,8 @@
 // followed by RGB565 truncation. No line/frame store or ARM pixel work.
 module video_pixel_mask (
     input logic pixel_clk, resetn,
+    input logic cfg_clk, tone_write,
+    input logic [23:0] tone_data,
     input logic [607:0] config_data,
     input logic [15:0] pixel_in,
     input logic [11:0] x, y,
@@ -37,6 +39,36 @@ module video_pixel_mask (
     logic enable1, enable2, y_odd1, y_odd2;
     logic [4:0] x_sum1, y_sum1;
     logic [1:0] x_phase2, y_phase2;
+
+    // One table per free framebuffer, written before its tag and FB_BASE.
+    // The existing frame mailbox selects a complete table in vertical blank.
+    // Separate RAM ports keep the write clock out of the pixel logic.
+    (* ram_style = "block" *) logic [4:0] tone_r [0:127], tone_b [0:127];
+    (* ram_style = "block" *) logic [5:0] tone_g [0:255];
+    wire [6:0] rb_addr = {tone_data[23:22],tone_data[20:16]};
+    always_ff @(posedge cfg_clk) begin
+        if (tone_write) begin
+            tone_g[tone_data[23:16]] <= tone_data[10:5];
+            if (!tone_data[21]) begin
+                tone_r[rb_addr] <= tone_data[15:11];
+                tone_b[rb_addr] <= tone_data[4:0];
+            end
+        end
+    end
+
+    // Read during the existing phase sum, select during its remainder.
+    // Neither the four-cycle latency nor the one-pixel cadence changes.
+    logic [1:0] bank0;
+    logic tone0, tone1;
+    logic [4:0] r1, b1;
+    logic [5:0] g1;
+    always_ff @(posedge pixel_clk) begin
+        if (tone0) begin
+            r1 <= tone_r[{bank0,pixels[0][15:11]}];
+            g1 <= tone_g[{bank0,pixels[0][10:5]}];
+            b1 <= tone_b[{bank0,pixels[0][4:0]}];
+        end
+    end
 
     // Since 4 == 1 (mod 3), six base-4 digits suffice. Pipeline the sum
     // separately from its bounded 0..18 remainder decoder at 148.5 MHz.
@@ -74,6 +106,7 @@ module video_pixel_mask (
                 pixels[s] <= 0; modes[s] <= 0; timing[s] <= 0;
             end
             local_x0 <= 0; local_y0 <= 0; excluded0 <= 0; viewport0 <= 0;
+            tone0 <= 0; tone1 <= 0; bank0 <= 0;
             enable1 <= 0; enable2 <= 0; y_odd1 <= 0; y_odd2 <= 0;
             x_sum1 <= 0; y_sum1 <= 0; x_phase2 <= 0; y_phase2 <= 0;
             pixel_out <= 0; de_out <= 0; hsync_out <= 0; vsync_out <= 0;
@@ -85,9 +118,14 @@ module video_pixel_mask (
             pixels[0] <= pixel_in; modes[0] <= mode;
             timing[0] <= {de_in,hsync_in,vsync_in};
             for (s=1; s<3; s=s+1) begin
-                pixels[s] <= pixels[s-1]; modes[s] <= modes[s-1];
+                modes[s] <= modes[s-1];
                 timing[s] <= timing[s-1];
             end
+            bank0 <= config_data[10:9];
+            tone0 <= config_data[8];
+            tone1 <= tone0;
+            pixels[1] <= pixels[0];
+            pixels[2] <= tone1 && enable1 ? {r1,g1,b1} : pixels[1];
             enable1 <= viewport0 && !(|excluded0);
             enable2 <= enable1;
             y_odd1 <= local_y0[0]; y_odd2 <= y_odd1;

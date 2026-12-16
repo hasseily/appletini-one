@@ -99,6 +99,7 @@ uint8_t compositor_capture_output_frame(compositor_output_frame_t *frame);
 /* FPGA output-pixel grille. Per-slot metadata also drives screenshot masks.
  * UI painters register opaque overlay bounds while composing that slot. */
 void compositor_set_video_pixel_mask(uint8_t mode);
+void compositor_set_video_tone(video_tone_t tone);
 uint8_t compositor_video_pixel_mask(void);
 uint8_t compositor_frame_pixel_mask(uint8_t slot, video_pixel_mask_frame_t *frame);
 void compositor_pixel_mask_exclude(int x, int y, int width, int height);

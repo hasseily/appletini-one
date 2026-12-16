@@ -281,6 +281,20 @@ HELP(video_pixel_mask,
     "Patterns use output pixels, so their pitch stays fixed as size changes.",
     "The decorative bezel, menus and status overlays stay unchanged.");
 
+HELP(video_brightness,
+    "Shift the light level of the Apple picture and its border.",
+    "Left and Right adjust by 5% from -100% to 100%. Return restores 0%.",
+    "Large shifts can hide detail in dark or bright areas.");
+
+HELP(video_contrast,
+    "Adjust the difference between light and dark colors around middle gray.",
+    "Left and Right adjust by 5% from 0% to 200%. Return restores 100%.");
+
+HELP(video_gamma,
+    "Adjust midtones while keeping black and white fixed.",
+    "Above 1.00 lightens midtones. Below 1.00 darkens them.",
+    "Left and Right adjust by 0.05 from 0.50 to 2.50. Return restores 1.00.");
+
 HELP(video_ghosting,
     "Phosphor ghosting retains bright pixels from earlier displayed frames and decays them over time.",
     "Light, Medium, and Strong increase persistence, so motion and flashes leave longer trails.",
@@ -313,7 +327,7 @@ HELP(video_border_color,
 
 HELP(video_border_outside,
     "Bezel keeps the selected background outside the cycle-accurate border.",
-    "Flood paints that area with the border's frame-end color and follows the Scanlines setting.",
+    "Flood extends the border's frame-end color and CRT effects to the screen edges.",
     "Flood forces Show bezel and Show debugging Off and disables both controls in Flood mode.");
 
 HELP(video_rom,
@@ -364,6 +378,9 @@ static const help_override_t video_overrides[] = {
     OVERRIDE(CONFIG_VIDEO_ITEM_BLUR, video_blur),
     OVERRIDE(CONFIG_VIDEO_ITEM_GLOW, video_glow),
     OVERRIDE(CONFIG_VIDEO_ITEM_GHOSTING, video_ghosting),
+    OVERRIDE(CONFIG_VIDEO_ITEM_BRIGHTNESS, video_brightness),
+    OVERRIDE(CONFIG_VIDEO_ITEM_CONTRAST, video_contrast),
+    OVERRIDE(CONFIG_VIDEO_ITEM_GAMMA, video_gamma),
     OVERRIDE(CONFIG_VIDEO_ITEM_BORDER, video_border),
     OVERRIDE(CONFIG_VIDEO_ITEM_BORDER_COLOR, video_border_color),
     OVERRIDE(CONFIG_VIDEO_ITEM_BORDER_FLOOD, video_border_outside),

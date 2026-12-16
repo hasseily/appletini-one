@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     source = (ROOT / "ps_sources/frontend/compositor.c").read_text()
     extracted = "\n".join(function(source, name) for name in (
-        "compositor_set_video_pixel_mask", "compositor_video_pixel_mask",
+        "compositor_set_video_pixel_mask", "compositor_video_pixel_mask", "compositor_set_video_tone",
         "compositor_frame_pixel_mask", "compositor_frame_output_size", "compositor_capture_output_frame",
         "compositor_pixel_mask_exclude", "pixel_mask_bounds", "pixel_mask_stage",
         "fb_last_latched_slot", "compositor_latched_framebuffer", "compositor_set_output_mode"))
@@ -30,16 +30,31 @@ def main():
 #include "display_modes.h"
 static video_pixel_mask_frame_t s_pixel_mask[3], s_pixel_mask_uploaded[3];
 static uint8_t s_pixel_mask_upload_valid[3], s_pixel_mask_supported;
+static video_tone_t s_video_tone;
+static video_tone_lut_t s_tone_lut;
 static uint8_t s_pixel_mask_collecting, s_video_pixel_mask, s_force_full_refresh, s_writer_idx;
 static uint8_t s_paused, s_published_idx, s_output_mode;
 static uint32_t s_published_counter, s_composited_apple_seq;
 static struct { int output_width, output_height; uint8_t output_mode; } s_picture_rect[3];
 static uint32_t registers[256], writes;
+#define FB_TONE_REG 10U
 #define FB_BASE_ADDR_REG 0U
 #define FB_STATUS_REG 1U
 #define FB_LAST_LATCHED_REG 2U
 #define FB_MASK_BANK_REG(slot,word) (64U + (slot)*32U + (word))
-#define REG_WRITE(address,value) (registers[(address)]=(value), ++writes)
+static unsigned tone_count[3];
+static void write_reg(unsigned address, uint32_t value)
+{
+    if (address==FB_TONE_REG) {
+        unsigned slot=value>>22, index=(value>>16)&63;
+        assert(slot<3 && index==(tone_count[slot]%64));
+        assert((uint16_t)value==s_tone_lut.rgb[index]);
+        ++tone_count[slot];
+    }
+    registers[address]=value;
+    ++writes;
+}
+#define REG_WRITE(address,value) write_reg(address,value)
 #define REG_READ(address) (registers[(address)])
 static void effect_clear_history(void) {}
 static int fb16_set_size(int width, int height) { return width > 0 && height > 0; }
@@ -90,13 +105,13 @@ static void check_layout_viewports(void)
                             for (int dx = -1; dx < 6; ++dx) {
                                 const uint16_t expected = dx < 0 || dy < 0 ? 65535 :
                                     oracle(65535, mask, (unsigned)dx, (unsigned)dy);
-                                assert(video_pixel_mask_frame_rgb565(&frame, 65535,
+                                assert(video_pixel_mask_frame_rgb565(&frame, NULL, 65535,
                                                                      x0 + dx, y0 + dy) == expected);
                             }
                         }
-                        assert(video_pixel_mask_frame_rgb565(&frame, 65535, x1, y0) == 65535);
-                        assert(video_pixel_mask_frame_rgb565(&frame, 65535, x0, y1) == 65535);
-                        assert(video_pixel_mask_frame_rgb565(&frame, 65535, x1 - 1, y1 - 1) ==
+                        assert(video_pixel_mask_frame_rgb565(&frame, NULL, 65535, x1, y0) == 65535);
+                        assert(video_pixel_mask_frame_rgb565(&frame, NULL, 65535, x0, y1) == 65535);
+                        assert(video_pixel_mask_frame_rgb565(&frame, NULL, 65535, x1 - 1, y1 - 1) ==
                                oracle(65535, mask, x1 - x0 - 1, y1 - y0 - 1));
                     }
                     if (border && scale != 1) {
@@ -144,7 +159,7 @@ static void check_capture_snapshot(void)
         memset(&s_pixel_mask[1], 0, sizeof(s_pixel_mask[1]));
         compositor_set_video_pixel_mask(0);
         assert(memcmp(&shot.pixel_mask, &expected, sizeof(expected)) == 0);
-        assert(video_pixel_mask_frame_rgb565(&shot.pixel_mask, 65535,9,3) ==
+        assert(video_pixel_mask_frame_rgb565(&shot.pixel_mask, NULL, 65535,9,3) ==
                oracle(65535, 2,0,0));
         /* A saved private snapshot survives a resolution switch, while live
          * slots become unavailable until a new complete frame is composed. */
@@ -192,10 +207,10 @@ int main(void)
                                   .excluded={{6,9,5,7}}};
     for (int y=-1;y<13;++y) for(int x=-1;x<15;++x) {
         int enabled=x>=4&&x<12&&y>=3&&y<10&&!(x>=6&&x<9&&y>=5&&y<7);
-        assert(video_pixel_mask_frame_rgb565(&f,65535,x,y)==
+        assert(video_pixel_mask_frame_rgb565(&f,NULL,65535,x,y)==
                (enabled ? oracle(65535,2,x-4,y-3):65535));
     }
-    assert(video_pixel_mask_frame_rgb565(NULL,123,4,3)==123);
+    assert(video_pixel_mask_frame_rgb565(NULL,NULL,123,4,3)==123);
     int output_width, output_height;
     assert(!compositor_frame_output_size(0,&output_width,&output_height));
     s_picture_rect[0].output_width=1360; s_picture_rect[0].output_height=768;
@@ -237,11 +252,62 @@ int main(void)
     for(unsigned i=0;i<256;++i) if(i<96 || i>=116) assert(registers[i]==0);
     pixel_mask_stage(1); assert(writes==20);
     s_pixel_mask[1].mode=3; pixel_mask_stage(1); assert(writes==40 && registers[97]==0x13);
+    video_tone_lut_t identity;
+    video_tone_build(&identity, VIDEO_TONE_DEFAULT);
+    f.mode=0;
+    f.tone=VIDEO_TONE_DEFAULT;
+    for(unsigned p=0;p<65536;++p)
+        assert(video_pixel_mask_frame_rgb565(&f,&identity,p,4,3)==p);
+    compositor_set_video_tone((video_tone_t){0,100,200});
+    assert((s_tone_lut.rgb[0]==0) && ((s_tone_lut.rgb[63]>>5)==63));
+    assert((s_tone_lut.rgb[8]&31)==16 && ((s_tone_lut.rgb[16]>>5)&63)==32);
+    f.tone=s_video_tone;
+    for(unsigned mode=0;mode<4;mode++) {
+        f.mode=mode;
+        for(unsigned p=0;p<65536;p++) {
+            unsigned r=p>>11,g=(p>>5)&63,b=p&31;
+            unsigned q=((unsigned)(sqrt(r*31.0)+0.5)<<11)|
+                       ((unsigned)(sqrt(g*63.0)+0.5)<<5)|(unsigned)(sqrt(b*31.0)+0.5);
+            assert(video_pixel_mask_frame_rgb565(&f,&s_tone_lut,p,4,3)==(mode ? oracle(q,mode,0,0) : q));
+            assert(video_pixel_mask_frame_rgb565(&f,&s_tone_lut,p,6,5)==p);
+            assert(video_pixel_mask_frame_rgb565(&f,&s_tone_lut,p,12,5)==p);
+        }
+    }
+    f.mode=0;
+    s_pixel_mask[1]=f;
+    pixel_mask_stage(1);
+    assert(writes==124 && registers[97]==0x310 && registers[10]==(1U<<22 | 63U<<16 | 63U<<5));
+    for(unsigned i=0;i<1000;++i)pixel_mask_stage(1);
+    assert(writes==124);
+    compositor_pixel_mask_exclude(1,1,10,10);
+    assert(s_pixel_mask[1].exclusion_count==2);
+    pixel_mask_stage(1); assert(writes==144);
+    for(unsigned i=0;i<7;++i) compositor_pixel_mask_exclude(1,1,10,10);
+    assert(!s_pixel_mask[1].tone.gamma);
+    for(unsigned slot=0;slot<3;slot++) {
+        s_pixel_mask[slot]=f;
+        pixel_mask_stage(slot);
+        assert(tone_count[slot]==64);
+        assert(registers[FB_MASK_BANK_REG(slot,1)]==(0x110U | (slot<<9)));
+    }
+    unsigned stable=writes;
+    for(unsigned i=0;i<1000;++i)pixel_mask_stage(i%3);
+    assert(writes==stable);
     s_pixel_mask[0].viewport=(video_pixel_mask_rect_t){0,1920,0,1080};
     s_pixel_mask[0].phase_x=2;
     s_pixel_mask[0].phase_y=5;
     pixel_mask_stage(0);
-    assert(registers[FB_MASK_BANK_REG(0,1)]==((2U<<12) | (5U<<16)));
+    assert(registers[FB_MASK_BANK_REG(0,1)]==(0x110U | (2U<<12) | (5U<<16)));
+    assert(writes==stable+20 && tone_count[0]==64);
+    compositor_set_video_tone((video_tone_t){-100,100,100});
+    for(unsigned i=0;i<64;i++)assert(!s_tone_lut.rgb[i]);
+    compositor_set_video_tone((video_tone_t){100,100,100});
+    for(unsigned i=0;i<32;i++)assert(s_tone_lut.rgb[i]==65535);
+    compositor_set_video_tone((video_tone_t){0,0,100});
+    for(unsigned i=0;i<32;i++)assert(s_tone_lut.rgb[i]==0x8410);
+    compositor_set_video_tone(VIDEO_TONE_DEFAULT);
+    assert(!s_video_tone.gamma);
+    puts("PASS RGB565 neutral, brightness, contrast, gamma, all masks and zero uploads in steady state");
     puts("PASS 5,898,240 mask values, viewport phase/exclusions, clipping, overflow, frozen slots, bank caching and legacy PL bypass");
 }
 '''
@@ -257,7 +323,7 @@ int main(void)
         subprocess.run([compiler,"-std=c11","-O2","-Wall","-Wextra","-Werror",
                         "-I"+str(ROOT / "ps_sources/frontend"),str(path / "mask.c"),
                         str(ROOT / "ps_sources/frontend/compositor_layout.c"),
-                        "-o",str(path / "mask.exe")],check=True,env=env)
+                        "-lm","-o",str(path / "mask.exe")],check=True,env=env)
         subprocess.run([str(path / "mask.exe")],check=True,env=env)
 
 

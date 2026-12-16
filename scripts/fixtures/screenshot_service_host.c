@@ -431,10 +431,12 @@ int main(int argc, char **argv)
     }
 
     for (unsigned flood = 0; flood <= 1; ++flood)
-    for (unsigned mask = 1; mask <= APPLETINI_VIDEO_PIXEL_MASK_MAX; ++mask) {
+    for (unsigned tone = 0; tone <= 1; ++tone)
+    for (unsigned mask = 0; mask <= APPLETINI_VIDEO_PIXEL_MASK_MAX; ++mask) {
         reset_case();
         frame_mask = (video_pixel_mask_frame_t){
             .mode = (uint8_t)mask, .exclusion_count = 1,
+            .tone = tone ? (video_tone_t){-10, 120, 150} : (video_tone_t){0},
             .viewport = {2, 9, 1, 6}, .excluded = {{4, 6, 2, 4}}
         };
         if (flood) {
@@ -450,7 +452,7 @@ int main(int argc, char **argv)
         result = finish(1);
         assert(strstr(result.path, "-1080p-") != NULL);
         char name[40];
-        snprintf(name, sizeof(name), "%s-mask-%u", flood ? "flood" : "full", mask);
+        snprintf(name, sizeof(name), "%s-tone-%u-mask-%u", flood ? "flood" : "full", tone, mask);
         export_png(argv[1], name, &result);
     }
 

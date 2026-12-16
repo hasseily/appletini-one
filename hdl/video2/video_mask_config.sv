@@ -144,7 +144,10 @@ module video_mask_config (
                 pending <= 0;
             end
             if (copying) begin
-                pending_payload[(copy_word - 5'd1) * 32 +: 32] <= copy_data;
+                // No reader sees this buffer until all 19 words arrive.
+                // Shift toward word 1 so every lane shares the same enable.
+                // Keep the frame ID above the shift register.
+                pending_payload[607:0] <= {copy_data, pending_payload[607:32]};
                 copy_word <= copy_word + 5'd1;
                 if (copy_word == 5'd19) begin
                     copying <= 0;

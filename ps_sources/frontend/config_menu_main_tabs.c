@@ -511,16 +511,33 @@ void config_menu_draw_video(uint16_t *fb,
                                  right_w,
                                  (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_GHOSTING),
                                  menu->video_ghosting_strength, label_w);
+    const int third = (w - 24) / 3;
+    const int tone_y = y + (row_h * 7);
+    const int tone_label_w = third / 2;
+    char value[12];
+    (void)snprintf(value, sizeof(value), "%d%%", (int)menu->video_tone.brightness);
+    cmui_value_row_aligned(fb, x, tone_y, third,
+        (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_BRIGHTNESS), 0U,
+        "Brightness", value, tone_label_w);
+    (void)snprintf(value, sizeof(value), "%u%%", (unsigned)menu->video_tone.contrast);
+    cmui_value_row_aligned(fb, x + third + 12, tone_y, third,
+        (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_CONTRAST), 0U,
+        "Contrast", value, tone_label_w);
+    (void)snprintf(value, sizeof(value), "%u.%02u",
+        menu->video_tone.gamma / 100U, menu->video_tone.gamma % 100U);
+    cmui_value_row_aligned(fb, x + 2 * (third + 12), tone_y, w - 2 * (third + 12),
+        (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_GAMMA), 0U,
+        "Gamma", value, tone_label_w);
     hgr_draw_check_item(fb,
                         x,
-                        y + (row_h * 7),
+                        y + (row_h * 8),
                         half_w,
                         (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_BORDER),
                         menu->border_enabled,
                         "IIgs border");
     cmui_value_row_aligned(fb,
                         right_x,
-                        y + (row_h * 7),
+                        y + (row_h * 8),
                         right_w,
                         (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_BORDER_COLOR),
                         0U,
@@ -528,16 +545,16 @@ void config_menu_draw_video(uint16_t *fb,
                         config_menu_border_color_text(menu->border_color), label_w);
     cmui_value_row_aligned(fb,
                         x,
-                        y + (row_h * 8),
-                        w,
+                        y + (row_h * 9),
+                        half_w,
                         (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_BORDER_FLOOD),
                         0U,
                         "Outside ring",
                         config_menu_border_outside_text(menu->border_flood), label_w);
     draw_exclusive_check(fb,
-                         x,
+                         right_x,
                          y + (row_h * 9),
-                         w,
+                         right_w,
                          (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_SHOW_BEZEL),
                          menu->show_bezel,
                          "Show bezel");

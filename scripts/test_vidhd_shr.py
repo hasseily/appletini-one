@@ -150,11 +150,13 @@ def test_shr_capture_uses_aux_shadow_without_m2b0() -> None:
             "((a >= 24'h010400) && (a <= 24'h010BFF))" in capture and
             "24'h0107FF" not in capture,
             "capture must include AUX text page 2 for DLORES/TEXT80 PAGE2")
-    require("in_video_range(cap_addr_decode)" in capture and
-            "apple_record_din.addr_decode    = cap_addr_decode;" in capture and
-            "cap_addr_decode    = sss.addr_decode_late" in capture,
-            "capture records must use the observation decode of the "
-            "authoritative address sample")
+    normalized = " ".join(capture.split())
+    require("in_video_range(cap_addr_decode)" in normalized and
+            "cap_addr_decode = sss.addr_decode_late;" in normalized and
+            "gs_local_write = gs_video_valid && gs_video_ready && native_gs_observe;" in normalized and
+            "apple_record_din.addr_decode = gs_local_write ? {7'd0, gs_video_addr} : cap_addr_decode;" in normalized and
+            "apple_record_din.data = gs_local_write ? gs_video_data : ab_read.data;" in normalized,
+            "only accepted native GS writes may replace the observed address and data")
 
 
 def test_renderer_tracks_vidhd_register_state() -> None:
@@ -808,8 +810,8 @@ def test_page_flip_removed() -> None:
                      "s_shr_flip_parity"):
         require(obsolete not in combined,
                 f"obsolete page-flip path remains: {obsolete}")
-    require("CONFIG_VIDEO_ITEM_COUNT        20U" in menu_internal,
-            "Video menu must contain its 20 video-only controls including Pixel mask")
+    require("CONFIG_VIDEO_ITEM_COUNT        23U" in menu_internal,
+            "Video menu must contain its 23 video-only controls including picture adjustments")
 
 
 TESTS = [

@@ -8,7 +8,21 @@ module tb_video_pixel_mask;
     logic de=0,hs=0,vs=0;
     wire [15:0] result;
     wire ode,ohs,ovs;
-    video_pixel_mask dut(clk,resetn,cfg,pixel,x,y,de,hs,vs,result,ode,ohs,ovs);
+    logic cfg_clk=0, tone_write=0;
+    logic [23:0] tone_data=0;
+    always #3.75 cfg_clk=~cfg_clk;
+    video_pixel_mask dut(clk,resetn,cfg_clk,tone_write,tone_data,
+                         cfg,pixel,x,y,de,hs,vs,result,ode,ohs,ovs);
+
+    // Distinct maps catch channel swaps and stale slot selection.
+    task upload(input integer bank);
+        for (int i=0; i<64; i++) begin
+            @(negedge cfg_clk);
+            tone_write=1;
+            tone_data={2'(bank),6'(i),5'(31-i-bank),6'(i/2+bank),5'(i+bank+1)};
+        end
+        @(negedge cfg_clk); tone_write=0;
+    endtask
     function automatic [15:0] reference_pixel;
         input [15:0] p;
         input integer xx,yy;
@@ -25,6 +39,12 @@ module tb_video_pixel_mask;
             r=((p>>11)&31)*8+((p>>13)&7);
             g=((p>>5)&63)*4+((p>>9)&3);
             b=(p&31)*8+((p>>2)&7);
+            if (enabled && cfg[8]) begin
+                r=(31-(r>>3)-int'(cfg[10:9]))&31;
+                g=((g>>2)/2+int'(cfg[10:9]))&63;
+                b=((b>>3)+int'(cfg[10:9])+1)&31;
+                r=r*8+(r>>2); g=g*4+(g>>4); b=b*8+(b>>2);
+            end
             selected=(lx%3+(m==2 ? (ly&1):0))%3;
             dim_all=m==3 && (lx%3==2 || ly%3==2);
             if(enabled && (dim_all || ((m==1 || m==2) && selected!=0))) r-=r>>2;
@@ -57,6 +77,15 @@ module tb_video_pixel_mask;
                 de=1; hs=1'(p>>3); vs=1'(p>>9);
             end
         end
+        for(int bank=0;bank<3;bank++) upload(bank);
+        for(int bank=0;bank<3;bank++) begin
+            @(negedge clk); cfg[10:8]={2'(bank),1'b1};
+            for(int p=0;p<65536;p++) begin
+                @(negedge clk);
+                pixel=16'(p); x=12'(7+p%1920); y=12'(11+(p/3)%1080);
+                cfg[1:0]=2'(p>>5); hs=1'(p>>3); vs=1'(p>>9);
+            end
+        end
         // All eight exclusions, half-open edges, nonzero origins and blanks.
         cfg[7:4]=8;
         for(int n=0;n<8;n++) begin
@@ -65,10 +94,11 @@ module tb_video_pixel_mask;
         end
         for(int p=0;p<12000;p++) begin
             @(negedge clk); pixel=16'($random); x=12'(p%210); y=12'((p/210)%65);
+            cfg[10:8]={2'(p%3),1'(p>>3)};
             cfg[1:0]=2'(p%4); de=1'(p%3); hs=1'(p>>4); vs=1'(p>>7);
         end
         // Cover every Flood phase and transitions back to a clipped ring.
-        // Leave the eight UI holes active.
+        // Leave the eight UI holes and tone table active.
         for (int ph=0; ph<18; ph++) begin
             for (int p=0; p<1024; p++) begin
                 @(negedge clk);
@@ -76,7 +106,7 @@ module tb_video_pixel_mask;
                 cfg[64+:32]={16'd1080, p<960 ? 16'd0 : 16'd11};
                 cfg[13:12]=p<960 ? 2'(ph%3) : 2'd0;
                 cfg[18:16]=p<960 ? 3'(ph/3) : 3'd0;
-                cfg[1:0]=2'(p%4);
+                cfg[10:8]={2'(ph%3),1'b1}; cfg[1:0]=2'(p%4);
                 pixel=16'($random); x=12'((p/4)%32); y=12'(p/32);
                 de=1; hs=1'(p>>3); vs=1'(p>>9);
             end
@@ -114,6 +144,30 @@ module tb_video_mask_config;
     task wait_transfer;
         repeat(45) @(negedge pclk);
     endtask
+    task check_restarted_copy;
+        logic [607:0] expected;
+        for (int w = 0; w < 19; w++) begin
+            expected[w*32 +: 32] = 32'h83C50000 ^ (32'h01010101 * w);
+            write_word(129 + w, expected[w*32 +: 32]);
+        end
+        start_blank();
+        reader_latch(32'h10000000);
+        // Replace bank 0 on the edge that would have copied its last word.
+        repeat (17) @(negedge clk);
+        reader_latch(32'h10002000);
+        repeat (19) begin
+            if (dut.pending || dut.send) $fatal(1, "published a partial mask");
+            @(negedge clk);
+        end
+        if (!dut.pending || dut.pending_payload[607:0] !== expected)
+            $fatal(1, "restarted mask copy missed word 19 or mixed banks");
+        wait_transfer();
+        if (cfg !== expected) $fatal(1, "mask word order changed across mailbox");
+        // A miss must clear all words, even if the prior frame was a hit.
+        reader_latch(32'h77770000);
+        wait_transfer();
+        if (cfg !== 0) $fatal(1, "unmatched tag kept the previous mask");
+    endtask
     initial begin
         repeat(8) @(negedge clk); resetn=1; video_resetn=1;
         for(int slot=0;slot<3;slot++) begin
@@ -134,6 +188,7 @@ module tb_video_mask_config;
         end
         start_blank(); reader_latch(32'h77770000); wait_transfer();
         if(cfg!==0) $fatal(1,"unmatched tag did not bypass");
+        check_restarted_copy();
         // Active-picture arrival must not change this or the next frame.
         start_blank(); blank=0; reader_latch(32'h10000000); wait_transfer();
         if(cfg!==0) $fatal(1,"late active packet accepted");

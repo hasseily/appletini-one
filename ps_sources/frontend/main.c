@@ -786,6 +786,12 @@ static void control_set_video_blur(void *ctx, uint8_t strength)
     video_blur_set(strength);
 }
 
+static void control_set_video_tone(void *ctx, video_tone_t tone)
+{
+    (void)ctx;
+    compositor_set_video_tone(tone);
+}
+
 static void control_set_video_pixel_mask(void *ctx, uint8_t mode)
 {
     (void)ctx;
@@ -4965,6 +4971,7 @@ int main(void)
         menu_platform.set_video_blur = control_set_video_blur;
         menu_platform.get_video_blur = menu_platform_get_video_blur;
         menu_platform.set_video_pixel_mask = control_set_video_pixel_mask;
+        menu_platform.set_video_tone = control_set_video_tone;
         menu_platform.get_video_pixel_mask = menu_platform_get_video_pixel_mask;
         menu_platform.set_video_glow = control_set_video_glow;
         menu_platform.get_video_glow = menu_platform_get_video_glow;
@@ -5159,6 +5166,7 @@ int main(void)
     control_set_video_ghosting(NULL, config_menu.video_ghosting_strength);
     control_set_video_blur(NULL, config_menu.video_blur_strength);
     control_set_video_pixel_mask(NULL, config_menu.video_pixel_mask);
+    control_set_video_tone(NULL, config_menu.video_tone);
     control_set_video_glow(NULL, config_menu.video_glow_strength);
     control_set_video_dot_bleed(NULL, config_menu.video_dot_bleed);
     control_set_format_badge(NULL, config_menu.format_badge_enabled);

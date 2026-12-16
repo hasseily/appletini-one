@@ -59,19 +59,20 @@ static int smartport_service_has_pending(void) { return 0; }
 static void smartport_service_poll(void) {}
 static uint8_t s_video_dot_bleed = APPLETINI_VIDEO_DOT_BLEED_LIGHT;
 static uint8_t s_force_full_refresh;
+static uint8_t s_border_enabled, s_border_flood, s_scanlines_mode;
+static uint8_t s_video_ghosting_strength, s_video_blur_strength, s_video_glow_strength;
 ''' + effects + size_api + borders + r'''
 static uint32_t test_apple[COMP_APPLE_SLOT_BYTES / sizeof(uint32_t)];
 static uintptr_t test_apple_slots[COMP_APPLE_SLOT_COUNT];
 #define comp_apple_slot_addr test_apple_slots
 static uint32_t test_display_mode, test_format_detail;
-static uint8_t s_border_enabled, s_border_flood, s_scanlines_mode;
-static uint8_t s_video_ghosting_strength, s_video_blur_strength, s_video_glow_strength;
+static uint8_t test_border_color = 12;
 static uint8_t s_format_badge_enabled;
 static int badge_x, badge_y, badge_width;
 volatile uint32_t g_compositor_last_apple_slot, g_compositor_last_apple_mode;
 uint32_t apple_fb_reader_display_mode(void) { return test_display_mode; }
 uint32_t apple_fb_reader_format_detail(void) { return test_format_detail; }
-uint8_t apple_fb_reader_border_color(void) { return 12; }
+uint8_t apple_fb_reader_border_color(void) { return test_border_color; }
 const uint32_t *apple_fb_reader_override_frame(void) { return NULL; }
 static int compositor_apple_effects_active(void) { return s_video_ghosting_strength != 0 || s_video_blur_strength != 0 || s_video_glow_strength != 0 || s_mono_width != 0; }
 static void draw_format_badge(uint16_t *fb, int x, int y, int w) {
@@ -297,27 +298,6 @@ static void check_claimed_border_modes(void) {
     }
     s_video_ghosting_strength = 0;
 }
-static void check_flood_mask(void) {
-    for (unsigned kind = 0; kind < 4; ++kind) {
-        g_compositor_last_apple_mode = kind;
-        s_border_enabled = s_border_flood = 1;
-        finish_picture(1);
-        video_pixel_mask_frame_t flood = s_pixel_mask[0];
-        CHECK(flood.viewport.x0 == 0 && flood.viewport.y0 == 0 &&
-              flood.viewport.x1 == FB16_WIDTH && flood.viewport.y1 == FB16_HEIGHT);
-        s_border_flood = 0;
-        finish_picture(1);
-        video_pixel_mask_frame_t ring = s_pixel_mask[0];
-        const int x = ring.viewport.x0, y = ring.viewport.y0;
-        for (unsigned mask = 1; mask <= 3; ++mask) {
-            flood.mode = ring.mode = mask;
-            for (int row = y; row < y + 8; ++row)
-                for (int px = x; px < x + 12; ++px)
-                    CHECK(video_pixel_mask_frame_rgb565(&flood, 0xFFFF, px, row) ==
-                          video_pixel_mask_frame_rgb565(&ring, 0xFFFF, px, row));
-        }
-    }
-}
 static void check_native_gs_canvas(void) {
     const comp_viewport_t *active = &comp_shr_viewport;
     const comp_viewport_t view = apple_picture_viewport(APPLE_FB_DISPLAY_MODE_GS);
@@ -374,6 +354,80 @@ static void check_native_gs_canvas(void) {
     s_format_badge_enabled = 0;
     s_video_ghosting_strength = 0;
 }
+static void check_flood_effects(void) {
+    const video_tone_t tone = {45, 130, 50};
+    video_tone_lut_t lut;
+    video_tone_build(&lut, tone);
+    s_scanlines_mode = 3;
+    s_video_ghosting_strength = APPLETINI_VIDEO_GHOSTING_MEDIUM;
+    for (unsigned kind = 0; kind < 5; ++kind) {
+        test_display_mode = kind == 4 ? APPLE_FB_DISPLAY_MODE_LEGACY : kind;
+        test_format_detail = kind == 4 ? APPLE_FB_FORMAT_PAGE_FLIP_MERGE << APPLE_FB_FORMAT_PAGE_SHIFT : 0;
+        const comp_viewport_t v = apple_picture_viewport(test_display_mode);
+        const int x = v.border_x, y = v.border_y;
+        CHECK(x > 6 && y > 6);
+        s_border_enabled = s_border_flood = 1;
+        for (unsigned pass = 0; pass < 4; ++pass) {
+            s_video_blur_strength = (pass + 1) % 4;
+            s_video_glow_strength = pass;
+            effect_clear_history();
+            for (int step = 0; step < 3; ++step) {
+                test_border_color = step == 0 ? 0 : step == 1 ? 5 : 0;
+                for (size_t i = 0; i < sizeof(test_apple)/sizeof(*test_apple); ++i)
+                    test_apple[i] = apple_video_iigs_border_bgra(test_border_color);
+                reset_output();
+                CHECK(draw_apple_subwindow(fb, 0));
+                check_guards();
+                video_pixel_mask_frame_t *f = &s_pixel_mask[0];
+                *f = (video_pixel_mask_frame_t){.tone=tone, .exclusion_count=1, .excluded={{1,2,1,2}}};
+                finish_picture(1);
+                CHECK(s_picture_rect[0].x == x && s_picture_rect[0].y == y &&
+                      s_picture_rect[0].width == v.border_width && s_picture_rect[0].height == v.border_height);
+                if (!pass && !step) {
+                    /* Black maps to round(0.30^2 * {31,63,31}) at 45%, 130%, 0.50. */
+                    CHECK(video_pixel_mask_frame_rgb565(f, &lut, fb[0], 0, 0) == 0x18C3);
+                }
+                CHECK(f->viewport.x0 == 0 && f->viewport.y0 == 0 &&
+                      f->viewport.x1 == FB16_WIDTH && f->viewport.y1 == FB16_HEIGHT);
+                CHECK(video_pixel_mask_frame_rgb565(f, &lut, 0, 1, 1) == 0);
+                if (step == 2) CHECK(fb[y*FB16_WIDTH+x] != 0);
+                const video_pixel_mask_frame_t flood = *f;
+                s_border_flood = 0;
+                finish_picture(1);
+                video_pixel_mask_frame_t ring = *f;
+                s_border_flood = 1;
+                *f = flood;
+                for (unsigned mask = 0; mask <= 3; ++mask) {
+                    f->mode = ring.mode = mask;
+                    for (int row = y; row < y + 8; ++row) {
+                        /* Flood must not move any stripe, shadow row or grid line. */
+                        for (int px = x; px < x + 12; ++px)
+                            CHECK(video_pixel_mask_frame_rgb565(f, &lut, 0xFFFF, px, row) ==
+                                  video_pixel_mask_frame_rgb565(&ring, &lut, 0xFFFF, px, row));
+                        /* Compare matching mask and scanline phases across all four edges. */
+                        const int col[] = {x-3, x+v.border_width, x, x};
+                        const int line[] = {row, row, row-12, row+v.border_height+12-(v.border_height%12)};
+                        for (int i = 0; i < 4; ++i) {
+                            const int ref = i == 1 ? col[i]-3 : x;
+                            CHECK(video_pixel_mask_frame_rgb565(f, &lut, fb[line[i]*FB16_WIDTH+col[i]], col[i], line[i]) ==
+                                  video_pixel_mask_frame_rgb565(f, &lut, fb[row*FB16_WIDTH+ref], ref, row));
+                        }
+                    }
+                }
+            }
+        }
+        for (int border = 0; border <= 1; ++border) {
+            s_border_enabled = border;
+            s_border_flood = !border;
+            finish_picture(1);
+            CHECK(s_pixel_mask[0].viewport.x0 == (border ? x : v.x));
+            CHECK(video_pixel_mask_frame_rgb565(&s_pixel_mask[0], &lut, 0, 0, 0) == 0);
+        }
+        finish_picture(0);
+        CHECK(!s_pixel_mask[0].tone.gamma && !s_pixel_mask[0].mode);
+    }
+    puts("PASS Flood and border CRT pixels, 45%/130%/0.50, fixed mask origin, overlays and crop in five Apple layouts");
+}
 int main(void) {
     /* Explicit catalog expectations catch ID or mode-list drift. */
     static const int expected[][4] = {
@@ -427,7 +481,6 @@ int main(void) {
         check_overlay(0);
         check_overlay(1);
         check_claimed_border_modes();
-        check_flood_mask();
         if (preference == 0 && (mode == 0 || mode == 2))
             check_native_gs_canvas();
         printf("PASS %s preference %s: centered scale, borders, scanlines, effects, text overlay and guards\n",
@@ -443,6 +496,7 @@ int main(void) {
     CHECK(FB16_WIDTH == 1920 && FB16_HEIGHT == 1080);
     CHECK(comp_legacy_viewport.border_x == 344 && comp_legacy_viewport.border_y == 92);
     CHECK(comp_shr_viewport.border_x == 264 && comp_shr_viewport.border_y == 76);
+    check_flood_effects();
     check_small_effects();
     puts("PASS clipped 1x RGB/mono output with every blur/glow combination");
     free(storage);

@@ -94,14 +94,17 @@ uint8_t config_menu_slot2_player_count(uint8_t card);
 #define CONFIG_VIDEO_ITEM_BLUR          10U
 #define CONFIG_VIDEO_ITEM_GLOW         11U
 #define CONFIG_VIDEO_ITEM_GHOSTING     12U
-#define CONFIG_VIDEO_ITEM_BORDER       13U
-#define CONFIG_VIDEO_ITEM_BORDER_COLOR 14U
-#define CONFIG_VIDEO_ITEM_BORDER_FLOOD 15U
-#define CONFIG_VIDEO_ITEM_SHOW_BEZEL   16U
-#define CONFIG_VIDEO_ITEM_BEZEL        17U
-#define CONFIG_VIDEO_ITEM_DEBUG        18U
-#define CONFIG_VIDEO_ITEM_BADGE        19U
-#define CONFIG_VIDEO_ITEM_COUNT        20U
+#define CONFIG_VIDEO_ITEM_BRIGHTNESS   13U
+#define CONFIG_VIDEO_ITEM_CONTRAST     14U
+#define CONFIG_VIDEO_ITEM_GAMMA        15U
+#define CONFIG_VIDEO_ITEM_BORDER       16U
+#define CONFIG_VIDEO_ITEM_BORDER_COLOR 17U
+#define CONFIG_VIDEO_ITEM_BORDER_FLOOD 18U
+#define CONFIG_VIDEO_ITEM_SHOW_BEZEL   19U
+#define CONFIG_VIDEO_ITEM_BEZEL        20U
+#define CONFIG_VIDEO_ITEM_DEBUG        21U
+#define CONFIG_VIDEO_ITEM_BADGE        22U
+#define CONFIG_VIDEO_ITEM_COUNT        23U
 /* This is a help-table key, not a selectable row. The live ONE//e standard
  * shares the normal boot-menu reset index, whose help remains distinct. */
 #define CONFIG_MENU_BOOT_ONEE_STANDARD_HELP_ITEM CONFIG_MENU_BOOT_ITEM_COUNT

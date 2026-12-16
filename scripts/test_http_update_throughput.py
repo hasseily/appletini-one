@@ -15,6 +15,7 @@ def main():
     env={k:v for k,v in os.environ.items() if k.lower()!='path'}
     env['PATH']=str(compiler.parent)+os.pathsep+next(v for k,v in os.environ.items() if k.lower()=='path')
     sources=[ROOT/'scripts/fixtures/http_update_throughput_host.c',ROOT/'ps_sources/frontend/online_update_service.c',
+             ROOT/'ps_sources/frontend/online_update_bundle.c',ROOT/'ps_sources/lib/lodepng.c',
              ROOT/'ps_sources/frontend/online_update_core.c',ROOT/'ps_sources/frontend/http_core.c',
              ROOT/'ps_sources/frontend/net_json.c',ROOT/'ps_sources/frontend/http_seed.c',
              ROOT/'ps_sources/frontend/http_roots.c',ROOT/'ps_sources/lib/multiboot.c',ROOT/'ps_sources/lib/crc32.c']

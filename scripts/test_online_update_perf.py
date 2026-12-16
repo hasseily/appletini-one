@@ -42,6 +42,8 @@ def main():
                  frontend/'online_update_core.c',frontend/'http_core.c',ROOT/'ps_sources/frontend/net_json.c',
                  ROOT/'ps_sources/frontend/http_seed.c',ROOT/'ps_sources/frontend/http_roots.c',
                  ROOT/'ps_sources/lib/multiboot.c',ROOT/'ps_sources/lib/crc32.c']
+        if variant=='current':
+            sources+=[frontend/'online_update_bundle.c',ROOT/'ps_sources/lib/lodepng.c']
         sources+=sorted((ROOT/'third_party/mbedtls/library').glob('*.c'))
         tracked=sources+[frontend/'http_service.c',frontend/'http_service.h',frontend/'online_update_core.h']
         captured={p.relative_to(ROOT).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in tracked}

@@ -2344,11 +2344,15 @@ static int menu_platform_request_online_update_install(void *ctx, uint8_t kind)
         g_firmware_switch_request != MB_PRODUCT_NONE ||
         g_golden_boot_update_request != 0U || g_firmware_switch_active != 0U ||
         g_firmware_switch_fault != 0U || online_update_active() ||
-        strcmp(path, kind == ONLINE_UPDATE_BOOT ? "0:/BOOT.BIN" : "0:/FIRMWARE.BIN"))
+        strcmp(path, kind == ONLINE_UPDATE_BOOT ? "0:/BOOT.BIN" :
+                     kind == ONLINE_UPDATE_MULTITINI ? "0:/" ONLINE_UPDATE_MULTI_FILE : "0:/FIRMWARE.BIN"))
         return -1;
     if (kind == ONLINE_UPDATE_BOOT)
         return menu_platform_request_golden_boot_update(NULL);
-    g_firmware_switch_request = MB_PRODUCT_APPLETINI;
+    /* Golden scans the SD root before boot selection. A new Multitini
+     * install has no bootable target yet. Keep the startup choice intact. */
+    g_firmware_switch_request = kind == ONLINE_UPDATE_MULTITINI ?
+        CONFIG_MENU_FIRMWARE_TARGET_GOLDEN_UPDATER : MB_PRODUCT_APPLETINI;
     return 0;
 }
 
@@ -5187,6 +5191,11 @@ int main(void)
     }
 #ifdef APPLETINI_HTTP_SERVICE
     online_update_init(APPLETINI_FIRMWARE_IMAGE_VERSION_SHORT, g_installed_golden_version);
+    {
+        char installed_m[ONLINE_UPDATE_VERSION_BYTES];
+        if (mb_platform_multitini_version(installed_m, sizeof installed_m) == MB_OK)
+            online_update_enable_multitini(installed_m, board_revision_current() == BOARD_REV_B1);
+    }
 #endif
     (void)usb_hid_service_init();
     // USB init clears input state after the saved profile has been loaded.

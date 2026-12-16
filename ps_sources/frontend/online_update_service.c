@@ -1,18 +1,21 @@
 #if defined(APPLETINI_HTTP_SERVICE) || defined(ONLINE_UPDATE_HOST)
 #include "online_update_service.h"
+#include "online_update_bundle.h"
 #include "http_service.h"
 #include "../lib/multiboot.h"
 #include "ff.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/x509.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define UPDATE_COPY_BYTES (128U * 1024U)
 #define UPDATE_POLL_BYTES (32U * 1024U)
 enum { P_NONE, P_API_START, P_API_READ, P_API_PARSE, P_BOOT_START,
        P_BOOT_READ, P_BOOT_VERIFY, P_STAGE_OPEN, P_ASSET_START,
-       P_ASSET_READ, P_STAGE_VERIFY, P_STAGE_CLOSE, P_STAGE_RENAME };
+       P_ASSET_READ, P_STAGE_VERIFY, P_STAGE_CLOSE, P_STAGE_RENAME,
+       P_BUNDLE_BEGIN, P_BUNDLE_STAGE };
 static struct {
     online_update_snapshot_t status;
     online_update_core_t core;
@@ -22,7 +25,9 @@ static struct {
     uint8_t phase, open, owns_part, http_owned, hash_active, cancel, cleanup;
     uint8_t origin_rejected;
     uint32_t pending_bytes;
-    char final[24], part[32];
+    uint8_t *archive;
+    uint8_t require_b1, bundle_active;
+    char final[32], part[40];
     uint8_t copy[UPDATE_COPY_BYTES];
     uint8_t boot[MB_GOLDEN_SIZE];
 } update;
@@ -40,7 +45,7 @@ static void stage(void)
     static const char *const labels[]={"Idle","Release request","Release response",
         "Release metadata","Boot request","Boot download","Boot validation",
         "SD staging","Image request","Image download","Image validation",
-        "SD close","SD rename"};
+        "SD close","SD rename","Multitini ZIP","Multitini SD files"};
     (void)snprintf(update.status.stage,sizeof update.status.stage,"%s",
         update.phase<sizeof labels/sizeof labels[0]?labels[update.phase]:"Unknown stage");
 }
@@ -91,6 +96,8 @@ static void failure_detail(const char *fallback)
     case HTTP_UNSUPPORTED: reason="HTTP framing/encoding unsupported";break;
     case ONLINE_UPDATE_E_JSON: reason="Release JSON is empty or malformed";break;
     case ONLINE_UPDATE_E_RELEASE: reason="Release is not valid published stable F metadata";break;
+    case ONLINE_UPDATE_E_ARCHIVE: reason="Invalid Multitini ZIP, file path or checksum";break;
+    case ONLINE_UPDATE_E_MEMORY: reason="Not enough free memory for Multitini ZIP";break;
     case ONLINE_UPDATE_E_ASSET: reason="Release asset size/SHA256/URL metadata invalid";break;
     case ONLINE_UPDATE_E_LENGTH:
         reason=!strncmp(update.status.stage,"Release",7)?
@@ -176,6 +183,9 @@ static int cleanup(void)
 {
     int failed=0;
     drop_http(); hash_end();
+    if (update.bundle_active && !update_bundle_abort(&update.status))
+        update.bundle_active=0;
+    free(update.archive); update.archive=NULL;
     /* Unwritten bytes belong only to the cancelled/failed .part file. */
     update.pending_bytes=0U;
     if (update.open) {
@@ -188,7 +198,8 @@ static int cleanup(void)
         if (result==FR_OK || result==FR_NO_FILE) update.owns_part=0;
         else {failed=1;if(!update.status.cleanup_result)update.status.cleanup_result=(int)result;}
     }
-    update.cleanup=(uint8_t)(failed || update.open || update.owns_part || update.http_owned);
+    update.cleanup=(uint8_t)(failed || update.open || update.owns_part || update.http_owned ||
+                             update.bundle_active);
     return update.cleanup?ONLINE_UPDATE_E_CLEANUP:0;
 }
 static void fail(int result,const char *text)
@@ -216,7 +227,7 @@ int online_update_prepare_restart(void)
     if (!online_update_active()) {
         return 0;
     }
-    if (update.phase == P_NONE && !update.open && !update.owns_part &&
+    if (update.phase == P_NONE && !update.open && !update.owns_part && !update.bundle_active &&
         (update.status.state == ONLINE_UPDATE_FAILED ||
          update.status.state == ONLINE_UPDATE_CANCELLED) &&
         update.http_owned && http_service_getowner() == HTTP_OWNER_UPDATE &&
@@ -251,6 +262,13 @@ void online_update_init(const char *firmware,const char *boot)
     update.status.check_wait = ONLINE_UPDATE_WAIT_QUEUED;
     detail("Update check waits for the configuration menu");
 }
+void online_update_enable_multitini(const char *version,uint8_t require_b1)
+{
+    if (online_update_active() || !version || strlen(version)>=ONLINE_UPDATE_VERSION_BYTES) return;
+    installed(update.status.installed_m,version);
+    update.status.multitini_supported=1;
+    update.require_b1=require_b1;
+}
 void online_update_set_check_wait(uint8_t wait)
 {
     update.status.check_wait = wait;
@@ -265,15 +283,16 @@ int online_update_check(void)
     update.status.check_wait = ONLINE_UPDATE_WAIT_NONE;
     memset(&update.release,0,sizeof update.release);
     update.status.available_mask=0;
-    update.status.latest_f[0]=update.status.latest_b[0]=0;
+    update.status.latest_f[0]=update.status.latest_b[0]=update.status.latest_m[0]=0;
+    update.status.multitini_failed=0;
     update.status.firmware_bytes=update.status.boot_bytes=0;
     update.status.received=update.status.total=0;
     diagnostics_reset();
-    update.status.kind=ONLINE_UPDATE_FIRMWARE;
+    update.status.kind=update.status.multitini_supported?ONLINE_UPDATE_MULTITINI:ONLINE_UPDATE_FIRMWARE;
     update.status.state=ONLINE_UPDATE_CHECKING;
     update.cancel=0; update.phase=P_API_START;
     stage();
-    detail("Checking published release");
+    detail(update.status.multitini_supported?"Checking Multitini release":"Checking published release");
     return 0;
 }
 int online_update_start(uint8_t kind)
@@ -375,7 +394,6 @@ static int file_read(void *context,uint32_t offset,void *out,uint32_t length)
 static void available(void)
 {
     int comparison;
-    update.status.available_mask=0;
     if (update.release.assets[ONLINE_UPDATE_FIRMWARE].present &&
         !online_update_firmware_offer_compare(update.status.installed_f,update.status.latest_f,&comparison) && comparison>0)
         update.status.available_mask|=1U<<ONLINE_UPDATE_FIRMWARE;
@@ -386,7 +404,8 @@ static void available(void)
     update.status.received=update.status.total=0; update.status.result=0;
     update.phase=P_NONE;
     (void)snprintf(update.status.stage,sizeof update.status.stage,"Check complete");
-    detail(update.status.available_mask?"Published update available":"No newer compatible update");
+    detail(update.status.multitini_failed?"Multitini check failed. Retry Check for updates.":
+           update.status.available_mask?"Published update available":"No newer compatible update");
 }
 static int stage_open(void)
 {
@@ -396,6 +415,11 @@ static int stage_open(void)
         result=f_mount(&update_fs,"0:/",1);
         if (result!=FR_OK) return storage_error(result,ONLINE_UPDATE_E_STORAGE);
         result=f_stat(update.final,&info);
+    }
+    if (update.status.kind==ONLINE_UPDATE_MULTITINI) {
+        if (result!=FR_NO_FILE && result!=FR_OK) return storage_error(result,ONLINE_UPDATE_E_STORAGE);
+        update.archive=malloc(update.status.total);
+        return update.archive ? 0 : ONLINE_UPDATE_E_MEMORY;
     }
     if (result==FR_OK) return ONLINE_UPDATE_E_CONFLICT;
     if (result!=FR_NO_FILE) return storage_error(result,ONLINE_UPDATE_E_STORAGE);
@@ -425,9 +449,11 @@ static void receive_asset(int discover)
         (discover && update.status.received>sizeof update.boot)) {
         fail(ONLINE_UPDATE_E_LENGTH,"Update exceeds release size");return;
     }
-    uint8_t *target=discover?update.boot+update.status.received:
+    uint8_t *target=update.archive?update.archive+update.status.received:
+        discover?update.boot+update.status.received:
         update.copy+update.pending_bytes;
-    size_t capacity=discover?sizeof update.boot-update.status.received:
+    size_t capacity=update.archive?asset->size-update.status.received:
+        discover?sizeof update.boot-update.status.received:
         sizeof update.copy-update.pending_bytes;
     if(capacity>UPDATE_POLL_BYTES)capacity=UPDATE_POLL_BYTES;
     if(capacity>asset->size-update.status.received)capacity=asset->size-update.status.received;
@@ -436,7 +462,7 @@ static void receive_asset(int discover)
         if (update.status.received>asset->size || n>asset->size-update.status.received) {
             fail(ONLINE_UPDATE_E_LENGTH,"Update exceeds release size");return;
         }
-        if (!discover) update.pending_bytes+=(uint32_t)n;
+        if (!discover && !update.archive) update.pending_bytes+=(uint32_t)n;
         int hashed=mbedtls_sha256_update(&update.hash,target,n);
         if (hashed) {
             update.status.validation_result=hashed;
@@ -476,7 +502,7 @@ static void receive_asset(int discover)
         int released=drop_http();
         if (result) {fail(result,"Update SHA256 does not match release");return;}
         if (released) {fail(released,"Ethernet restore failed");return;}
-        update.phase=discover?P_BOOT_VERIFY:P_STAGE_VERIFY;
+        update.phase=discover?P_BOOT_VERIFY:update.archive?P_BUNDLE_BEGIN:P_STAGE_VERIFY;
         if (!discover) update.status.state=ONLINE_UPDATE_VERIFYING;
         detail(discover?"Checking boot image identity":"Verifying downloaded image");
     }
@@ -508,7 +534,8 @@ void online_update_poll(uint8_t allowed,uint8_t busy)
     int result=0;
     switch (update.phase) {
     case P_API_START:
-        result=start_http(ONLINE_UPDATE_API_URL,1);
+        result=start_http(update.status.kind==ONLINE_UPDATE_MULTITINI ?
+                          ONLINE_UPDATE_MULTI_API_URL:ONLINE_UPDATE_API_URL,1);
         if (!result) update.phase=P_API_READ;
         break;
     case P_API_READ: {
@@ -525,6 +552,7 @@ void online_update_poll(uint8_t allowed,uint8_t busy)
             if (!body || !length || length>ONLINE_UPDATE_JSON_BYTES) {result=ONLINE_UPDATE_E_JSON;break;}
             update.status.received=update.status.total=(uint32_t)length;
             online_update_core_init(&update.core,body);update.phase=P_API_PARSE;
+            update.core.multitini=update.status.kind==ONLINE_UPDATE_MULTITINI;
         }
         break;
     }
@@ -532,7 +560,22 @@ void online_update_poll(uint8_t allowed,uint8_t busy)
         if (http_service_getowner()!=HTTP_OWNER_UPDATE) {result=HTTP_E_BUSY;break;}
         result=online_update_core_feed(&update.core,update.status.total,1,256U);
         if (result==1) {
-            update.release=update.core.release;
+            if (update.status.kind==ONLINE_UPDATE_MULTITINI) {
+                const unsigned kind=ONLINE_UPDATE_MULTITINI;
+                const online_update_asset_t *asset=&update.core.release.assets[kind];
+                int comparison;
+                if (!asset->present) {result=ONLINE_UPDATE_E_ASSET;break;}
+                update.release.assets[kind]=*asset;
+                strcpy(update.status.latest_m,update.core.release.tag);
+                if (!update.status.installed_m[0] ||
+                    (!online_update_multitini_offer_compare(update.status.installed_m,
+                        update.status.latest_m,&comparison) && comparison>0))
+                    update.status.available_mask|=1U<<kind;
+                break;
+            }
+            strcpy(update.release.tag,update.core.release.tag);
+            update.release.assets[ONLINE_UPDATE_FIRMWARE]=update.core.release.assets[ONLINE_UPDATE_FIRMWARE];
+            update.release.assets[ONLINE_UPDATE_BOOT]=update.core.release.assets[ONLINE_UPDATE_BOOT];
             if (update.release.assets[ONLINE_UPDATE_FIRMWARE].present) {
                 strcpy(update.status.latest_f,update.release.tag);
                 update.status.firmware_bytes=update.release.assets[ONLINE_UPDATE_FIRMWARE].size;
@@ -581,6 +624,22 @@ void online_update_poll(uint8_t allowed,uint8_t busy)
         if (!result) detail("Downloading update; Escape cancels");
         break;
     case P_ASSET_READ: receive_asset(0);return;
+    case P_BUNDLE_BEGIN:
+        update.bundle_active=1;
+        result=update_bundle_begin(update.archive,update.status.received,update.require_b1,&update.status);
+        if (!result) update.phase=P_BUNDLE_STAGE;
+        break;
+    case P_BUNDLE_STAGE:
+        result=update_bundle_step(&update.status);
+        if (result!=1) break;
+        update.bundle_active=0;
+        free(update.archive); update.archive=NULL;
+        update.phase=P_NONE;
+        update.status.state=ONLINE_UPDATE_READY;update.status.result=0;
+        (void)snprintf(update.status.stage,sizeof update.status.stage,"Ready to install");
+        detail(update.status.cleanup_result?"SD files verified. Backup cleanup incomplete.":
+               "Multitini SD files and firmware verified");
+        return;
     case P_STAGE_VERIFY: {
         mb_reader_t reader={&update.file,file_read,update.status.received};
         mb_image_t image;
@@ -620,6 +679,19 @@ void online_update_poll(uint8_t allowed,uint8_t busy)
         detail("Validated update ready to install");break;
     }
     default: break;
+    }
+    /* Check each repository independently. A missing or malformed Multitini
+     * release must not hide Appletini or Golden updates (and vice versa). */
+    if (result && update.status.state==ONLINE_UPDATE_CHECKING &&
+        update.status.kind==ONLINE_UPDATE_MULTITINI) {
+        update.status.multitini_failed=result<0;
+        result=drop_http();
+        if (!result) {
+            update.status.kind=ONLINE_UPDATE_FIRMWARE;
+            update.status.received=update.status.total=0;
+            update.phase=P_API_START;
+            detail("Checking Appletini release");
+        }
     }
     if (result<0) fail(result,result==ONLINE_UPDATE_E_CONFLICT?
         "Existing update file must be moved or removed":"Online update failed");

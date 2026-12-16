@@ -8,12 +8,14 @@ check an archived F1.3.11 release asset against its published hash and version.
 import argparse
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import struct
 import subprocess
 import zlib
+import zipfile
 from test_onee_input_service import find_native_c_compiler
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -31,6 +33,8 @@ def image(version, *, golden=False, product='appletini', padding=0):
         marker=b'APPLETINI-MULTIBOOT-V1' if product=='appletini' else b'MULTITINI-MULTIBOOT-V1'
         text=(marker+b'\0APPLETINI-GOLDEN-RECOVERY-V1\0\r\nAppletini control UART\r\n\0'
               b'Firmware image: Firmware F'+version[1:].encode()+b'\r\n\0')
+        if product=='multitini' and version.startswith('M'):
+            text+=b'Multitini One firmware '+version.encode()+b' build=%08x\r\n\0'
         parts=[(0x10,0,0,b'FSBL'),(0x20,0,0,b'FPGA'),(0x10,0x100000,0x100000,text)]
     if padding:
         attr,load,execute,data=parts[-1]
@@ -65,9 +69,70 @@ def release(fw,boot,tag='F1.3.4'):
                 assets=[asset('FIRMWARE.BIN',fw),asset('BOOT.BIN',boot)])
 
 
+def multitini_cases(service, out, env, real_zip=None, real_json=None):
+    """Exercise the same release parser, update polls, FatFs calls and validators as the card."""
+    work=out/'multitini'
+    work.mkdir(exist_ok=True)
+    boot=image('B2.0.6',golden=True)
+    app=release(image('F1.3.4'),boot)
+    fw=image('M0.9.1',product='multitini')
+    base={'FIRMWARE-MULTITINI.BIN':fw,'sd/FIRMWARE-MULTITINI.BIN':fw,
+          'sd/multitini/cores/amiga/core.cfg':b'new',
+          'sd/multitini/cores/amiga/core.bin':bytes(range(256))*16384,
+          'sd/multitini/cores/amiga/media/README.txt':b'new instructions',
+          'sd/multitini/cores/amiga/media/WORK.ADF':b'not my disk',
+          'sd/multitini/cores/amiga/roms/kick.rom':b'not my rom'}
+    def run(name,extra=None):
+        files={**base,**(extra or {})}
+        if name=='real':
+            data=real_zip.read_bytes()
+            with zipfile.ZipFile(real_zip) as z:
+                files={n:z.read(n) for n in z.namelist() if not n.endswith('/')}
+        else:
+            buf=io.BytesIO()
+            with zipfile.ZipFile(buf,'w') as z:
+                for path,content in files.items():
+                    z.writestr(path,content,zipfile.ZIP_STORED if path.endswith('cfg') else zipfile.ZIP_DEFLATED)
+            data=buf.getvalue()
+            # zipfile on Windows normalizes backslashes when writing names.
+            if name=='slash': data=data.replace(b'cores/bad.bin',b'cores\\bad.bin')
+        prefix='https://github.com/hasseily/multitini-one/releases/download/M0.9.1/'
+        asset=dict(name='Multitini-091.zip',size=len(data),
+                   browser_download_url=prefix+'Multitini-091.zip',
+                   digest='sha256:'+hashlib.sha256(data).hexdigest())
+        offer={**app,'tag_name':'M0.9.1','assets':[asset,app['assets'][1]]}
+        if name=='missing': asset['browser_download_url']=PREFIX+'M0.9.1/Multitini-091.zip'
+        if name=='digest': data=data[:-1]+bytes([data[-1]^1])
+        doc=real_json.read_bytes() if name=='real' and real_json else json.dumps(offer).encode()
+        manifest={p[3:] if p.startswith('sd/') else p:d for p,d in files.items()}
+        sums=''.join(hashlib.sha256(d).hexdigest()+' 0:/'+p+'\n' for p,d in manifest.items()
+                     if not p.lower().endswith(('/work.adf','/kick.rom')))
+        inputs={'app.json':b'{}' if name=='app-failed' else json.dumps(app).encode(),
+                'boot.bin':boot,'release.json':doc,'bundle.zip':data,'expected.txt':sums.encode()}
+        for p,d in inputs.items(): (work/p).write_bytes(d)
+        result=subprocess.run([str(service),'multi-'+name,*inputs],cwd=work,env=env,
+                              capture_output=True,text=True,timeout=35)
+        print(result.stdout+result.stderr,end='',flush=True)
+        result.check_returncode()
+    for case in ['success','first','current','newer','missing','app-failed','digest',
+                 'part','conflict','short','read','cancel','rollback','b1']:
+        run(case)
+    for name,path in [('traversal','sd/multitini/../BOOT.BIN'),('outside','sd/BOOT.BIN'),
+                      ('alias','sd/multitini/cores/amiga/CORE.CFG'),
+                      ('slash',r'sd/multitini/cores\bad.bin')]:
+        run(name,{path:b'bad'})
+    run('different',{'FIRMWARE-MULTITINI.BIN':b'incorrect'})
+    for case,bad in [('product',image('F1.3.4')),('version',image('M0.9.2',product='multitini'))]:
+        run(case,{'FIRMWARE-MULTITINI.BIN':bad,'sd/FIRMWARE-MULTITINI.BIN':bad})
+    if real_zip: run('real')
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--core-only',action='store_true')
+    parser.add_argument('--multitini-zip',type=Path,help='also replay the published Multitini-091.zip')
+    parser.add_argument('--multitini-json',type=Path,help='use the matching GitHub release response')
+    parser.add_argument('--multitini-only',action='store_true',help='stop after updater bundle checks')
     parser.add_argument('--output',type=Path,default=ROOT/'build/online-update-tests',help='native test output directory')
     parser.add_argument('--release-firmware',type=Path,metavar='PATH',help='check the published F1.3.11 FIRMWARE.BIN')
     parser.add_argument('--release-golden',type=Path,metavar='PATH',help='check the B2.0.6 BOOT.BIN shipped with F1.3.11')
@@ -189,6 +254,7 @@ def main():
         service=out/'online_update_service_host.exe'
         service_sources=['scripts/fixtures/online_update_service_host.c',
                          'ps_sources/frontend/online_update_service.c',
+                         'ps_sources/frontend/online_update_bundle.c','ps_sources/lib/lodepng.c',
                          'ps_sources/frontend/online_update_core.c','ps_sources/frontend/net_json.c',
                          'ps_sources/frontend/http_core.c','ps_sources/lib/multiboot.c','ps_sources/lib/crc32.c',
                          'third_party/mbedtls/library/sha256.c','third_party/mbedtls/library/platform_util.c',
@@ -200,6 +266,8 @@ def main():
         with (out/'BUILD-service.log').open('w') as log:
             subprocess.run(command+[str(ROOT/s) for s in service_sources]+['-o',str(service)],
                            cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+        multitini_cases(service,out,env,args.multitini_zip,args.multitini_json)
+        if args.multitini_only: return
         large_fw=image('F1.3.4',padding=200003)
         service_results=[]
         def service_case(name,scenario,fw_bytes=large_fw,boot_bytes=boot,document=None):
@@ -324,6 +392,7 @@ def main():
         tested=set(sources+service_sources+owner_sources+diag_sources)
         tested.update(['ps_sources/frontend/http_service.c','ps_sources/frontend/http_service.h',
                        'ps_sources/frontend/online_update_core.h','ps_sources/frontend/online_update_service.h',
+                       'ps_sources/frontend/online_update_bundle.h','ps_sources/lib/lodepng.h',
                        'ps_sources/lib/multiboot.h','ps_sources/lib/crc32.h',
                        'scripts/test_online_update.py','scripts/fixtures/online_update_host/ff.h',
                        'scripts/fixtures/http_service_host/ff.h','scripts/fixtures/http_attachment_service_host.c'])

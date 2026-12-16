@@ -3,14 +3,18 @@
 #include "online_update_service.h"
 #include "http_service.h"
 #include "ff.h"
+#include "mbedtls/sha256.h"
+#include "multiboot.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct { const char *path; unsigned char *data; size_t length; } input_t;
-static input_t documents[3];
-static struct { char path[96]; unsigned char *data; size_t size; int used,open; } fs[12];
+static input_t documents[5];
+#define SLOTS 320U
+static struct { char path[200]; unsigned char *data; size_t size; int used,open,dir; } fs[SLOTS];
+static int multi, rename_injected;
 static unsigned handles,creates,renames,unlinks,writes,reads,starts,releases,cancels,polls;
 static int readonly_sd,write_error,short_write,sync_error,close_error,read_error,rename_error,unlink_error,rename_race;
 static unsigned byte_limit,fail_after;
@@ -41,11 +45,11 @@ static int same(const char *a,const char *b)
     return *a==*b;
 }
 static int find(const char *path)
-{ for (unsigned i=0;i<12;++i) if (fs[i].used&&same(fs[i].path,path)) return (int)i; return -1; }
+{ for (unsigned i=0;i<SLOTS;++i) if (fs[i].used&&same(fs[i].path,path)) return (int)i; return -1; }
 static int make(const char *path,const void *bytes,size_t n)
 {
     assert(find(path)<0);
-    for (unsigned i=0;i<12;++i) if (!fs[i].used) {
+    for (unsigned i=0;i<SLOTS;++i) if (!fs[i].used) {
         memset(&fs[i],0,sizeof fs[i]);fs[i].used=1;strcpy(fs[i].path,path);
         fs[i].data=malloc(n?n:1);assert(fs[i].data);if(n)memcpy(fs[i].data,bytes,n);fs[i].size=n;return (int)i;
     }
@@ -55,7 +59,9 @@ FRESULT f_stat(const char *path,FILINFO *out)
 {
     memset(out,0,sizeof *out);
     if (!strcmp(path,"0:")||!strcmp(path,"0:/")) { out->fattrib=AM_DIR;return FR_OK; }
-    int slot=find(path);if(slot<0)return FR_NO_FILE;out->fsize=fs[slot].size;return FR_OK;
+    int slot=find(path);if(slot<0)return FR_NO_FILE;out->fsize=fs[slot].size;
+    if(fs[slot].dir)out->fattrib=AM_DIR;
+    return FR_OK;
 }
 FRESULT f_mount(FATFS *volume,const char *path,int now)
 { (void)volume;(void)path;(void)now;assert(!"must not remount an already ready volume");return FR_DISK_ERR; }
@@ -103,7 +109,7 @@ FRESULT f_sync(FIL *file)
 FRESULT f_unlink(const char *path)
 {
     ++unlinks;
-    assert(strstr(path,".part")!=NULL); /* Old root firmware/Boot is never removed. */
+    assert(strstr(path,".part")!=NULL || (multi && strstr(path,".bak")));
     if(unlink_error)return FR_DISK_ERR;
     int slot=find(path);if(slot<0)return FR_NO_FILE;assert(!fs[slot].open);
     free(fs[slot].data);memset(&fs[slot],0,sizeof fs[slot]);return FR_OK;
@@ -111,13 +117,20 @@ FRESULT f_unlink(const char *path)
 FRESULT f_rename(const char *old,const char *next)
 {
     int slot=find(old);assert(slot>=0&&!fs[slot].open);
-    assert(strstr(old,".part")&&!strstr(next,".part"));
+    if (!multi) assert(strstr(old,".part")&&!strstr(next,".part"));
+    if (is("multi-rollback")&&!rename_injected&&same(next,"0:/FIRMWARE-MULTITINI.BIN")) {
+        rename_injected=1;return FR_DISK_ERR;
+    }
     if(rename_error)return FR_DISK_ERR;
     if(rename_race&&find(next)<0) { make(next,"RACE",4);rename_race=0;return FR_EXIST; }
     if(find(next)>=0)return FR_EXIST;
     strcpy(fs[slot].path,next);++renames;return FR_OK;
 }
-FRESULT f_mkdir(const char *path) { (void)path;assert(!"updater writes only SD root");return FR_DENIED; }
+FRESULT f_mkdir(const char *path) {
+    assert(multi && !strncmp(path,"0:/multitini",12));
+    fs[make(path,NULL,0)].dir=1;
+    return FR_OK;
+}
 
 uint8_t http_service_getowner(void) { return owner; }
 int http_service_active(void)
@@ -132,7 +145,7 @@ static int build_actual_request(const http_request_t *request)
     assert(n>0&&(size_t)n<sizeof wire);
     assert(occurrences(wire,"\r\nAccept-Encoding: identity\r\n")==1);
     assert(occurrences(wire,"\r\nUser-Agent:")==1&&strstr(wire,"User-Agent: Appletini-Updater\r\n"));
-    if(which==0)assert(strstr(wire,"Accept: application/vnd.github+json\r\n")&&strstr(wire,"X-GitHub-Api-Version: 2022-11-28\r\n"));
+    if(which==0||which==3)assert(strstr(wire,"Accept: application/vnd.github+json\r\n")&&strstr(wire,"X-GitHub-Api-Version: 2022-11-28\r\n"));
     else assert(strstr(wire,"Accept: application/octet-stream\r\n"));
     built_request_mask|=1U<<which;
     /* Exact old producer bug: append the formerly supplied forbidden header
@@ -149,6 +162,8 @@ int http_service_start_owned(const http_request_t *request,uint8_t who)
     assert(who==HTTP_OWNER_UPDATE);assert(!strcmp(request->method,"GET"));assert(!request->body_length);
     ++starts;
     if(!strcmp(request->url,ONLINE_UPDATE_API_URL))which=0;
+    else if(multi && !strcmp(request->url,ONLINE_UPDATE_MULTI_API_URL))which=3;
+    else if(multi && !strcmp(request->url,ONLINE_UPDATE_MULTI_PREFIX "M0.9.1/Multitini-091.zip"))which=4;
     else if(strstr(request->url,"/FIRMWARE.BIN"))which=1;
     else if(strstr(request->url,"/BOOT.BIN"))which=2;
     else assert(!"unexpected updater URL");
@@ -159,7 +174,7 @@ int http_service_start_owned(const http_request_t *request,uint8_t who)
     status_http.retained=request->retain;status_http.status=200;status_http.headers_ready=1;
     strcpy(status_http.url,request->url);
     if(which==inject_source&&inject_http_status)status_http.status=(uint16_t)inject_http_status;
-    assert((which==0)==!!request->retain);
+    assert((which==0||which==3)==!!request->retain);
     status_http.content_length_known=1;
     status_http.content_length=(uint32_t)documents[which].length;
     if((is("boot-extra-chunked")&&which==2)||(is("image-extra-chunked")&&which==1))status_http.content_length_known=0;
@@ -202,7 +217,7 @@ size_t http_service_read_owned(uint8_t who,uint8_t *out,size_t capacity)
 const uint8_t *http_service_retained_owned(uint8_t who,size_t *length)
 {
     *length=0;if(!occupied||owner!=who||!status_http.retained)return NULL;
-    assert(which==0);*length=delivered;return retained;
+    assert(which==0||which==3);*length=delivered;return retained;
 }
 static void pump(void)
 {
@@ -216,14 +231,14 @@ static void pump(void)
     }
     size_t n=documents[which].length-delivered;
     if(which==1&&byte_limit&&delivered>=byte_limit)n=0;
-    if(n>337)n=337; /* Many nonaligned reads, unrelated to the disk write block. */
+    if(n>(multi?4096U:337U))n=multi?4096U:337U;
     if(((is("boot-extra-chunked")&&which==2)||(is("image-extra-chunked")&&which==1))&&
        delivered<documents[which].length-13&&n>documents[which].length-13-delivered)
         n=documents[which].length-13-delivered;
     if(which==1&&byte_limit&&n>byte_limit-delivered)n=byte_limit-delivered;
-    if(which==0) {
+    if(which==0||which==3) {
         assert(delivered+n<=sizeof retained);
-        memcpy(retained+delivered,documents[0].data+delivered,n);
+        memcpy(retained+delivered,documents[which].data+delivered,n);
     } else {
         if(n>sizeof ring-ring_bytes)n=sizeof ring-ring_bytes;
         memcpy(ring+ring_bytes,documents[which].data+delivered,n);ring_bytes+=n;
@@ -287,8 +302,97 @@ static void check_api_restart(int deferred)
     printf("PASS %s preserves release 504/-215 across restart preparation\n",scenario);
 }
 
+static int installed_read(void *ctx,uint32_t offset,void *dst,uint32_t length)
+{
+    int slot=*(int *)ctx;
+    memset(dst,0xff,length);
+    if(offset>=MB_MULTITINI_OFFSET && offset-MB_MULTITINI_OFFSET<fs[slot].size) {
+        unsigned start=offset-MB_MULTITINI_OFFSET;
+        assert(length<=fs[slot].size-start);
+        memcpy(dst,fs[slot].data+start,length);
+    }
+    return 0;
+}
+
+static int check_multitini(char **argv)
+{
+    const char *cfg="0:/multitini/cores/amiga/core.cfg";
+    const char *media="0:/multitini/cores/amiga/media/Work.adf";
+    const char *rom="0:/multitini/cores/amiga/roms/kick.rom";
+    const char *fw="0:/FIRMWARE-MULTITINI.BIN";
+    multi=1; scenario=argv[1];
+    load(&documents[0],argv[2]);load(&documents[2],argv[3]);
+    load(&documents[3],argv[4]);load(&documents[4],argv[5]);
+    make(cfg,"old",3);make(media,"my disk",7);make(rom,"my rom",6);
+    make(fw,"old-fw",6);make("0:/user.po","keep",4);
+    online_update_init("F1.3.3","B2.0.5");
+    online_update_enable_multitini(is("multi-current")?"M0.9.1":
+        is("multi-newer")?"M0.9.2dev1":is("multi-first")?"":"M0.9.1dev1",
+        is("multi-b1") || is("multi-real"));
+    step(1,0);terminal();
+    online_update_snapshot_t s=snapshot();
+    assert(built_request_mask & (1U<<3));
+    if(is("multi-app-failed")) assert(s.state==ONLINE_UPDATE_FAILED);
+    else assert((s.available_mask&3U)==3U && s.state==ONLINE_UPDATE_AVAILABLE);
+    if(is("multi-missing")||is("multi-current")||is("multi-newer")) {
+        assert(!(s.available_mask&4U) && online_update_start(ONLINE_UPDATE_MULTITINI)<0);
+        assert(s.multitini_failed==is("multi-missing"));
+        printf("PASS %s independent update check\n",scenario);return 0;
+    }
+    assert((s.available_mask&4U) && !strcmp(s.latest_m,"M0.9.1"));
+    if(is("multi-conflict")) make("0:/FIRMWARE.BIN","foreign",7);
+    if(is("multi-part")) make("0:/MTU0000.part","foreign",7);
+    if(is("multi-short")) short_write=1;
+    if(is("multi-read")) read_error=1;
+    assert(!online_update_start(ONLINE_UPDATE_MULTITINI));
+    while(online_update_active() && polls<30000U) {
+        step(1,0);
+        if(is("multi-cancel")&&creates>=2U) online_update_cancel();
+    }
+    s=snapshot();
+    assert(!online_update_active()&&!handles&&owner==HTTP_OWNER_NONE);
+    expect_old(media,"my disk");expect_old(rom,"my rom");expect_old("0:/user.po","keep");
+    if(is("multi-real")||is("multi-success")||is("multi-first")||is("multi-app-failed")) {
+        if(s.state!=ONLINE_UPDATE_READY) fprintf(stderr,"%s rc=%d %s\n",s.stage,s.result,s.detail);
+        assert(s.state==ONLINE_UPDATE_READY && !strcmp(online_update_ready_path(),fw));
+        FILE *manifest=fopen(argv[6],"rb");assert(manifest);
+        char path[200],hex[65];unsigned total=0;
+        while(fscanf(manifest,"%64s %199[^\n]\n",hex,path)==2) {
+            int slot=find(path);assert(slot>=0);
+            uint8_t digest[32];char actual[65];
+            assert(!mbedtls_sha256(fs[slot].data,fs[slot].size,digest,0));
+            for(unsigned i=0;i<32;++i) sprintf(actual+i*2,"%02x",digest[i]);
+            assert(!strcmp(actual,hex));++total;
+        }
+        fclose(manifest);
+        assert(total && creates==total);
+        int slot=find(fw);
+        char version[32];
+        const mb_flash_t flash={&slot,installed_read,NULL,NULL,MB_FLASH_SIZE};
+        assert(mb_multitini_installed_version(&flash,version,sizeof version)==MB_OK);
+        assert(!strcmp(version,"M0.9.1"));
+        printf("PASS %s %u file hashes, user disks and ROMs preserved\n",scenario,total);
+    } else {
+        assert(s.state==(is("multi-cancel")?ONLINE_UPDATE_CANCELLED:ONLINE_UPDATE_FAILED));
+        if(is("multi-rollback"))assert(rename_injected);
+        if(is("multi-conflict"))expect_old("0:/FIRMWARE.BIN","foreign");
+        if(is("multi-part"))expect_old("0:/MTU0000.part","foreign");
+        if(is("multi-digest"))assert(!creates&&s.result==ONLINE_UPDATE_E_DIGEST);
+        expect_old(fw,"old-fw");expect_old(cfg,"old");
+        assert(find("0:/multitini/cores/amiga/core.bin")==-1);
+        assert(!*online_update_ready_path());
+        printf("PASS %s rc=%d original files intact\n",scenario,s.result);
+    }
+    for(unsigned i=0;i<SLOTS;++i) if(fs[i].used) {
+        assert(!strstr(fs[i].path,".bak"));
+        if(!is("multi-part"))assert(!strstr(fs[i].path,".part"));
+    }
+    return 0;
+}
+
 int main(int argc,char **argv)
 {
+    if(argc==7) return check_multitini(argv);
     assert(argc==5);scenario=argv[1];load(&documents[0],argv[2]);load(&documents[1],argv[3]);load(&documents[2],argv[4]);
     const char *installed_f=is("current")||is("firmware-current")?"F1.3.4":is("downgrade")?"F9.0.0":"F1.3.3";
     const char *installed_b=is("current")||is("boot-current")?"B2.0.6":is("downgrade")?"B9.0.0":"B2.0.5";

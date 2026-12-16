@@ -4532,7 +4532,8 @@ static void config_menu_start_online_update(config_menu_t *menu, uint8_t kind)
     const uint8_t staged = (uint8_t)(menu->online_update.state == ONLINE_UPDATE_READY &&
                                     menu->online_update.kind == kind);
     config_menu_refresh_golden_boot(menu);
-    if (config_menu_online_update_busy(menu) != 0U || kind >= ONLINE_UPDATE_KIND_COUNT) {
+    if (config_menu_online_update_busy(menu) != 0U || kind >= ONLINE_UPDATE_KIND_COUNT ||
+        menu->online_update.state == ONLINE_UPDATE_CHECKING) {
         return;
     }
     if (menu->golden_boot_update_allowed == 0U) {
@@ -5980,7 +5981,7 @@ static uint32_t config_menu_tab_item_count(const config_menu_t *menu)
     case CONFIG_TAB_PRINTING:
         return CONFIG_PRINTING_ITEM_COUNT;
     case CONFIG_TAB_ABOUT:
-        return menu->golden_boot_file_present != 0U ? 4U : 3U;
+        return menu->golden_boot_file_present != 0U ? 5U : 4U;
     case CONFIG_TAB_CLOCK:
         return 9U;
     default:
@@ -8563,9 +8564,10 @@ static void config_menu_activate_item(config_menu_t *menu)
     case CONFIG_TAB_ABOUT:
         if (menu->item_focus == 0U) {
             config_menu_online_update_check(menu);
-        } else if (menu->item_focus <= 2U) {
-            config_menu_start_online_update(menu, (uint8_t)(menu->item_focus - 1U));
-        } else if (menu->item_focus == 3U) {
+        } else if (menu->item_focus <= 3U) {
+            config_menu_start_online_update(menu, menu->item_focus == 1U ? ONLINE_UPDATE_FIRMWARE :
+                menu->item_focus == 2U ? ONLINE_UPDATE_MULTITINI : ONLINE_UPDATE_BOOT);
+        } else if (menu->item_focus == 4U) {
             config_menu_start_golden_boot_update(menu);
         }
         break;
@@ -9048,7 +9050,7 @@ static void config_menu_about_scroll(int direction, uint8_t page)
 static uint8_t config_menu_about_handle_input(config_menu_t *menu, ui_input_t input)
 {
     const uint8_t compact = (uint8_t)(FB16_WIDTH < 1680 || FB16_HEIGHT < 1000);
-    const uint32_t actions = menu->golden_boot_file_present != 0U ? 4U : 3U;
+    const uint32_t actions = menu->golden_boot_file_present != 0U ? 5U : 4U;
     if (menu->tab != CONFIG_TAB_ABOUT) return 0U;
     if (menu->about_credits_active == 0U) {
         if (input.key != UI_KEY_PAGE_DOWN && input.key != UI_KEY_PAGE_UP &&
@@ -9904,7 +9906,7 @@ static void config_menu_draw_online_update_result(uint16_t *fb,
     }
     switch (update->state) {
     case ONLINE_UPDATE_CHECKING: state = "Checking GitHub"; break;
-    case ONLINE_UPDATE_CURRENT: state = "Up to date"; break;
+    case ONLINE_UPDATE_CURRENT: state = update->multitini_failed ? "Partial check" : "Up to date"; break;
     case ONLINE_UPDATE_AVAILABLE: state = "Update available"; break;
     case ONLINE_UPDATE_DOWNLOADING: state = "Downloading"; break;
     case ONLINE_UPDATE_VERIFYING: state = "Verifying download"; break;
@@ -9965,22 +9967,28 @@ static void config_menu_draw_online_update_row(uint16_t *fb,
                                                int x, int y, int w)
 {
     const online_update_snapshot_t *update = &menu->online_update;
-    const char *installed = kind == ONLINE_UPDATE_FIRMWARE ?
+    const uint8_t multi = kind == ONLINE_UPDATE_MULTITINI;
+    const char *installed = multi ? (!update->multitini_supported ? "Unavailable" :
+        update->installed_m[0] ? update->installed_m : "Not installed") : kind == ONLINE_UPDATE_FIRMWARE ?
         APPLETINI_FIRMWARE_IMAGE_VERSION_SHORT : menu->golden_boot_version;
-    const char *latest = kind == ONLINE_UPDATE_FIRMWARE ? update->latest_f : update->latest_b;
+    const char *latest = multi ? (update->multitini_failed ? "Check failed" : update->latest_m) :
+        kind == ONLINE_UPDATE_FIRMWARE ? update->latest_f : update->latest_b;
     const uint8_t staged = (uint8_t)(update->state == ONLINE_UPDATE_READY && update->kind == kind);
     const uint8_t disabled = (uint8_t)(menu->golden_boot_update_allowed == 0U ||
-        config_menu_online_update_busy(menu) != 0U ||
+        config_menu_online_update_busy(menu) != 0U || update->state == ONLINE_UPDATE_CHECKING ||
         (staged == 0U && (menu->ethernet_slot1_enabled == 0U ||
                         (update->available_mask & (1U << kind)) == 0U)));
     const uint8_t focused = (uint8_t)(menu->about_credits_active == 0U &&
-                                     menu->item_focus == (uint32_t)kind + 1U);
+        menu->item_focus == (multi ? 2U : kind == ONLINE_UPDATE_BOOT ? 3U : 1U));
     const char *button = staged != 0U ?
-        (kind == ONLINE_UPDATE_FIRMWARE ? "Install staged firmware..." : "Install staged boot...") :
-        (kind == ONLINE_UPDATE_FIRMWARE ? "Update firmware..." : "Update boot...");
+        (kind == ONLINE_UPDATE_BOOT ? "Install staged boot..." : "Install staged firmware...") :
+        (kind == ONLINE_UPDATE_BOOT ? "Update boot..." :
+         multi && !update->installed_m[0] && update->multitini_supported ?
+             "Install firmware..." : "Update firmware...");
     char line[128];
     (void)snprintf(line, sizeof(line), "%s: %s   Available: %s",
-        kind == ONLINE_UPDATE_FIRMWARE ? "Firmware" : "Golden Boot",
+        multi ? "Multitini Firmware" :
+        kind == ONLINE_UPDATE_FIRMWARE ? "Appletini Firmware" : "Golden Boot",
         installed[0] != '\0' ? installed : "Unknown",
         latest[0] != '\0' ? latest : "Not checked");
     if (cmui_compact_active() != 0U) {
@@ -10033,11 +10041,13 @@ static void config_menu_draw_about(uint16_t *fb,
     config_menu_draw_online_update_result(fb, menu, x + 18, &cursor, w - 36);
     config_menu_draw_online_update_row(fb, menu, ONLINE_UPDATE_FIRMWARE, x, cursor, w);
     cursor += 42;
+    config_menu_draw_online_update_row(fb, menu, ONLINE_UPDATE_MULTITINI, x, cursor, w);
+    cursor += 42;
     config_menu_draw_online_update_row(fb, menu, ONLINE_UPDATE_BOOT, x, cursor, w);
     cursor += 42;
     if (menu->golden_boot_file_present != 0U) {
         cmui_row(fb, x + 18, cursor, w - 36,
-            (uint8_t)(menu->about_credits_active == 0U && menu->item_focus == 3U), button_disabled,
+            (uint8_t)(menu->about_credits_active == 0U && menu->item_focus == 4U), button_disabled,
             "Update Golden Boot... (local BOOT.BIN)");
         cursor += 42;
     }
@@ -10107,7 +10117,8 @@ static void config_menu_draw_online_update_modal(uint16_t *fb,
     const uint8_t kind = busy != 0U && menu->online_update_download_pending == 0U &&
         menu->online_update_install_pending == 0U ?
         menu->online_update.kind : menu->online_update_confirm_kind;
-    const char *title = kind == ONLINE_UPDATE_BOOT ? "Update boot" : "Update firmware";
+    const char *title = kind == ONLINE_UPDATE_BOOT ? "Update boot" :
+        kind == ONLINE_UPDATE_MULTITINI ? "Multitini Firmware" : "Appletini Firmware";
     const char *confirm = menu->online_update_confirm_install != 0U ?
         "Install and restart" : "Download, install and restart";
     char line[128];
@@ -10120,6 +10131,10 @@ static void config_menu_draw_online_update_modal(uint16_t *fb,
             menu->online_update.state == ONLINE_UPDATE_VERIFYING ? "Verifying" : "Downloading",
             (unsigned long)menu->online_update.received,
             (unsigned long)menu->online_update.total);
+    } else if (kind == ONLINE_UPDATE_MULTITINI) {
+        (void)snprintf(line, sizeof(line), "%s", menu->online_update_confirm_install ?
+            "Install verified Multitini firmware and restart?" :
+            "Update Multitini firmware and SD files, then restart?");
     } else {
         (void)snprintf(line, sizeof(line), "%s %s and restart?",
             menu->online_update_confirm_install != 0U ? "Install verified" : "Download and install",
@@ -10130,6 +10145,7 @@ static void config_menu_draw_online_update_modal(uint16_t *fb,
     cmui_text_clipped(fb, panel.x + 28, panel.y + 126, panel.w - 56,
         install != 0U ? "Keep power on. The system restarts after verification." :
         busy != 0U ? "Back or Enter cancels before installation starts." :
+        kind == ONLINE_UPDATE_MULTITINI ? "Replaces core files and keeps your media. Keep power on." :
         "Keep power on during installation. Cancel is selected by default.",
         CMUI_COLOR_TEXT, CMUI_COLOR_PANEL, CMUI_BODY_SCALE);
     if (busy != 0U && install == 0U) {

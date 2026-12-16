@@ -10,8 +10,10 @@ release can keep the installed Golden version.
 
 ## GitHub updates from About
 
-The configuration menu checks the latest published stable release from
-[hasseily/appletini-one](https://github.com/hasseily/appletini-one/releases/latest).
+The configuration menu checks the latest published stable releases from
+[hasseily/appletini-one](https://github.com/hasseily/appletini-one/releases/latest)
+and, on cards with a compatible multiboot Golden,
+[hasseily/multitini-one](https://github.com/hasseily/multitini-one/releases/latest).
 Drafts, prereleases and version tags with prerelease suffixes are excluded.
 The card queues an automatic check at boot and when you enable Ethernet.
 The check runs when the initial boot menu or an isolated ONE//e menu is open,
@@ -29,8 +31,9 @@ after the menu closes and the controls are released.
 On the dev14 board retest, switching between Standard and Maximum resource
 usage during an update check allowed the menu to close and ONE//e to resume.
 
-An **Update available** badge appears beside About when either image is newer.
-About compares firmware and boot versions separately. It reads the boot version
+An **Update available** badge appears beside About when an update is available.
+About lists **Appletini Firmware**, **Multitini Firmware**, then **Golden Boot**.
+Each row compares its own installed and published versions. About reads the boot version
 from the verified `BOOT.BIN` image, so including the same boot image in another
 firmware release does not trigger a boot update.
 
@@ -47,15 +50,51 @@ can be smaller. The progress view shows elapsed time and average KiB/s.
 During a transfer, progress redraws run at 10 Hz while input and error changes
 still refresh at once. The Apple II's RAM is not used for these buffers.
 
-The release assets must be named exactly `FIRMWARE.BIN` and `BOOT.BIN`, under a
+The Appletini release assets must be named exactly `FIRMWARE.BIN` and `BOOT.BIN`, under a
 stable firmware tag such as `F1.3.6`. Only newer versions are offered. Missing
 assets do not enable an update button. No update is installed merely because
 a check found one.
 
-Downloads use `.part` files until verification and close succeed. Existing
+Appletini and Golden downloads use `.part` files until verification and close succeed. Existing
 SD-root `.BIN` or `.part` files are kept; move or remove them before retrying
 an online download. The local **Update Golden Boot...** action remains
 available for a manually copied `BOOT.BIN`.
+
+### Multitini firmware and SD files
+
+Use **About → Multitini Firmware → Install firmware...** for a first install
+or **Update firmware...** for a newer stable version. The card reads the
+installed version from the Multitini slot. A missing or invalid Multitini
+release does not block the Appletini check. Golden updates still come from
+the Appletini release.
+
+The updater downloads the main installer ZIP for the M tag. For example,
+`M0.9.1` supplies `Multitini-091.zip`. Leave enough free space for one extra
+copy of all the unpacked files, about 64 MiB plus filesystem overhead for
+M0.9.1. Move any pending `FIRMWARE.BIN` or `FIRMWARE-APPLETINI.BIN` out of the
+SD root first. Golden checks those files on reboot too.
+
+The updater checks the size and GitHub SHA-256 before unpacking the ZIP.
+It maps the contents of `sd/` to the card root, checks that the two firmware
+copies agree, then writes one `FIRMWARE-MULTITINI.BIN`. It checks the firmware
+product, recovery marker, linked version and board compatibility. Core
+binaries, `core.cfg`, release instructions and the supplied IIgs `hdd.rom`
+replace their earlier copies. Existing user media, saves, settings and
+user-supplied ROMs stay in place. The updater does not clear directories.
+
+Each file passes a CRC check and SD readback before the updater renames
+any replacement. The updater keeps the old files during the rename pass,
+publishes the firmware last and restores prior names if a rename fails.
+Keep power on throughout. A power cut or card removal can interrupt a
+rename or rollback. Preserve any `MTU*.bak` files for recovery in that case.
+Golden installs the Multitini image on restart and leaves your startup
+selection intact.
+
+The installer accepts ZIP32 archives up to 24 MiB with stored or deflated
+files, up to 256 destination files and 256 MiB total unpacked data.
+The host replay of M0.9.1 checked all 43 destination files against their
+SHA-256 hashes. It also exercised cancellation, write and read errors,
+rollback and collisions with user media. Card testing is still pending.
 
 The installed Golden can stay at B2.0.6. The online updater needs working
 Ethernet, a writable FAT SD card, and the correct RTC time for HTTPS. SD

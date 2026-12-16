@@ -163,6 +163,7 @@
 #define ERR_DEVICE_IO_ERROR     0x27U
 #define ERR_DEVICE_NOT_CONNECTED 0x28U
 #define ERR_NOWRITE             0x2BU
+#define ERR_DEVICE_OFFLINE      0x2FU
 
 /* ------------------------------------------------------------------ */
 /* IRQ wiring (smartport_irq is on IRQ_F2P[1] -> GIC SPI 62)           */
@@ -1157,19 +1158,6 @@ static uint8_t sp_image_path_duplicate(uint8_t device_index, const char *path)
     return 0U;
 }
 
-static uint8_t smartport_present_count(void)
-{
-    uint8_t i;
-    uint8_t count = 0U;
-
-    for (i = 0U; i < SP_MAX_DEVICES; ++i) {
-        if (g_devices[i].image_open != 0U) {
-            count++;
-        }
-    }
-    return count;
-}
-
 static uint8_t smartport_present_mask(void)
 {
     uint8_t i;
@@ -1236,8 +1224,6 @@ static const char ID_STR_DEV [13] = { 12, 'A','p','p','l','e','t','i','n','i',' 
 #define FW_VER_MAJOR  1U
 #define FW_VER_MINOR  0U
 
-/* Build a status block in g_scratch. Returns the length, or 0 if the
- * (unit, status_code) pair is unsupported. */
 /* Track Apple reset edges even in background polls that do not run the UI's
  * reset handler. A new transport session must never inherit upload coverage. */
 static uint32_t g_glyph_reset_sequence;
@@ -1282,12 +1268,11 @@ static const glyph_api_backend_t sp_glyph_backend = {
     .status = sp_glyph_status
 };
 
-static uint16_t build_sp_status(sp_device_t *dev,
+/* Return the status length, or zero for an unsupported selector. */
+static uint16_t build_sp_status(const sp_device_t *dev,
                                 uint8_t unit,
                                 uint8_t status_code)
 {
-    uint32_t blocks = (dev != NULL) ? dev->image_blocks : 0U;
-
     memset(g_scratch, 0, sizeof(g_scratch));
 
     if (unit == 0x00U) {
@@ -1300,11 +1285,13 @@ static uint16_t build_sp_status(sp_device_t *dev,
             glyph_api_status(g_scratch, &sp_glyph_backend);
             return GLYPH_API_STATUS_SIZE;
         case SP_STATUS_STATUS:
-            g_scratch[0] = smartport_present_count();
-            return 8U;
         case SP_STATUS_GETDIB: {
             uint16_t i;
-            g_scratch[0] = smartport_present_count();
+            /* Clients scan units 1..count. Empty drives keep their numbers. */
+            g_scratch[0] = SP_MAX_DEVICES;
+            if (status_code == SP_STATUS_STATUS) {
+                return 8U;
+            }
             for (i = 0U; i < 13U; ++i) {
                 g_scratch[8U + i] = (uint8_t)ID_STR_CTRL[i];
             }
@@ -1317,21 +1304,21 @@ static uint16_t build_sp_status(sp_device_t *dev,
             return 0U;
         }
     }
-    else if (dev != NULL && dev->image_open != 0U) {
-        uint8_t general = dev->read_only ? 0xFCU : 0xF8U;
+    else if (dev != NULL) {
         uint16_t i;
+        /* Closing a file can leave stale capacity and protection flags. */
+        g_scratch[0] = 0xE8U;  /* removable block device, online bit clear */
+        if (dev->image_open != 0U) {
+            const uint32_t blocks = dev->image_blocks;
+            g_scratch[0] = dev->read_only ? 0xFCU : 0xF8U;
+            g_scratch[1] = (uint8_t)(blocks       & 0xFFU);
+            g_scratch[2] = (uint8_t)((blocks >> 8) & 0xFFU);
+            g_scratch[3] = (uint8_t)((blocks >> 16) & 0xFFU);
+        }
         switch (status_code) {
         case SP_STATUS_STATUS:
-            g_scratch[0] = general;
-            g_scratch[1] = (uint8_t)(blocks       & 0xFFU);
-            g_scratch[2] = (uint8_t)((blocks >> 8) & 0xFFU);
-            g_scratch[3] = (uint8_t)((blocks >> 16) & 0xFFU);
             return 4U;
         case SP_STATUS_GETDIB:
-            g_scratch[0] = general;
-            g_scratch[1] = (uint8_t)(blocks       & 0xFFU);
-            g_scratch[2] = (uint8_t)((blocks >> 8) & 0xFFU);
-            g_scratch[3] = (uint8_t)((blocks >> 16) & 0xFFU);
             for (i = 0U; i < 13U; ++i) {
                 g_scratch[4U + i] = (uint8_t)ID_STR_DEV[i];
             }
@@ -1387,11 +1374,31 @@ static sp_device_t *device_for_sp_unit(uint8_t unit)
     return &g_devices[unit - 1U];
 }
 
+static uint8_t sp_media_status(const sp_device_t *dev)
+{
+    if (dev == NULL) {
+        return ERR_DEVICE_NOT_CONNECTED;
+    }
+    return dev->image_open ? ERR_DEVICE_OK : ERR_DEVICE_OFFLINE;
+}
+
+static uint8_t sp_check_block(const sp_device_t *dev, uint32_t block, uint8_t writing)
+{
+    const uint8_t status = sp_media_status(dev);
+    if (status != ERR_DEVICE_OK) {
+        return status;
+    }
+    if (writing && dev->read_only) {
+        return ERR_NOWRITE;
+    }
+    return block < dev->image_blocks ? ERR_DEVICE_OK : ERR_DEVICE_IO_ERROR;
+}
+
 static void smartport_note_activity(uint8_t command,
                                     const sp_device_t *dev,
                                     uint8_t result)
 {
-    if (result != ERR_DEVICE_OK || dev == NULL) {
+    if (result != ERR_DEVICE_OK || dev == NULL || dev->image_open == 0U) {
         return;
     }
 
@@ -1719,9 +1726,8 @@ static void execute_command(void)
         switch (cmd) {
         case BLK_CMD_STATUS: {
             uint32_t blocks = 0U;
-            if (dev == NULL || dev->image_open == 0U) {
-                result = ERR_DEVICE_NOT_CONNECTED;
-            } else {
+            result = sp_media_status(dev);
+            if (result == ERR_DEVICE_OK) {
                 blocks = dev->image_blocks;
                 if (blocks > 0xFFFFU) {
                     blocks = 0xFFFFU;
@@ -1735,14 +1741,13 @@ static void execute_command(void)
 
         case BLK_CMD_READ: {
             uint32_t cache_addr;
-            if (dev == NULL || dev->image_open == 0U) {
-                result = ERR_DEVICE_NOT_CONNECTED;
-            } else if (block_num >= dev->image_blocks) {
+            result = sp_check_block(dev, block_num, 0U);
+            if (result == ERR_DEVICE_OK &&
+                sp_read_command_block(dev, block_num, accelerated,
+                                      &cache_addr, &prefetch) != 0) {
                 result = ERR_DEVICE_IO_ERROR;
-            } else if (sp_read_command_block(dev, block_num, accelerated,
-                                             &cache_addr, &prefetch) != 0) {
-                result = ERR_DEVICE_IO_ERROR;
-            } else {
+            }
+            if (result == ERR_DEVICE_OK) {
                 uint8_t direct_rc = SP_VTW_COPY_FALLBACK;
 
                 sp_response_append(result);
@@ -1776,13 +1781,8 @@ static void execute_command(void)
         case BLK_CMD_WRITE: {
             const uint8_t *write_data = NULL;
 
-            if (dev == NULL || dev->image_open == 0U) {
-                result = ERR_DEVICE_NOT_CONNECTED;
-            } else if (dev->read_only) {
-                result = ERR_NOWRITE;
-            } else if (block_num >= dev->image_blocks) {
-                result = ERR_DEVICE_IO_ERROR;
-            } else {
+            result = sp_check_block(dev, block_num, 1U);
+            if (result == ERR_DEVICE_OK) {
                 if (direct_write_requested != 0U) {
                     const uint8_t direct_rc = sp_vtw_direct_write_source(
                         buffer_addr, sss_snapshot, g_scratch);
@@ -1834,7 +1834,7 @@ static void execute_command(void)
         case 0x00: {   /* STATUS */
             const uint8_t status_code = list[4];
             uint16_t length;
-            if (unit != 0U && (dev == NULL || dev->image_open == 0U)) {
+            if (unit != 0U && dev == NULL) {
                 result = ERR_DEVICE_NOT_CONNECTED;
                 sp_response_append(result);
                 break;
@@ -1876,14 +1876,13 @@ static void execute_command(void)
 
         case 0x01: {   /* READ BLOCK */
             uint32_t cache_addr;
-            if (dev == NULL || dev->image_open == 0U) {
-                result = ERR_DEVICE_NOT_CONNECTED;
-            } else if (block_num >= dev->image_blocks) {
+            result = sp_check_block(dev, block_num, 0U);
+            if (result == ERR_DEVICE_OK &&
+                sp_read_command_block(dev, block_num, accelerated,
+                                      &cache_addr, &prefetch) != 0) {
                 result = ERR_DEVICE_IO_ERROR;
-            } else if (sp_read_command_block(dev, block_num, accelerated,
-                                             &cache_addr, &prefetch) != 0) {
-                result = ERR_DEVICE_IO_ERROR;
-            } else {
+            }
+            if (result == ERR_DEVICE_OK) {
                 uint8_t direct_rc = SP_VTW_COPY_FALLBACK;
 
                 sp_response_append(result);
@@ -1917,13 +1916,8 @@ static void execute_command(void)
         case 0x02: {   /* WRITE BLOCK: 512 data bytes follow the list */
             const uint8_t *write_data = NULL;
 
-            if (dev == NULL || dev->image_open == 0U) {
-                result = ERR_DEVICE_NOT_CONNECTED;
-            } else if (dev->read_only) {
-                result = ERR_NOWRITE;
-            } else if (block_num >= dev->image_blocks) {
-                result = ERR_DEVICE_IO_ERROR;
-            } else {
+            result = sp_check_block(dev, block_num, 1U);
+            if (result == ERR_DEVICE_OK) {
                 if (direct_write_requested != 0U) {
                     const uint8_t direct_rc = sp_vtw_direct_write_source(
                         buffer_addr, sss_snapshot, g_scratch);
@@ -2410,9 +2404,7 @@ int smartport_service_init(uint32_t uart_base)
 
     rc = load_all_devices();
     sp_ramdisk_refresh(uart_base);
-    /* Even if media load fails, we still register the IRQ handler so
-     * status commands can return DEVICE_NOT_CONNECTED rather than
-     * leaving the firmware spinning forever. */
+    /* Keep serving discovery and offline status even if media load fails. */
 
     gic = gic_get();
     if (gic == NULL) {

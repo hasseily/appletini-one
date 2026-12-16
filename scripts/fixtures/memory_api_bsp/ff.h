@@ -21,4 +21,5 @@ FRESULT f_sync(FIL*);
 FRESULT f_close(FIL*);
 FRESULT f_open(FIL*, const char*, unsigned);
 FSIZE_t f_size(FIL*);
+FSIZE_t f_tell(FIL*);
 #endif

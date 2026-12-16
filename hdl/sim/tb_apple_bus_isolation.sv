@@ -88,7 +88,7 @@ module tb_apple_bus_isolation;
             $fatal(1, "%s", message);
     endtask
 
-    logic [6:0] gate_inputs;
+    logic [7:0] gate_inputs;
     logic gate_expected;
     localparam logic [63:0] ORIGINAL_DATA_ENABLE_INIT =
         64'hFFFF_FFFF_8088_8080;
@@ -99,24 +99,24 @@ module tb_apple_bus_isolation;
         repeat (3) @(posedge clk);
 
         // Exercise the actual placed LUT for every original six-input tuple
-        // and both isolation states. Masking both drive inputs must equal
-        // the original truth table followed by an immediate isolation gate.
+        // and all combinations of isolation and grant loss.
         force dut.bus_emit_state = gate_inputs[0];
         force dut.physical_data_en_safe = gate_inputs[1];
         force dut.physical_addr_rw_en_q = gate_inputs[4];
         force dut.data_override_safe = gate_inputs[5];
+        force dut.b1_drive_without_grant = gate_inputs[7];
         force dut.physical_data_q = 8'hA5;
         force dut.iiplus_read_hold_active = 1'b0;
-        for (int combination = 0; combination < 128; combination++) begin
-            gate_inputs = combination[6:0];
+        for (int combination = 0; combination < 256; combination++) begin
+            gate_inputs = combination[7:0];
             apple_phi0_pin = gate_inputs[2];
             host_is_iiplus = gate_inputs[3];
             physical_bus_isolate = gate_inputs[6];
-            gate_expected = !gate_inputs[6] &&
+            gate_expected = !gate_inputs[7] && !gate_inputs[6] &&
                             ORIGINAL_DATA_ENABLE_INIT[gate_inputs[5:0]];
             #1;
             check(tini_data_dir_pin === gate_expected,
-                  $sformatf("isolation LUT equivalence failed for %07b",
+                  $sformatf("isolation LUT equivalence failed for %08b",
                             gate_inputs));
             check(apple_data_pin === (gate_expected ? 8'hA5 : 8'hzz),
                   "data drive must match the complete isolation truth table");
@@ -125,10 +125,11 @@ module tb_apple_bus_isolation;
         release dut.physical_data_en_safe;
         release dut.physical_addr_rw_en_q;
         release dut.data_override_safe;
+        release dut.b1_drive_without_grant;
         release dut.iiplus_read_hold_active;
         host_is_iiplus = 1'b0;
         physical_bus_isolate = 1'b0;
-        $display("APPLE DATA ISOLATION LUT EQUIVALENCE PASS: 128 combinations");
+        $display("APPLE DATA ISOLATION LUT EQUIVALENCE PASS: 256 combinations");
 
         ab_write.wr_addr       = 16'h1234;
         ab_write.wr_rw         = 1'b0;

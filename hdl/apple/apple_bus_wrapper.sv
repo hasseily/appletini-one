@@ -563,12 +563,21 @@ module apple_bus_wrapper #(
     // GS cycle. Keep the final override registered on its original edge.
     wire dma_continue = dma_write_valid_q && !dma_start &&
                         (!dma_at_end || (gs_scratch_cycle && phi0_clean));
+    // A DMA request cancels the saved-read flag on this same edge. In
+    // that case the byte is unused. Keep the GS address and target checks
+    // off the eight byte enables without changing who may drive the bus.
+    wire save_read = host_is_iiplus && !phi0_fall && read_response_live && phi0_filt;
+    always_ff @(posedge clk) begin
+        if (!rstn)
+            iiplus_read_data_q <= 8'h00;
+        else if (save_read)
+            iiplus_read_data_q <= physical_data_q;
+    end
     always_ff @(posedge clk) begin
         if (!rstn) begin
             dma_write_valid_q     <= 1'b0;
             data_override_q       <= 1'b0;
             data_override_saved_q <= 1'b0;
-            iiplus_read_data_q    <= 8'h00;
             iiplus_read_inh_dependent_q <= 1'b0;
         end else begin
             dma_write_valid_q <= dma_write_request && (dma_start || dma_continue);
@@ -593,7 +602,6 @@ module apple_bus_wrapper #(
             end else if (read_response_live && phi0_filt) begin
                 data_override_q       <= 1'b1;
                 data_override_saved_q <= 1'b1;
-                iiplus_read_data_q    <= physical_data_q;
                 iiplus_read_inh_dependent_q <=
                     physical_ownership_dependent_q;
             end
@@ -616,24 +624,34 @@ module apple_bus_wrapper #(
      * unconstrained incremental run moved the equivalent inferred LUT seven
      * columns away and changed this path from +0.362 ns to -0.052 ns.
      *
-     * PHI0 and the pad interlock enter the last LUT directly. The interlock
-     * revokes normal replies and DMA overrides without waiting for a clock.
-     * With the interlock open, allow an override or an enabled reply during
-     * PHI0 (also PHI1 for a non-II+ address master).
+     * Combine the two reply terms before the last LUT. This gives the
+     * isolation and B1 grant inhibits separate inputs, so neither has to
+     * pass through a shared AND gate. Both still cancel an override.
+     * Keep raw PHI0 on I2 for the asynchronous release.
      * INIT bit order is {I5,I4,I3,I2,I1,I0}. */
-    wire pad_drive_allowed = !data_isolate && !b1_drive_without_grant;
     wire address_master_hold = !host_is_iiplus && physical_addr_rw_en_q;
     wire apple_data_enable;
     (* LOC = "SLICE_X104Y23", BEL = "A6LUT", DONT_TOUCH = "TRUE" *)
-    LUT6 #(.INIT(64'hFFFF_8880_0000_0000)) apple_data_enable_lut (
-        .I0(bus_emit_state),
-        .I1(physical_data_en_safe),
+    LUT6 #(.INIT(64'h0000_0000_3333_2220)) apple_data_enable_lut (
+        .I0(drive_live),
+        .I1(b1_drive_without_grant),
         .I2(apple_phi0_pin),
         .I3(address_master_hold),
         .I4(data_override_safe),
-        .I5(pad_drive_allowed),
+        .I5(data_isolate),
         .O(apple_data_enable)
     );
+`ifndef SYNTHESIS
+    wire pad_drive_allowed = !data_isolate && !b1_drive_without_grant;
+    always @(apple_data_enable or pad_drive_allowed or drive_live or
+             apple_phi0_pin or address_master_hold or data_override_safe) begin
+        #1ps;
+        if (rstn)
+            assert (apple_data_enable === (pad_drive_allowed &&
+                (data_override_safe || (drive_live && (apple_phi0_pin || address_master_hold)))))
+                else $fatal(1, "Data direction differs from grant and isolation rules");
+    end
+`endif
     wire [7:0] apple_data_out =
         gs_scratch_cycle ? gs_scratch_data :
         iiplus_read_hold_active ? iiplus_read_data_q : physical_data_q;

@@ -204,11 +204,13 @@ def static_checks() -> None:
         "ab_write.wr_addr_rw_en &&\n"
         "                             (inh_allowed || (gs_master_allowed && board_b1)) &&\n"
         "                             !physical_bus_isolate;",
-        "pad_drive_allowed = !data_isolate && !b1_drive_without_grant;",
+        "b1_drive_without_grant = b1_addr_rw_en_q && !(res_clean && b1_dma_owned);",
         ".permitted(rstn && !dma_isolate && res_clean &&",
         ".I3(addr_isolate), .I4(addr_grant)",
-        ".I0(bus_emit_state)",
-        ".I5(pad_drive_allowed)",
+        "drive_live = bus_emit_state && physical_data_en_safe;",
+        ".I0(drive_live)",
+        ".I1(b1_drive_without_grant)",
+        ".I5(data_isolate)",
         ".O(apple_data_enable)",
         "assign apple_irq_drive_low = rstn && !physical_bus_isolate",
         "assign apple_inh_drive_low = !physical_bus_isolate",

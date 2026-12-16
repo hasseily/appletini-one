@@ -58,7 +58,20 @@ module apple_gs_smartport_dma (
             bank_zero_q <= bus_in.data == 0;
     end
 
-    assign busy = state_q != IDLE;
+    // Busy selects the physical bus owner. Take it from the start edge
+    // through DONE so the pad paths need no multi-bit state decode.
+    always_ff @(posedge clk) begin
+        if (!rstn || !bus_in.res || finished)
+            busy <= 1'b0;
+        else if (start)
+            busy <= 1'b1;
+    end
+`ifndef SYNTHESIS
+    always @(negedge clk) begin
+        if (rstn && bus_in.res && busy !== (state_q != IDLE))
+            $fatal(1, "IIgs SmartPort ownership changed relative to the DMA state");
+    end
+`endif
     assign finished = state_q == DONE;
     // Sample permission through the final park. Keep the live host and
     // slot decodes out of the FIFO commit path on the following clock.

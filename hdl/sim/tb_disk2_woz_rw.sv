@@ -215,6 +215,31 @@ module tb_disk2_woz_rw;
         repeat (2) @(negedge clk);
     endtask
 
+    always @(negedge clk) begin
+        if (rstn && (dut.track_has_bytes_q !== (|dut.track_length_q) ||
+                     dut.track_has_bits_q !== (|dut.track_bit_count_q)))
+            $fatal(1, "Track size flags disagree with the live track lengths");
+    end
+
+    task automatic check_track_lengths;
+        reset_and_load(1'b0, 1'b0, 64'hA5A5_A5A5_A5A5_A5A5);
+        for (int strobes = 0; strobes < 16; ++strobes) begin
+            axi_write(8'h07, 32'd0);
+            axi_write(8'h0E, 32'd0);
+            check(!dut.selected_track_loaded, "zero length exposed a track");
+            axi_write(8'h07, 32'hFFFF_C000, strobes[3:0]);
+            check(!dut.track_has_bytes_q, "byte length must ignore bits 31:14");
+            axi_write(8'h07, 32'hFFFF_FFFF, strobes[3:0]);
+            axi_write(8'h0E, 32'hFFFF_FFFF, strobes[3:0]);
+            axi_write(8'h07, 32'd0, strobes[3:0]);
+            axi_write(8'h0E, 32'd0, strobes[3:0]);
+        end
+        axi_write(8'h07, 32'd8193);
+        axi_write(8'h0E, 32'h8000_0000);
+        check(dut.track_length_q == 8192 && dut.track_bit_count_q == 65536 &&
+              dut.selected_track_loaded, "saturated sizes must still enable a track");
+    endtask
+
     task automatic check_timing_threshold_programming;
         logic [7:0] expected_timing;
         logic [7:0] expected_threshold;
@@ -568,6 +593,7 @@ module tb_disk2_woz_rw;
         as_common = '0;
         axi.awvalid = 1'b0;
 
+        check_track_lengths();
         check_timing_threshold_programming();
 
         // Native WOZ read: four 1 MHz ticks form one 32-unit bit cell. A

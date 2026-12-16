@@ -73,6 +73,7 @@ set signoff [dict create \
     margin_apply_hook_sha256 [string repeat d 64] \
     margin_clear_hook_sha256 [string repeat e 64] \
     final_fabric_user_uncertainty_ns 0.000 \
+    final_accelerator_user_uncertainty_ns 0.000 \
     final_pixel_user_uncertainty_ns 0.000 constraint_bounds_status PASS \
     wns_ns 0.050 tns_ns 0.000 whs_ns 0.061 ths_ns 0.000 \
     setup_failing_endpoints 0 hold_failing_endpoints 0 \
@@ -98,6 +99,7 @@ foreach {key value} {
     minimum_wns_ns 0.049
     implementation_setup_margin_ns 0.199
     final_pixel_user_uncertainty_ns 0.200
+    final_accelerator_user_uncertainty_ns 0.120
     constraint_bounds_status FAIL
 } {
     set invalid $signoff
@@ -106,7 +108,7 @@ foreach {key value} {
         error "Promotion policy accepted $key=$value."
     }
 }
-foreach key {final_pixel_user_uncertainty_ns constraint_bounds_status} {
+foreach key {final_pixel_user_uncertainty_ns final_accelerator_user_uncertainty_ns constraint_bounds_status} {
     set invalid $signoff
     dict unset invalid $key
     if {![catch {timing_run::validate_signoff_manifest $invalid}]} {
@@ -254,5 +256,20 @@ WARNING: [Vivado 12-2489] input jitter rounded to 1 ps.
 }
 require_equal [timing_run::count_missing_constraint_objects $echoed_tcl] 0 \
     "Echoed Tcl, patterns, INFO and unrelated warnings must not count"
+
+set single_route {
+# route_design
+Command: route_design -directive Explore
+# puts "First route setup slack at nominal limits: $worst_slack ns"
+First route setup slack at nominal limits: -0.018 ns
+}
+set trial [timing_run::route_history $single_route]
+require_equal [dict get $trial route_design_calls] 1 "Single route"
+require_equal [dict get $trial first_route_wns_ns] -0.018 "First nominal result"
+append single_route "Command: route_design -tns_cleanup\r\nCommand: route_design\r\n"
+set trial [timing_run::route_history $single_route]
+require_equal [dict get $trial route_design_calls] 3 "Count both fallback commands"
+require_equal [dict get $trial first_route_wns_ns] -0.018 "Keep original miss"
+require_equal [dict get [timing_run::route_history ""] first_route_wns_ns] "" "Missing first result"
 
 puts "PASS: timing tooling helpers"

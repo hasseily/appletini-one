@@ -37,7 +37,8 @@ class FullFirmwareInputTests(unittest.TestCase):
             final_direction_d_limit_ns="10", final_phi0_release_limit_ns="8")
         for name in ("tns_ns", "ths_ns", "tpws_ns", "setup_failing_endpoints", "hold_failing_endpoints",
                      "pulse_width_failing_endpoints", "unconstrained_internal_endpoints", "route_errors",
-                     "missing_constraint_objects", "final_fabric_user_uncertainty_ns", "final_pixel_user_uncertainty_ns"):
+                     "missing_constraint_objects", "final_fabric_user_uncertainty_ns",
+                     "final_pixel_user_uncertainty_ns", "final_accelerator_user_uncertainty_ns"):
             self.manifest[name] = "0"
         for key, filename in (("bitstream_sha256", build.PL_FILES[0]), ("xsa_sha256", build.PL_FILES[1]), ("candidate_dcp_sha256", build.PL_FILES[2])):
             self.manifest[key] = build.sha(self.run_dir / filename)
@@ -63,6 +64,18 @@ class FullFirmwareInputTests(unittest.TestCase):
                 with self.assertRaises((RuntimeError, ValueError, AssertionError)): build.validate_run(self.run_dir)
                 self.manifest[key] = old
         self.save()
+
+    def test_audit_requires_nominal_accelerator(self):
+        key = "final_accelerator_user_uncertainty_ns"
+        for value in (None, "0.120", "nan"):
+            with self.subTest(value=value):
+                if value is None:
+                    del self.manifest[key]
+                else:
+                    self.manifest[key] = value
+                self.save()
+                with self.assertRaisesRegex(ValueError, key):
+                    build.validate_run(self.run_dir)
 
     def test_each_named_artifact_hash_is_checked(self):
         for name in build.PL_FILES:

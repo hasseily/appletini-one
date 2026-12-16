@@ -1,25 +1,27 @@
-# Improve positive but short 133 MHz setup paths without rebuilding or
-# changing the video clock groups.
+# Target setup paths in the 133 MHz fabric or the 100 MHz accelerator.
+# Leave the video clock groups alone and use nominal limits for signoff.
 #
 # Usage:
 #   vivado -mode batch -source scripts/refine_fabric_timing.tcl -tclargs \
-#       INPUT_DCP OUTPUT_DIR ?TEMPORARY_UNCERTAINTY_NS? ?MINIMUM_WNS_NS?
+#       INPUT_DCP OUTPUT_DIR ?TEMPORARY_UNCERTAINTY_NS? ?MINIMUM_WNS_NS? ?fabric|accelerator?
 
-if {$argc < 2 || $argc > 4} {
-    error "Usage: refine_fabric_timing.tcl INPUT_DCP OUTPUT_DIR ?TEMPORARY_UNCERTAINTY_NS? ?MINIMUM_WNS_NS?"
+if {$argc < 2 || $argc > 5} {
+    error "Usage: refine_fabric_timing.tcl INPUT_DCP OUTPUT_DIR ?TEMPORARY_UNCERTAINTY_NS? ?MINIMUM_WNS_NS? ?fabric|accelerator?"
 }
 
 set input_dcp [file normalize [lindex $argv 0]]
 set output_dir [file normalize [lindex $argv 1]]
 set temporary_uncertainty [expr {$argc >= 3 ? [lindex $argv 2] : 0.300}]
 set minimum_wns [expr {$argc >= 4 ? [lindex $argv 3] : 0.050}]
+set target [expr {$argc == 5 ? [lindex $argv 4] : "fabric"}]
+if {$target ni {fabric accelerator}} {error "Expected fabric or accelerator"}
 
 if {![file isfile $input_dcp]} {
     error "Input checkpoint does not exist: $input_dcp"
 }
 foreach value [list $temporary_uncertainty $minimum_wns] {
-    if {![string is double -strict $value] || $value <= 0.0} {
-        error "Timing margins must be positive numbers."
+    if {![string is double -strict $value] || !($value > 0.0 && $value < Inf)} {
+        error "Timing margins must be finite positive numbers."
     }
 }
 if {$minimum_wns < 0.050} {
@@ -40,6 +42,7 @@ foreach path [list $output_dcp $output_bit $output_manifest] {
 file mkdir $output_dir
 
 source [file join [file dirname [info script]] timing_run_helpers.tcl]
+source [file join [file dirname [info script]] fabric_timing_margin.tcl]
 
 proc clock_setup_slack {clock_name} {
     set clock [get_clocks -quiet $clock_name]
@@ -92,42 +95,61 @@ proc global_slack {delay_type} {
 }
 
 set fabric_group clk_out1_zynq_ps_bd_clk_wiz_1_0
+set accelerator_group clk_out3_zynq_ps_bd_clk_wiz_1_0
+set target_group [expr {$target eq "accelerator" ? $accelerator_group : $fabric_group}]
 set video_group clk_out1_zynq_ps_bd_clk_wiz_0_0
 set dvi_group dvi_clk_out
 
 open_checkpoint $input_dcp
 nominal_clock_user_uncertainty $fabric_group
 nominal_clock_user_uncertainty $video_group
+nominal_clock_user_uncertainty $accelerator_group
+set fabric_clock [get_clocks $fabric_group]
+appletini_timing_margin::check_bus_output_limits $fabric_clock 10.000 8.000
 
 set fabric_before [clock_setup_slack $fabric_group]
 set video_before [clock_setup_slack $video_group]
 set video_dvi_before [cross_clock_setup_slack $video_group $dvi_group]
 set global_before [global_slack max]
+set target_before [clock_setup_slack $target_group]
 
 puts "Fabric setup before refinement: $fabric_before ns"
 puts "Global setup before refinement: $global_before ns"
 puts "Video setup before refinement: $video_before ns"
 puts "Video-to-DVI setup before refinement: $video_dvi_before ns"
 
-set fabric_clock [get_clocks $fabric_group]
-set_clock_uncertainty -setup $temporary_uncertainty $fabric_clock
-puts "Temporary fabric setup uncertainty: $temporary_uncertainty ns"
-
-# Explicit operations allow a path-group restriction. A directive would also
-# optimize unrelated positive paths and could move the Apple video path.
-phys_opt_design -placement_opt -routing_opt -restruct_opt \
-    -critical_cell_opt -critical_pin_opt -path_groups $fabric_group
-
-# The extra uncertainty is an implementation aid, not a design constraint.
-set_clock_uncertainty -setup 0.0 $fabric_clock
+set target_clock [get_clocks $target_group]
+puts "$target setup before refinement: $target_before ns, temporary margin $temporary_uncertainty ns"
+try {
+    set_clock_uncertainty -setup $temporary_uncertainty $target_clock
+    set path [get_timing_paths -from $target_clock -to $target_clock -delay_type max -max_paths 1]
+    set applied [get_property USER_UNCERTAINTY $path]
+    if {![string is double -strict $applied] || abs($applied - $temporary_uncertainty) > 0.0005} {
+        error "Temporary setup margin did not apply to $target_group"
+    }
+    phys_opt_design -placement_opt -routing_opt -restruct_opt \
+        -critical_cell_opt -critical_pin_opt -path_groups $target_group
+} finally {
+    set_clock_uncertainty -setup 0.0 $target_clock
+}
+appletini_timing_margin::check_bus_output_limits $fabric_clock 10.000 8.000
 set final_fabric_user_uncertainty [nominal_clock_user_uncertainty $fabric_group]
 set final_pixel_user_uncertainty [nominal_clock_user_uncertainty $video_group]
+set final_accelerator_user_uncertainty [nominal_clock_user_uncertainty $accelerator_group]
+set final_target_uncertainty [expr {$target eq "accelerator" ?
+    $final_accelerator_user_uncertainty : $final_fabric_user_uncertainty}]
 
 set fabric_after [clock_setup_slack $fabric_group]
 set video_after [clock_setup_slack $video_group]
 set video_dvi_after [cross_clock_setup_slack $video_group $dvi_group]
 set global_after [global_slack max]
 set hold_after [global_slack min]
+set target_after [clock_setup_slack $target_group]
+puts "$target setup after refinement: $target_after ns"
+if {$target eq "accelerator" &&
+    ($target_after <= $target_before || $fabric_after < $fabric_before || $global_after < $global_before)} {
+    error "Accelerator pass needs a gain without reducing fabric or global setup slack."
+}
 
 puts "Fabric setup after refinement: $fabric_after ns"
 puts "Global setup after refinement: $global_after ns"
@@ -221,6 +243,10 @@ if {[file isfile $source_manifest_path]} {
 set manifest [dict create \
     status exported \
     build_mode postroute_fabric_margin \
+    target_group $target_group \
+    target_wns_before_ns $target_before \
+    target_wns_after_ns $target_after \
+    final_target_user_uncertainty_ns $final_target_uncertainty \
     utc_end [timing_run::utc_now] \
     source_build_id $source_build_id \
     source_git_sha $source_git_sha \
@@ -230,6 +256,7 @@ set manifest [dict create \
     temporary_setup_uncertainty_cleared 1 \
     final_fabric_user_uncertainty_ns $final_fabric_user_uncertainty \
     final_pixel_user_uncertainty_ns $final_pixel_user_uncertainty \
+    final_accelerator_user_uncertainty_ns $final_accelerator_user_uncertainty \
     constraint_bounds_status PASS \
     minimum_wns_ns $minimum_wns \
     fabric_wns_before_ns $fabric_before \

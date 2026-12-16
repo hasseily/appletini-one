@@ -92,6 +92,7 @@ def validate_build_manifest(build_id: str, run_dir: Path,
     require_nonnegative(values, "minimum_wns_ns", 0.050)
     require_nonnegative(values, "implementation_setup_margin_ns", 0.200)
     for key in ("final_fabric_user_uncertainty_ns",
+                "final_accelerator_user_uncertainty_ns",
                 "final_pixel_user_uncertainty_ns"):
         require_nonnegative(values, key)
         if float(values[key]) != 0.0:

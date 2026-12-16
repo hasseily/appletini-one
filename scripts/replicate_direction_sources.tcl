@@ -13,8 +13,9 @@
 # Only move a load if all of its paths end at Apple pads. A LUT in the
 # direction path may also drive thousands of internal register inputs.
 #
-# No logic function, state or bus phase changes. This is the replication that
-# phys_opt_design does after placement, done before placement.
+# Split shared LUTs from the pad end first. This lets the same rule reach
+# registers behind the slot select, board reset and data override gates.
+# Copies use the original function and inputs. No bus phase changes.
 source [file join [file dirname [info script]] fabric_timing_margin.tcl]
 namespace eval appletini_dir_twins {
     variable ports $::appletini_timing_margin::pad_names
@@ -53,33 +54,35 @@ namespace eval appletini_dir_twins {
         return 1
     }
 
-    proc run {} {
-        variable ports
+    proc split_sources {pads output_pin tag {offset 0}} {
         variable ff_types
-        variable suffix
-        set pads [get_ports -quiet $ports]
-        if {[llength $pads] != [llength $ports]} {
-            error "Expected all Apple control pads."
-        }
-        if {[llength [get_cells -quiet -hierarchical -filter \
-                "NAME =~ *$suffix"]] != 0} {
-            error "Direction-source twins already exist."
-        }
-
         # Membership alone does not exclude shared downstream LUTs.
         array set in_cone {}
-        foreach pin [all_fanin -flat $pads] {
+        set cone [all_fanin -flat $pads]
+        foreach pin $cone {
             set in_cone($pin) 1
         }
 
         set made {}
-        set output_names {}
         set skipped {}
-        foreach start [all_fanin -flat -startpoints_only $pads] {
-            set cell [get_cells -quiet -of_objects $start]
+        if {$output_pin eq "O"} {
+            set candidates [get_cells -quiet -of_objects $cone -filter {REF_NAME =~ LUT?}]
+        } else {
+            set candidates [get_cells -quiet -of_objects [all_fanin -flat -startpoints_only $pads]]
+        }
+        foreach cell $candidates {
             if {[llength $cell] != 1} {continue}
             set ref [get_property REF_NAME $cell]
-            if {[lsearch -exact $ff_types $ref] < 0} {
+            if {$output_pin eq "O"} {
+                if {![regexp {^LUT[1-6]$} $ref] ||
+                    [string match "*$tag" $cell] ||
+                    [get_property -quiet IS_LOC_FIXED $cell] eq "1" ||
+                    [llength [get_cells -quiet "${cell}$tag"]]} {continue}
+                # Adding an input to a protected driver also edits its net.
+                set pins [get_pins -of_objects $cell]
+                if {[llength [get_nets -quiet -segments -of_objects $pins \
+                                  -filter {DONT_TOUCH == 1}]]} {continue}
+            } elseif {[lsearch -exact $ff_types $ref] < 0} {
                 lappend skipped "$cell ($ref)"
                 continue
             }
@@ -87,24 +90,25 @@ namespace eval appletini_dir_twins {
                 lappend skipped "$cell (protected or synchronizer)"
                 continue
             }
-            set q_net [get_nets -quiet -of_objects [get_pins $cell/Q]]
+            set q_net [get_nets -quiet -of_objects [get_pins $cell/$output_pin]]
             if {[llength $q_net] != 1} {continue}
+            if {[get_property -quiet DONT_TOUCH $q_net] eq "1"} {continue}
             set cone_loads {}
-            set other_loads 0
+            set other_loads {}
             foreach load [get_pins -quiet -leaf -of_objects $q_net \
                     -filter {DIRECTION == IN}] {
                 if {[info exists in_cone($load)] && [only_apple_pads $load]} {
                     lappend cone_loads $load
                 } else {
-                    incr other_loads
+                    lappend other_loads $load
                 }
             }
-            if {[llength $cone_loads] == 0 || $other_loads == 0} {
+            if {[llength $cone_loads] == 0 || [llength $other_loads] == 0} {
                 # Already private to the direction logic, or not a real source.
                 continue
             }
 
-            set twin_name "[get_property NAME $cell]$suffix"
+            set twin_name "[get_property NAME $cell]$tag"
             create_cell -reference $ref $twin_name
             set twin [get_cells $twin_name]
             foreach property {INIT IS_C_INVERTED IS_D_INVERTED IS_R_INVERTED
@@ -125,28 +129,18 @@ namespace eval appletini_dir_twins {
             # connect_net -hier copies the leaf name into other scopes.
             # The GS probe and SmartPort both have a drive_q_reg and can
             # feed different inputs of one LUT in the SmartPort scope.
-            # Preserve net names for designs without collisions. A global
-            # rename can change placement even with the same connectivity.
-            set twin_net "${twin_name}_q"
-            set leaf [file tail $twin_net]
-            dict incr output_names $leaf
-            set copies [dict get $output_names $leaf]
-            if {$copies > 1} {append twin_net "_$copies"}
+            set twin_net "${twin_name}_q_[expr {$offset + [llength $made]}]"
             if {[llength [get_nets -quiet $twin_net]] != 0} {
                 error "Direction-source net already exists: $twin_net"
             }
             create_net $twin_net
-            connect_net -net [get_nets $twin_net] -objects [get_pins $twin_name/Q]
+            connect_net -net [get_nets $twin_net] -objects [get_pins $twin_name/$output_pin]
             foreach load $cone_loads {
                 disconnect_net -net [get_nets -of_objects $load] -objects $load
             }
             connect_net -hier -net [get_nets $twin_net] -objects $cone_loads
-            lappend made [list $cell $twin $cone_loads $other_loads]
-        }
-
-        # Read the result back from the netlist.
-        foreach item $made {
-            lassign $item cell twin cone_loads other_loads
+            # Verify before the next layer can give an input its own copy.
+            lappend made $twin
             foreach property {REF_NAME INIT IS_C_INVERTED IS_D_INVERTED
                               IS_R_INVERTED IS_S_INVERTED IS_CLR_INVERTED
                               IS_PRE_INVERTED} {
@@ -169,7 +163,7 @@ namespace eval appletini_dir_twins {
                     error "Twin input differs from its original: $twin_pin"
                 }
             }
-            set output [get_pins [get_property NAME $twin]/Q]
+            set output [get_pins [get_property NAME $twin]/$output_pin]
             set net [get_nets -of_objects $output]
             set drivers [get_pins -leaf -of_objects $net -filter {DIRECTION == OUT}]
             if {[llength $drivers] != 1 || [lindex $drivers 0] ne $output} {
@@ -179,7 +173,7 @@ namespace eval appletini_dir_twins {
             if {[lsort $twin_loads] ne [lsort $cone_loads]} {
                 error "Twin loads differ from the moved loads: $twin"
             }
-            if {![only_apple_pads [get_pins $twin/Q]]} {
+            if {![only_apple_pads [get_pins $twin/$output_pin]]} {
                 error "Direction-source twin reaches internal logic: $twin"
             }
             foreach load $twin_loads {
@@ -188,44 +182,87 @@ namespace eval appletini_dir_twins {
                 }
             }
             set left [get_pins -quiet -leaf -of_objects \
-                [get_nets -of_objects [get_pins [get_property NAME $cell]/Q]] \
+                [get_nets -of_objects [get_pins [get_property NAME $cell]/$output_pin]] \
                 -filter {DIRECTION == IN}]
-            if {[llength $left] != $other_loads} {
+            if {[lsort $left] ne [lsort $other_loads]} {
                 error "Original lost a load outside the direction logic: $cell"
             }
-            puts "Direction-source twin: $twin ([llength $cone_loads] loads moved, $other_loads kept)"
+            puts "Direction-source twin: $twin ([llength $cone_loads] loads moved, [llength $other_loads] kept)"
         }
+        if {$output_pin eq "O"} {return $made}
         foreach item $skipped {
             puts "Direction source without twin: $item"
         }
+        return $made
+    }
+
+    proc run {} {
+        variable ports
+        variable suffix
+        set pads [get_ports -quiet $ports]
+        if {[llength $pads] != [llength $ports]} {
+            error "Expected all Apple control pads."
+        }
+        if {[llength [get_cells -quiet -hierarchical -filter \
+                "NAME =~ *$suffix"]] != 0} {
+            error "Direction-source twins already exist."
+        }
+
+        # Work back one or more levels per round. Never move a shared
+        # load. If a branch stays shared, leave that branch in place.
+        set gates {}
+        for {set level 0} {$level < 5} {incr level} {
+            set copies [split_sources $pads O _dirlut [llength $gates]]
+            if {![llength $copies]} {break}
+            lappend gates {*}$copies
+        }
+        puts "Direction LUT copies made: [llength $gates]"
+        set made [split_sources $pads Q $suffix]
         if {[llength $made] == 0} {
             error "No direction-source twin was made."
         }
         puts "Direction-source twins made: [llength $made]"
+
+        # An upstream copy can now feed an earlier LUT copy. Trace each
+        # input back to its original driver after all edits have finished.
+        set twins [concat $made $gates]
+        foreach twin $twins {
+            set original [get_cells [regsub {_(dirlut|dirtwin)$} $twin {}]]
+            foreach pin [get_pins -of_objects $original -filter {DIRECTION == IN}] {
+                set copy_pin [get_pins $twin/[get_property REF_PIN_NAME $pin]]
+                set drivers {}
+                foreach input [list $pin $copy_pin] {
+                    set net [get_nets -of_objects $input]
+                    set driver [get_pins -quiet -leaf -of_objects $net -filter {DIRECTION == OUT}]
+                    lappend drivers [list [get_property TYPE $net] [regsub {_(dirlut|dirtwin)/} $driver /]]
+                }
+                if {[lindex $drivers 0] ne [lindex $drivers 1]} {
+                    error "Direction source mismatch at $copy_pin: $drivers"
+                }
+            }
+        }
 
         # Keep the twins in the area of the direction gates. A twin has no
         # load outside the direction logic, but its D net pulls it to its
         # original. In runs that failed, the twins were at rows 39 to 43,
         # 10 to 20 rows from the gates; in runs that passed, at row 34 or
         # below. The area is not exclusive, so other logic can use it.
-        set twins {}
-        foreach item $made {
-            lappend twins [lindex $item 1]
-        }
         set area [create_pblock pblock_dir_twins]
         resize_pblock $area -add {SLICE_X98Y20:SLICE_X113Y36}
+        # With a soft boundary the machine-ID copy went to X69Y41 and
+        # its path to DIR_D missed setup. Bind only these pad copies.
+        set_property IS_SOFT false $area
         add_cells_to_pblock $area $twins
         puts "Direction-source twins in pblock_dir_twins: [llength $twins]"
 
-        # The soft pblock let the slot 5 enable follow its AXI inputs to
-        # X83Y41, missing DIR_A by 66 ps. Fix only its pad copy at the
-        # AXI-facing edge of the region. Leave the FF choice to the placer.
+        # A soft region once let slot 5 follow its AXI inputs to X83Y41.
+        # The hard boundary now keeps the copy local. Let the placer
+        # choose its slice along with the other address direction sources.
         set slot5 [get_cells -quiet {apple_top_i/card_slot_enable_mask_q_reg[5]_dirtwin}]
         if {[llength $slot5] != 1 || [lsearch -exact $twins $slot5] < 0} {
             error "Expected one slot 5 enable twin for DIR_A."
         }
-        set_property LOC SLICE_X98Y34 $slot5
-        puts "Slot 5 direction twin: $slot5 at [get_property LOC $slot5]"
+        puts "Slot 5 direction twin: $slot5 in $area"
     }
 }
 appletini_dir_twins::run

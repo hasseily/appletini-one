@@ -5,13 +5,16 @@
 source [file join [file dirname [info script]] fabric_timing_margin.tcl]
 set fabric_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_1_0]
 set pixel_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_0_0]
+set accelerator_clock [get_clocks -quiet clk_out3_zynq_ps_bd_clk_wiz_1_0]
 if {[llength $fabric_clock] != 1 || [llength $pixel_clock] != 1} {
     error "Expected exactly one fabric clock and one pixel clock."
 }
+if {[llength $accelerator_clock] != 1} {error "Expected exactly one accelerator clock."}
 # The normal flow arrives with the routing margin. A fabric-only flow may
 # arrive with the logic optimization margin.
 set implementation_setup_margin [appletini_timing_margin::active_value $fabric_clock]
-foreach finish_clock [concat $fabric_clock $pixel_clock] expected [list $implementation_setup_margin 0.000] {
+set finish_clocks [concat $pixel_clock $accelerator_clock]
+foreach finish_clock [concat $fabric_clock $finish_clocks] expected [list $implementation_setup_margin 0.000 0.000] {
     set finish_path [get_timing_paths -quiet -delay_type max \
         -from $finish_clock -to $finish_clock -max_paths 1]
     if {[llength $finish_path] != 1} {
@@ -25,21 +28,29 @@ foreach finish_clock [concat $fabric_clock $pixel_clock] expected [list $impleme
     }
 }
 
-set_clock_uncertainty -setup $implementation_setup_margin $pixel_clock
-set finish_path [get_timing_paths -quiet -delay_type max \
-    -from $pixel_clock -to $pixel_clock -max_paths 1]
-if {[llength $finish_path] != 1} {
-    error "No setup path for $pixel_clock after applying video timing margin."
-}
-set user_uncertainty [get_property USER_UNCERTAINTY $finish_path]
-if {![string is double -strict $user_uncertainty] ||
-    abs(double($user_uncertainty) - $implementation_setup_margin) > 0.0005} {
-    error "$pixel_clock implementation margin did not apply: $user_uncertainty ns."
+# Include the 100 MHz CPU in the existing routed pass. Leave placement
+# and routing focused on the fabric and the Apple outputs.
+set_clock_uncertainty -setup $implementation_setup_margin $finish_clocks
+foreach finish_clock $finish_clocks {
+    set finish_path [get_timing_paths -quiet -delay_type max \
+        -from $finish_clock -to $finish_clock -max_paths 1]
+    if {[llength $finish_path] != 1} {
+        error "No setup path for $finish_clock after applying timing margin."
+    }
+    set user_uncertainty [get_property USER_UNCERTAINTY $finish_path]
+    if {![string is double -strict $user_uncertainty] ||
+        abs(double($user_uncertainty) - $implementation_setup_margin) > 0.0005} {
+        error "$finish_clock implementation margin did not apply: $user_uncertainty ns."
+    }
 }
 
 phys_opt_design -directive AggressiveExplore
+# Only this hook applied the extra two margins. A fabric-only round trip
+# must never clear a user constraint that happens to equal the margin.
+set_clock_uncertainty -setup 0.0 $finish_clocks
 source [file join [file dirname [info script]] clear_fabric_timing_margin.tcl]
 
+set first_route 1
 foreach repair_directive {AggressiveExplore AlternateFlowWithRetiming AggressiveExplore} {
     set worst_path [get_timing_paths -quiet -delay_type max -max_paths 1]
     if {[llength $worst_path] != 1} {
@@ -48,6 +59,14 @@ foreach repair_directive {AggressiveExplore AlternateFlowWithRetiming Aggressive
     set worst_slack [get_property SLACK $worst_path]
     if {![string is double -strict $worst_slack]} {
         error "Setup slack after routed timing repair is not a number: $worst_slack"
+    }
+    if {$first_route} {
+        puts "First route setup slack at nominal limits: $worst_slack ns"
+        set first_route 0
+        if {[info exists ::env(APPLETINI_FIRST_ROUTE_ONLY)] && $::env(APPLETINI_FIRST_ROUTE_ONLY) eq "1"} {
+            puts "First route only. Skipping fallback repairs."
+            break
+        }
     }
     if {$worst_slack > 0.005} {break}
     puts "Setup slack $worst_slack ns at nominal limits: phys_opt_design $repair_directive and reroute"

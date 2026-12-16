@@ -118,10 +118,11 @@ video_cdc_check_bound "mask frame-token Gray" \
     $checked_mask_gray_sources $checked_mask_gray_targets 8 \
     $checked_pixel_clock $checked_fabric_clock [get_property PERIOD $checked_pixel_clock]
 
-# The 616-bit mailbox has 446 live bits: mode/count (6), viewport (48),
-# exclusions (384), and the returned frame token (8). Reserved bits are
-# removed by synthesis. XPM handshake buses wider than 100 live bits use
+# The 616-bit mailbox carries mode/count (6), tone enable and bank (3),
+# viewport (48), exclusions (384) and the returned frame token (8).
+# Synthesis drops reserved bits. XPM handshake buses wider than 100 bits use
 # min(source period, destination period), not the four-stage latency bound.
+set checked_mask_mailbox_bits [expr {6 + 3 + 48 + 384 + 8}]
 set checked_mask_mailbox_sources [get_cells -hierarchical -filter \
     {NAME =~ *video_top_i/mask_config_i/config_mailbox/src_hsdata_ff_reg*}]
 set checked_mask_mailbox_targets [get_cells -hierarchical -filter \
@@ -129,10 +130,10 @@ set checked_mask_mailbox_targets [get_cells -hierarchical -filter \
 set checked_mask_mailbox_limit [expr {min([get_property PERIOD $checked_fabric_clock], \
                                          [get_property PERIOD $checked_pixel_clock])}]
 video_cdc_check_bound "mask mailbox data" \
-    $checked_mask_mailbox_sources $checked_mask_mailbox_targets 446 \
+    $checked_mask_mailbox_sources $checked_mask_mailbox_targets $checked_mask_mailbox_bits \
     $checked_fabric_clock $checked_pixel_clock $checked_mask_mailbox_limit
 
-puts "PASS: six Apple capture, 26 FIFO Gray, eight mask frame-token, and 446 mask mailbox bounds are active and met."
+puts "PASS: six Apple capture, 26 FIFO Gray, eight mask frame-token, and $checked_mask_mailbox_bits mask mailbox bounds are active and met."
 
 # Keep Tcl control flow here: Vivado does not support an if guard in XDC.
 # Port attributes survive retiming, but check the actual package-facing FFs

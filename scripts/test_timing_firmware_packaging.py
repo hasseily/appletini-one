@@ -53,6 +53,7 @@ def main() -> int:
             "margin_clear_hook_sha256": "b" * 64,
             "final_fabric_user_uncertainty_ns": "0.000",
             "final_pixel_user_uncertainty_ns": "0.000",
+            "final_accelerator_user_uncertainty_ns": "0.000",
             "constraint_bounds_status": "PASS",
             "wns_ns": "0.050",
             "whs_ns": "0.000",
@@ -90,6 +91,7 @@ def main() -> int:
             ("minimum_wns_ns", "0.049"),
             ("implementation_setup_margin_ns", "0.199"),
             ("final_pixel_user_uncertainty_ns", "0.200"),
+            ("final_accelerator_user_uncertainty_ns", "0.120"),
             ("constraint_bounds_status", "FAIL"),
         ):
             invalid = copy.deepcopy(manifest)
@@ -98,7 +100,8 @@ def main() -> int:
                 lambda: pack.validate_build_manifest(build_id, run_dir, invalid),
                 f"{key}={value}",
             )
-        for key in ("final_pixel_user_uncertainty_ns", "constraint_bounds_status"):
+        for key in ("final_pixel_user_uncertainty_ns", "final_accelerator_user_uncertainty_ns",
+                    "constraint_bounds_status"):
             invalid = copy.deepcopy(manifest)
             del invalid[key]
             expect_failure(

@@ -9,11 +9,18 @@ open_checkpoint $checkpoint
 set fabric [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0]
 if {[llength $fabric] != 1} {error "Expected one fabric clock."}
 appletini_timing_margin::check_bus_output_limits $fabric 10.000 8.000
-set worst [get_timing_paths -from $fabric -to $fabric -delay_type max -max_paths 1]
-if {[llength $worst] != 1} {error "Missing fabric setup path."}
-set margin [get_property USER_UNCERTAINTY $worst]
-if {$margin ne "" && abs(double($margin)) > 0.0005} {
-    error "The checkpoint still has $margin ns of temporary setup margin."
+foreach {domain clock_name} {fabric clk_out1_zynq_ps_bd_clk_wiz_1_0
+                            accelerator clk_out3_zynq_ps_bd_clk_wiz_1_0
+                            pixel clk_out1_zynq_ps_bd_clk_wiz_0_0} {
+    set clock [get_clocks -quiet $clock_name]
+    if {[llength $clock] != 1} {error "Expected one $domain clock."}
+    set worst [get_timing_paths -from $clock -to $clock -delay_type max -max_paths 1]
+    if {[llength $worst] != 1} {error "Missing $domain setup path."}
+    set margin [get_property USER_UNCERTAINTY $worst]
+    if {$margin ne "" && abs(double($margin)) > 0.0005} {
+        error "The $domain clock still has $margin ns of temporary setup margin."
+    }
+    puts "$domain worst setup: [get_property SLACK $worst] ns"
 }
 
 proc save_paths {fd label paths} {
@@ -41,8 +48,47 @@ foreach limit {0.050 0.100 0.250} {
     puts "Fabric endpoints below $limit ns: $count"
 }
 save_paths $fd fabric $paths
+# Count the registers Vivado actually kept. A net can have a different
+# name on each side of a hierarchy boundary, so count leaf loads at Q.
+set run_cells [get_cells -quiet -hierarchical -filter {
+    IS_SEQUENTIAL == 1 && NAME =~ */onee_mode_safety_guard_i/onee_run_q_reg*}]
+if {[llength $run_cells]} {
+    set run_fd [open [file join $dest onee_run.tsv] w]
+    puts $run_fd "register\tlocation\tloads\tsetup_ns\tendpoint"
+    foreach cell $run_cells {
+        set net [get_nets -of_objects [get_pins $cell/Q]]
+        set loads [get_pins -quiet -leaf -of_objects $net -filter {DIRECTION == IN}]
+        set path [get_timing_paths -quiet -from $cell -to $fabric -delay_type max -max_paths 1]
+        set row [list $cell [get_property LOC $cell] [llength $loads]]
+        if {[llength $path]} {
+            lappend row [get_property SLACK $path] [get_property ENDPOINT_PIN $path]
+        } else {
+            # Pad-only copies have no fabric endpoint.
+            lappend row "" ""
+        }
+        puts $run_fd [join $row "\t"]
+    }
+    close $run_fd
+    puts "ONE//e run registers: [llength $run_cells]"
+}
 set sources_fd [open [file join $dest pad_sources.tsv] w]
 puts $sources_fd "group\tslack\tfrom\tto\tlevels\tlogic\troute\tuncertainty"
+# Moving the slot 5 copy can improve the output at the expense of
+# the register inputs. Older checkpoints may predate this copy.
+set slot5 [get_cells -quiet {apple_top_i/card_slot_enable_mask_q_reg[5]_dirtwin}]
+if {[llength $slot5] == 1} {
+    puts "Slot 5 copy at [get_property LOC $slot5] fixed [get_property IS_LOC_FIXED $slot5]"
+    foreach pin [get_pins -of_objects $slot5 -filter {DIRECTION == IN && REF_PIN_NAME != C}] {
+        foreach delay {max min} {
+            set path [get_timing_paths -quiet -to $pin -delay_type $delay -max_paths 1]
+            if {[llength $path]} {
+                set input [get_property REF_PIN_NAME $pin]
+                puts "Slot 5 $input $delay slack: [get_property SLACK $path] ns"
+                save_paths $fd slot5_${input}_$delay $path
+            }
+        }
+    }
+}
 foreach pin $appletini_timing_margin::pad_names {
     set pad [get_ports $pin]
     set paths [get_timing_paths -from $fabric -to $pad -delay_type max \

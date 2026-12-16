@@ -108,17 +108,18 @@ pass-through on both revisions. The board procedures below cover driver
 turnaround, physical /DMA rise, power-up and native video placement.
 [Slot and CPU test results](README_IIGS_VALIDATION.md#a3b1-automatic-slot-selection)
 
-### Timing options for the next build
+### Historical dev1 and dev2 timing options
 
-Start with a clean full build of the **current RTL** using the normal
-Vivado 2025.2 release profile, eight worker threads, and the existing soft
+For current builds use the [fabric timing instructions](README_FABRIC_TIMING.md#repeat-the-checks).
+The following steps reproduce the earlier dev1 and dev2 experiments.
+Those builds used Vivado 2025.2, eight worker threads and a soft
 `pblock_dir_twins`. Dev1 reached +0.480 ns at both `e7fc078` and
 `6735d49`. Dev2 used the same settings. The results below are worst
 setup slack after the flow restored the nominal constraints.
 
 | Temporary implementation margin | Direction-register pblock | Dev1 | Dev2 |
 | ---: | --- | ---: | ---: |
-| 0.800 ns | Soft (release default) | +0.480 ns | +0.052 ns |
+| 0.800 ns | Soft (dev1 default) | +0.480 ns | +0.052 ns |
 | 1.000 ns | Soft | +0.056 ns | +0.004 ns |
 | 0.800 ns | Hard (separate dev1 experiment, `d38cff91`) | +0.318 ns | Untested |
 

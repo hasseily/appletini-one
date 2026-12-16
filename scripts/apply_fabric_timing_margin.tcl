@@ -1,5 +1,5 @@
-# Tighten fabric and Apple direction paths before optimization. Keep the pixel
-# clock nominal until finish_video_timing.tcl performs its routed repair.
+# Tighten fabric and Apple direction paths before optimization. Keep pixel
+# and accelerator clocks nominal until the routed repair.
 source [file join [file dirname [info script]] fabric_timing_margin.tcl]
 set implementation_setup_margin [appletini_timing_margin::value]
 set temporary_direction_limit [format %.3f [expr {10.000 - $implementation_setup_margin}]]
@@ -7,12 +7,14 @@ set temporary_phi0_limit [format %.3f [expr {8.000 - $implementation_setup_margi
 
 set fabric_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_1_0]
 set pixel_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_0_0]
+set accelerator_clock [get_clocks -quiet clk_out3_zynq_ps_bd_clk_wiz_1_0]
 if {[llength $fabric_clock] != 1 || [llength $pixel_clock] != 1} {
     error "Expected exactly one fabric clock and one pixel clock."
 }
+if {[llength $accelerator_clock] != 1} {error "Expected exactly one accelerator clock."}
 appletini_timing_margin::check_bus_output_limits $fabric_clock 10.000 8.000
 
-set margin_clocks [concat $fabric_clock $pixel_clock]
+set margin_clocks [concat $fabric_clock $pixel_clock $accelerator_clock]
 foreach margin_clock $margin_clocks {
     set margin_path [get_timing_paths -quiet -delay_type max \
         -from $margin_clock -to $margin_clock -max_paths 1]

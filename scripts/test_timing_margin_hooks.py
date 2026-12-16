@@ -2,6 +2,7 @@
 """Check timing-hook rejection and exact restoration with a small Tcl model."""
 
 from pathlib import Path
+import tempfile
 import tkinter
 
 
@@ -12,10 +13,13 @@ FINISH = ROOT / "scripts/finish_video_timing.tcl"
 CONFIG = ROOT / "scripts/fabric_timing_margin.tcl"
 PLACE = ROOT / "scripts/set_placement_timing_margin.tcl"
 ROUTE = ROOT / "scripts/set_routing_timing_margin.tcl"
+REFINE = ROOT / "scripts/refine_fabric_timing.tcl"
+RESET = ROOT / "scripts/refine_board_reset.tcl"
 MODEL = r"""
 set model_margin 0.2
 set uncertainty 0.0
 set pixel_uncertainty 0.0
+set accelerator_uncertainty 0.0
 set dir_limit 10.0
 set phi_limit 8.0
 set missing_port ""
@@ -43,6 +47,8 @@ proc get_clocks {args} {
     switch [lindex $args end] {
         clk_out1_zynq_ps_bd_clk_wiz_1_0 {set result fabric_clock}
         clk_out1_zynq_ps_bd_clk_wiz_0_0 {set result pixel_clock}
+        clk_out3_zynq_ps_bd_clk_wiz_1_0 {set result accelerator_clock}
+        dvi_clk_out {set result dvi_clock}
         default {error "Unexpected clock selector: $args"}
     }
     if {$result eq $::missing_clock} {return {}}
@@ -73,9 +79,11 @@ proc get_property {name path} {
     if {$name eq "USER_UNCERTAINTY"} {
         if {$path eq "pixel_clock"} {return $::pixel_uncertainty}
         if {$path eq "fabric_clock"} {return $::uncertainty}
+        if {$path eq "accelerator_clock"} {return $::accelerator_uncertainty}
         error "Unexpected clock path: $path"
     }
     if {$name eq "SLACK"} {
+        if {[info exists ::setup($path)]} {return $::setup($path)}
         if {$path ne "worst_path"} {error "Unexpected slack path: $path"}
         return $::slack
     }
@@ -92,6 +100,7 @@ proc set_clock_uncertainty {args} {
         switch $clock {
             fabric_clock {set ::uncertainty $value}
             pixel_clock {set ::pixel_uncertainty $value}
+            accelerator_clock {set ::accelerator_uncertainty $value}
             default {error "Unexpected uncertainty target: $clock"}
         }
     }
@@ -116,14 +125,14 @@ proc set_max_delay {args} {
     }
 }
 proc route_design {args} {
-    if {$::uncertainty != 0.0 || $::pixel_uncertainty != 0.0} {
+    if {$::uncertainty != 0.0 || $::pixel_uncertainty != 0.0 || $::accelerator_uncertainty != 0.0} {
         error "Reroute ran with a temporary margin"
     }
     lappend ::reroutes $args
 }
 proc phys_opt_design {args} {
     set margin [expr {$::repair_margin eq "" ? $::model_margin : $::repair_margin}]
-    if {$::uncertainty == 0.0 && $::pixel_uncertainty == 0.0 &&
+    if {$::uncertainty == 0.0 && $::pixel_uncertainty == 0.0 && $::accelerator_uncertainty == 0.0 &&
         $::dir_limit == 10.0 && $::phi_limit == 8.0} {
         if {$args ni {{-directive AggressiveExplore} {-directive AlternateFlowWithRetiming}}} {
             error "Unexpected nominal repair options: $args"
@@ -135,14 +144,15 @@ proc phys_opt_design {args} {
     if {$args ne {-directive AggressiveExplore}} {
         error "Unexpected routed repair options: $args"
     }
-    if {$::uncertainty == $margin + 0.18 && $::pixel_uncertainty == 0.0} {
-        # Second pre-route pass: placement margin, pixel clock nominal.
+    if {$::uncertainty == $margin + 0.18 && $::pixel_uncertainty == 0.0 && $::accelerator_uncertainty == 0.0} {
+        # Second pre-route pass: placement margin only on the fabric.
         lappend ::preroute_repairs $args
         return
     }
     if {$::uncertainty != $margin || $::pixel_uncertainty != $margin ||
+        $::accelerator_uncertainty != $margin ||
         $::dir_limit != 10.0 - $margin || $::phi_limit != 8.0 - $margin} {
-        error "Routed repair ran without both margins and tightened board limits"
+        error "Routed repair ran without all three margins and tightened board limits"
     }
     lappend ::repairs $args
     if {$::fail_repair} {error "Modeled repair failure"}
@@ -154,6 +164,7 @@ def model(margin: str | None = None) -> tkinter.Tcl:
     interp = tkinter.Tcl()
     interp.eval(MODEL)
     interp.eval("unset -nocomplain ::env(APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS)")
+    interp.eval("unset -nocomplain ::env(APPLETINI_FIRST_ROUTE_ONLY)")
     if margin is not None:
         interp.setvar("env(APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS)", margin)
         interp.setvar("model_margin", float(margin))
@@ -177,11 +188,89 @@ def expect_failure(interp: tkinter.Tcl, script: Path, expected: str) -> None:
 def require_nominal(interp: tkinter.Tcl) -> None:
     assert float(interp.eval("set uncertainty")) == 0.0
     assert float(interp.eval("set pixel_uncertainty")) == 0.0
+    assert float(interp.eval("set accelerator_uncertainty")) == 0.0
     assert float(interp.eval("set dir_limit")) == 10.0
     assert float(interp.eval("set phi_limit")) == 8.0
 
 
+def check_refinement() -> None:
+    # Stop before editing the checkpoint. Neither script may inherit
+    # uncertainty from a clock outside its optimization target.
+    for script in (REFINE, RESET):
+        for change, expected in [
+            ("set accelerator_uncertainty 0.120", "uncertainty" if script == REFINE else "Nonzero"),
+            ("set missing_clock_path accelerator_clock", "No setup path" if script == REFINE else "Missing setup path"),
+        ]:
+            interp = model()
+            interp.eval("proc open_checkpoint path {}; proc set_param args {}")
+            interp.eval(change)
+            with tempfile.TemporaryDirectory() as dest:
+                args = (str(script), str(Path(dest) / "output"))
+                if script == RESET:
+                    args += ("5",)
+                interp.setvar("argv", args)
+                interp.setvar("argc", len(args))
+                expect_failure(interp, script, expected)
+            assert int(interp.eval("llength $clock_writes")) == 0
+
+    # Run the actual script up to its first report. Vivado tests cover export.
+    for target, change, expected in [
+        ("", "", "Reached reports"),
+        ("", "set after_accelerator 0.120", "Expected nominal user uncertainty"),
+        ("accelerator", "", "Reached reports"),
+        ("accelerator", "set fail_repair 1", "Modeled repair failure"),
+        ("accelerator", "set ignore_clock_apply accelerator_clock", "did not apply"),
+        ("accelerator", "set gain 0.051", "needs a gain"),
+        ("accelerator", "set fabric_slack 0.140", "needs a gain"),
+        ("accelerator", "set new_slack 0.050", "needs a gain"),
+    ]:
+        interp = model()
+        interp.eval(r"""
+            proc puts args {}
+            proc open_checkpoint path {}
+            proc report_timing_summary args {error "Reached reports"}
+            set model_margin 0.150
+            set slack 0.051
+            set new_slack 0.069
+            set gain 0.154
+            set fabric_slack 0.145
+            set after_accelerator 0.000
+            array set setup {accelerator_clock 0.051 fabric_clock 0.145 pixel_clock 0.210 dir_path 0.180}
+            proc phys_opt_design args {
+                if {[lindex $args end-1] ne "-path_groups"} {error "Missing path group"}
+                set ::optimized [lindex $args end]
+                if {$::fail_repair} {error "Modeled repair failure"}
+                set ::setup(accelerator_clock) $::gain
+                set ::setup(fabric_clock) $::fabric_slack
+                if {$::optimized eq "clk_out1_zynq_ps_bd_clk_wiz_1_0"} {
+                    set ::accelerator_uncertainty $::after_accelerator
+                }
+                set ::slack $::new_slack
+            }
+        """)
+        interp.eval(change)
+        with tempfile.TemporaryDirectory() as dest:
+            args = (str(REFINE), dest, "0.150", "0.050") + ((target,) if target else ())
+            interp.setvar("argv", args)
+            interp.setvar("argc", len(args))
+            expect_failure(interp, REFINE, expected)
+        if expected == "Expected nominal user uncertainty":
+            assert float(interp.eval("set accelerator_uncertainty")) == 0.120
+            assert float(interp.eval("set uncertainty")) == 0.0
+        else:
+            require_nominal(interp)
+        clock = (target or "fabric") + "_clock"
+        assert interp.eval("lindex $clock_writes 0 end") == clock
+        assert interp.eval("lindex $clock_writes 1 end") == clock
+        assert int(interp.eval("llength $clock_writes")) == 2
+        if expected == "did not apply":
+            assert not int(interp.eval("info exists optimized"))
+        else:
+            assert interp.eval("get_clocks $optimized") == clock
+
+
 def main() -> int:
+    check_refinement()
     for margin in (None, "0.200", "0.400", "1.000"):
         interp = model(margin)
         source(interp, CONFIG)
@@ -221,6 +310,9 @@ def main() -> int:
         ("phi_limit", "9.0", "Expected 8.000 ns"),
         ("uncertainty", "0.1", "Refusing to replace fabric_clock user uncertainty"),
         ("pixel_uncertainty", "0.1", "Refusing to replace pixel_clock user uncertainty"),
+        ("accelerator_uncertainty", "0.200", "Refusing to replace accelerator_clock user uncertainty"),
+        ("missing_clock", "accelerator_clock", "Expected exactly one accelerator clock"),
+        ("missing_clock_path", "accelerator_clock", "No setup path for accelerator_clock"),
         ("missing_clock", "fabric_clock", "Expected exactly one fabric clock"),
         ("missing_clock", "pixel_clock", "Expected exactly one fabric clock"),
         ("duplicate_clock", "fabric_clock", "Expected exactly one fabric clock"),
@@ -236,7 +328,8 @@ def main() -> int:
         assert int(interp.eval("llength $writes")) == 0
         assert int(interp.eval("llength $clock_writes")) == 0
 
-    for clock, hook in (("fabric_clock", APPLY), ("pixel_clock", FINISH)):
+    for clock, hook in (("fabric_clock", APPLY), ("pixel_clock", FINISH),
+                        ("accelerator_clock", FINISH)):
         interp = model()
         if hook == FINISH:
             source(interp, APPLY)
@@ -250,11 +343,13 @@ def main() -> int:
         expect_failure(interp, FINISH, f"{clock} implementation margin did not clear")
         assert int(interp.eval("llength $repairs")) == 1
 
+        missing = ("Expected exactly one accelerator clock" if clock == "accelerator_clock"
+                   else "Expected exactly one fabric clock")
         for final_hook in (CLEAR, FINISH):
             for variable, message in (("missing_clock_path", f"No setup path for {clock}"),
                                       ("duplicate_clock_path", f"No setup path for {clock}"),
-                                      ("missing_clock", "Expected exactly one fabric clock"),
-                                      ("duplicate_clock", "Expected exactly one fabric clock")):
+                                      ("missing_clock", missing),
+                                      ("duplicate_clock", missing)):
                 interp = model()
                 source(interp, APPLY)
                 interp.setvar(variable, clock)
@@ -264,20 +359,25 @@ def main() -> int:
 
         interp = model()
         source(interp, APPLY)
-        interp.setvar("pixel_uncertainty" if clock == "pixel_clock" else "uncertainty", "0.1")
-        expected = "0.000 or 0.200" if clock == "pixel_clock" else "0.200"
-        expect_failure(interp, CLEAR, f"Expected {expected} ns {clock} implementation margin")
+        field = "uncertainty" if clock == "fabric_clock" else clock.replace("clock", "uncertainty")
+        interp.setvar(field, "0.1")
+        expected = ("Expected 0.200 ns fabric_clock implementation margin" if clock == "fabric_clock"
+                    else f"{clock} implementation margin did not clear")
+        expect_failure(interp, CLEAR, expected)
         assert int(interp.eval("llength $writes")) == 2
 
-    # Finish must not overwrite a pre-existing pixel margin, even one that
-    # clear would accept. A failed repair must also prevent clearing/export.
-    for pixel_value in ("0.1", "0.2"):
-        interp = model()
-        source(interp, APPLY)
-        interp.setvar("pixel_uncertainty", pixel_value)
-        expect_failure(interp, FINISH, "Expected 0.000 ns pixel_clock")
-        assert int(interp.eval("llength $clock_writes")) == 1
-        assert int(interp.eval("llength $repairs")) == 0
+    # No hook may take ownership of an inherited margin, even when it
+    # equals the current stage margin.
+    for domain in ("pixel", "accelerator"):
+        for hook in (PLACE, CLEAR, FINISH):
+            for value in ("0.1", "0.2"):
+                interp = model()
+                source(interp, APPLY)
+                interp.setvar(f"{domain}_uncertainty", value)
+                expect_failure(interp, hook, f"{domain}_clock")
+                assert interp.eval(f"set {domain}_uncertainty") == value
+                assert int(interp.eval("llength $clock_writes")) == 1
+                assert int(interp.eval("llength $repairs")) == 0
     interp = model()
     source(interp, APPLY)
     interp.setvar("fail_repair", "1")
@@ -351,6 +451,18 @@ def main() -> int:
         assert int(interp.eval("llength $repairs")) == 1
         assert int(interp.eval("llength $nominal_repairs")) == 0
         assert int(interp.eval("llength $reroutes")) == 0
+
+    # First-route trials must preserve a miss for analysis.
+    interp = model()
+    interp.setvar("env(APPLETINI_FIRST_ROUTE_ONLY)", "1")
+    source(interp, APPLY)
+    interp.setvar("slack", "-0.100")
+    source(interp, FINISH)
+    require_nominal(interp)
+    assert float(interp.eval("set slack")) == -0.100
+    assert int(interp.eval("llength $repairs")) == 1
+    assert int(interp.eval("llength $nominal_repairs")) == 0
+    assert int(interp.eval("llength $reroutes")) == 0
 
     # Low nominal slack: repair and reroute until it passes, three times at most.
     for after, repairs in (("-0.050 0.020", 2), ("-0.050 -0.040 -0.030", 3), ("0.006", 1)):

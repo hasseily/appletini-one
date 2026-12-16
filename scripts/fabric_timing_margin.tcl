@@ -55,17 +55,19 @@ proc appletini_timing_margin::active_value {fabric_clock} {
 }
 
 # Move the fabric margin and the Apple output limits from one stage to the
-# next. The pixel clock stays nominal until the routed repair.
+# next. The pixel and accelerator clocks stay nominal until routed repair.
 proc appletini_timing_margin::move {from_stage to_stage} {
     variable pad_names
     set from [stage_value $from_stage]
     set to [stage_value $to_stage]
     set fabric_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_1_0]
     set pixel_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_0_0]
+    set accelerator_clock [get_clocks -quiet clk_out3_zynq_ps_bd_clk_wiz_1_0]
     if {[llength $fabric_clock] != 1 || [llength $pixel_clock] != 1} {
         error "Expected exactly one fabric clock and one pixel clock."
     }
-    foreach clock [list $fabric_clock $pixel_clock] expected [list $from 0.000] {
+    if {[llength $accelerator_clock] != 1} {error "Expected exactly one accelerator clock."}
+    foreach clock [list $fabric_clock $pixel_clock $accelerator_clock] expected [list $from 0.000 0.000] {
         set path [get_timing_paths -quiet -delay_type max \
             -from $clock -to $clock -max_paths 1]
         if {[llength $path] != 1} {

@@ -334,6 +334,15 @@ proc timing_run::parse_bus_skew {text} {
         bus_skew_wns_ns $worst]
 }
 
+# Record the nominal slack before any fallback. Count actual router commands,
+# including cleanup, but ignore source lines echoed by Vivado.
+proc timing_run::route_history {text} {
+    set calls [regexp -all -line {^Command: route_design(?:[ \t]|\r?$)} $text]
+    set first ""
+    regexp -line {^First route setup slack at nominal limits: (-?[0-9]+\.[0-9]+) ns\r?$} $text -> first
+    return [dict create route_design_calls $calls first_route_wns_ns $first]
+}
+
 proc timing_run::count_missing_constraint_objects {text} {
     set count 0
     foreach line [split $text "\n"] {
@@ -538,6 +547,8 @@ proc timing_run::validate_signoff_manifest {values} {
         "Final fabric user uncertainty"
     require_number_zero $values final_pixel_user_uncertainty_ns \
         "Final pixel user uncertainty"
+    require_number_zero $values final_accelerator_user_uncertainty_ns \
+        "Final accelerator user uncertainty"
     require_manifest_value $values constraint_bounds_status PASS \
         "Apple and video CDC bounds"
     require_number_at_least $values wns_ns 0.050 "Setup slack"

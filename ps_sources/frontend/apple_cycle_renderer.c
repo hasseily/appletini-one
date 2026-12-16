@@ -33,12 +33,11 @@
  * regression harness (scripts/host_render_harness), which executes
  * this file single-threaded on x86. */
 #if defined(__GNUC__) && defined(__arm__)
-#define ACR_DSB() __asm__ volatile ("dsb sy")
+#define ACR_DSB() __asm__ volatile ("dsb sy" ::: "memory")
 #else
 #define ACR_DSB() ((void)0)
 #endif
 
-#include "xil_cache.h"
 #include "xil_mmu.h"
 
 #include "../lib/common.h"
@@ -75,97 +74,53 @@ static inline uint32_t acr_cpu_cycles(void)
 #endif
 }
 
-/* The frame slots are cached on the renderer core: uncached pixel stores
- * took about 40% of this core and it could not follow the beam. CPU0
- * reads the slots uncached, direct from DDR, so each finished frame must
- * go to DDR before its publish. The USE_AMP library has no L2 functions;
- * this code cleans the L1 lines and then tells the L2 controller (PL310)
- * to clean the same lines. The clean-line command is atomic in this
- * controller revision, so the two cores need no lock. A clean keeps the
- * lines valid in the caches. */
-#define ACR_CACHE_LINE_BYTES   32u
-#define ACR_L2CC_BASE          0xF8F02000u
-#define ACR_L2CC_SYNC          (ACR_L2CC_BASE + 0x730u)
-#define ACR_L2CC_INV_WAY       (ACR_L2CC_BASE + 0x77Cu)
-#define ACR_L2CC_CLEAN_PA      (ACR_L2CC_BASE + 0x7B0u)
-#define ACR_L2CC_CLEAN_WAY     (ACR_L2CC_BASE + 0x7BCu)
-#define ACR_L2CC_CLEAN_INV_WAY (ACR_L2CC_BASE + 0x7FCu)
+/* CPU1 draws into private cached memory. Both cores map the three shared
+ * slots uncached. This keeps pixel stores fast without issuing commands
+ * to the shared PL310 while CPU0 is doing DMA cache maintenance. */
+#define ACR_ROW_BYTES  (ATN_SCRATCH_ROW_PIXELS * 4u)
+#define ACR_ROW_COUNT  COMP_APPLE_VISIBLE_HEIGHT
+_Static_assert(COMP_APPLE_BYTES == 0x100000u, "one MMU section per Apple slot");
+_Static_assert(ACR_ROW_BYTES * ACR_ROW_COUNT <= COMP_APPLE_BYTES, "legacy frame fits");
+_Static_assert(ACR_ROW_BYTES % 64u == 0u, "copy whole NEON blocks");
 
-static void acr_slot_to_ddr(uint32_t base, uint32_t bytes)
+static uint32_t s_render_slot[COMP_APPLE_SLOT_COUNT][COMP_APPLE_BYTES / 4u]
+    __attribute__((aligned(64)));
+static uint8_t s_row_done[ACR_ROW_COUNT];
+
+/* Copy complete rows in bursts. The handoff drains these writes with
+ * dsb sy before CPU0 can claim the slot. */
+static void acr_copy_to_ddr(uint32_t slot, uint32_t offset, uint32_t bytes)
 {
-#if defined(__arm__)
-    const uint32_t end = base + bytes;
-
-    base &= ~(ACR_CACHE_LINE_BYTES - 1u);
-    for (uint32_t a = base; a < end; a += ACR_CACHE_LINE_BYTES) {
-        __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1" : : "r"(a));
+    const uint32_t *src = s_render_slot[slot] + offset / 4u;
+    uint32_t *dst = (uint32_t *)(uintptr_t)(comp_apple_slot_addr[slot] + offset);
+#if defined(__ARM_NEON)
+    for (uint32_t i = 0u; i < bytes / 4u; i += 16u) {
+        const uint32x4_t a = vld1q_u32(src + i);
+        const uint32x4_t b = vld1q_u32(src + i + 4u);
+        const uint32x4_t c = vld1q_u32(src + i + 8u);
+        const uint32x4_t d = vld1q_u32(src + i + 12u);
+        vst1q_u32(dst + i, a);
+        vst1q_u32(dst + i + 4u, b);
+        vst1q_u32(dst + i + 8u, c);
+        vst1q_u32(dst + i + 12u, d);
     }
-    ACR_DSB();
-    /* CPU0 does a full flush by way only before a restart. The controller
-     * rejects line commands during it, so wait for its end. */
-    while ((*(volatile uint32_t *)ACR_L2CC_CLEAN_INV_WAY |
-            *(volatile uint32_t *)ACR_L2CC_CLEAN_WAY |
-            *(volatile uint32_t *)ACR_L2CC_INV_WAY) != 0u) {
-    }
-    for (uint32_t a = base; a < end; a += ACR_CACHE_LINE_BYTES) {
-        *(volatile uint32_t *)ACR_L2CC_CLEAN_PA = a;
-    }
-    *(volatile uint32_t *)ACR_L2CC_SYNC = 0u;
-    ACR_DSB();
 #else
-    (void)base;
-    (void)bytes;
+    memcpy(dst, src, bytes);
 #endif
 }
 
-/* The full transfer of each frame took 20% of the renderer core. Most rows
- * do not change from one frame to the next, so the core keeps two sums of
- * each row of each slot as DDR has it, and sends a row to DDR only when
- * its sums differ. The rule that keeps this safe: a slot whose cached
- * pixels changed without a check of all rows has no valid sums. The cache
- * can write such pixels to DDR at any time. */
-#define ACR_ROW_BYTES  (ATN_SCRATCH_ROW_PIXELS * 4u)
-#define ACR_ROW_COUNT  COMP_APPLE_VISIBLE_HEIGHT
-
-static uint32_t s_row_sum[COMP_APPLE_SLOT_COUNT][ACR_ROW_COUNT][2];
-static uint8_t  s_row_sum_valid[COMP_APPLE_SLOT_COUNT][ACR_ROW_COUNT];
-static uint8_t  s_row_done[ACR_ROW_COUNT];     /* checked in this frame */
-static uint8_t  s_slot_open[COMP_APPLE_SLOT_COUNT];
-
-/* Call when a frame starts to write to a slot. */
-static void acr_slot_open(uint32_t slot)
+static uint32_t *acr_slot_open(uint32_t slot)
 {
-    if (s_slot_open[slot] != 0u) {
-        /* The last frame in this slot had no publish. */
-        memset(s_row_sum_valid[slot], 0, sizeof(s_row_sum_valid[slot]));
-    }
-    s_slot_open[slot] = 1u;
     memset(s_row_done, 0, sizeof(s_row_done));
+    return s_render_slot[slot];
 }
 
 static void acr_row_to_ddr(uint32_t slot, uint32_t row)
 {
-    const uint32_t base = comp_apple_slot_addr[slot] + row * ACR_ROW_BYTES;
-    const uint32_t *p = (const uint32_t *)(uintptr_t)base;
-    uint32_t a = 0u;
-    uint32_t b = 0u;
-
-    for (uint32_t i = 0u; i < ATN_SCRATCH_ROW_PIXELS; ++i) {
-        a += p[i];
-        b += a;
-    }
+    acr_copy_to_ddr(slot, row * ACR_ROW_BYTES, ACR_ROW_BYTES);
     s_row_done[row] = 1u;
-    if (s_row_sum_valid[slot][row] != 0u &&
-        s_row_sum[slot][row][0] == a && s_row_sum[slot][row][1] == b) {
-        return;
-    }
-    acr_slot_to_ddr(base, ACR_ROW_BYTES);
-    s_row_sum[slot][row][0] = a;
-    s_row_sum[slot][row][1] = b;
-    s_row_sum_valid[slot][row] = 1u;
 }
 
-/* Put the finished frame of the writer slot in DDR. */
 static void acr_frame_to_ddr(uint32_t slot, uint32_t plain_legacy)
 {
     if (plain_legacy != 0u) {
@@ -175,10 +130,8 @@ static void acr_frame_to_ddr(uint32_t slot, uint32_t plain_legacy)
             }
         }
     } else {
-        acr_slot_to_ddr(comp_apple_slot_addr[slot], COMP_APPLE_BYTES);
-        memset(s_row_sum_valid[slot], 0, sizeof(s_row_sum_valid[slot]));
+        acr_copy_to_ddr(slot, 0u, COMP_APPLE_BYTES);
     }
-    s_slot_open[slot] = 0u;
     memset(s_row_done, 0, sizeof(s_row_done));
 }
 
@@ -410,6 +363,9 @@ static uint8_t s_gs_raster_time_valid;
 static uint8_t s_gs_raster_finish;
 static uint8_t s_gs_raster_start;
 static uint8_t s_gs_previous_shr_cell;
+static uint8_t s_gs_crt_valid;
+static uint32_t s_gs_crt_lines, s_gs_crt_position;
+static int s_gs_crt_shift;
 static uint8_t s_gs_flash_frames;
 static uint8_t s_gs_phase_locked;
 static uint8_t s_gs_line_scb;
@@ -3229,7 +3185,7 @@ static void publish_current_frame(void)
 {
     /* Put the finished frame in DDR before CPU0 can see the slot and its
      * matching format metadata. The plain legacy frame fills only the first
-     * part of the slot, and most of its rows are already there. */
+     * part of the slot. We already copied most rows during scanout. */
     acr_frame_work_begin();
     acr_frame_to_ddr(s_cached_writer_slot,
                      (s_frame_display_mode == APPLE_FB_DISPLAY_MODE_LEGACY &&
@@ -3246,6 +3202,31 @@ static void gs_render_mono_cell(uint16_t bits)
     for (uint32_t i = 0u; i < 14u; ++i) {
         *g_pVideoAddress++ = (bits & 1u) ? 0xFFFFFFFFu : 0xFF000000u;
         bits >>= 1;
+    }
+}
+
+static inline uint32_t gs_mix_dots(uint32_t a, uint32_t b, uint32_t f)
+{
+    const uint32_t rb = ((a & 0xFF00FFu) * (16u - f) +
+                         (b & 0xFF00FFu) * f + 0x080008u) >> 4;
+    const uint32_t g = ((a & 0xFF00u) * (16u - f) +
+                        (b & 0xFF00u) * f + 0x0800u) >> 4;
+    return 0xFF000000u | (rb & 0xFF00FFu) | (g & 0xFF00u);
+}
+
+/* All GS legacy cells span 16 dots. Each dot covers 7/8 of a source
+ * dot. Round the overlap to sixteenths as in the FPGA display path. */
+static void gs_expand_cell(uint32_t *dst, const uint32_t *src)
+{
+    for (unsigned i = 0; i < 2; ++i, dst += 8, src += 7) {
+        dst[0] = src[0];
+        dst[1] = gs_mix_dots(src[0], src[1], 14);
+        dst[2] = gs_mix_dots(src[1], src[2], 11);
+        dst[3] = gs_mix_dots(src[2], src[3], 9);
+        dst[4] = gs_mix_dots(src[3], src[4], 7);
+        dst[5] = gs_mix_dots(src[4], src[5], 5);
+        dst[6] = gs_mix_dots(src[5], src[6], 2);
+        dst[7] = src[6];
     }
 }
 
@@ -3306,7 +3287,7 @@ static int gs_raster_cell(uint32_t *row, uint32_t line, uint32_t cycle, uint32_t
                 s_gs_previous_shr_cell = 0u;
                 return 0;
             }
-            for (uint32_t i = 0u; i < 16u; ++i) dst[i] = legacy[i * 14u / 16u];
+            gs_expand_cell(dst, legacy);
         } else {
             s_gs_previous_shr_cell = 0u;
             return 0;
@@ -3330,6 +3311,44 @@ static void gs_latch_scanline(uint32_t line)
         s_gs_line_palette[i] = shr_read_palette_color(palette_base, (uint8_t)i);
     }
     s_gs_previous_shr_cell = 0u;
+}
+
+/* Match the IIgs CRT on the 640-dot grid. Keep the position in Q8 so
+ * short mode reversals retain the motion left from the previous line.
+ * The photographed step is about nine 320-mode dots. */
+static void gs_crt_scanline(void)
+{
+    enum { STEP_320 = 9, STEP = STEP_320 * 2 * 256, RETAIN_64 = 53 };
+    const int shr = vidhd_shr_enabled();
+    if (!s_gs_crt_valid || s_gs_crt_lines != s_scanner_frame_lines) {
+        s_gs_crt_position = shr ? 0u : STEP;
+        s_gs_crt_lines = s_scanner_frame_lines;
+        s_gs_crt_valid = 1u;
+    }
+    const uint32_t distance = shr ? s_gs_crt_position : STEP - s_gs_crt_position;
+    const uint32_t residual = (distance * RETAIN_64) >> 6;
+    const int amount = (int)((distance + 8u) >> 4);
+    s_gs_crt_shift = shr ? -amount : amount;  /* signed sixteenths of a dot */
+    s_gs_crt_position = shr ? residual : STEP - residual;
+}
+
+/* Finish a row only after its right border arrives. Walk away from the
+ * destination edge to avoid overwriting unread samples. Extend the outer
+ * border color into the uncovered area, including on border-only rows. */
+static void gs_crt_finish_row(uint32_t *pixels, int shift)
+{
+    const int width = COMP_APPLE_GS_WIDTH;
+    const int step = shift < 0 ? 1 : -1;
+    const unsigned amount = (unsigned)(-step * shift);
+    const int whole = (int)(amount >> 4);
+    const uint32_t f = amount & 15u;
+    const uint32_t edge = pixels[step > 0 ? width - 1 : 0];
+    int x = step > 0 ? 0 : width - 1;
+    for (int n = 0; n < width - whole - 1; ++n, x += step) {
+        const int src = x + step * whole;
+        pixels[x] = gs_mix_dots(pixels[src], pixels[src + step], f);
+    }
+    for (int n = 0; n <= whole; ++n, x += step) pixels[x] = edge;
 }
 
 /* Split's settled $C034 transitions lead the picture by two slow cells.
@@ -3375,6 +3394,8 @@ static void gs_raster_visible_cycle(uint32_t line, uint32_t cycle, uint32_t sw)
         for (uint32_t i = 0u; i < 16u; ++i) pixels[x + i] = color;
     }
     picture_history = (uint8_t)((picture_history << 1) | picture);
+    if (cycle == GS_BORDER_LAST_CYCLE && s_gs_crt_shift != 0)
+        gs_crt_finish_row(pixels, s_gs_crt_shift);
     if (tick >= first + GS_BORDER_SAMPLE_DELAY) g_acr_cycles_rendered++;
 }
 
@@ -3383,9 +3404,7 @@ static void gs_raster_begin_frame(void)
     apply_video_rom_if_changed();
     apply_video_settings_if_changed();
     s_cached_writer_slot = apple_fb_writer_slot();
-    acr_slot_open(s_cached_writer_slot);
-    appletini_ntsc_set_framebuffer(
-        (uint32_t *)(uintptr_t)comp_apple_slot_addr[s_cached_writer_slot]);
+    appletini_ntsc_set_framebuffer(acr_slot_open(s_cached_writer_slot));
     s_frame_display_mode = APPLE_FB_DISPLAY_MODE_GS;
     shr_badge_begin();
     s_shr_color_bank = g_aux_bank;
@@ -3396,6 +3415,8 @@ static void gs_raster_begin_frame(void)
 
 static void gs_raster_drop(void)
 {
+    s_gs_crt_valid = 0u;
+    s_gs_crt_shift = 0;
     s_gs_raster_armed = 0u;
     s_gs_raster_time_valid = 0u;
     s_gs_raster_finish = 0u;
@@ -3425,6 +3446,9 @@ static void gs_raster_time(uint32_t line, uint32_t cycle, uint32_t sw)
     s_gs_raster_time_valid = 1u;
     s_gs_raster_last_time = time;
 
+    /* Six slow cycles before column zero matches H=0 in the GS core.
+     * Advance through blanking and skipped frames as well. */
+    if (cycle == ATN_SCANNER_HORZ_START - 6u) gs_crt_scanline();
     if (s_gs_raster_armed || s_gs_raster_finish) {
         gs_raster_visible_cycle(line, cycle, sw);
     }
@@ -3522,10 +3546,7 @@ static void on_frame_start_work(void) {
     /* Bind the NTSC core to the fresh writer slot selected by the handoff
      * before the first cycle of the frame writes pixels. */
     s_cached_writer_slot = apple_fb_writer_slot();
-    acr_slot_open(s_cached_writer_slot);
-
-    uint32_t *slot_addr =
-        (uint32_t *)(uintptr_t)comp_apple_slot_addr[s_cached_writer_slot];
+    uint32_t *slot_addr = acr_slot_open(s_cached_writer_slot);
     {
         s_legacy_load_hold_q =
             (!vidhd_shr_enabled() && legacy_load_hold_requested() != 0u) ?
@@ -3671,15 +3692,10 @@ static void on_frame_start_work(void) {
 /* ---------- Init ---------- */
 
 int apple_cycle_renderer_init(void) {
-    /* The renderer writes the slots here and the compositor reads them on
-     * the other core. Up to F1.3.11dev25 both cores had the slots uncached.
-     * Since F1.3.11dev26 the renderer core keeps the default cached mapping
-     * of the slots and sends each finished frame to DDR itself; see
-     * acr_slot_to_ddr(). CPU0 still reads the slots uncached. */
     for (uint32_t i = 0u; i < COMP_APPLE_SLOT_COUNT; ++i) {
-        void *slot = (void *)(uintptr_t)comp_apple_slot_addr[i];
-        memset(slot, 0, COMP_APPLE_BYTES);
-        acr_slot_to_ddr(comp_apple_slot_addr[i], COMP_APPLE_BYTES);
+        Xil_SetTlbAttributes(comp_apple_slot_addr[i], NORM_NONCACHE);
+        memset(s_render_slot[i], 0, COMP_APPLE_BYTES);
+        memset((void *)(uintptr_t)comp_apple_slot_addr[i], 0, COMP_APPLE_BYTES);
     }
 
     /* Initialize NTSC chroma tables and the pixel-double mask. */
@@ -3699,10 +3715,9 @@ int apple_cycle_renderer_init(void) {
     /* Bind the initial writer slot so g_atn_framebuffer is non-NULL
      * before the first frame edge. on_frame_start() re-binds on every
      * frame boundary. */
-    appletini_ntsc_set_framebuffer(
-        (uint32_t *)(uintptr_t)comp_apple_slot_addr[s_cached_writer_slot]);
-    apple_pal_video_set_framebuffer(
-        (uint32_t *)(uintptr_t)comp_apple_slot_addr[s_cached_writer_slot]);
+    uint32_t *slot_addr = acr_slot_open(s_cached_writer_slot);
+    appletini_ntsc_set_framebuffer(slot_addr);
+    apple_pal_video_set_framebuffer(slot_addr);
 
     /* Reset per-record state to the same TEXT/C051 baseline used after
      * Apple-side reset. */
@@ -4016,9 +4031,9 @@ static void apple_cycle_renderer_dispatch_record(uint64_t rec) {
      * detection. */
     if (s_chroma_prev_line != render_line) {
         /* The row of line N-2 is complete: line N-1 has written its right
-         * border. Send it to DDR now if it changed, so that little work
+         * border. Copy it to DDR now so that little work
          * stays for the frame end. If the line number went back, rows can
-         * change again: check them all at the frame end. */
+         * change again: copy them all at the frame end. */
         if (render_line < s_chroma_prev_line) {
             memset(s_row_done, 0, sizeof(s_row_done));
         } else if (render_line >= 2u) {
@@ -4105,11 +4120,22 @@ static uint64_t phase_correct_record(uint64_t rec,
                                      uint64_t next1,
                                      uint64_t next2)
 {
+    /* If all candidate switch words agree, neither a missing neighbour
+     * nor a phase shift can change the result. Still remember this time
+     * and baseline for the next switch transition. */
+    const uint32_t raw0 = ace_softswitch_bits(rec);
+    if (raw0 == s_phase_prev_baseline_sw &&
+        raw0 == ace_softswitch_bits(next1) &&
+        raw0 == ace_softswitch_bits(next2)) {
+        s_phase_prev_valid = 1u;
+        s_phase_prev_record = rec;
+        s_phase_last_corrected_sw = raw0;
+        return rec;
+    }
     const int have_next1 = phase_record_is_frame(next1) &&
                            phase_records_are_consecutive(rec, next1);
     const int have_next2 = have_next1 && phase_record_is_frame(next2) &&
                            phase_records_are_consecutive(next1, next2);
-    const uint32_t raw0 = ace_softswitch_bits(rec);
     const uint32_t raw1 = have_next1 ? ace_softswitch_bits(next1) : raw0;
     const uint32_t raw2 = have_next2 ? ace_softswitch_bits(next2) : raw1;
     uint32_t baseline0 = raw0;

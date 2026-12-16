@@ -134,6 +134,15 @@ typedef struct {
 } apple_fb_health_t;
 void apple_fb_health_publish(const apple_fb_health_t *health);
 
+/* CPU1 stops after a data abort. CPU0 can still read this record. */
+typedef struct {
+    uint32_t pc;
+    uint32_t dfsr;
+    uint32_t dfar;
+} apple_fb_abort_t;
+void apple_fb_abort_publish(const apple_fb_abort_t *fault);
+int apple_fb_abort_get(apple_fb_abort_t *fault);
+
 /* CPU1 load figures for one interval of about one second, in CPU cycles
  * of the PMU cycle counter. CPU1 writes, CPU0 reads for the UART status.
  * A torn read gives one wrong line; the figures are diagnostic only. */

@@ -188,6 +188,21 @@ static int egress_find_phase_lookahead(const uint64_t *records,
     uint64_t prior = records[current_index];
     uint32_t found = 0u;
 
+    /* Within a line, the upper 20 bits contain kind, frame enable,
+     * line and cycle. Consecutive legacy samples advance by one.
+     * Keep the full search for wrap, I/O, gaps and batch tails. */
+    if (scan + 1u < record_count && ace_cycle_in_line(prior) <= 62u) {
+        const uint32_t stamp = (uint32_t)(prior >> ACE_BIT_CYCLE_IN_LINE_LO);
+        const uint64_t first = records[scan];
+        const uint64_t second = records[scan + 1u];
+        if ((first >> ACE_BIT_CYCLE_IN_LINE_LO) == stamp + 1u &&
+            (second >> ACE_BIT_CYCLE_IN_LINE_LO) == stamp + 2u) {
+            *next1 = first;
+            *next2 = second;
+            return 1;
+        }
+    }
+
     *next1 = 0ULL;
     *next2 = 0ULL;
 

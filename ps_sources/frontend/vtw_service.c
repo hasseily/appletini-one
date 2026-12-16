@@ -1483,6 +1483,15 @@ void vtw_service_uart_status(uint32_t uart_base)
         "none", "reserved", "C000-bit7", "internal-C600"
     };
 
+    apple_fb_abort_t fault;
+    if (apple_fb_abort_get(&fault)) {
+        snprintf(line, sizeof(line),
+                 "vtw: cpu1 data abort pc=%08lX dfsr=%08lX dfar=%08lX\r\n",
+                 (unsigned long)fault.pc, (unsigned long)fault.dfsr,
+                 (unsigned long)fault.dfar);
+        vtw_status_puts(uart_base, line);
+    }
+
     if (boot_menu_service_gs_vtw_available()) {
         uint32_t gs = REG_READ(CARD_CTRL_GS_BOOT_REG);
         snprintf(line, sizeof(line),

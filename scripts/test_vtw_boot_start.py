@@ -352,6 +352,11 @@ uint8_t appletini_config_ramworks_16mb(void) { return large_ram; }
 uint8_t smartport_service_has_pending(void) { return 0; }
 void smartport_service_poll(void) {}
 void apple_fb_load_get(apple_fb_load_t *load) { *load = (apple_fb_load_t){0}; }
+static int has_abort, abort_lines;
+int apple_fb_abort_get(apple_fb_abort_t *fault) {
+    *fault = (apple_fb_abort_t){0x2000B5F0, 0x1C06, 0};
+    return has_abort;
+}
 static uint32_t card_regs[256], boot_regs[9];
 static uint8_t c8_rom[512], gs_rom[128];
 static unsigned reset_test, sync_count, sync_fail, rearm_count;
@@ -459,7 +464,13 @@ void XTime_GetTime(XTime *value) {
     if(reset_test) now_ticks+=1000;
     *value=now_ticks;
 }
-void uart_puts(uint32_t base,const char *text) { (void)base;(void)text; }
+void uart_puts(uint32_t base,const char *text) {
+    (void)base;
+    if(strstr(text,"cpu1 data abort")) {
+        assert(!strcmp(text,"vtw: cpu1 data abort pc=2000B5F0 dfsr=00001C06 dfar=00000000\r\n"));
+        ++abort_lines;
+    }
+}
 void uart_puthex(uint32_t base,uint32_t value) { (void)base;(void)value; }
 void uart_putdec(uint32_t base,uint32_t value) { (void)base;(void)value; }
 uint8_t appletini_config_ram_enabled(void) { return configured_ram; }
@@ -783,7 +794,15 @@ static void computer_reset(void) {
     assert(vtw_service_reset_host(1)&&g_state==VTW_ST_IDLE&&rearm_count==1);
     assert(g_intent_enabled&&g_vtw_boot_gate_armed&&core_writes==1);
 }
-int main(void) { single_boot();failures();safety();native_policy();gs_boot();computer_reset();return 0; }
+static void abort_status(void) {
+    fixture(1);
+    vtw_service_uart_status(0);
+    assert(!abort_lines);
+    has_abort=1;
+    vtw_service_uart_status(0);
+    assert(abort_lines==1);
+}
+int main(void) { single_boot();failures();safety();native_policy();gs_boot();computer_reset();abort_status();return 0; }
 '''
 
 

@@ -21,20 +21,15 @@
  *     Then ownership transfers: CPU1 polls. CPU1 must NOT call
  *     apple_cycle_egress_init() again -- it would zero CPU0's
  *     work (the producer pointer slot).
- *   - The shadow banks (g_main_bank/g_aux_bank) and the FB slots
- *     are written by CPU1, read by CPU0 (compositor). Coherency:
- *     CPU1 dcache-flushes the slot before the atomic publish
- *     (already done in apple_cycle_renderer.c on_frame_end).
- *     CPU0's MMU has the same slot regions as cacheable so its
- *     read pulls from L1; we rely on the SCU + dsb-after-flush
- *     to make CPU1's writes visible. If we see staleness, we'll
- *     either invalidate on CPU0's side or mark the slot region
- *     non-cacheable on both.
+ *   - CPU1 draws into private cached buffers, then copies finished
+ *     pixels to the shared slots. Both cores map those slots uncached.
  */
 
 #include <stdint.h>
 
 #include "xiltimer.h"     /* COUNTS_PER_SECOND */
+#include "xil_exception.h"
+#include "xpseudo_asm.h"
 
 #include "../lib/common.h"
 #include "../lib/axisimple_mmio.h"
@@ -48,7 +43,6 @@
 #include "../frontend/linear_text_overlay.h"
 #include "../frontend/pc_transporter_cga_capture.h"
 
-#define RESET_RELEASE_REG            0x4000000CU
 #define RESET_RELEASE_CPU1_READY_BIT (1UL << 1)
 
 /* ---- Live CPU1 health line (UART0, TX shared with CPU0) ----------------
@@ -334,6 +328,22 @@ static void cpu1_emit_status(uint32_t dt_ms)
 }
 #endif
 
+/* The BSP vector saves LR_abt - 8 here before calling the handler.
+ * Keep UART, formatting and cache maintenance off the abort stack. */
+extern uint32_t DataAbortAddr;
+
+static void cpu1_data_abort(void *ref)
+{
+    (void)ref;
+    const apple_fb_abort_t fault = {
+        .pc = DataAbortAddr,
+        .dfsr = mfcp(XREG_CP15_DATA_FAULT_STATUS),
+        .dfar = mfcp(XREG_CP15_DATA_FAULT_ADDRESS)
+    };
+    apple_fb_abort_publish(&fault);
+    for (;;) { __asm__ volatile ("wfe"); }
+}
+
 int main(void)
 {
     uint8_t reset_seq_last;
@@ -358,6 +368,9 @@ int main(void)
         uart_puts(UART0_BASE, "core 1: apple_cycle_renderer_init failed\r\n");
         for (;;) { __asm__ volatile ("wfe"); }
     }
+    /* Renderer init has mapped the shared OCM words on this core. */
+    Xil_ExceptionRegisterHandler(XIL_EXCEPTION_ID_DATA_ABORT_INT,
+                                 cpu1_data_abort, NULL);
     linear_text_overlay_capture_init();
     pc_transporter_cga_capture_init();
     apple_cycle_egress_set_checkpoint(pc_transporter_cga_capture_checkpoint);

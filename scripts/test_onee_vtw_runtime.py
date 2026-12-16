@@ -821,6 +821,7 @@ def run_native_speed_control_test(prove_regression: bool = False) -> bool:
         uint8_t smartport_service_has_pending(void) { return 0U; }
         void smartport_service_poll(void) {}
         void apple_fb_load_get(apple_fb_load_t *load) { *load = (apple_fb_load_t){0}; }
+        int apple_fb_abort_get(apple_fb_abort_t *fault) { (void)fault; return 0; }
 
         void disk2_service_set_enabled(uint8_t enabled)
         {

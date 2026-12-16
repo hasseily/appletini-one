@@ -644,7 +644,13 @@ static void pal_render_composite_line_uniform(const pal_line_buffer_t *line,
             (uint8_t)((((byte_group - 1u) & 1u) == 0u) ? 1u : 0u);
         uint32_t pos;
 
-        for (pos = 0u; pos < 14u && sample < PAL_RENDER_WORK_SAMPLES; ++pos, ++sample) {
+        /* A 560-dot line plus the 14 latency samples fills 41 groups.
+         * Constant positions let the compiler fold the ROM load strobes. */
+        _Static_assert(PAL_RENDER_WORK_SAMPLES % 14u == 0u, "complete PAL groups");
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 14
+#endif
+        for (pos = 0u; pos < 14u; ++pos, ++sample) {
             const uint8_t h0 = (pos == 0u) ? h0_pos0 : h0_rest;
             const uint8_t composite =
                 (uint8_t)((shift_register ^ 1u) & 1u);
@@ -1070,8 +1076,6 @@ static void pal_capture_line_cycle(pal_line_buffer_t *line,
                                    uint32_t cycle,
                                    uint32_t softswitch_bits)
 {
-    const uint8_t pal_flags = pal_flags_from_ace(softswitch_bits, y);
-
     if (line == NULL || cycle >= PAL_LINE_CYCLES) {
         return;
     }
@@ -1079,10 +1083,14 @@ static void pal_capture_line_cycle(pal_line_buffer_t *line,
         pal_init_line(line, y, softswitch_bits);
     }
 
+    /* Each line starts with its own fallback, including mixed-mode Y.
+     * Recompute the PAL flags only when a switch changes on this line. */
+    if (line->fallback_ace_sw != softswitch_bits) {
+        line->fallback_ace_sw = softswitch_bits;
+        line->fallback_pal_sw = pal_flags_from_ace(softswitch_bits, y);
+    }
     line->ace_sw[cycle] = softswitch_bits;
-    line->pal_sw[cycle] = pal_flags;
-    line->fallback_ace_sw = softswitch_bits;
-    line->fallback_pal_sw = pal_flags;
+    line->pal_sw[cycle] = line->fallback_pal_sw;
     pal_mark_cycle_seen(line, cycle);
     if (cycle > line->max_cycle_seen) {
         line->max_cycle_seen = (uint8_t)cycle;

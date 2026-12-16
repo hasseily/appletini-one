@@ -76,6 +76,32 @@
 #define HANDOFF_HEALTH_MAGIC         0x48545031U
 
 #define HANDOFF_LOAD_ADDR            0xFFFF1140U
+#define HANDOFF_ABORT_ADDR           0xFFFF1180U
+#define HANDOFF_ABORT_MAGIC          0x41425431U
+
+/* One writer, once per boot. Publish the marker last so CPU0 never
+ * reports a partial fault record, even if it polls during the abort. */
+void apple_fb_abort_publish(const apple_fb_abort_t *fault)
+{
+    volatile uint32_t *words = (volatile uint32_t *)HANDOFF_ABORT_ADDR;
+    words[1] = fault->pc;
+    words[2] = fault->dfsr;
+    words[3] = fault->dfar;
+    __asm__ volatile ("dmb sy" ::: "memory");
+    words[0] = HANDOFF_ABORT_MAGIC;
+    __asm__ volatile ("dsb sy" ::: "memory");
+}
+
+int apple_fb_abort_get(apple_fb_abort_t *fault)
+{
+    const volatile uint32_t *words = (const volatile uint32_t *)HANDOFF_ABORT_ADDR;
+    if (words[0] != HANDOFF_ABORT_MAGIC) return 0;
+    __asm__ volatile ("dmb sy" ::: "memory");
+    fault->pc = words[1];
+    fault->dfsr = words[2];
+    fault->dfar = words[3];
+    return 1;
+}
 
 void apple_fb_load_publish(const apple_fb_load_t *load)
 {
@@ -278,6 +304,7 @@ void apple_fb_handoff_init(void)
     *s_video_rom_ack  = 0u;
     *(volatile uint32_t *)HANDOFF_HEALTH_ADDR = 0U;
     *(volatile uint32_t *)(HANDOFF_HEALTH_ADDR + 4U) = 0U;
+    *(volatile uint32_t *)HANDOFF_ABORT_ADDR = 0U;
     *s_debug_dump_req = APPLE_FB_DUMP_NONE;
     __asm__ volatile ("dsb sy" ::: "memory");
 
@@ -418,9 +445,7 @@ void apple_fb_writer_publish_frame_detail(uint32_t display_mode,
 {
     const uint32_t normalized_mode = handoff_normalize_display_mode(display_mode);
 
-    /* Make the slot's pixel writes visible system-wide before
-     * publishing the index. on_frame_end already did dsb sy after
-     * its pixel emits; this redundant barrier is cheap. */
+    /* Finish the uncached pixel copies before publishing the slot. */
     __asm__ volatile ("dsb sy" ::: "memory");
 
     *s_display_mode = normalized_mode;

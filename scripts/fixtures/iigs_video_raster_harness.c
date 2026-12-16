@@ -27,6 +27,9 @@ static uint16_t s_gs_recovery_records;
 static uint32_t g_acr_gs_capture_gaps;
 static uint8_t s_border_default_color = 6;
 static uint8_t s_shr_cache_invalidate, s_gs_previous_shr_cell;
+static uint8_t s_gs_crt_valid;
+static uint32_t s_gs_crt_lines, s_gs_crt_position;
+static int s_gs_crt_shift;
 static uint8_t s_gs_raster_armed, s_gs_raster_time_valid, s_gs_raster_finish;
 static uint8_t s_gs_raster_start, s_gs_flash_frames, s_gs_line_scb, s_gs_phase_locked;
 static uint32_t s_gs_line_palette[16];
@@ -49,15 +52,15 @@ static void gs_raster_state(uint64_t rec);
 static void apply_video_settings_if_changed(void) {}
 static void shr_mode_switch_resync(void) {}
 static void apply_video_rom_if_changed(void) {}
-static void acr_slot_open(uint32_t slot) { assert(slot == 0); }
+static uint32_t *acr_slot_open(uint32_t slot) { assert(slot == 0); return canvas; }
 static uint32_t ace_cpu_cycles(void) { return 0; }
 static uint32_t ace_frame_work_cycles(void) { return 0; }
 volatile uint32_t g_ace_render_cpu_cycles;
 uint8_t apple_fb_writer_slot(void) { return 0; }
-static void appletini_ntsc_set_framebuffer(uint32_t *unused)
+static void appletini_ntsc_set_framebuffer(uint32_t *pixels)
 {
-    (void)unused;
-    g_atn_framebuffer = canvas;
+    assert(pixels == canvas);
+    g_atn_framebuffer = pixels;
 }
 static void shr_badge_begin(void)
 {
@@ -73,17 +76,28 @@ static int sw_altcharset(uint32_t sw) { return !!(sw & 4u); }
 static int sw_dhires(uint32_t sw) { return !!(sw & 1u); }
 static int sw_80col(uint32_t sw) { return !!(sw & 2u); }
 enum { MODE_TEXT40, MODE_TEXT80, MODE_HGR, MODE_DHGR, MODE_LORES, MODE_DLORES };
-static int pick_mode(uint32_t sw, int line) { (void)sw; (void)line; return MODE_TEXT40; }
+static int pick_mode(uint32_t sw, int line)
+{ (void)sw; return line == 42 || line == 84 ? MODE_HGR : MODE_TEXT40; }
 static uint16_t scanner_addr_hgr(int line, int cycle, uint32_t sw)
 { (void)line; (void)cycle; (void)sw; return 0x2000; }
+static int test_dots;
+static uint32_t test_dot(unsigned x)
+{
+    return 0xFF000000u | ((x & 1u) ? 0xFF0000u : 0u) | ((x * 13u) & 255u);
+}
 static void step_text40(uint32_t sw)
 {
     (void)sw;
     for (unsigned i = 0; i < 14; ++i)
-        *g_pVideoAddress++ = apple_video_iigs_border_bgra(s_gs_screen_color >> 4);
+        *g_pVideoAddress++ = test_dots ? test_dot((g_nVideoClockHorz - 25) * 14 + i) :
+                             apple_video_iigs_border_bgra(s_gs_screen_color >> 4);
 }
 static void step_text80(uint32_t sw) { step_text40(sw); }
-static void step_hgr_rgb(uint32_t sw) { step_text40(sw); }
+static void step_hgr_rgb(uint32_t sw)
+{
+    (void)sw;
+    for (unsigned i = 0; i < 14; ++i) *g_pVideoAddress++ = 0xFFFFFFFFu;
+}
 static void step_dhgr_rgb(uint32_t sw) { step_text40(sw); }
 static void step_lores_crisp(uint32_t sw) { step_text40(sw); }
 static void step_dlores_crisp(uint32_t sw) { step_text40(sw); }
@@ -187,12 +201,189 @@ static void benchmark(uint64_t snapshot, unsigned write_every_tick)
            records, seconds, records / seconds / 1000000.0, FRAMES / seconds);
 }
 
+static uint32_t reference_pixel(int line, int x)
+{
+    if (line == 194) {
+        /* C034 written after cycles 25,28,...,64 on a pure border row. */
+        const int cell = x / 16;
+        return apple_video_iigs_border_bgra(cell >= 42 ? 2 : (cell / 3) % 2 + 1);
+    }
+    if (x < 32 || x >= 672) return apple_video_iigs_border_bgra(7);
+    if ((line >= 2 && line < 42) || line == 82 || line == 83 || line == 85)
+        return 0xFFFF0000u;
+    if (line == 42 || line == 84) return 0xFFFFFFFFu;
+    return apple_video_iigs_border_bgra(6);
+}
+
+static void check_crt_pixels(int line, int shift, int pattern)
+{
+    const uint32_t *row = canvas + (line + COMP_APPLE_GS_ACTIVE_Y) * COMP_APPLE_GS_WIDTH;
+    for (int x = 0; x < 704; ++x) {
+        int u = x * 16 - shift;
+        if (u < 0) u = 0;
+        if (u > 703 * 16) u = 703 * 16;
+        const uint32_t a = reference_pixel(pattern, u / 16);
+        const uint32_t b = reference_pixel(pattern, u / 16 + 1);
+        for (int k = 0; k < 32; k += 8) {
+            const int value = (((a >> k) & 255) * (16 - u % 16) +
+                               ((b >> k) & 255) * (u % 16) + 8) / 16;
+            assert((int)((row[x] >> k) & 255) == value);
+        }
+    }
+}
+
+static void check_crt_line(int line, int shift)
+{
+    check_crt_pixels(line, shift, line);
+}
+
+/* Switch before the first active row. A change in the last active cell
+ * must have no effect on any of the earlier rows. */
+static void check_first_rows(uint64_t legacy_snapshot, uint64_t shr_snapshot)
+{
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        const unsigned old = publishes;
+        const int shr_first = !(pass & 1);
+        const int mixed = pass < 2;
+        const uint8_t first = shr_first ? 0xC1 : 0x41;
+        for (unsigned line = 0; line < 262; ++line) {
+            for (unsigned c = line ? 0 : 5; c < 65; ++c) {
+                feed_record(cycle_record(line, c));
+                if ((line == 0 && c == 18) || (line == 200 && c == 0))
+                    feed_record(io_record(line, c, 0xC029, first));
+                if (mixed && line == 199 && c == 63)
+                    feed_record(io_record(line, c, 0xC029, first ^ 0x80));
+            }
+        }
+        feed_record(shr_first ? shr_snapshot : legacy_snapshot);
+        finish_top_border();
+        assert(publishes == old + 1);
+        const int sign = shr_first ? -1 : 1;
+        check_crt_pixels(0, sign * 288, shr_first ? 2 : 0);
+        check_crt_pixels(1, sign * 239, shr_first ? 2 : 0);
+        check_crt_pixels(40, 0, shr_first ? 2 : 0);
+    }
+    puts("Line-zero CRT shifts in both directions with and without a last-cell switch");
+}
+
+/* Change mode in vertical blanking, then leave it alone for the
+ * whole next picture. Line zero must inherit the remaining shift. */
+static void check_blanking(uint64_t legacy_snapshot, uint64_t shr_snapshot)
+{
+    const unsigned lead[] = {2, 2, 40, 40};
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        const int shr = !(pass & 1);
+        const uint64_t next = shr ? shr_snapshot : legacy_snapshot;
+        const unsigned old = publishes;
+        for (unsigned frame = 0; frame < 2; ++frame) {
+            for (unsigned line = 0; line < 262; ++line) {
+                for (unsigned c = line ? 0 : 5; c < 65; ++c) {
+                    feed_record(cycle_record(line, c));
+                    if (!frame && line == 262 - lead[pass] && c == 18)
+                        feed_record(io_record(line, c, 0xC029, shr ? 0xC1 : 0x41));
+                }
+            }
+            feed_record(next);
+            finish_top_border();
+        }
+        assert(publishes == old + 2);
+        const int sign = shr ? -1 : 1;
+        check_crt_pixels(0, lead[pass] == 2 ? sign * 198 : 0, shr ? 2 : 0);
+        check_crt_pixels(1, lead[pass] == 2 ? sign * 164 : 0, shr ? 2 : 0);
+        check_crt_pixels(40, 0, shr ? 2 : 0);
+    }
+    puts("Two or forty blank lines before a pure SHR or legacy picture");
+}
+
+static void check_crt_frame(uint64_t legacy_snapshot)
+{
+    const int profile[40] = {
+        288,239,198,164,135,112,93,77,64,53,44,36,30,25,20,17,14,12,10,
+        8,6,5,4,4,3,2,2,2,1,1,1,1,1
+    };
+    for (unsigned a = 0x2000; a < 0x9E20; ++a) aux_memory[a] = 0;
+    aux_memory[0x9E01] = 0x0F;
+    for (unsigned line = 0; line < 262; ++line) {
+        for (unsigned c = line ? 0 : 5; c < 65; ++c) {
+            feed_record(cycle_record(line, c));
+            if (c == 18) {
+                if (line == 2 || line == 82 || line == 85 || line == 128)
+                    feed_record(io_record(line, c, 0xC029, 0xC1));
+                if (line == 42 || line == 84 || line == 86 || line == 190)
+                    feed_record(io_record(line, c, 0xC029, 0x41));
+            }
+            if (line == 194 && c >= 25 && (c - 25) % 3 == 0)
+                feed_record(io_record(line, c, 0xC034, 1 + ((c - 25) / 3) % 2));
+        }
+    }
+    feed_record(legacy_snapshot);
+    finish_top_border();
+    assert(publishes == 4);
+    check_crt_line(0, 0);
+    for (int i = 0; i < 40; ++i) {
+        check_crt_line(2 + i, -profile[i]);
+        check_crt_line(42 + i, profile[i]);
+    }
+    check_crt_line(82, -288);
+    check_crt_line(83, -239);
+    check_crt_line(84, 91);
+    check_crt_line(85, -213);
+    check_crt_line(194, 135);
+    puts("Native CRT text/SHR/HGR, early reversals, both edges and C034 below row 191");
+}
+
+static void check_legacy_width(uint64_t legacy_snapshot)
+{
+    test_dots = 1;
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        const unsigned old = publishes;
+        for (unsigned line = 0; line < 262; ++line) {
+            for (unsigned c = line ? 0 : 5; c < 65; ++c) {
+                feed_record(cycle_record(line, c));
+                /* One SHR cell, either at the very end or inside a text row.
+                 * Every frame also switches in blanking. */
+                if ((pass == 1 && line == 199 && c == 63) ||
+                    (pass == 2 && line == 120 && c == 41) || (line == 210 && c == 8))
+                    feed_record(io_record(line, c, 0xC029, 0xC1));
+                if ((line == 120 && c == 42) || (line == 200 && c == 0) ||
+                    (line == 210 && c == 12))
+                    feed_record(io_record(line, c, 0xC029, 0x41));
+            }
+        }
+        feed_record(legacy_snapshot);
+        finish_top_border();
+        assert(publishes == old + 1);
+        for (unsigned y = 0; y < 192; ++y) {
+            if (y == 42 || y == 84) { check_crt_line(y, 0); continue; }
+            const uint32_t *row = canvas + (y + 16) * 704;
+            for (unsigned x = 0; x < 32; ++x) {
+                assert(row[x] == apple_video_iigs_border_bgra(7));
+                assert(row[672 + x] == apple_video_iigs_border_bgra(7));
+            }
+            for (unsigned x = 0; x < 640; ++x) {
+                if (pass == 2 && y == 120 && x / 16 == 17) {
+                    assert(row[32 + x] == 0xFFFF0000u);
+                    continue;
+                }
+                const unsigned a = x * 7 / 8;
+                const unsigned b = (x * 7 + 6) / 8;
+                const unsigned f = a == b ? 0 : (((x * 7 + 7) % 8) * 16 + 3) / 7;
+                for (unsigned k = 0; k < 32; k += 8) {
+                    const unsigned value = (((test_dot(a) >> k) & 255) * (16 - f) +
+                                            ((test_dot(b) >> k) & 255) * f + 8) / 16;
+                    assert(((row[32 + x] >> k) & 255) == value);
+                }
+            }
+        }
+    }
+    test_dots = 0;
+    puts("Full 640-dot legacy width before, during and after SHR, both borders");
+}
+
 static void check_border_phase(uint64_t snapshot)
 {
     const unsigned old = publishes;
-    /* Make the isolated SHR cell red against a black border. */
-    for (unsigned a = 0x2000; a < 0x9E20; ++a) aux_memory[a] = 0;
-    aux_memory[0x9E01] = 0x0F;
+    /* Start from settled legacy after the blanking tests. */
     for (unsigned line = 0; line < 262; ++line) {
         for (unsigned c = line ? 0 : 5; c < 65; ++c) {
             feed_record(cycle_record(line, c));
@@ -366,6 +557,10 @@ int main(int argc, char **argv)
     finish_top_border();
     assert(publishes == 3 && s_frame_format_detail == APPLE_FB_FORMAT_UNKNOWN);
     puts("Native before-write raster replay, border, SCB, mode changes and gap recovery");
+    check_crt_frame(legacy_snapshot);
+    check_legacy_width(legacy_snapshot);
+    check_first_rows(legacy_snapshot, snapshot);
+    check_blanking(legacy_snapshot, snapshot);
     check_border_phase(legacy_snapshot);
     if (argc == 2 && strcmp(argv[1], "--benchmark") == 0) {
         printf("Host compiler %s\n", __VERSION__);

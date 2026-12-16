@@ -30,6 +30,8 @@ def main():
                          compositor.index("static int draw_apple_subwindow")]
     apple_drawing = compositor[compositor.index("static int draw_apple_subwindow"):
                                compositor.index("/* ---------- PC Transporter picture")]
+    tick = compositor[compositor.index("int compositor_tick(void)"):]
+    finish_picture = tick[tick.index("    if (apple_drawn) {"):tick.index("    s_pixel_mask_collecting = 0U;")]
     size_api = compositor[compositor.index("void compositor_set_size_multiplier"):
                           compositor.index("void compositor_init")]
     overlay = (ROOT / "ps_sources/frontend/linear_text_overlay.c").read_text(encoding="utf-8")
@@ -48,6 +50,7 @@ def main():
 #include "video_blur.h"
 #include "video_glow.h"
 #include "video_ghosting.h"
+#include "video_pixel_mask.h"
 #include "scanlines.h"
 #include "linear_text_overlay.h"
 #include "linear_text_overlay_font.h"
@@ -69,11 +72,20 @@ volatile uint32_t g_compositor_last_apple_slot, g_compositor_last_apple_mode;
 uint32_t apple_fb_reader_display_mode(void) { return test_display_mode; }
 uint32_t apple_fb_reader_format_detail(void) { return test_format_detail; }
 uint8_t apple_fb_reader_border_color(void) { return 12; }
+const uint32_t *apple_fb_reader_override_frame(void) { return NULL; }
 static int compositor_apple_effects_active(void) { return s_video_ghosting_strength != 0 || s_video_blur_strength != 0 || s_video_glow_strength != 0 || s_mono_width != 0; }
 static void draw_format_badge(uint16_t *fb, int x, int y, int w) {
     (void)fb; badge_x = x; badge_y = y; badge_width = w;
 }
-''' + apple_drawing + overlay_palette + r'''
+''' + apple_drawing + r'''
+static video_pixel_mask_frame_t s_pixel_mask[1];
+static struct { int x, y, width, height, valid; } s_picture_rect[1];
+static uint32_t g_compositor_apple_frames_drawn, s_composited_apple_seq;
+static void finish_picture(int apple_drawn) {
+    const unsigned s_writer_idx = 0, apple_seq = 1;
+''' + finish_picture + r'''
+}
+''' + overlay_palette + r'''
 static linear_text_overlay_config_t s_active;
 static uint8_t s_visible = 1;
 static const uint8_t overlay_cells[] = {'A', 0x1E, 'B', 0x42, 'C', 0x3F, 'D', 0x65};
@@ -238,7 +250,7 @@ static void check_claimed_border_modes(void) {
     const uint32_t raster = 0xFFF02244U;
     const uint16_t active565 = fb16_from_bgra32(active);
     const uint16_t raster565 = fb16_from_bgra32(raster);
-    const uint16_t solid565 = fb16_from_bgra32(apple_video_iigs_border_bgra(12));
+    const uint16_t solid565 = fb16_from_bgra32(0xFF00DD00U); /* IIe light green */
     test_apple_slots[0] = (uintptr_t)test_apple;
     for (unsigned presentation = 0; presentation < 3; ++presentation) {
         const int woven = presentation == 1;
@@ -285,13 +297,34 @@ static void check_claimed_border_modes(void) {
     }
     s_video_ghosting_strength = 0;
 }
+static void check_flood_mask(void) {
+    for (unsigned kind = 0; kind < 4; ++kind) {
+        g_compositor_last_apple_mode = kind;
+        s_border_enabled = s_border_flood = 1;
+        finish_picture(1);
+        video_pixel_mask_frame_t flood = s_pixel_mask[0];
+        CHECK(flood.viewport.x0 == 0 && flood.viewport.y0 == 0 &&
+              flood.viewport.x1 == FB16_WIDTH && flood.viewport.y1 == FB16_HEIGHT);
+        s_border_flood = 0;
+        finish_picture(1);
+        video_pixel_mask_frame_t ring = s_pixel_mask[0];
+        const int x = ring.viewport.x0, y = ring.viewport.y0;
+        for (unsigned mask = 1; mask <= 3; ++mask) {
+            flood.mode = ring.mode = mask;
+            for (int row = y; row < y + 8; ++row)
+                for (int px = x; px < x + 12; ++px)
+                    CHECK(video_pixel_mask_frame_rgb565(&flood, 0xFFFF, px, row) ==
+                          video_pixel_mask_frame_rgb565(&ring, 0xFFFF, px, row));
+        }
+    }
+}
 static void check_native_gs_canvas(void) {
     const comp_viewport_t *active = &comp_shr_viewport;
     const comp_viewport_t view = apple_picture_viewport(APPLE_FB_DISPLAY_MODE_GS);
     const int sx = active->scale, sy = 2 * sx;
     const int canvas_x = active->x - 32 * sx;
     const int canvas_y = active->y - 16 * sy;
-    const uint16_t flood = fb16_from_bgra32(apple_video_iigs_border_bgra(12));
+    const uint16_t flood = fb16_from_bgra32(0xFF11DD00U); /* IIgs light green */
     CHECK(view.x == active->x && view.y == active->y &&
           view.width == 640 * sx && view.height == 200 * sy);
     CHECK(view.border_x == canvas_x && view.border_y == canvas_y &&
@@ -394,6 +427,7 @@ int main(void) {
         check_overlay(0);
         check_overlay(1);
         check_claimed_border_modes();
+        check_flood_mask();
         if (preference == 0 && (mode == 0 || mode == 2))
             check_native_gs_canvas();
         printf("PASS %s preference %s: centered scale, borders, scanlines, effects, text overlay and guards\n",

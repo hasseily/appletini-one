@@ -132,6 +132,15 @@ void apple_cycle_renderer_on_record_lookahead(uint64_t rec, uint64_t next1, uint
     }
 }
 
+static void finish_top_border(void)
+{
+    const unsigned old = publishes;
+    for (unsigned c = 1; c <= 4; ++c) {
+        assert(publishes == old);
+        feed_record(cycle_record(0, c));
+    }
+}
+
 static double host_seconds(void)
 {
 #ifdef _WIN32
@@ -147,7 +156,7 @@ static double host_seconds(void)
 static void benchmark(uint64_t snapshot, unsigned write_every_tick)
 {
     enum { FRAMES = 120, LINES = 262, CYCLES = 65 };
-    const unsigned records = FRAMES * (1 + LINES * CYCLES * (1 + write_every_tick)) + 2u;
+    const unsigned records = FRAMES * (1 + LINES * CYCLES * (1 + write_every_tick)) + 5u;
     const unsigned initial_publishes = publishes;
     const unsigned initial_writes = g_bus_writes_seen;
 
@@ -169,13 +178,56 @@ static void benchmark(uint64_t snapshot, unsigned write_every_tick)
         }
     }
     feed_record(snapshot);
-    feed_record(cycle_record(0, 1));
+    finish_top_border();
     const double seconds = host_seconds() - before;
     assert(seconds > 0 && publishes - initial_publishes == FRAMES);
     assert(g_bus_writes_seen - initial_writes == FRAMES * LINES * CYCLES * write_every_tick);
     printf("Host -O2 %s: %u records in %.3f s, %.2f M records/s, %.1f selected frames/s\n",
            write_every_tick ? "ticks + separate write each tick" : "ticks only",
            records, seconds, records / seconds / 1000000.0, FRAMES / seconds);
+}
+
+static void check_border_phase(uint64_t snapshot)
+{
+    const unsigned old = publishes;
+    /* Make the isolated SHR cell red against a black border. */
+    for (unsigned a = 0x2000; a < 0x9E20; ++a) aux_memory[a] = 0;
+    aux_memory[0x9E01] = 0x0F;
+    for (unsigned line = 0; line < 262; ++line) {
+        for (unsigned c = line ? 0 : 5; c < 65; ++c) {
+            feed_record(cycle_record(line, c));
+            /* Stock Split trace in scanner cycles. Black follows the line wrap. */
+            if (line == 195 || line == 205) {
+                if (c == 23 || c == 31) feed_record(io_record(line, c, 0xC034, 2));
+                if (c == 39 || c == 47) feed_record(io_record(line, c, 0xC034, 15));
+                if (c == 55 || c == 63) feed_record(io_record(line, c, 0xC034, 1));
+            }
+            if ((line == 196 || line == 206) && c == 6)
+                feed_record(io_record(line, c, 0xC034, 0));
+            /* One SHR cell between two exposed legacy border runs. */
+            if (line == 198 && (c == 62 || c == 63))
+                feed_record(io_record(line, c, 0xC029, c == 62 ? 0xC1 : 0x41));
+            if (line == 199 && c <= 3)
+                feed_record(io_record(line, c, 0xC034, 3 + c));
+        }
+    }
+    feed_record(snapshot);
+    for (unsigned c = 1; c <= 4; ++c) {
+        assert(publishes == old);
+        feed_record(cycle_record(0, c));
+        if (c == 3) feed_record(io_record(0, c, 0xC034, 9));
+    }
+    assert(publishes == old + 1);
+    for (unsigned x = 0; x < 704; ++x) {
+        const uint32_t color = apple_video_iigs_border_bgra(x < 224 ? 2 : x < 480 ? 15 : 1);
+        assert(canvas[(195 + 16) * 704 + x] == color);
+        assert(canvas[(205 + 16) * 704 + x] == color);
+        const uint32_t tail = x < 640 ? apple_video_iigs_border_bgra(0) :
+            x < 656 ? 0xFFFF0000u : apple_video_iigs_border_bgra(3 + (x - 640) / 16);
+        assert(canvas[(198 + 16) * 704 + x] == tail);
+        assert(canvas[15 * 704 + x] == apple_video_iigs_border_bgra(x < 640 ? 0 : x < 688 ? 7 : 9));
+    }
+    puts("Native Split joins at 224/480, mixed SHR tail, right border and frame wrap");
 }
 
 int main(int argc, char **argv)
@@ -223,10 +275,7 @@ int main(int argc, char **argv)
     feed_record(snapshot);
     for (unsigned c = 0; c < 25; ++c) {
         feed_record(cycle_record(0, c));
-        if (c == 23) feed_record(io_record(0, 23, 0xC034, 9));
     }
-    assert(canvas[border] == apple_video_iigs_border_bgra(7));
-    assert(canvas[border + 16] == apple_video_iigs_border_bgra(9));
 
     /* The same-timestamp palette and pixel writes follow the rendered cell. */
     s_shr_color_bank = g_aux_bank;
@@ -238,7 +287,10 @@ int main(int argc, char **argv)
     assert(updated != old);
     write_aux(cycle_record(0, 26), 0x2004, 0x22);
     assert(canvas[first + 16] == old);
+    feed_record(io_record(0, 26, 0xC034, 9));
     feed_record(cycle_record(0, 27));
+    assert(canvas[border] == apple_video_iigs_border_bgra(7));
+    assert(canvas[border + 16] == apple_video_iigs_border_bgra(9));
     feed_record(io_record(0, 27, 0xC029, 0));
     feed_record(cycle_record(0, 28));
     assert(canvas[first + 32] == shr_read_palette_color(0x9E00, 2));
@@ -258,7 +310,7 @@ int main(int argc, char **argv)
     feed_record(snapshot);
     feed_record(cycle_record(0, 0));
     assert(publishes == 0);
-    feed_record(cycle_record(0, 1));
+    finish_top_border();
     assert(publishes == 1 && s_frame_display_mode == APPLE_FB_DISPLAY_MODE_GS);
     for (unsigned i = 0; i < sizeof(canvas) / sizeof(canvas[0]); ++i)
         assert(canvas[i] != 0xDEADBEEF);
@@ -286,24 +338,24 @@ int main(int argc, char **argv)
     for (unsigned i = 2; i < 262u * 65u; ++i)
         feed_record(cycle_record(i / 65, i % 65));
     feed_record(snapshot);
-    feed_record(cycle_record(0, 1));
+    finish_top_border();
     assert(s_gs_raster_armed && !s_gs_wait_state && publishes == 1);
 
     /* A cadence change at the boundary can publish the completed old frame.
      * A rephase that truncates a PAL frame beyond line 262 cannot. */
     const uint64_t pal_snapshot = snapshot | (0x10ULL << ACE_BIT_GS_C02B_LO);
     for (unsigned line = 0; line < 262; ++line)
-        for (unsigned c = (line == 0 ? 2 : 0); c < 65; ++c) feed_record(cycle_record(line, c));
+        for (unsigned c = (line == 0 ? 5 : 0); c < 65; ++c) feed_record(cycle_record(line, c));
     feed_record(io_record(261, 64, 0xC02B, 0x10));
     feed_record(pal_snapshot);
-    feed_record(cycle_record(0, 1));
+    finish_top_border();
     assert(publishes == 2 && s_scanner_frame_lines == 312 && s_gs_raster_armed);
 
     for (unsigned line = 0; line <= 280; ++line)
-        for (unsigned c = (line == 0 ? 2 : 0); c < 65; ++c) feed_record(cycle_record(line, c));
+        for (unsigned c = (line == 0 ? 5 : 0); c < 65; ++c) feed_record(cycle_record(line, c));
     feed_record(io_record(280, 64, 0xC02B, 0));
     feed_record(snapshot);
-    feed_record(cycle_record(0, 1));
+    finish_top_border();
     assert(publishes == 2 && s_scanner_frame_lines == 262 && s_gs_raster_armed);
     const uint64_t legacy_snapshot = snapshot & ~(0x80ULL << ACE_BIT_GS_C029_LO);
     feed_record(legacy_snapshot & ~(1ULL << ACE_BIT_GS_PHASE_LOCKED));
@@ -311,9 +363,10 @@ int main(int argc, char **argv)
     for (unsigned line = 0; line < 262; ++line)
         for (unsigned c = 0; c < 65; ++c) feed_record(cycle_record(line, c));
     feed_record(legacy_snapshot);
-    feed_record(cycle_record(0, 1));
+    finish_top_border();
     assert(publishes == 3 && s_frame_format_detail == APPLE_FB_FORMAT_UNKNOWN);
     puts("Native before-write raster replay, border, SCB, mode changes and gap recovery");
+    check_border_phase(legacy_snapshot);
     if (argc == 2 && strcmp(argv[1], "--benchmark") == 0) {
         printf("Host compiler %s\n", __VERSION__);
         benchmark(snapshot, 0);

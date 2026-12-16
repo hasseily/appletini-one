@@ -1077,6 +1077,80 @@ static int update_version_stable(const char *text, char prefix)
     return *text == '\0';
 }
 
+/* The manifest identifies the product, not its release. Only search loaded
+ * CPU0 segments after the bitstream for the Multitini startup banner. */
+static int multitini_identity(const mb_reader_t *r, char *version, uint32_t capacity)
+{
+    static const char prefix[]="Multitini One firmware ";
+    uint8_t h[0xa0],iht[64],pht[64],buf[IO_SIZE];
+    uint32_t previous_end=FRONTEND_EXEC_ADDRESS;
+    if (read_at(r,0,h,sizeof h)!=MB_OK || read_at(r,le32(h+0x98),iht,64)!=MB_OK)
+        return MB_E_READ;
+    const uint32_t po=le32(h+0x9c),count=le32(iht+4);
+    for (uint32_t i=1;i<count;++i) {
+        if (read_at(r,po+i*64U,pht,sizeof pht)!=MB_OK) return MB_E_READ;
+        uint32_t load=le32(pht+12),exec=le32(pht+16),attr=le32(pht+24)&0xf0U;
+        uint32_t start=le32(pht+20)*4U,size=le32(pht+4)*4U;
+        if (i==1) {
+            if (attr!=0x20U || load || exec) return MB_E_IMAGE;
+            continue;
+        }
+        if (attr!=0x10U || load<previous_end || size>UINT32_MAX-load ||
+            (i==2 ? (load!=FRONTEND_EXEC_ADDRESS || exec!=load) : exec!=0))
+            return MB_E_IMAGE;
+        previous_end=load+size;
+        uint32_t matched=0,length=0;
+        char candidate[32];
+        for (uint32_t off=0;off<size;) {
+            uint32_t n=size-off;
+            if (n>sizeof buf) n=sizeof buf;
+            if (read_at(r,start+off,buf,n)!=MB_OK) return MB_E_READ;
+            for (uint32_t j=0;j<n;++j) {
+                uint8_t byte=buf[j];
+                if (matched<sizeof prefix-1U) {
+                    matched=marker_step(prefix,matched,byte);
+                } else if (byte==' ') {
+                    candidate[length]=0;
+                    if (candidate[0]!='M' || length>=capacity ||
+                        (version[0] && strcmp(version,candidate))) return MB_E_MARKER;
+                    memcpy(version,candidate,length+1U);
+                    matched=length=0;
+                } else {
+                    if (byte<33 || byte>126 || length+1U>=sizeof candidate) return MB_E_MARKER;
+                    candidate[length++]=(char)byte;
+                }
+            }
+            off+=n;
+        }
+    }
+    return version[0] ? MB_OK : MB_E_MARKER;
+}
+
+int mb_multitini_installed_version(const mb_flash_t *f, char *version, uint32_t capacity)
+{
+    mb_image_t image;
+    flash_reader_t context;
+    if (!version || !capacity) return MB_E_ARGUMENT;
+    version[0]=0;
+    int rc=mb_slot_probe(f,MB_PRODUCT_MULTITINI,&image);
+    if (rc!=MB_OK) return rc;
+    mb_reader_t r=slot_reader(f,MB_MULTITINI_OFFSET,image.image_size,&context);
+    return multitini_identity(&r,version,capacity);
+}
+
+int mb_multitini_update_validate(const mb_reader_t *r, int require_b1,
+                                 char *version, uint32_t capacity)
+{
+    mb_image_t image;
+    if (!version || !capacity) return MB_E_ARGUMENT;
+    version[0]=0;
+    int rc=mb_image_validate(r,MB_PRODUCT_MULTITINI,0,&image);
+    if (rc==MB_OK && require_b1) rc=mb_require_b1_capability(r,0);
+    if (rc==MB_OK) rc=multitini_identity(r,version,capacity);
+    if (rc==MB_OK && !update_version_stable(version,'M')) rc=MB_E_MARKER;
+    return rc;
+}
+
 int mb_update_image_validate(const mb_reader_t *reader, uint8_t is_golden,
                               mb_image_t *out, char *version, uint32_t capacity)
 {

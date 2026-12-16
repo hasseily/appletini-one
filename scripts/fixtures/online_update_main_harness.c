@@ -202,7 +202,8 @@ static void no_install(void)
 static void ready(uint8_t kind)
 {
     live.state = ONLINE_UPDATE_READY; live.kind = kind;
-    ready_path = kind == ONLINE_UPDATE_BOOT ? "0:/BOOT.BIN" : "0:/FIRMWARE.BIN";
+    ready_path = kind == ONLINE_UPDATE_BOOT ? "0:/BOOT.BIN" :
+        kind == ONLINE_UPDATE_MULTITINI ? "0:/FIRMWARE-MULTITINI.BIN" : "0:/FIRMWARE.BIN";
 }
 
 int main(void)
@@ -361,11 +362,12 @@ int main(void)
             live.state = waiting[i]; control_service_online_update(&ui, &menu); no_install();
             assert(g_online_update_approved_kind == kind);
         }
-        ready((uint8_t)(1U - kind)); control_service_online_update(&ui, &menu); no_install();
+        ready((uint8_t)((kind + 1U) % ONLINE_UPDATE_KIND_COUNT)); control_service_online_update(&ui, &menu); no_install();
         ready(kind); control_service_online_update(&ui, &menu);
         assert(menu.online_update_install_pending && g_online_update_approved_kind == ONLINE_UPDATE_KIND_COUNT);
         assert(kind == ONLINE_UPDATE_BOOT ? g_golden_boot_update_request == 1 :
-               g_firmware_switch_request == MB_PRODUCT_APPLETINI);
+               g_firmware_switch_request == (kind == ONLINE_UPDATE_MULTITINI ?
+                   CONFIG_MENU_FIRMWARE_TARGET_GOLDEN_UPDATER : MB_PRODUCT_APPLETINI));
         assert(ui.input_seq && poll_calls && poll_allowed && !poll_busy);
     }
     puts("PASS only approved matching READY queues the correct firmware/boot installer; no install while downloading/verifying");
@@ -424,7 +426,7 @@ int main(void)
         for (unsigned cause = 0; cause < 10; ++cause) {
             reset(&menu, &ui); ready(kind);
             if (cause == 0) live.state = ONLINE_UPDATE_DOWNLOADING;
-            if (cause == 1) live.kind = (uint8_t)(1U - kind);
+            if (cause == 1) live.kind = (uint8_t)((kind + 1U) % ONLINE_UPDATE_KIND_COUNT);
             if (cause == 2) ready_path = NULL;
             if (cause == 3) ready_path = "0:/downloads/FIRMWARE.BIN";
             if (cause == 4) allowed = 0;
@@ -439,9 +441,10 @@ int main(void)
         reset(&menu, &ui); ready(kind);
         assert(!menu_platform_request_online_update_install(NULL, kind));
         assert(kind == ONLINE_UPDATE_BOOT ? g_golden_boot_update_request == 1 :
-               g_firmware_switch_request == MB_PRODUCT_APPLETINI);
+               g_firmware_switch_request == (kind == ONLINE_UPDATE_MULTITINI ?
+                   CONFIG_MENU_FIRMWARE_TARGET_GOLDEN_UPDATER : MB_PRODUCT_APPLETINI));
     }
-    puts("PASS staged retry requires exact verified root path, matching kind, idle owner and safe phase for both installers");
+    puts("PASS staged retry requires exact verified root path, matching kind, idle owner and safe phase for all three installers");
 
     reset(&menu, &ui);
     assert(!menu_platform_request_online_update_download(NULL, ONLINE_UPDATE_FIRMWARE));

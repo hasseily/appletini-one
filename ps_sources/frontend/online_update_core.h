@@ -9,7 +9,12 @@
 #define ONLINE_UPDATE_JSON_BYTES 32768U
 #define ONLINE_UPDATE_API_URL "https://api.github.com/repos/hasseily/appletini-one/releases/latest"
 #define ONLINE_UPDATE_DOWNLOAD_PREFIX "https://github.com/hasseily/appletini-one/releases/download/"
-enum { ONLINE_UPDATE_FIRMWARE, ONLINE_UPDATE_BOOT, ONLINE_UPDATE_KIND_COUNT };
+#define ONLINE_UPDATE_MULTI_API_URL "https://api.github.com/repos/hasseily/multitini-one/releases/latest"
+#define ONLINE_UPDATE_MULTI_PREFIX "https://github.com/hasseily/multitini-one/releases/download/"
+#define ONLINE_UPDATE_MULTI_FILE "FIRMWARE-MULTITINI.BIN"
+#define ONLINE_UPDATE_ZIP_LIMIT (24U * 1024U * 1024U)
+/* Keep the original availability bits independent of About row order. */
+enum { ONLINE_UPDATE_FIRMWARE, ONLINE_UPDATE_BOOT, ONLINE_UPDATE_MULTITINI, ONLINE_UPDATE_KIND_COUNT };
 enum { ONLINE_UPDATE_IDLE, ONLINE_UPDATE_CHECKING, ONLINE_UPDATE_CURRENT,
        ONLINE_UPDATE_AVAILABLE, ONLINE_UPDATE_DOWNLOADING, ONLINE_UPDATE_VERIFYING,
        ONLINE_UPDATE_READY, ONLINE_UPDATE_FAILED, ONLINE_UPDATE_CANCELLED };
@@ -23,7 +28,8 @@ enum { ONLINE_UPDATE_E_ARGUMENT=-200, ONLINE_UPDATE_E_JSON=-201,
        ONLINE_UPDATE_E_WRITE=-210, ONLINE_UPDATE_E_SYNC=-211,
        ONLINE_UPDATE_E_CLOSE=-212, ONLINE_UPDATE_E_RENAME=-213,
        ONLINE_UPDATE_E_CLEANUP=-214, ONLINE_UPDATE_E_HTTP=-215,
-       ONLINE_UPDATE_E_CANCELLED=-216, ONLINE_UPDATE_E_UNSAFE=-217 };
+       ONLINE_UPDATE_E_CANCELLED=-216, ONLINE_UPDATE_E_UNSAFE=-217,
+       ONLINE_UPDATE_E_ARCHIVE=-218, ONLINE_UPDATE_E_MEMORY=-219 };
 typedef struct {
     uint8_t present;
     uint32_t size;
@@ -41,6 +47,8 @@ typedef struct {
     uint32_t elapsed_ms, bytes_per_second, sd_writes;
     char installed_f[ONLINE_UPDATE_VERSION_BYTES], installed_b[ONLINE_UPDATE_VERSION_BYTES];
     char latest_f[ONLINE_UPDATE_VERSION_BYTES], latest_b[ONLINE_UPDATE_VERSION_BYTES];
+    char installed_m[ONLINE_UPDATE_VERSION_BYTES], latest_m[ONLINE_UPDATE_VERSION_BYTES];
+    uint8_t multitini_supported, multitini_failed;
     char detail[96];
     /* Diagnostic fields describe this attempt and survive cleanup/retries.
      * result is the original cause; cleanup_result is a secondary FRESULT.
@@ -54,15 +62,18 @@ typedef struct {
 typedef struct {
     net_json_t json;
     online_update_release_t release;
+    uint8_t multitini;
     int result;
 } online_update_core_t;
 
-/* Stable versions are F/B followed by three decimal components, no suffix.
+/* Stable versions are F/B/M followed by three decimal components, no suffix.
  * Returns zero on valid input; comparison is offered relative to installed. */
 int online_update_version_compare(const char *installed, const char *offered,
                                   char prefix, int *comparison);
 /* The installed firmware may have a dev suffix. Offers must be stable. */
 int online_update_firmware_offer_compare(const char *installed, const char *offered,
+                                         int *comparison);
+int online_update_multitini_offer_compare(const char *installed, const char *offered,
                                          int *comparison);
 const char *online_update_filename(uint8_t kind);
 /* Caller owns an immutable source buffer and advances available as RX arrives.

@@ -56,6 +56,8 @@ def main() -> None:
 #include "config_menu_ui.h"
 #include "config_menu_help.h"
 #include "../image_versions.h"
+static const uint8_t k_vtw_key_defaults[VTW_KEY_COUNT] = VTW_KEY_DEFAULTS;
+static void config_menu_save_settings(config_menu_t *m) { (void)m; assert(!"unexpected settings write"); }
 static unsigned version_reads, file_checks, allowed_checks, update_requests, reject_request;
 static uint8_t file_present, update_allowed=1;
 static online_update_snapshot_t online;
@@ -394,7 +396,7 @@ static uint64_t render(config_menu_t *menu,unsigned width,unsigned height,unsign
         assert((compact?compact_badges:native_badges)==(menu->online_update.available_mask!=0));
         if(compact) {
             assert(compact_button==(menu->golden_boot_file_present!=0));
-            assert(compact_focus==(menu->about_credits_active?0:(menu->item_focus<3 || (menu->golden_boot_file_present!=0 && menu->item_focus==3))));
+            assert(compact_focus==(menu->about_credits_active?0:(menu->item_focus<4 || (menu->golden_boot_file_present!=0 && menu->item_focus==4))));
             assert(compact_disabled==(menu->golden_boot_file_present!=0 && menu->golden_boot_update_allowed==0));
         } else {
             assert(drawn_version==1 && drawn_button==(menu->golden_boot_file_present!=0));
@@ -434,14 +436,14 @@ static void scroll_case(config_menu_t *menu,unsigned width,unsigned height,unsig
         snprintf(menu->online_update.stage,sizeof menu->online_update.stage,"Image validation");
         snprintf(menu->online_update.detail,sizeof menu->online_update.detail,"SD write failed. Check free space and write access, then retry cleanup.");
     }
-    config_menu_on_tab_entered(menu);menu->item_focus=3;
+    config_menu_on_tab_entered(menu);menu->item_focus=4;
     memset(contributor_covered,0,sizeof contributor_covered);memset(party_covered,0,sizeof party_covered);memset(help_covered,0,sizeof help_covered);
     signature_hits=signature_pairs=0;action_gap=contributor_gap=signature_gap=0;
     audit_credits=1;render(menu,width,height,0);
     press(menu,UI_KEY_DOWN);assert(menu->about_credits_active);render(menu,width,height,0);
     for(unsigned i=0;i<100&&offset(compact);++i){press(menu,UI_KEY_PAGE_UP);render(menu,width,height,0);}
     assert(!offset(compact));
-    press(menu,UI_KEY_UP);assert(!menu->about_credits_active&&menu->item_focus==3);
+    press(menu,UI_KEY_UP);assert(!menu->about_credits_active&&menu->item_focus==4);
     press(menu,UI_KEY_DOWN);assert(menu->about_credits_active);render(menu,width,height,0);
     for(unsigned i=0;i<100&&offset(compact);++i){press(menu,UI_KEY_PAGE_UP);render(menu,width,height,0);}
     assert(!offset(compact));
@@ -509,14 +511,14 @@ static void scroll_case(config_menu_t *menu,unsigned width,unsigned height,unsig
         if(present)assert(ui_input_requests_menu_close((ui_input_t){exit_key,1,0}));
         press(menu,exit_key);assert(!menu->about_credits_active&&menu->item_focus==0&&menu->active);
         assert(!ui_config_menu_has_close_consumer(menu));
-        menu->item_focus=present?3:2;press(menu,UI_KEY_DOWN);assert(menu->about_credits_active);render(menu,width,height,0);
+        menu->item_focus=present?4:3;press(menu,UI_KEY_DOWN);assert(menu->about_credits_active);render(menu,width,height,0);
     }
     assert(ui_input_requests_menu_close((ui_input_t){UI_KEY_ESC,1,0}));
     press(menu,UI_KEY_ESC);assert(!menu->about_credits_active&&menu->item_focus==0&&menu->active);
-    menu->item_focus=3;press(menu,UI_KEY_DOWN);assert(menu->about_credits_active);
+    menu->item_focus=4;press(menu,UI_KEY_DOWN);assert(menu->about_credits_active);
     press(menu,UI_KEY_TAB);assert(!menu->about_credits_active&&menu->tab!=CONFIG_TAB_ABOUT);
     menu->tab=CONFIG_TAB_ABOUT;config_menu_on_tab_entered(menu);assert(!offset(compact)&&!menu->about_credits_active);
-    menu->item_focus=3;press(menu,UI_KEY_DOWN);assert(menu->about_credits_active);
+    menu->item_focus=4;press(menu,UI_KEY_DOWN);assert(menu->about_credits_active);
     press(menu,UI_KEY_MENU);assert(!menu->active);
     menu->active=1;menu->tab=CONFIG_TAB_ABOUT;config_menu_on_tab_entered(menu);
     assert(!offset(compact)&&!menu->about_credits_active);
@@ -529,7 +531,7 @@ static void scroll_case(config_menu_t *menu,unsigned width,unsigned height,unsig
 }
 int main(void)
 {
-    config_menu_t menu={0}; menu.active=1; menu.tab=CONFIG_TAB_ABOUT; menu.item_focus=3;
+    config_menu_t menu={0}; menu.active=1; menu.tab=CONFIG_TAB_ABOUT; menu.item_focus=4;
     menu.usb_binding_capture=CONFIG_MENU_USB_BIND_CAPTURE_NONE;
     menu.platform.get_golden_boot_version=read_version;
     menu.platform.get_golden_boot_file_present=read_present;
@@ -585,7 +587,7 @@ int main(void)
     installed_version=""; config_menu_refresh_golden_boot(&menu); assert(!strcmp(menu.golden_boot_version,"Unknown"));
     installed_version="B1.2.0"; config_menu_refresh_golden_boot(&menu);
     for(unsigned s=0;s<8;++s) {
-        menu.item_focus=3; render(&menu,sizes[s][0],sizes[s][1],0);
+        menu.item_focus=4; render(&menu,sizes[s][0],sizes[s][1],0);
         if(sizes[s][0]<1680 || sizes[s][1]<1000) {
             press(&menu,UI_KEY_DOWN); assert(menu.about_credits_active);
             render(&menu,sizes[s][0],sizes[s][1],0);
@@ -602,7 +604,7 @@ int main(void)
     menu.platform.request_online_update_download=online_download;
     menu.platform.cancel_online_update=online_cancel;
     menu.platform.request_online_update_install=online_install;
-    online.state=ONLINE_UPDATE_AVAILABLE; online.available_mask=3;
+    online.state=ONLINE_UPDATE_AVAILABLE; online.available_mask=7; online.multitini_supported=1; strcpy(online.latest_m,"M0.9.1");
     snprintf(online.latest_f,sizeof(online.latest_f),"F1.3.6");
     snprintf(online.latest_b,sizeof(online.latest_b),"B2.0.7");
     assert(config_menu_poll_online_update(&menu));
@@ -650,16 +652,25 @@ int main(void)
     online.state=ONLINE_UPDATE_CANCELLED; assert(config_menu_poll_online_update(&menu));
     assert(!menu.online_update_download_pending);
     online.state=ONLINE_UPDATE_AVAILABLE; assert(config_menu_poll_online_update(&menu));
-    menu.item_focus=2; press(&menu,UI_KEY_ENTER); press(&menu,UI_KEY_RIGHT);
+    menu.item_focus=2; press(&menu,UI_KEY_ENTER);
+    assert(menu.online_update_confirm && menu.online_update_confirm_kind==ONLINE_UPDATE_MULTITINI);
+    assert(!menu.online_update_confirm_update);
+    for(unsigned s=0;s<8;++s) render(&menu,sizes[s][0],sizes[s][1],4);
+    press(&menu,UI_KEY_ESC); assert(!menu.online_update_confirm && online_downloads==1);
+    press(&menu,UI_KEY_ENTER); press(&menu,UI_KEY_RIGHT); press(&menu,UI_KEY_ENTER);
+    assert(online_downloads==2 && online_kind==ONLINE_UPDATE_MULTITINI && menu.online_update_download_pending);
+    online.state=ONLINE_UPDATE_CANCELLED; assert(config_menu_poll_online_update(&menu));
+    online.state=ONLINE_UPDATE_AVAILABLE; assert(config_menu_poll_online_update(&menu));
+    menu.item_focus=3; press(&menu,UI_KEY_ENTER); press(&menu,UI_KEY_RIGHT);
     update_allowed=0; press(&menu,UI_KEY_ENTER);
-    assert(online_downloads==1 && !menu.online_update_confirm && menu.status_warning);
+    assert(online_downloads==2 && !menu.online_update_confirm && menu.status_warning);
     update_allowed=1; press(&menu,UI_KEY_ENTER); press(&menu,UI_KEY_RIGHT);
     online_reject=1; press(&menu,UI_KEY_ENTER);
-    assert(online_downloads==2 && !menu.online_update_download_pending && menu.status_warning);
+    assert(online_downloads==3 && !menu.online_update_download_pending && menu.status_warning);
     online_reject=0; press(&menu,UI_KEY_ENTER);
     for(unsigned s=0;s<8;++s) render(&menu,sizes[s][0],sizes[s][1],4);
     press(&menu,UI_KEY_RIGHT); press(&menu,UI_KEY_ENTER);
-    assert(online_downloads==3 && online_kind==ONLINE_UPDATE_BOOT);
+    assert(online_downloads==4 && online_kind==ONLINE_UPDATE_BOOT);
     online.state=ONLINE_UPDATE_READY; online.kind=ONLINE_UPDATE_BOOT;
     assert(config_menu_poll_online_update(&menu) && !menu.online_update_download_pending);
     press(&menu,UI_KEY_ENTER); assert(menu.online_update_confirm_install && !menu.online_update_confirm_update);

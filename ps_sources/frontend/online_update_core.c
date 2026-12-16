@@ -23,7 +23,7 @@ static int version(const char *text, char prefix, uint32_t parts[3], int *develo
     }
     if (development != NULL) *development=0;
     if (*text == '\0') return 1;
-    if (development == NULL || prefix != 'F' || strncmp(text,"dev",3) ||
+    if (development == NULL || (prefix != 'F' && prefix != 'M') || strncmp(text,"dev",3) ||
         text[3] < '1' || text[3] > '9') return 0;
     text+=4;
     while (*text >= '0' && *text <= '9') ++text;
@@ -37,7 +37,7 @@ static int compare_versions(const char *installed,const char *offered,
 {
     uint32_t a[3],b[3];
     int development=0;
-    if (!comparison || (prefix!='F'&&prefix!='B') ||
+    if (!comparison || (prefix!='F'&&prefix!='B'&&prefix!='M') ||
         !version(installed,prefix,a,allow_development ? &development : NULL) ||
         !version(offered,prefix,b,NULL))
         return ONLINE_UPDATE_E_VERSION;
@@ -58,9 +58,14 @@ int online_update_firmware_offer_compare(const char *installed,const char *offer
 {
     return compare_versions(installed,offered,'F',comparison,1);
 }
+int online_update_multitini_offer_compare(const char *installed,const char *offered,int *comparison)
+{
+    return compare_versions(installed,offered,'M',comparison,1);
+}
 const char *online_update_filename(uint8_t kind)
 {
     return kind==ONLINE_UPDATE_FIRMWARE?"FIRMWARE.BIN":
+           kind==ONLINE_UPDATE_MULTITINI?ONLINE_UPDATE_MULTI_FILE:
            kind==ONLINE_UPDATE_BOOT?"BOOT.BIN":"";
 }
 static int hex(unsigned c)
@@ -136,7 +141,17 @@ static int asset(online_update_core_t *c,unsigned object)
         at=j->tokens[value].next;
     }
     unsigned kind;
-    if (!strcmp(name,"FIRMWARE.BIN")) kind=ONLINE_UPDATE_FIRMWARE;
+    if (c->multitini) {
+        /* The installer for M0.9.1 is Multitini-091.zip. Never select
+         * the sources archive or the other project's Golden image. */
+        char bundle[64]="Multitini-";
+        size_t at=strlen(bundle);
+        for (const char *p=c->release.tag+1; *p; ++p)
+            if (*p!='.') bundle[at++]=*p;
+        strcpy(bundle+at,".zip");
+        if (strcmp(name,bundle)) return 0;
+        kind=ONLINE_UPDATE_MULTITINI;
+    } else if (!strcmp(name,"FIRMWARE.BIN")) kind=ONLINE_UPDATE_FIRMWARE;
     else if (!strcmp(name,"BOOT.BIN")) kind=ONLINE_UPDATE_BOOT;
     else return 0;
     if (seen!=15U || !string(j,url_token,url,sizeof url) ||
@@ -144,9 +159,11 @@ static int asset(online_update_core_t *c,unsigned object)
         return ONLINE_UPDATE_E_ASSET;
     online_update_asset_t *a=&c->release.assets[kind];
     char expected[ONLINE_UPDATE_URL_BYTES];
-    int n=snprintf(expected,sizeof expected,"%s%s/%s",ONLINE_UPDATE_DOWNLOAD_PREFIX,
-                    c->release.tag,online_update_filename((uint8_t)kind));
-    uint32_t maximum=kind==ONLINE_UPDATE_BOOT?MB_GOLDEN_SIZE:MB_APPLETINI_CAPACITY;
+    int n=snprintf(expected,sizeof expected,"%s%s/%s",
+                   c->multitini?ONLINE_UPDATE_MULTI_PREFIX:ONLINE_UPDATE_DOWNLOAD_PREFIX,
+                   c->release.tag,name);
+    uint32_t maximum=c->multitini?ONLINE_UPDATE_ZIP_LIMIT:
+                     kind==ONLINE_UPDATE_BOOT?MB_GOLDEN_SIZE:MB_APPLETINI_CAPACITY;
     if (seen!=15U || a->present || size<MB_MANIFEST_SIZE || size>maximum ||
         n<0 || (size_t)n>=sizeof expected || strcmp(url,expected) ||
         strlen(digest)!=71U || memcmp(digest,"sha256:",7)) return ONLINE_UPDATE_E_ASSET;
@@ -164,6 +181,7 @@ static int release(online_update_core_t *c)
     net_json_t *j=&c->json;
     unsigned seen=0,assets=0;
     uint32_t parts[3];
+    const char prefix=c->multitini?'M':'F';
     if (!j->count || j->tokens[0].type!=NJ_OBJECT) return ONLINE_UPDATE_E_RELEASE;
     for (unsigned at=1;at<j->tokens[0].next;) {
         unsigned value=at+1U,bit=0;
@@ -179,8 +197,8 @@ static int release(online_update_core_t *c)
             if (seen&bit) return ONLINE_UPDATE_E_RELEASE;
             seen|=bit;
             if (bit==1 && (!string(j,value,c->release.tag,sizeof c->release.tag) ||
-                c->release.tag[0]!='F' || strchr(c->release.tag,' ') ||
-                !version(c->release.tag,'F',parts,NULL)))
+                c->release.tag[0]!=prefix || strchr(c->release.tag,' ') ||
+                !version(c->release.tag,prefix,parts,NULL)))
                 return ONLINE_UPDATE_E_RELEASE;
             if ((bit==2 || bit==4) && (j->tokens[value].type!=NJ_BOOL ||
                 !literal(j,value,"false"))) return ONLINE_UPDATE_E_RELEASE;
@@ -204,6 +222,7 @@ void online_update_core_init(online_update_core_t *c,const uint8_t *source)
 {
     if (!c) return;
     memset(&c->release,0,sizeof c->release);
+    c->multitini=0;
     c->result=source?0:ONLINE_UPDATE_E_ARGUMENT;
     net_json_init(&c->json,source);
 }

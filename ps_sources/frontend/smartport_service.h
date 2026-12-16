@@ -7,8 +7,8 @@
  * image, and registers the smartport_irq handler with the shared GIC.
  * Returns 0 on success or a negative error code (most negatives are
  * negated FatFS FRESULT values; -100 indicates GIC registration
- * failure). The card is usable for status commands even if media mount
- * fails -- it will just report DEVICE_NOT_CONNECTED to the host. */
+ * failure). The card reports all eight drives even if a media mount
+ * fails. An empty drive reports offline status and zero blocks. */
 int smartport_service_init(uint32_t uart_base);
 
 #define SMARTPORT_SERVICE_DEVICE_COUNT 8U
@@ -17,9 +17,8 @@ int smartport_service_init(uint32_t uart_base);
 
 /* Select the SD-card image used by a SmartPort unit. Device numbers are SmartPort units 1..8,
  * matching the Apple-visible SP1..SP8 numbering.
- * Passing an empty path disables that unit. A non-empty path is rejected with
- * SMARTPORT_SERVICE_ERR_DUPLICATE_PATH if another unit already uses the same
- * image path.
+ * An empty path clears the image for that unit. A duplicate path returns
+ * SMARTPORT_SERVICE_ERR_DUPLICATE_PATH.
  * The path must be a FatFS path such as
  * "0:/DISK1.hdv", "0:/DISK1.2mg", or "0:/DISK1.2img". Call
  * smartport_service_reset_media() after changing it if the service is already

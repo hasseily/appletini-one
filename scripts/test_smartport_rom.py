@@ -159,6 +159,32 @@ class SmartportMemory:
         self.data[address] = value & 0xFF
 
 
+def test_empty_boot_drive_resumes_slot_scan() -> None:
+    class BootMemory(SmartportMemory):
+        def __setitem__(self, address: int, value: int) -> None:
+            if address == 0xCFF1:
+                # The service declines CONFIG, then reports an offline SP1.
+                self.response = {0x40: b"\x21", 1: b"\x2F"}[value]
+            super().__setitem__(address, value)
+
+    memory = BootMemory(0, b"")
+    memory.data[0xC700:0xC800] = read_mem(SLOT_MEM)
+    memory.data[0xC800:0xD000] = read_mem(CONT_MEM)
+    memory.data[0:2] = b"\x00\xC7"
+    cpu = MPU(memory=memory, pc=0xC700)
+    cpu.sp = 0xFF
+    for _ in range(1000):
+        if cpu.pc == 0xFABA:
+            break
+        cpu.step()
+    require(cpu.pc == 0xFABA and cpu.sp == 0xFF,
+            "Offline SP1 must return to SLOOP with the stack restored")
+    require(memory.ctrl_writes == [0x40, 1] and
+            memory.command == b"\x00\x01\x70\x00\x08\x00\x00" and
+            memory.pops == 2 and not memory.fifo and not memory.dry_pops and
+            not memory.dry_reads, "Offline boot must stop after the SP1 read error")
+
+
 def run_rdbblk2(direct: bool) -> tuple[SmartportMemory, bytearray, int]:
     _slot, cont, symbols = generated_roms()
     pattern = bytearray(((i * 73) + 19) & 0xFF for i in range(512))
@@ -403,6 +429,7 @@ def test_vivado_sources_include_active_smartport_roms() -> None:
 TESTS = [
     test_generated_mem_files_are_current,
     test_prodos_and_smartport_entries,
+    test_empty_boot_drive_resumes_slot_scan,
     test_block_helpers_preserve_prodos_buffer_page,
     test_vtw_direct_block_rom_contract,
     test_vtw_write_preflight_rom_contract,

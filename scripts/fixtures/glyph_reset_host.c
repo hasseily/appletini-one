@@ -1,6 +1,6 @@
-/* Actual reset/submit/transport guards come from the generated include.
- * Only their MMIO inputs and renderer backend use host substitutes. */
+/* Actual reset/submit/transport guards come from the generated include. */
 #include "glyph_api.h"
+#include "smartport_service.h"
 #include "video_rom_service.h"
 #include "card_control_regs.h"
 
@@ -24,6 +24,13 @@ static uint8_t active[4096];
 static uint8_t image[4096];
 static uint8_t payload[16 + 512];
 static uint8_t custom;
+
+/* The SmartPort reset guard also clears read-ahead for every drive. */
+#define SP_MAX_DEVICES SMARTPORT_SERVICE_DEVICE_COUNT
+static struct { uint32_t next_read_block; } g_devices[SP_MAX_DEVICES];
+static void net_transport_test_reset(uint32_t sequence) { (void)sequence; }
+static void net_service_reset(void) {}
+static void onewww_reset(void) {}
 
 #include "glyph_reset_production.h"
 
@@ -132,7 +139,9 @@ int main(void)
     /* Background poll catches reset before the UI hook runs. It must leave
      * the new request's EXEC_PENDING/FIFO state in place. */
     reset_status = CARD_CTRL_APPLE_RESET_RES_BIT | 43U;
+    for (unsigned i = 0; i < SP_MAX_DEVICES; ++i) g_devices[i].next_read_block = i + 1;
     sp_glyph_check_reset();
+    for (unsigned i = 0; i < SP_MAX_DEVICES; ++i) CHECK(g_devices[i].next_read_block == 0);
     CHECK(fifo_status == MEM_SP_EXEC_PENDING);
     status(0, 0, 0);
     CHECK(command(GLYPH_API_COMMIT, 91, 0, 0) == GLYPH_API_TRANSACTION);

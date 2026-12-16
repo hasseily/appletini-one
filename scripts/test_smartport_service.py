@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Regression tests for the SmartPort PS-side block-device service.
 
-These tests intentionally check source-level contracts for the embedded C
-implementation. They can run without Vitis or hardware:
+Check source contracts and exercise disk discovery in the C command
+handler with a host compiler. No Vitis or hardware required.
 
     python scripts/test_smartport_service.py
 """
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 
@@ -116,19 +120,40 @@ def test_units_select_device_table_entries() -> None:
             "command execution must select a device from the command unit")
 
 
-def test_status_reports_present_devices_and_per_device_geometry() -> None:
+def test_fixed_units_and_offline_media() -> None:
     source = read(SMARTPORT_C)
+    compiler = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
+    if not compiler and Path("C:/msys64/ucrt64/bin/gcc.exe").is_file():
+        compiler = "C:/msys64/ucrt64/bin/gcc.exe"
+    require(compiler is not None, "Install a host C compiler for the SmartPort command test")
 
-    require("static uint8_t smartport_present_count(void)" in source,
-            "controller status must count mounted devices")
-    require("g_scratch[0] = smartport_present_count();" in source,
-            "controller status byte must report mounted SmartPort device count")
-    require("static uint16_t build_sp_status(sp_device_t *dev," in source,
-            "device status must use the selected device state")
-    require("uint32_t blocks = (dev != NULL) ? dev->image_blocks : 0U;" in source,
-            "device status must report selected device block count")
-    require("uint8_t general = dev->read_only ? 0xFCU : 0xF8U;" in source,
-            "device status must report selected device write protection")
+    def section(start, end):
+        offset = source.index(start)
+        return source[offset:source.index(end, offset)]
+
+    # Keep the real command parser, unit mapping, status bytes and response builder.
+    # Replace the hardware and reject unexpected storage or private API calls.
+    code = "\n".join([
+        section("#define SP_BASE ", "static inline uint32_t sp_hw_status"),
+        section("static void sp_response_reset(", "static void sp_response_commit("),
+        section("static uint8_t device_index_from_ptr(", "static int service_device_to_index("),
+        section("static uint8_t smartport_present_mask(", "static uint32_t cache_addr_for_index("),
+        section("static const char ID_STR_CTRL", "static uint32_t g_glyph_reset_sequence;"),
+        section("static uint16_t build_sp_status(", "static int sp_cache_get_block("),
+        section("static sp_device_t *device_for_blk_unit(", "#define SP_CRCLOG_SIZE"),
+        section("static void execute_command(void)", "static void smartport_isr("),
+    ])
+    env = os.environ.copy()
+    env["PATH"] = str(Path(compiler).parent) + os.pathsep + env["PATH"]
+    with tempfile.TemporaryDirectory(prefix="smartport_units_") as tmp:
+        Path(tmp, "commands.h").write_text(code, encoding="utf-8")
+        exe = Path(tmp, "units.exe" if os.name == "nt" else "units")
+        fixture = REPO_ROOT / "scripts/fixtures/smartport_units_harness.c"
+        subprocess.run([compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                        "-Wno-unused-variable", "-Wno-unused-function", "-O2", "-I", tmp,
+                        "-I", str(SMARTPORT_C.parent), str(fixture), "-o", str(exe)],
+                       env=env, check=True)
+        subprocess.run([str(exe)], env=env, check=True)
 
 
 def test_command_path_uses_cache_for_reads_and_writes() -> None:
@@ -559,9 +584,7 @@ def test_ramdisk_survives_media_refresh_contract() -> None:
             "closing a RAM disk must not call FatFs or leave a synthetic path behind")
     require("rc = load_all_devices();\n"
             "    sp_ramdisk_refresh(uart_base);" in source and
-            "if (smartport_present_count() != 0U) {\n"
-            "        rc = 0;\n"
-            "    }" not in source,
+            "rc = 0;" not in source.split("rc = load_all_devices();", 1)[1].split("return rc;", 1)[0],
             "SmartPort init must mount the configured RAM disk immediately")
     require("g_ramdisk_state = 0U;\n"
             "        sp_cache_invalidate_device(SMARTPORT_SERVICE_ALL_DEVICES);" in source,
@@ -614,7 +637,7 @@ TESTS = [
     test_declares_eight_independent_smartport_devices,
     test_uses_block_cache_instead_of_full_image_slurp,
     test_units_select_device_table_entries,
-    test_status_reports_present_devices_and_per_device_geometry,
+    test_fixed_units_and_offline_media,
     test_command_path_uses_cache_for_reads_and_writes,
     test_vtw_uses_readahead_and_word_wide_response_buffer,
     test_ps_register_windows_are_bounded,
@@ -636,7 +659,7 @@ def main() -> int:
     for test in TESTS:
         try:
             test()
-        except TestFailure as exc:
+        except (TestFailure, subprocess.CalledProcessError) as exc:
             failures.append((test.__name__, str(exc)))
             print(f"FAIL {test.__name__}: {exc}")
         else:

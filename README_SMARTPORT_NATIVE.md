@@ -5,6 +5,25 @@ vTW off. The motherboard CPU owns the bus throughout. The card supplies
 instructions and samples completed bus cycles. It leaves /DMA and /RDY
 alone.
 
+## Drive numbers and empty drives
+
+SmartPort keeps SP1 through SP8 at fixed unit numbers. Controller STATUS
+and GETDIB report eight drives even if none has a disk. A client that scans
+units 1 through 8 can find SP5 when only SP1 and SP5 hold images. The
+activity display still uses the mounted drive mask.
+
+An empty drive answers STATUS and GETDIB with the online bit clear and zero
+blocks. Reads and writes return `$2F` (offline). STATUS, GETDIB, reads and writes
+return `$28` (no device) for an invalid drive number. The older ProDOS
+interface still addresses SP1 and SP2. Its status call also returns `$2F`
+for an empty drive. During a slot scan the ROM tries SP1 and resumes the
+scan at `$FABA` if that read fails.
+
+Run `python scripts/test_smartport_service.py` with a host C compiler to
+check native and vTW requests across all 256 drive combinations. Run
+`python scripts/test_smartport_rom.py` to check how the 6502 ROM handles
+an empty boot drive. These host tests do not cover physical bus timing.
+
 ## How the ROM chooses a transfer
 
 ProDOS enters at `$C70A` and SmartPort at `$C70D`. The ProDOS slot stub

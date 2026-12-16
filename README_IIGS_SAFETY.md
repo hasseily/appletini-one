@@ -72,6 +72,11 @@ An unrelated or fast-memory access does not release a pending IRQ.
 | 7 | Boot menu and SmartPort, or SuperSprite after handoff | AppleTalk |
 
 The no-slot clock is available only under its enabled Appletini ROM windows.
+It checks both halves of the 64-bit key using the existing bit counter.
+Run `python scripts/test_no_slot_clock.py` to check the slot and expansion
+ROM windows, all 64 single-bit key errors, read and write timing, mixed
+transfers, reset and the slot mask.
+
 The Phasor can occupy slot 2 or slot 4, with one shared set of audio
 settings. F1.3.7dev16 includes this selectable placement and has passed
 build and package checks. Board tests remain pending. See the

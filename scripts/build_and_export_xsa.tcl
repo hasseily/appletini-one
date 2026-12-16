@@ -93,6 +93,7 @@ dict set build_info direction_twin_hook_sha256 $direction_twin_hook_sha256
 dict set build_info direction_source_twins ""
 dict set build_info final_fabric_user_uncertainty_ns ""
 dict set build_info final_pixel_user_uncertainty_ns ""
+dict set build_info final_accelerator_user_uncertainty_ns ""
 dict set build_info seed_control "Vivado default"
 dict set build_info device_part ""
 dict set build_info speed_grade ""
@@ -279,6 +280,7 @@ if {![file isfile $bitstream_path] || [file size $bitstream_path] == 0 ||
 # script may replace the known-good incremental reference.
 open_run impl_1
 foreach {domain clock_name} {fabric clk_out1_zynq_ps_bd_clk_wiz_1_0
+                            accelerator clk_out3_zynq_ps_bd_clk_wiz_1_0
                             pixel clk_out1_zynq_ps_bd_clk_wiz_0_0} {
     set domain_clock [get_clocks -quiet $clock_name]
     if {[llength $domain_clock] != 1} {error "Expected one $domain clock at signoff."}
@@ -381,8 +383,19 @@ foreach log_path [list \
     if {![file isfile $log_path]} {
         error "Missing current run log: $log_path"
     }
-    incr missing_constraint_objects \
-        [timing_run::count_missing_constraint_objects [timing_run::read_text $log_path]]
+    set run_log [timing_run::read_text $log_path]
+    incr missing_constraint_objects [timing_run::count_missing_constraint_objects $run_log]
+    if {$log_path eq [file join $impl_dir runme.log]} {
+        set first_only [expr {[info exists ::env(APPLETINI_FIRST_ROUTE_ONLY)] &&
+                              $::env(APPLETINI_FIRST_ROUTE_ONLY) eq "1"}]
+        set route_stats [timing_run::route_history $run_log]
+        dict set build_info first_route_only $first_only
+        set build_info [dict merge $build_info $route_stats]
+        if {$first_only && ([dict get $route_stats route_design_calls] != 1 ||
+                            [dict get $route_stats first_route_wns_ns] eq "")} {
+            error "Cannot verify a single routing pass from $log_path"
+        }
+    }
 }
 dict set build_info missing_constraint_objects $missing_constraint_objects
 

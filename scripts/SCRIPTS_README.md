@@ -49,7 +49,8 @@ The route hook runs the post-route physical optimization and repair; the
 separate post-route run step stays disabled.
 
 Before logic optimization, the flow applies a temporary fabric setup margin
-and tightens the seven 10 ns Apple control pad limits by the same amount.
+and tightens the nine 10 ns Apple control pad limits and the 8 ns PHI0
+release limit by the same amount.
 The default margin is 0.200 ns. Set `APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS`
 to select a margin from 0.200 to 1.000 ns in 0.001 ns steps.
 The margin moves in three stages, and the pad limits move with it:
@@ -66,9 +67,9 @@ paths it could have met. `set_routing_timing_margin.tcl` also runs one
 `phys_opt_design -directive AggressiveExplore` before it lowers the margin.
 
 After routing, `finish_video_timing.tcl` applies the routing margin to the
-pixel clock and runs one `phys_opt_design -directive AggressiveExplore`
-across all path groups, with both setup margins active. It then restores
-both clocks and the Apple output requirements. If setup slack at nominal
+pixel and accelerator clocks and runs one `phys_opt_design -directive AggressiveExplore`
+across all path groups. It then restores all three clocks and the Apple
+output requirements. If setup slack at nominal
 limits is 0.005 ns or less, it runs `phys_opt_design` and reroutes, up to
 three times, with AggressiveExplore, AlternateFlowWithRetiming and
 AggressiveExplore in turn. Applying the pixel margin before placement was
@@ -80,9 +81,16 @@ The same steps, run by hand from each build's post-opt checkpoint, passed by
 pairs gave results from -0.106 to +0.077 ns, so a later RTL change may still
 miss.
 
+Set `APPLETINI_FIRST_ROUTE_ONLY=1` to skip the fallback loop. The build
+checks that Vivado ran exactly one `route_design` command. It records
+`route_design_calls`, `first_route_only` and `first_route_wns_ns` in the
+manifest. Vivado may still rework individual nets within that command.
+
 Before placement, `replicate_direction_sources.tcl` gives the two direction pads,
-the two translator enables, and the IRQ, DMA and INH driver inputs local source
-registers. For each eligible source with loads outside these paths, the
+the two translator enables, both RDY outputs and the IRQ, DMA and INH driver
+inputs local source registers. It first copies shared LUTs for the pad paths
+and checks each copy's function and inputs. For each eligible source with
+loads outside these paths, the
 hook adds a twin flip-flop with the same D, CE, reset and clock nets and
 the same INIT. It moves only loads whose downstream paths all end at
 Apple pads. A LUT that also drives an internal register stays on the
@@ -94,10 +102,11 @@ design. In ten runs without the hook a direction path was the worst path
 each time (-0.09 to -0.45 ns). With the original hook, the first run had
 +0.27 ns on both pads.
 
-The hook fixes the slot 5 enable twin at `SLICE_X98Y34` inside the soft
-`pblock_dir_twins` region. The original slot mask and the other twins
-stay free to move. The hook checks that it created the slot 5 twin before
-setting its location. When reviewing the route, check setup and hold on
+The hook checks that it created the slot 5 enable copy. That copy can
+move with the others inside the hard `pblock_dir_twins` region. The
+original slot mask stays free to move. The [placement comparison](../README_FABRIC_TIMING.md#placement-review)
+explains why the hook no longer fixes that register at `SLICE_X98Y34`.
+When reviewing the route, check setup and hold on
 its D, CE and reset inputs as well as the 10 ns limit to `a2fpga_dir_a`.
 
 In the dev20 bench build, the slot 5 path improved from -0.066 ns to
@@ -106,11 +115,17 @@ In the dev20 bench build, the slot 5 path improved from -0.066 ns to
 `ss_lcram_write` to the vTW message FIFO. Worst setup slack was -0.064 ns
 and worst hold slack was +0.019 ns.
 
-For A3/B1, the [dev1 and dev2 timing notes](../README_A3_B1.md#timing-options-for-the-next-build)
-record the +0.480 ns build settings, the hard-pblock trial, and which paths
-to compare on the next build.
+The [dev1 and dev2 timing notes](../README_A3_B1.md#historical-dev1-and-dev2-timing-options)
+record the earlier +0.480 ns build settings and placement trials.
 
-The build reopens the final design and checks both clocks' nominal
+The fabric-only hooks reject any existing pixel or accelerator margin.
+Only the routed hook sets and clears those two margins. Both checkpoint
+refinement scripts check all three clocks before and after their changes.
+Packaging, firmware audit and promotion require explicit zero values for
+all three final user uncertainties. Older manifests without the accelerator
+field lack that evidence and fail these checks.
+
+The build reopens the final design and checks all three clocks' nominal
 uncertainty, the original board requirements, all 32 Apple/Gray-pointer
 bounds, and the full timing/route reports. Export requires global setup
 WNS of at least `+0.050 ns`, nonnegative hold and pulse width, and no failing

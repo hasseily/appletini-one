@@ -252,6 +252,7 @@ def check_timing(path, bit, xsa, candidate=None):
         need(m.get(key) == expected, f"Timing {key} must be {expected}")
     need(m.get("incremental_reference", "") == "", "Unexpected incremental reference")
     def number(key):
+        need(key in m, f"Missing timing {key}")
         value = float(m[key])
         need(math.isfinite(value), f"Non-finite timing {key}")
         return value
@@ -264,7 +265,7 @@ def check_timing(path, bit, xsa, candidate=None):
     for key in ("tns_ns", "ths_ns", "tpws_ns", "setup_failing_endpoints", "hold_failing_endpoints",
                 "pulse_width_failing_endpoints", "unconstrained_internal_endpoints", "route_errors",
                 "missing_constraint_objects", "final_fabric_user_uncertainty_ns",
-                "final_pixel_user_uncertainty_ns"):
+                "final_pixel_user_uncertainty_ns", "final_accelerator_user_uncertainty_ns"):
         need(number(key) == 0, f"Timing {key} must be zero")
     for key, expected in (("final_direction_a_limit_ns", 10), ("final_direction_d_limit_ns", 10),
                           ("final_phi0_release_limit_ns", 8)):

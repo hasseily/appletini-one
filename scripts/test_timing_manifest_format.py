@@ -71,6 +71,8 @@ def main() -> int:
             profile_script and
             "STEPS.ROUTE_DESIGN.TCL.POST $route_finish" in profile_script and
             "final_fabric_user_uncertainty_ns" in build_script and
+            "final_accelerator_user_uncertainty_ns" in build_script and
+            "final_accelerator_user_uncertainty_ns" in refine_script and
             "final_pixel_user_uncertainty_ns" in build_script,
             "Vivado build must apply and clear its temporary setup margin")
     require("set_clock_uncertainty -setup $implementation_setup_margin" in

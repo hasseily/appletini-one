@@ -124,7 +124,7 @@ Demo. A write to `$C034` takes effect two cells before the picture cell
 at the same scanner count. The tick precedes its write, so the renderer
 samples the color three ticks after deciding whether a cell shows the
 picture or the border. This preserves SHR and legacy fetch timing.
-Cycles 0 through 4 finish the preceding row before frame
+Cycles 0 through 4 finish the preceding row before CRT settling and frame
 publication.
 
 In a host replay of the stock-speed Multitini Split trace, the settled
@@ -141,6 +141,32 @@ borders retain `$0D0`. SHR uses its own RAM palettes.
 Native IIgs DHGR rotates each four-bit color code into the GS palette.
 The host test checks all 16 colors in both cells of an AUX/main pair
 before and after leaving native IIgs mode.
+
+Legacy and SHR use the same 640-dot width on the IIgs. The renderer
+expands each 14-dot legacy cell to 16 display dots as it arrives, even
+when the whole frame uses legacy video. It weights adjacent colors by
+the area each covers, rounded to sixteenths. SHR keeps its native dots.
+
+The renderer tracks horizontal CRT settling across frames. It samples
+`$C029` bit 7 six slow cycles before column zero and counts each source
+line once, including blanking. The estimated initial shift is left by
+nine 320-mode dots on entry to SHR and right by the same amount on return
+to legacy. Each line retains 53/64 of the previous error. The renderer
+shifts each row when its right border arrives. A late switch in blanking
+can still move the top of a single-mode picture. The size and duration
+of the shift are estimates from CRT photographs.
+Synthetic VidHD and Apple IIe rendering stay separate.
+
+`python scripts/test_iigs_video_renderer.py` replays captured record formats
+on the host with synthetic pixels. It checks the full width of legacy
+and mixed rows, early reversals and repeated lower-border writes.
+Switches two lines before the picture leave 198/16 dots of shift on
+line zero in either direction. A 40-line lead leaves no visible shift.
+In the line-zero test, a legacy-to-SHR switch moves the first active
+dot from x=32 to x=14 even if legacy returns only in the last active cell.
+The reverse switch moves the first expanded legacy dot to x=50.
+Physical CRT measurements and CPU1 headroom during mixed raster effects
+still need verification on the card.
 
 A gap invalidates the in-flight frame. A later snapshot can recover control
 state, but it cannot reconstruct a lost RAM write. That data needs a host

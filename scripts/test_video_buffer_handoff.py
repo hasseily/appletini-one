@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -113,6 +115,64 @@ def static_contract_checks() -> None:
             "legacy generation must cover both text/lores pages")
 
 
+def run_renderer_slot_copy() -> None:
+    """Exercise the production copy code with separate draw and display buffers."""
+    from test_onee_input_service import find_native_c_compiler
+
+    renderer = RENDERER.read_text(encoding="utf-8")
+    require("ACR_L2CC" not in renderer and "0xF8F02000" not in renderer and
+            "Xil_SetTlbAttributes(comp_apple_slot_addr[i], NORM_NONCACHE)" in renderer,
+            "CPU1 must use uncached display slots without direct PL310 commands")
+    code = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+#include "compositor_layout.h"
+#define ATN_SCRATCH_ROW_PIXELS COMP_APPLE_ROW_PIXELS
+static uint32_t display[COMP_APPLE_SLOT_COUNT][COMP_APPLE_SLOT_BYTES / 4];
+static uintptr_t addresses[COMP_APPLE_SLOT_COUNT];
+#define comp_apple_slot_addr addresses
+""" + renderer[renderer.index("#define ACR_ROW_BYTES"):renderer.index("/* Frame work (")] + r"""
+int main(void) {
+    for (unsigned i = 0; i < COMP_APPLE_SLOT_COUNT; ++i)
+        addresses[i] = (uintptr_t)display[i];
+    uint32_t *draw = acr_slot_open(2);
+    memset(draw, 0x77, COMP_APPLE_BYTES);
+    assert(!display[2][0]);
+    acr_row_to_ddr(2, 149);
+    const unsigned row = COMP_APPLE_ROW_PIXELS;
+    assert(!display[2][149 * row - 1] && !display[2][150 * row]);
+    assert(!memcmp(display[2] + 149 * row, draw + 149 * row, ACR_ROW_BYTES));
+    acr_frame_to_ddr(2, 1);
+    assert(!memcmp(display[2], draw, COMP_APPLE_LEGACY_BYTES));
+    assert(!display[2][COMP_APPLE_LEGACY_BYTES / 4]);
+    /* Abandon a partial frame and reuse the slot. */
+    draw = acr_slot_open(2);
+    acr_row_to_ddr(2, 149);
+    draw = acr_slot_open(2);
+    draw[149 * row] = 42;
+    acr_frame_to_ddr(2, 1);
+    assert(display[2][149 * row] == 42);
+    draw = acr_slot_open(1);
+    memset(draw, 0x55, COMP_APPLE_BYTES);
+    acr_frame_to_ddr(1, 0);
+    assert(!memcmp(display[1], draw, COMP_APPLE_BYTES));
+    assert(!display[0][0] && display[2][149 * row] == 42);
+    return 0;
+}
+"""
+    compiler = Path(find_native_c_compiler())
+    env = dict(os.environ, PATH=str(compiler.parent) + os.pathsep + os.environ["PATH"])
+    with TemporaryDirectory() as tmp:
+        source = Path(tmp) / "slot_copy.c"
+        source.write_text(code, encoding="utf-8")
+        exe = Path(tmp) / "slot_copy.exe"
+        subprocess.run([str(compiler), "-std=c11", "-O2", "-I", str(RENDERER.parent),
+                        str(source), "-o", str(exe)], check=True, env=env)
+        subprocess.run([str(exe)], check=True, env=env)
+    print("PASS CPU1 private drawing, row 149, abandoned frame and full slot copy")
+
+
 def run_handoff_interleavings() -> None:
     old_unsafe, old_returned, _ = count_unsafe_claims(False)
     new_unsafe, new_returned, new_retried = count_unsafe_claims(True)
@@ -196,6 +256,7 @@ def run_fb_reader_synthesis() -> None:
 
 def main() -> int:
     static_contract_checks()
+    run_renderer_slot_copy()
     run_handoff_interleavings()
     run_fb_reader_simulation()
     run_fb_reader_synthesis()

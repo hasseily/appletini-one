@@ -789,6 +789,7 @@ module apple_top(
             machine_m2sel_active_high_safe)
     );
 
+    wire pad_identity_iigs;
     apple_machine_policy_latch apple_machine_policy_latch_i (
         .clk(clk), .resetn(rstn[1]), .host_policy_resetn(rstn[2]),
         .onee_enable_effective(onee_enable_effective),
@@ -800,6 +801,7 @@ module apple_top(
         .decoded_slot_mask(decoded_physical_slot_mask),
         .machine_identity_legacy(machine_identity_legacy),
         .machine_identity_iigs(machine_identity_iigs),
+        .pad_identity_iigs(pad_identity_iigs),
         .machine_is_iiplus(machine_is_iiplus),
         .physical_slot_allowed_mask(physical_slot_allowed_mask)
     );
@@ -1770,7 +1772,7 @@ module apple_top(
         // Fault, park, reset and ONE//e cut the pads through the direct
         // isolate input. Keep that decode out of the permission path.
         .gs_master_allowed(gs_probe_allowed_wrapper_q && gs_master_armed &&
-                           machine_identity_iigs && !onee_enable_effective),
+                           pad_identity_iigs && !onee_enable_effective),
         .gs_scratch_cycle(gs_master_write),
         .gs_boot_write(gs_boot_busy && gs_boot_run && gs_boot_write),
         .gs_sp_write(!gs_boot_busy && gs_sp_busy && gs_sp_write),
@@ -2437,6 +2439,7 @@ module apple_top(
         .rstn(rstn[2]),
         .ab_read(smartport_ab_read),
         .apple_bus_visible(vtw_smartport_visible),
+        .apple_write_visible(vtw_smartport_visible_q),
         .overlay_bus_visible(slot7_overlay_devsel_visible),
         .sss(slot_sss),
         // SuperSprite wins the shared slot when enabled.
@@ -3154,7 +3157,7 @@ module apple_top(
         .slot5_drive(applicard_ab_write.wr_addr_rw_en),
         .slot5_enabled(card_slot5_enable), .slot5_visible(slot5_pad_visible),
         .force_off(iigs_bus_permissions.force_off),
-        .iigs(machine_identity_iigs), .identity_fault(machine_identity_fault),
+        .iigs(pad_identity_iigs), .identity_fault(machine_identity_fault),
         .b1(board_b1_valid), .onee(onee_enable_effective), .armed(gs_master_armed),
         .boot_busy(gs_boot_busy), .boot_drive(gs_boot_bus.wr_addr_rw_en),
         .probe_drive(gs_nonboot_bus.wr_addr_rw_en),

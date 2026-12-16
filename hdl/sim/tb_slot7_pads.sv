@@ -101,6 +101,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     end
     // Watch the card's own drivers even when another device holds the wire low.
     always @(negedge clk) begin
+        if (card.pad_identity_iigs !== card.machine_identity_iigs)
+            $fatal(1, "IIgs pad policy changed on a different edge");
         if (reset_n && card.pct_ab_write.wr_addr_rw_en !== 1'b0)
             $fatal(1, "PC Transporter cannot drive the slot 5 address bus");
         if ({card.onee_addr_q, card.onee_data_q, card.onee_dma_q, card.onee_rdy_q,

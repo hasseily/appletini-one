@@ -55,7 +55,9 @@ def run(command: list[str], directory: Path, log_name: str,
 def prepare_core(source: str, oracle: str, directory: Path,
                  *, remove_pause: bool = False) -> Path:
     if remove_pause:
-        assignment = re.search(r"assign\s+turbo_shadow_write\s*=([^;]+);", source)
+        # Both the cache selector and shadow RAM use this permission.
+        # Mutate their shared input to test the independent retirement oracle.
+        assignment = re.search(r"wire\s+turbo_store_pending\s*=([^;]+);", source)
         require(assignment is not None, "Cannot locate the write permission for negative test")
         # The pause guard reaches this write through core_hold. Keep the
         # RamWorks hold and drop only the pause term.

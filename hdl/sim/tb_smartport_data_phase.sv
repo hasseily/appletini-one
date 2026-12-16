@@ -6,7 +6,7 @@ module tb_smartport_data_phase;
     logic clk = 0;
     always #3.75 clk = ~clk;
     logic rstn = 0, onee = 1, pal = 0, res_n = 1;
-    logic visible = 1, overlay_visible = 1, gs_guard = 0;
+    logic desired_visible = 1, overlay_visible = 1, gs_guard = 0;
     logic req_valid = 0, req_ready, req_rw = 1, resp_valid;
     logic [15:0] req_addr = 16'hffff;
     logic [7:0] req_data = 0, resp_data, captured_data, floating_data = 8'h53;
@@ -24,6 +24,20 @@ module tb_smartport_data_phase;
     int gated_write_phases = 0, reset_write_phases = 0, reset_requests = 0;
     int gated = 0, virtual_writes = 0, physical_writes = 0;
     int serve_differences = 0, changed_after_capture = 0;
+    int owner_changes = 0;
+    logic saved_visible;
+    wire visible = selected_bus.addr_en ? desired_visible : saved_visible;
+
+    // The reference sees the live choice. The candidate writes using
+    // the owner captured at addr_en, including on overlay-only cycles.
+    always @(posedge clk) begin
+        if (!rstn)
+            saved_visible <= 1'b0;
+        else if (selected_bus.addr_en) begin
+            if (saved_visible != visible) owner_changes++;
+            saved_visible <= visible;
+        end
+    end
 
     task automatic check(input bit condition, input string message);
         checks++;
@@ -75,6 +89,7 @@ module tb_smartport_data_phase;
         smartport_card card (
             .clk(clk), .rstn(rstn), .ab_read(routed[v]), .sss(sss),
             .apple_bus_visible(visible), .overlay_bus_visible(overlay_visible),
+            .apple_write_visible(v == 0 ? visible : saved_visible),
             .slot_assign(3'd7), .board_model(8'h10), .as_common(common), .as_client(axi[v]),
             .ab_write(card_write[v]), .smartport_irq(irq[v]),
             .overlay_capture_drop(capture_drop), .overlay_canvas_shr_active(1'b0),
@@ -96,6 +111,10 @@ module tb_smartport_data_phase;
             old_fields.phi0_tick = guarded_bus.phi0_tick &&
                                    (visible || overlay_visible);
             check(old_fields === new_fields, "non-data gate or bus field changed");
+            check(consumers[0].card.sp_wr === consumers[1].card.sp_wr,
+                  "saved slot owner changed the write strobe");
+            check(!(selected_bus.addr_en && selected_bus.data_en),
+                  "overlapping address and data strobes");
             if (routed[0].data_en) begin
                 data_phases++;
                 if (routed[0].rw) routed_read_phases++; else routed_write_phases++;
@@ -149,7 +168,7 @@ module tb_smartport_data_phase;
     endtask
     task automatic reset_all;
         @(negedge clk); rstn=0; req_valid=0; ps_write=0;
-        visible=1; overlay_visible=1; gs_guard=0; capture_drop=0; res_n=1;
+        desired_visible=1; overlay_visible=1; gs_guard=0; capture_drop=0; res_n=1;
         physical_bus='0; physical_bus.res=1; physical_bus.rw=1;
         physical_bus.cycle_valid=1; sss='0; sss.slot_access=1; sss.io_select[7]=1;
         common='0; settle(); rstn=1; settle();
@@ -164,6 +183,8 @@ module tb_smartport_data_phase;
         end else begin
             @(negedge clk); physical_bus.addr=address; physical_bus.addr_early=address;
             physical_bus.rw=0; physical_bus.rw_early=0;
+            physical_bus.addr_en=1;
+            @(negedge clk); physical_bus.addr_en=0;
             physical_bus.data=value ^ 8'hff; physical_bus.serve_en=1;
             @(negedge clk); physical_bus.serve_en=0; physical_bus.data=value;
             physical_bus.data_en=1;
@@ -212,7 +233,7 @@ module tb_smartport_data_phase;
             // All payload bits also exercise indexed register writes/reads.
             for (int i=0;i<256;i++) indexed(8'h0d,8'(i));
             // Suppressed slot ownership must not accept even a valid command.
-            visible=0; overlay_visible=0; write_byte(16'hc0f0,8'ha5);
+            desired_visible=0; overlay_visible=0; write_byte(16'hc0f0,8'ha5);
             check(consumers[0].card.linear_text_overlay_card_i.index_q==8'h0d,
                   "hidden slot accepted an index write");
             overlay_visible=1; write_byte(16'hc0f0,8'h0e);
@@ -234,7 +255,7 @@ module tb_smartport_data_phase;
             end
             // Assert RES# after byte capture, before consumers sample data_en.
             // Reset must win over this otherwise valid FIFO write.
-            visible=1; overlay_visible=1; gs_guard=0;
+            desired_visible=1; overlay_visible=1; gs_guard=0;
             if (onee) begin
                 @(negedge clk); req_addr=16'hcff0; req_rw=0;
                 req_data=8'ha7; req_valid=1;
@@ -244,6 +265,8 @@ module tb_smartport_data_phase;
                 res_n=0;
             end else begin
                 @(negedge clk); physical_bus.addr=16'hcff0; physical_bus.rw=0;
+                physical_bus.addr_en=1;
+                @(negedge clk); physical_bus.addr_en=0;
                 physical_bus.data=8'ha7; physical_bus.data_en=1; physical_bus.res=0;
             end
             reset_requests++;
@@ -260,6 +283,7 @@ module tb_smartport_data_phase;
               "test missed changing live bytes, physical mode, or gating");
         check(serve_differences>1000 && changed_after_capture>1000,
               "test missed live-data changes at serve_en or after capture");
+        check(owner_changes>=6, "test missed slot owner changes");
         check(reset_write_phases==3, "test missed reset coincident with data_en");
         check(selected_write_phases==virtual_writes+physical_writes+reset_requests &&
               routed_write_phases+gated_write_phases==selected_write_phases &&

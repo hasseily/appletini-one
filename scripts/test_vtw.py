@@ -679,14 +679,15 @@ def static_checks() -> None:
     # synthesis, OA-window machine gate): the wiring must stay intact end
     # to end. The II+-specific hold is permitted only for read responses;
     # writes must still release directly at raw PHI0.
-    require("LUT6 #(.INIT(64'hFFFF_8880_0000_0000)) apple_data_enable_lut" in wrapper and
-            ".I0(bus_emit_state)," in wrapper and
-            ".I1(physical_data_en_safe)," in wrapper and
+    require("LUT6 #(.INIT(64'h0000_0000_3333_2220)) apple_data_enable_lut" in wrapper and
+            "drive_live = bus_emit_state && physical_data_en_safe;" in wrapper and
+            ".I0(drive_live)," in wrapper and
+            ".I1(b1_drive_without_grant)," in wrapper and
             ".I2(apple_phi0_pin)," in wrapper and
             ".I3(address_master_hold)," in wrapper and
             ".I4(data_override_safe)," in wrapper and
-            ".I5(pad_drive_allowed)," in wrapper and
-            "pad_drive_allowed = !data_isolate && !b1_drive_without_grant;" in wrapper and
+            ".I5(data_isolate)," in wrapper and
+            "b1_drive_without_grant = b1_addr_rw_en_q && !(res_clean && b1_dma_owned);" in wrapper and
             ".O(apple_data_enable)" in wrapper and
             "physical_data_en_q    <= ab_write.wr_data_en;" in wrapper and
             "physical_data_q <= ab_write.wr_data;" in wrapper and
@@ -700,10 +701,11 @@ def static_checks() -> None:
             "ab_write.wr_dma_data_en" in wrapper and
             "else if (phi0_fall)" in wrapper and
             "else if (read_response_live && phi0_filt)" in wrapper and
+            "save_read = host_is_iiplus && !phi0_fall && read_response_live && phi0_filt;" in wrapper and
             "data_override_q && data_override_saved_q" in wrapper and
             "iiplus_read_hold_active ? iiplus_read_data_q : physical_data_q" in wrapper,
-            "placed data-enable LUT must absorb the phase/data-enable AND "
-            "from a staged physical response while preserving the II+ saved-read hold "
+            "the data-enable LUT must keep both inhibits and raw PHI0 live "
+            "while preserving the II+ saved-read hold "
             "and timed DMA write window with an INH fail-safe")
     require("{IOSTANDARD LVCMOS33 DRIVE 12 SLEW FAST}" in xdc and
             "[get_ports a2fpga_dir_d]" in xdc,

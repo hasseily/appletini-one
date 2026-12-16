@@ -47,6 +47,7 @@ def main():
 #include <string.h>
 #include "slot2_gamepad_service.h"
 #include "vtw_speed.h"
+#define GS_RAM_MOTHERBOARD 0U
 #include "config_menu_ui.h"
 #include "display_modes.h"
 #include "video_blur.h"
@@ -125,12 +126,14 @@ typedef struct {
     uint8_t mockingboard_slot4_enabled;
     uint8_t settings_loaded, session_only, vtw_turbo_enabled, size_multiplier;
     vtw_cpu_t vtw_cpu;
+    uint8_t vtw_iigs_ram, vtw_iigs_video_mirror;
     vtw_speed_t vtw_65816_speed;
     uint8_t video_legacy_horizontal, video_legacy_vertical, video_filter_explicit;
     uint8_t video_blur_strength, video_dot_bleed, video_smoothing_explicit;
     uint8_t video_legacy_crt_blending, video_legacy_crt_explicit;
     uint8_t video_blending_vertical_explicit, video_blending_horizontal_explicit;
     uint8_t video_pixel_mask;
+    video_tone_t video_tone;
     uint32_t tab, item_focus;
     uint16_t vtw_slowdown_mask, vtw_slowdown_cycles;
     struct {

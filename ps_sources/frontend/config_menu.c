@@ -2777,6 +2777,36 @@ static void config_menu_apply_border(config_menu_t *menu)
     }
 }
 
+static int config_menu_tone_value(const char *value, int minimum, int maximum, int fallback)
+{
+    char *end;
+    long parsed = strtol(value, &end, 10);
+    if (end == value || *end || parsed < minimum || parsed > maximum) return fallback;
+    return (int)parsed;
+}
+
+/* Left/right step by five. Return restores just the selected control. */
+static void config_menu_adjust_tone(config_menu_t *menu, int delta)
+{
+    video_tone_t *tone = &menu->video_tone;
+    int step = delta < 0 ? -5 : 5;
+    int value;
+    switch (menu->item_focus) {
+    case CONFIG_VIDEO_ITEM_BRIGHTNESS:
+        value = delta ? tone->brightness + step : 0;
+        tone->brightness = (int8_t)(value < -100 ? -100 : value > 100 ? 100 : value);
+        break;
+    case CONFIG_VIDEO_ITEM_CONTRAST:
+        value = delta ? tone->contrast + step : 100;
+        tone->contrast = (uint8_t)(value < 0 ? 0 : value > 200 ? 200 : value);
+        break;
+    case CONFIG_VIDEO_ITEM_GAMMA:
+        value = delta ? tone->gamma + step : 100;
+        tone->gamma = (uint8_t)(value < 50 ? 50 : value > 250 ? 250 : value);
+        break;
+    }
+}
+
 static void config_menu_cycle_video_pixel_mask(config_menu_t *menu, int8_t delta)
 {
     if (menu == NULL) {
@@ -3605,6 +3635,8 @@ static void config_menu_apply_runtime_internal(config_menu_t *menu,
         menu->platform.set_scanlines(menu->platform.ctx, menu->scanlines_mode);
     }
     config_menu_apply_video_pixel_mask(menu);
+    if (menu->platform.set_video_tone)
+        menu->platform.set_video_tone(menu->platform.ctx, menu->video_tone);
     config_menu_apply_video_ghosting(menu);
     config_menu_apply_video_blur(menu);
     config_menu_apply_video_glow(menu);
@@ -3865,6 +3897,12 @@ static void config_menu_parse_key_value(config_menu_t *menu, const char *key, co
         menu->scanlines_mode = config_menu_scanlines_text(value);
     } else if (strcmp(key, "video.pixel_mask") == 0) {
         menu->video_pixel_mask = config_menu_video_pixel_mask_text(value);
+    } else if (strcmp(key, "video.brightness") == 0) {
+        menu->video_tone.brightness = (int8_t)config_menu_tone_value(value, -100, 100, 0);
+    } else if (strcmp(key, "video.contrast") == 0) {
+        menu->video_tone.contrast = (uint8_t)config_menu_tone_value(value, 0, 200, 100);
+    } else if (strcmp(key, "video.gamma") == 0) {
+        menu->video_tone.gamma = (uint8_t)config_menu_tone_value(value, 50, 250, 100);
     } else if (strcmp(key, "video.output") == 0) {
         menu->video_output_mono = config_menu_video_output_text_value(value);
     } else if (strcmp(key, "video.mono.color") == 0) {
@@ -4111,6 +4149,9 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                "video.size_multiplier=%s\n"
                "video.scanlines=%s\n"
                "video.pixel_mask=%s\n"
+               "video.brightness=%d\n"
+               "video.contrast=%u\n"
+               "video.gamma=%u\n"
                "video.output=%s\n"
                "video.mono.color=%s\n"
                "video.color.mode=%s\n"
@@ -4136,6 +4177,9 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                config_menu_size_multiplier_config(menu),
                config_menu_scanlines_config(menu->scanlines_mode),
                config_menu_video_pixel_mask_config(menu->video_pixel_mask),
+               (int)menu->video_tone.brightness,
+               (unsigned)menu->video_tone.contrast,
+               (unsigned)menu->video_tone.gamma,
                (menu->video_output_mono != 0U) ? "MONOCHROME" : "COLOR",
                config_menu_video_mono_color_config(menu->video_mono_color),
                config_menu_video_color_mode_config(menu->video_color_mode),
@@ -4847,6 +4891,7 @@ static void config_menu_load_settings(config_menu_t *menu)
     menu->video_blending_vertical_explicit = 0U;
     menu->video_blending_horizontal_explicit = 0U;
     menu->video_pixel_mask = CONFIG_DEFAULT_VIDEO_PIXEL_MASK;
+    menu->video_tone = VIDEO_TONE_DEFAULT;
     buffer[bytes_read] = '\0';
     line = strtok(buffer, "\r\n");
     while (line != NULL) {
@@ -5095,6 +5140,7 @@ static void config_menu_reset_settings_only(config_menu_t *menu)
     menu->video_blending_vertical_explicit = 0U;
     menu->video_blending_horizontal_explicit = 0U;
     menu->video_pixel_mask = CONFIG_DEFAULT_VIDEO_PIXEL_MASK;
+    menu->video_tone = VIDEO_TONE_DEFAULT;
     menu->video7_auto_mono_enabled = CONFIG_DEFAULT_VIDEO7_AUTO_MONO_ENABLED;
     menu->dhgr_col140m_enabled = CONFIG_DEFAULT_DHGR_COL140M_ENABLED;
     menu->video_ghosting_strength = CONFIG_DEFAULT_VIDEO_GHOSTING_STRENGTH;
@@ -5230,6 +5276,7 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
     menu->video_blending_vertical_explicit = 0U;
     menu->video_blending_horizontal_explicit = 0U;
     menu->video_pixel_mask = CONFIG_DEFAULT_VIDEO_PIXEL_MASK;
+    menu->video_tone = VIDEO_TONE_DEFAULT;
     buffer[bytes_read] = '\0';
     line = strtok(buffer, "\r\n");
     while (line != NULL) {
@@ -6124,7 +6171,7 @@ static void config_menu_clamp_item(config_menu_t *menu)
     }
     if (menu->tab == CONFIG_TAB_VIDEO && menu->video_output_mono == 0U &&
         menu->item_focus == CONFIG_VIDEO_ITEM_DOT_BLEED) {
-        menu->item_focus = CONFIG_VIDEO_ITEM_VARIANT;
+        menu->item_focus = CONFIG_VIDEO_ITEM_PIXEL_MASK;
     }
 }
 
@@ -6188,7 +6235,7 @@ static void config_menu_prev_item(config_menu_t *menu)
     menu->item_focus = (menu->item_focus == 0U) ? (count - 1U) : (menu->item_focus - 1U);
     if (menu->tab == CONFIG_TAB_VIDEO && menu->video_output_mono == 0U &&
         menu->item_focus == CONFIG_VIDEO_ITEM_DOT_BLEED) {
-        menu->item_focus = CONFIG_VIDEO_ITEM_VARIANT;
+        menu->item_focus = CONFIG_VIDEO_ITEM_PIXEL_MASK;
     }
 }
 
@@ -6724,6 +6771,19 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
         }
         config_menu_apply_runtime(menu);
         config_menu_save_settings(menu);
+        return 1U;
+    }
+
+    if (menu->tab == CONFIG_TAB_VIDEO &&
+        menu->item_focus >= CONFIG_VIDEO_ITEM_BRIGHTNESS &&
+        menu->item_focus <= CONFIG_VIDEO_ITEM_GAMMA) {
+        video_tone_t before = menu->video_tone;
+        config_menu_adjust_tone(menu, delta);
+        if (memcmp(&before, &menu->video_tone, sizeof(before)) != 0) {
+            if (menu->platform.set_video_tone)
+                menu->platform.set_video_tone(menu->platform.ctx, menu->video_tone);
+            config_menu_save_settings(menu);
+        }
         return 1U;
     }
 
@@ -8143,6 +8203,9 @@ static void config_menu_activate_item(config_menu_t *menu)
                 (uint8_t)((menu->scanlines_mode + 1U) % APPLETINI_SCANLINES_COUNT);
         } else if (menu->item_focus == CONFIG_VIDEO_ITEM_PIXEL_MASK) {
             config_menu_cycle_video_pixel_mask(menu, 1);
+        } else if (menu->item_focus >= CONFIG_VIDEO_ITEM_BRIGHTNESS &&
+                   menu->item_focus <= CONFIG_VIDEO_ITEM_GAMMA) {
+            config_menu_adjust_tone(menu, 0);
         } else if (menu->item_focus == CONFIG_VIDEO_ITEM_GHOSTING) {
             menu->video_ghosting_strength =
                 (uint8_t)((menu->video_ghosting_strength + 1U) %
@@ -8605,6 +8668,7 @@ void config_menu_init(config_menu_t *menu)
     menu->video_blending_vertical_explicit = 0U;
     menu->video_blending_horizontal_explicit = 0U;
     menu->video_pixel_mask = CONFIG_DEFAULT_VIDEO_PIXEL_MASK;
+    menu->video_tone = VIDEO_TONE_DEFAULT;
     menu->video7_auto_mono_enabled = CONFIG_DEFAULT_VIDEO7_AUTO_MONO_ENABLED;
     menu->dhgr_col140m_enabled = CONFIG_DEFAULT_DHGR_COL140M_ENABLED;
     menu->video_ghosting_strength = CONFIG_DEFAULT_VIDEO_GHOSTING_STRENGTH;

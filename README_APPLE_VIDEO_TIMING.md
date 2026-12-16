@@ -65,19 +65,61 @@ a reset held for more than one frame, reset with PHI0 stopped, and later ROM
 commands. It also checks calibration after host clock loss, ONE//e reset
 behavior, and return to physical PHI0.
 
-## Flood and pixel masks
+## Video tab picture controls
+
+Left and Right adjust a value. Return restores the selected value to its
+default. The main settings file and profiles store all three as integers.
+
+| Setting | Range | Step | Default | File key |
+| --- | --- | --- | --- | --- |
+| Brightness | −100% to +100% | 5% | 0% | `video.brightness` |
+| Contrast | 0% to 200% | 5% | 100% | `video.contrast` |
+| Gamma | 0.50 to 2.50 | 0.05 | 1.00 | `video.gamma` in hundredths |
+
+The controls affect the Apple picture and its optional border in both color
+and monochrome. They leave the menu, bezel and status overlays alone. Full
+output screenshots use the settings of the captured frame. Raw Apple
+screenshots keep the source pixels.
 
 With **Outside ring** set to **Flood**, the fill uses the last border
-color of the frame. The FPGA applies the pixel
+color of the frame. Dev32 applied scanlines to the fill but stopped the
+tone table and pixel mask at the border. At 45% brightness, 130% contrast
+and gamma 0.50, a black border became dark gray (RGB565 `0x18C3`) while
+the fill stayed black.
+
+The compositor now filters that one color for ghosting, blur and glow
+before it draws the fill and its scanlines. A captured border keeps its
+individual raster colors. The FPGA applies the same tone table and pixel
 mask across the full output in Flood mode. The pattern stays anchored at
 the visible top left of the border when Flood changes. The compositor
 extends the pattern back to the screen edges and saves the phase with
 each frame for screenshots. The picture crop and UI exclusions stay unchanged.
+Run `python scripts/test_display_scaling.py` to check all four edges in
+legacy, interlaced, flip-merge, SHR and native IIgs video.
 
-Mask control bits 13–12 and 18–16 hold the horizontal and vertical mask phases at
+The ARM builds an RGB565 table when the settings change. It applies contrast
+around mid-gray, adds brightness, clips to the channel range and raises each
+level to the power of 1/gamma. Higher gamma brightens midtones. The ARM
+writes 64 words per free output slot when that slot needs a new table.
+The display uses three dual-clock block RAMs, one for each color channel.
+The frame mailbox selects the slot at vertical blank. The table lookup
+shares the existing four pixel clocks with mask processing and runs before
+mask attenuation. Neutral settings bypass the lookup.
+
+Use matching FPGA and ARM builds. The ARM checks for `TON1` at framebuffer
+offset `$28` and skips the adjustment on older FPGA builds. A write to this
+offset supplies slot bits 23–22, index bits 21–16 and RGB565 bits 15–0.
+Mask control bit 8 enables the lookup and bits 10–9 select the slot.
+Bits 13–12 and 18–16 hold the horizontal and vertical mask phases at
 screen zero in Flood mode. They are zero for a normal viewport. The
 horizontal phase repeats every three pixels. Six rows cover both the
 three-row grid and two-row shadow mask.
+
+The pixel simulation checks one pixel per clock and four clocks of latency.
+With Flood phase offsets, the isolated block routed at 148.5 MHz on the
+XC7Z020-2 with +3.341 ns setup slack and +0.098 ns hold slack on internal
+paths. This test omits top-level routing and clock skew. Full-design
+timing and physical display checks remain separate.
 
 ## ONE//e legacy flicker on F1.3.9
 

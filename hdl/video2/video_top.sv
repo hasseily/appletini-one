@@ -217,6 +217,17 @@ module video_top (
         .dbg_underrun_count(fb_reader_dbg_underrun_count)
     );
 
+    // Read the capability at byte 0x28. A full word write there loads
+    // {reserved, slot[1:0], index[5:0], RGB565} into the free slot.
+    localparam [7:0] FB_REGIDX_TONE = 8'h0a;
+    logic tone_write;
+    logic [23:0] tone_data;
+    always_ff @(posedge clk) begin
+        tone_write <= resetn && as_client.awvalid && as_common.awaddr == FB_REGIDX_TONE &&
+                      (&as_common.wstrb) && as_common.wdata[23:22] != 2'd3;
+        tone_data <= as_common.wdata[23:0];
+    end
+
     logic [31:0] mask_read_data;
     logic [607:0] mask_pixel_config;
     video_mode_t mask_timing;
@@ -300,6 +311,7 @@ module video_top (
                 FB_REGIDX_MODE_REQUEST: as_client_rdata_q <= {28'b0, requested_mode_q};
                 FB_REGIDX_MODE_BASE: as_client_rdata_q <= mode_base_q;
                 FB_REGIDX_MASK_CAP: as_client_rdata_q <= 32'h4d534b31;
+                FB_REGIDX_TONE: as_client_rdata_q <= 32'h544f4e31; // TON1
                 FB_REGIDX_MODE_STATUS: as_client_rdata_q <= {
                     8'hA9, 12'b0, video_hold, clock_locked_clk, mode_error, mode_busy,
                     4'b0, active_mode
@@ -336,6 +348,7 @@ module video_top (
     end
     video_pixel_mask pixel_mask_i (
         .pixel_clk(pixel_clk), .resetn(video_resetn),
+        .cfg_clk(clk), .tone_write(tone_write), .tone_data(tone_data),
         .config_data(mask_pixel_config), .pixel_in(fb_pixel), .x(mask_x), .y(mask_y),
         .de_in(video_de_i), .hsync_in(video_hsync_i), .vsync_in(video_vsync_i),
         .pixel_out(masked_pixel), .de_out(masked_de),

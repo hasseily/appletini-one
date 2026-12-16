@@ -93,12 +93,18 @@ def test_blit_and_flood_gating() -> None:
             "y + row - phase_origin_y" in source and
             "vertical_scale - 1U" in source,
             "border fills must follow the selected legacy or SHR scanline phase")
-    require("if (s_border_flood != 0u)" in source and
-            "fb16_from_bgra32(" in source and
+    border = source[source.index("static void draw_apple_border("):
+                    source.index("static comp_viewport_t apple_picture_viewport(")]
+    require("!s_border_enabled" in border and "if (s_border_flood != 0u)" in border and
             "native_gs ? apple_video_iigs_border_bgra(border_index)" in source and
-            "apple_video_legacy_border_bgra(border_index)" in source,
-            "flood must narrow the sampled frame color to 565 and honor "
-            "the scanline setting")
+            "apple_video_legacy_border_bgra(border_index)" in source and
+            "s_border_flood ? flood_color(pixel)" in border and
+            "draw_border_flood(fb," in border and
+            border.count("color, s_scanlines_mode, vertical_scale);") == 2,
+            "flood and synthetic ring must share the processed frame color and scanline phase")
+    require("if (s_border_enabled && s_border_flood)" in tick and
+            "0, COMP_OUT_WIDTH, 0, COMP_OUT_HEIGHT" in tick,
+            "only an enabled flood should extend scanout effects over the full output")
     require("if (suppress_apple)" in tick and
             tick.index("if (suppress_apple)") < tick.index("draw_apple_subwindow(fb, apple_slot)"),
             "menu ownership must suppress the ring and flood with the Apple blit")
@@ -112,19 +118,13 @@ def test_shr_border_surrounds_video() -> None:
         source.index("if (display_mode == APPLE_FB_DISPLAY_MODE_LEGACY_I) {")
     ]
 
-    require("if (s_border_enabled != 0u)" in shr and
-            "draw_solid_border_ring(fb," in shr and
-            "COMP_SHR_BORDER_X_OFF" in shr and
-            "COMP_SHR_BORDER_Y_OFF" in shr and
-            "COMP_SHR_BORDER_WIDTH" in shr and
-            "COMP_SHR_BORDER_HEIGHT" in shr,
-            "SHR must synthesize a border around its own larger geometry")
-    require(shr.index("draw_solid_border_ring(fb,") <
-            shr.index("blit_apple_scaled_serviced(fb,"),
-            "SHR video must land inside, not over, the synthesized ring")
-    require("draw_border_flood(fb," in shr and
-            "s_scanlines_mode,\n                                  scale);" in shr,
-            "SHR flood must use its current scale for the scanline phase")
+    require("draw_apple_border(fb, &view, border_color, 1, scale);" in shr and
+            "view->border_width, view->border_height" in source and
+            "view->x, view->y, view->width, view->height" in source,
+            "SHR must use its own ring geometry and scanline phase")
+    require(shr.index("blit_apple_effects_scaled(") < shr.index("draw_apple_border(") <
+            shr.index("draw_format_badge("),
+            "SHR must reset effect history before drawing its border and badge")
     require("g_output_slot_apple_mode[slot] != next_mode" in frontend and
             "const uint32_t claimed_mode = apple_fb_reader_display_mode();" in frontend and
             "claimed_mode == APPLE_FB_DISPLAY_MODE_SHR" in frontend and
@@ -139,16 +139,15 @@ def test_synthesized_legacy_border() -> None:
                   source.index("/* ---------- SuperSprite")]
     require("APPLE_FB_FORMAT_PAGE_FLIP_MERGE" in draw and
             "display_mode == APPLE_FB_DISPLAY_MODE_LEGACY_I ||" in draw and
-            "synthetic_legacy_border && s_border_enabled" in draw,
+            "const int synthetic_legacy_border =" in draw,
             "interlace and page-flip frames need borders synthesized from the claimed color")
     require("s_border_enabled != 0u && !synthetic_legacy_border" in draw,
             "synthetic borders must not read absent raster samples")
-    ring = draw[draw.index("if (synthetic_legacy_border && s_border_enabled"):
-                draw.index("if (display_mode == APPLE_FB_DISPLAY_MODE_LEGACY_I) {")]
-    require("draw_solid_border_ring(fb," in ring and
-            "draw_border_flood(fb," in ring and
-            "fb16_from_bgra32(border_color)" in ring,
-            "the synthetic legacy ring and flood must use the frame-coherent border color")
+    woven = draw[draw.index("if (display_mode == APPLE_FB_DISPLAY_MODE_LEGACY_I) {"):
+                 draw.index("const uint32_t *src;")]
+    require("draw_apple_border(fb, &view, border_color, 1, scale);" in woven and
+            "draw_apple_border(fb, &view, border_color, synthetic_legacy_border, (uint8_t)(2U * scale))" in draw,
+            "woven and flip-merge frames need their respective vertical scale and frame color")
 
 
 def test_format_badge_stays_on_active_image() -> None:

@@ -57,7 +57,7 @@ def check_integration() -> None:
 
 
 def check_png(path: Path, width: int, height: int, raw_layout: int | None = None,
-              scanlines: int = 0, mask_mode: int = 0, flood: bool = False) -> None:
+              scanlines: int = 0, mask_mode: int = 0, tone: bool = False, flood: bool = False) -> None:
     image = path.read_bytes()
     assert image[:8] == b"\x89PNG\r\n\x1a\n"
     pos, idat, chunks = 8, bytearray(), []
@@ -85,9 +85,14 @@ def check_png(path: Path, width: int, height: int, raw_layout: int | None = None
         for x in range(width):
             if raw_layout is None:
                 r, g, b = (x * 3 + y * 5) & 31, (x * 7 + y * 11) & 63, (x * 13 + y * 17) & 31
+                inside = (flood or (2 <= x < 9 and 1 <= y < 6)) and not (4 <= x < 6 and 2 <= y < 4)
+                if tone and inside:
+                    def channel(n, top):
+                        level = max(0, min(1, (n/top - 0.5)*1.2 + 0.4))
+                        return int(level**(1/1.5)*top + 0.5)
+                    r, g, b = channel(r, 31), channel(g, 63), channel(b, 31)
                 rgb = [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
-                if mask_mode and (flood or (2 <= x < 9 and 1 <= y < 6)) and not (
-                        4 <= x < 6 and 2 <= y < 4):
+                if mask_mode and inside:
                     # Independent retained-FPGA arithmetic: expand to 8 bits,
                     # dim channels at viewport-relative phase, truncate back
                     # to 565, then PNG expands the resulting output channels.
@@ -135,7 +140,7 @@ def main() -> int:
         command = [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1",
                    "-I", str(ROOT / "scripts/fixtures/screenshot_bsp"),
                    str(ROOT / "scripts/fixtures/screenshot_service_host.c"),
-                   str(ROOT / "ps_sources/lib/crc32.c"), "-o", str(executable)]
+                   str(ROOT / "ps_sources/lib/crc32.c"), "-lm", "-o", str(executable)]
         sanitize = os.environ.get("SCREENSHOT_SANITIZE", "0" if os.name == "nt" else "1") != "0"
         if sanitize:
             command[1:1] = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer",
@@ -171,9 +176,12 @@ def main() -> int:
         check_png(output / "full.png", 1920, 1080)
         check_png(output / "wide.png", 1360, 768)
         check_png(output / "frozen-stride.png", 11, 7)
-        for mask_mode in range(1, 4):
-            check_png(output / f"full-mask-{mask_mode}.png", 11, 7, mask_mode=mask_mode)
-            check_png(output / f"flood-mask-{mask_mode}.png", 11, 7, mask_mode=mask_mode, flood=True)
+        for tone in (0, 1):
+            for mask_mode in range(4):
+                check_png(output / f"full-tone-{tone}-mask-{mask_mode}.png", 11, 7,
+                          mask_mode=mask_mode, tone=bool(tone))
+                check_png(output / f"flood-tone-{tone}-mask-{mask_mode}.png", 11, 7,
+                          mask_mode=mask_mode, tone=bool(tone), flood=True)
     return 0
 
 

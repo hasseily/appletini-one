@@ -11,6 +11,7 @@
 #include "onee_input_service.h"
 #include "slot2_gamepad_service.h"
 #include "vtw_speed.h"
+#include "video_tone.h"
 #include "online_update_core.h"
 #include "../lib/multiboot.h"
 
@@ -87,6 +88,7 @@ typedef struct {
     void (*set_scanlines)(void *ctx, uint8_t mode);
     uint8_t (*get_scanlines)(void *ctx);
     void (*set_video_pixel_mask)(void *ctx, uint8_t mode);
+    void (*set_video_tone)(void *ctx, video_tone_t tone);
     uint8_t (*get_video_pixel_mask)(void *ctx);
     void (*set_video_ghosting)(void *ctx, uint8_t strength);
     uint8_t (*get_video_ghosting)(void *ctx);
@@ -237,6 +239,7 @@ typedef struct {
     uint32_t onee_persist_retry_polls;
     uint8_t scanlines_mode;
     uint8_t video_pixel_mask;
+    video_tone_t video_tone;
     uint8_t output_mode; /* display_modes.h ID; saved with each profile */
     uint8_t size_multiplier; /* 0: maximum fit; 1/2: requested picture scale */
     uint8_t video_output_mono;

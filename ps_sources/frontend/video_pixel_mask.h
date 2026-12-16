@@ -2,6 +2,7 @@
 #define VIDEO_PIXEL_MASK_H
 
 #include <stdint.h>
+#include "video_tone.h"
 
 enum {
     APPLETINI_VIDEO_PIXEL_MASK_OFF = 0,
@@ -23,6 +24,7 @@ typedef struct {
 typedef struct {
     uint8_t mode, exclusion_count;
     uint8_t phase_x, phase_y;
+    video_tone_t tone;
     video_pixel_mask_rect_t viewport;
     video_pixel_mask_rect_t excluded[VIDEO_PIXEL_MASK_EXCLUSIONS];
 } video_pixel_mask_frame_t;
@@ -85,12 +87,19 @@ static inline uint16_t video_pixel_mask_rgb565(uint16_t pixel, uint8_t mode,
 }
 
 static inline uint16_t video_pixel_mask_frame_rgb565(const video_pixel_mask_frame_t *frame,
+                                                     const video_tone_lut_t *lut,
                                                      uint16_t pixel, int x, int y)
 {
-    if (!frame || !frame->mode || !video_pixel_mask_contains(&frame->viewport, x, y))
+    if (!frame || (!frame->mode && !frame->tone.gamma) ||
+        !video_pixel_mask_contains(&frame->viewport, x, y))
         return pixel;
     for (unsigned i = 0; i < frame->exclusion_count && i < VIDEO_PIXEL_MASK_EXCLUSIONS; ++i) {
         if (video_pixel_mask_contains(&frame->excluded[i], x, y)) return pixel;
+    }
+    if (frame->tone.gamma && lut) {
+        pixel = (uint16_t)((lut->rgb[pixel >> 11] & 0xF800U) |
+                           (lut->rgb[(pixel >> 5) & 63U] & 0x07E0U) |
+                           (lut->rgb[pixel & 31U] & 0x001FU));
     }
     return video_pixel_mask_rgb565(pixel, frame->mode,
         (unsigned)(x - frame->viewport.x0 + frame->phase_x),

@@ -40,6 +40,7 @@ typedef struct {
     uint8_t scale_y;
     uint8_t scanlines_mode;
     video_pixel_mask_frame_t pixel_mask;
+    video_tone_lut_t tone_lut;
 } screenshot_surface_t;
 
 static FATFS g_screenshot_fs;
@@ -390,7 +391,7 @@ static void fill_png_row(uint8_t *row,
     row[0] = 0U;
     for (uint32_t x = 0U; x < width; ++x) {
         const uint16_t pixel565 = (src565 != NULL) ?
-            video_pixel_mask_frame_rgb565(&surface->pixel_mask,
+            video_pixel_mask_frame_rgb565(&surface->pixel_mask, &surface->tone_lut,
                 src565[x / surface->scale_x], (int)x, (int)y) : 0U;
         const uint32_t bgra =
             (blank != 0U) ? 0U
@@ -887,6 +888,8 @@ int screenshot_service_request(screenshot_service_kind_t kind,
         surface.scale_x = 1U;
         surface.scale_y = 1U;
         surface.pixel_mask = frame.pixel_mask;
+        if (frame.pixel_mask.tone.gamma)
+            video_tone_build(&surface.tone_lut, frame.pixel_mask.tone);
         output_mode = frame.mode;
         width = (uint32_t)frame.width;
         height = (uint32_t)frame.height;

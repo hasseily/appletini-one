@@ -18,6 +18,12 @@ def main():
     tabs = (FRONT / "config_menu_main_tabs.c").read_text()
     internal = (FRONT / "config_menu_internal.h").read_text()
     help_source = (FRONT / "config_menu_help.c").read_text()
+    assert "menu_platform.set_video_tone = control_set_video_tone;" in frontend
+    assert "control_set_video_tone(NULL, config_menu.video_tone);" in frontend
+    assert "menu->platform.set_video_tone(" in function(menu, "config_menu_apply_runtime_internal")
+    assert "config_menu_adjust_tone(menu, delta);" in function(menu, "config_menu_adjust_focused_value")
+    assert "config_menu_adjust_tone(menu, 0);" in function(menu, "config_menu_activate_item")
+    assert "menu->item_focus = CONFIG_VIDEO_ITEM_PIXEL_MASK;" in function(menu, "config_menu_prev_item")
     assert menu.count("menu->output_mode = DISPLAY_MODE_DEFAULT;") == 2
     assert '"video.resolution=%s\\n"' in menu
     assert 'menu->output_mode = config_menu_output_mode_text(value);' in menu
@@ -156,6 +162,7 @@ static void finish_compact(uint16_t *fb, unsigned selected_tab, const char *stat
     assert(active_tabs==1);
 }
 #include "vtw_speed.h"
+#define GS_RAM_MOTHERBOARD 0U
 #define HGR_WHITE CMUI_COLOR_TEXT
 #define HGR_DIMMED CMUI_COLOR_DIM
 typedef struct {
@@ -164,11 +171,13 @@ typedef struct {
     uint8_t video_ghosting_strength, border_flood, border_enabled, video7_auto_mono_enabled;
     uint8_t dhgr_col140m_enabled, border_color, show_bezel, show_debugging, format_badge_enabled;
     vtw_cpu_t vtw_cpu;
+    uint8_t vtw_iigs_ram, vtw_iigs_video_mirror;
     vtw_speed_t vtw_65816_speed;
     uint8_t vtw_turbo_enabled, settings_loaded, session_only;
     uint8_t video_legacy_horizontal, video_legacy_vertical, video_smoothing_explicit, video_filter_explicit;
     uint8_t video_legacy_crt_blending, video_legacy_crt_explicit, video_blending_vertical_explicit;
     uint8_t video_blending_horizontal_explicit, video_pixel_mask;
+    video_tone_t video_tone;
     uint8_t boot_timeout_mode, boot_device;
     int8_t clean_video_phase_cycles, pal_video_phase_cycles;
     char bezel_path[32];
@@ -204,6 +213,7 @@ typedef struct {
                  "config_menu_parse_video_horizontal_setting",
                  "config_menu_video_pixel_mask_config", "config_menu_video_pixel_mask_text",
                  "config_menu_cycle_video_pixel_mask", "config_menu_apply_video_pixel_mask",
+                 "config_menu_tone_value", "config_menu_adjust_tone",
                  "config_menu_resolve_video_blending", "config_menu_coerce_video_blur",
                  "config_menu_coerce_video_output", "config_menu_apply_video_output",
                  "config_menu_apply_video_blur",
@@ -268,7 +278,8 @@ static const char *config_menu_quote_path(const char *path, char *scratch, unsig
     parser = function(menu, "config_menu_parse_key_value")
     code += "static void config_menu_parse_key_value(config_menu_t *menu, const char *key, const char *value) {\n"
     for key in ("video.size_multiplier", "video.output", "video.color.mode", "video.blending.horizontal",
-                "video.blending.vertical", "video.blur", "video.dot.bleed", "video.pixel_mask"):
+                "video.blending.vertical", "video.blur", "video.dot.bleed", "video.pixel_mask",
+                "video.brightness", "video.contrast", "video.gamma"):
         branch_start = parser.index('} else if (strcmp(key, "' + key + '")') + 7
         branch_end = parser.index("    } else if", branch_start)
         code += "    " + parser[branch_start:branch_end] + "    }\n"
@@ -302,6 +313,8 @@ static void save_video_settings(const config_menu_t *menu, char *output, unsigne
     code += "\nstatic const char *blur_help[]={\n" + crt_lines + "\n};\n"
     mask_lines = re.search(r"HELP\(video_pixel_mask,\s*(.*?)\);", help_source, re.S).group(1)
     code += "\nstatic const char *mask_help[]={\n" + mask_lines + "\n};\n"
+    gamma_lines = re.search(r"HELP\(video_gamma,\s*(.*?)\);", help_source, re.S).group(1)
+    code += "\nstatic const char *gamma_help[]={\n" + gamma_lines + "\n};\n"
     code += r"""
 static uint8_t g_display_mono_enable_shadow, g_display_mono_color_shadow, g_video_color_mode_shadow;
 static uint8_t g_video7_auto_mono_enable_shadow, g_dhgr_col140m_enable_shadow;
@@ -569,6 +582,39 @@ int main(void)
         assert(runtime_mask==(mode<4 ? mode : 0));
     }
     m.platform.ctx=saved_context; m.platform.set_video_pixel_mask=NULL;
+    for (unsigned loader=0;loader<3;++loader) {
+        char saved[2048];
+        cfg_contents="video.brightness=-35\nvideo.contrast=150\nvideo.gamma=85\n";
+        for (int pass=0; pass<4; ++pass) {
+            if (!loader) config_menu_load_settings(&m);
+            else assert(config_menu_read_settings_from_path(&m,"profile/config.txt",loader-1,NULL));
+            if (pass<2) {
+                assert(m.video_tone.brightness==-35 && m.video_tone.contrast==150 && m.video_tone.gamma==85);
+            } else {
+                assert(m.video_tone.brightness==0 && m.video_tone.contrast==100 && m.video_tone.gamma==100);
+            }
+            if (pass==0) {
+                save_video_settings(&m,saved,sizeof(saved));
+                cfg_contents=saved;
+            } else if (pass==1) cfg_contents="video.blur=OFF\n";
+            else cfg_contents="video.brightness=-101\nvideo.contrast=201\nvideo.gamma=80junk\n";
+            m.video_tone=(video_tone_t){1,1,51};
+        }
+    }
+    m.video_tone=VIDEO_TONE_DEFAULT;
+    for (unsigned item=CONFIG_VIDEO_ITEM_BRIGHTNESS;item<=CONFIG_VIDEO_ITEM_GAMMA;item++) {
+        m.item_focus=item;
+        for(int i=0;i<64;i++)config_menu_adjust_tone(&m,-1);
+    }
+    assert(m.video_tone.brightness==-100 && m.video_tone.contrast==0 && m.video_tone.gamma==50);
+    for (unsigned item=CONFIG_VIDEO_ITEM_BRIGHTNESS;item<=CONFIG_VIDEO_ITEM_GAMMA;item++) {
+        m.item_focus=item;
+        for(int i=0;i<64;i++)config_menu_adjust_tone(&m,1);
+    }
+    assert(m.video_tone.brightness==100 && m.video_tone.contrast==200 && m.video_tone.gamma==250);
+    config_menu_adjust_tone(&m,0);
+    assert(m.video_tone.brightness==100 && m.video_tone.contrast==200 && m.video_tone.gamma==100);
+    puts("PASS: picture settings load, profile round trip, missing/invalid defaults, endpoints and Return");
     for (int mask=-2;mask<4;++mask)
     for (unsigned horizontal=0;horizontal<4;++horizontal)
     for (unsigned vertical=0;vertical<4;++vertical)
@@ -668,6 +714,9 @@ int main(void)
             assert(strstr(s_compact_rows[compact_index(CONFIG_VIDEO_ITEM_PIXEL_MASK,mono)].text,
                           appletini_video_pixel_mask_name(m.video_pixel_mask)));
             assert(CONFIG_VIDEO_ITEM_GHOSTING==CONFIG_VIDEO_ITEM_GLOW+1);
+            assert(strstr(s_compact_rows[compact_index(CONFIG_VIDEO_ITEM_BRIGHTNESS,mono)].text,"Brightness"));
+            assert(strstr(s_compact_rows[compact_index(CONFIG_VIDEO_ITEM_CONTRAST,mono)].text,"Contrast"));
+            assert(strstr(s_compact_rows[compact_index(CONFIG_VIDEO_ITEM_GAMMA,mono)].text,"Gamma"));
             assert(strstr(s_compact_rows[compact_index(CONFIG_VIDEO_ITEM_GLOW,mono)].text,"Phosphor glow"));
             assert(strstr(s_compact_rows[compact_index(CONFIG_VIDEO_ITEM_GHOSTING,mono)].text,"Phosphor ghosting"));
             unsigned focused=0;
@@ -767,15 +816,17 @@ int main(void)
             cmui_footer(fb,&footer,"Settings saved",0,0,0,NULL);
         }
         save_preview(fb,d->name);
-        for (unsigned choice=0;choice<3;++choice) {
+        for (unsigned choice=0;choice<4;++choice) {
             char preview_name[80];
             m.video_color_mode=choice==1 ? APPLE_VIDEO_COLOR_PAL_ACCURATE_COMPOSITE : APPLE_VIDEO_COLOR_IDEALIZED;
             m.item_focus=choice==1 ? CONFIG_VIDEO_ITEM_VARIANT :
-                choice==2 ? CONFIG_VIDEO_ITEM_PIXEL_MASK : CONFIG_VIDEO_ITEM_BLUR;
+                choice==2 ? CONFIG_VIDEO_ITEM_PIXEL_MASK :
+                choice==3 ? CONFIG_VIDEO_ITEM_GAMMA : CONFIG_VIDEO_ITEM_BLUR;
             m.video_blur_strength=3;
             m.video_pixel_mask=APPLETINI_VIDEO_PIXEL_MASK_APERTURE;
-            const char **preview_help=choice==1 ? variant_help : choice==2 ? mask_help : blur_help;
-            const unsigned preview_lines=choice==1 ? 6 : choice==2 ? 5 : 4;
+            const char **preview_help=choice==1 ? variant_help : choice==2 ? mask_help :
+                choice==3 ? gamma_help : blur_help;
+            const unsigned preview_lines=choice==1 ? 6 : choice==2 ? 5 : choice==3 ? 3 : 4;
             if (d->width>=1680 && d->height>=1000) {
                 cmui_rect_t nav,body,footer;
                 cmui_screen_rects(&nav,&body,&footer);
@@ -795,7 +846,7 @@ int main(void)
                 finish_compact(fb,CONFIG_TAB_VIDEO,"Settings saved",0);
             }
             snprintf(preview_name,sizeof(preview_name),"%s-%s",d->name,
-                     choice==1 ? "pal" : choice==2 ? "pixel-mask" : "blur");
+                     choice==1 ? "pal" : choice==2 ? "pixel-mask" : choice==3 ? "gamma" : "blur");
             save_preview(fb,preview_name);
         }
         m.video_color_mode=APPLE_VIDEO_COLOR_IDEALIZED;

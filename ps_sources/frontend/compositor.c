@@ -93,6 +93,9 @@ static video_pixel_mask_frame_t s_pixel_mask[COMP_OUT_SLOT_COUNT];
 static video_pixel_mask_frame_t s_pixel_mask_uploaded[COMP_OUT_SLOT_COUNT];
 static uint8_t s_pixel_mask_upload_valid[COMP_OUT_SLOT_COUNT];
 static uint8_t s_pixel_mask_supported;
+static uint8_t s_tone_supported;
+static video_tone_t s_video_tone;
+static video_tone_lut_t s_tone_lut;
 static uint8_t s_pixel_mask_collecting;
 static uint8_t s_video_pixel_mask;
 
@@ -226,6 +229,7 @@ static void effect_expand_2x_row(uint16_t *dst, const uint32_t *src,
         fb16_expand_2x_row_bgra32src(dst + 2 * end, src + end, width - end);
     }
 }
+static uint32_t s_flood_history;
 static uint16_t s_effect_history_w = 0U;
 static uint16_t s_effect_history_h = 0U;
 
@@ -746,6 +750,7 @@ static uint8_t effect_scanline_blank(uint8_t phase,
 static void effect_clear_history(void)
 {
     memset(s_effect_history, 0, sizeof(s_effect_history));
+    s_flood_history = 0U;
     s_effect_history_w = 0U;
     s_effect_history_h = 0U;
 }
@@ -1241,6 +1246,48 @@ static void draw_solid_border_ring(uint16_t *fb,
                      color, scanline_mode, border_y, vertical_scale);
 }
 
+/* A uniform field has one history sample. Match the row filters' tap
+ * truncation before packing to RGB565. Glow uses the unblurred field. */
+static uint16_t flood_color(uint32_t pixel)
+{
+    if (s_video_ghosting_strength != APPLETINI_VIDEO_GHOSTING_OFF) {
+        effect_blend_history_row(&pixel, &s_flood_history, 1, s_video_ghosting_strength);
+    }
+    uint32_t base = pixel;
+    if (s_video_blur_strength == APPLETINI_VIDEO_BLUR_STRONG) {
+        base = 3U * effect_rgb_quarter(pixel) + 2U * effect_rgb_eighth(pixel);
+    } else if (s_video_blur_strength != APPLETINI_VIDEO_BLUR_OFF) {
+        base = effect_rgb_half(pixel) + 2U * effect_rgb_quarter(pixel);
+    }
+    if (s_video_blur_strength >= APPLETINI_VIDEO_BLUR_MEDIUM) {
+        base = effect_rgb_half(base) + 2U * effect_rgb_quarter(base);
+    }
+    if (s_video_glow_strength != APPLETINI_VIDEO_GLOW_OFF) {
+        base = effect_rgb_sat_add(base, effect_glow_scale(pixel, s_video_glow_strength));
+    }
+    return fb16_from_bgra32(base);
+}
+
+/* Run after the blit so a change in source size resets both histories
+ * before the first frame. Captured borders keep their raster colors. */
+static void draw_apple_border(uint16_t *fb, const comp_viewport_t *view,
+                              uint32_t pixel, int synthetic, uint8_t vertical_scale)
+{
+    if (!s_border_enabled || (!synthetic && !s_border_flood)) return;
+    const uint16_t color = s_border_flood ? flood_color(pixel) : fb16_from_bgra32(pixel);
+    if (s_border_flood != 0u) {
+        draw_border_flood(fb, view->border_x, view->border_y,
+                          view->border_width, view->border_height,
+                          color, s_scanlines_mode, vertical_scale);
+    }
+    if (synthetic) {
+        draw_solid_border_ring(fb, view->border_x, view->border_y,
+                               view->border_width, view->border_height,
+                               view->x, view->y, view->width, view->height,
+                               color, s_scanlines_mode, vertical_scale);
+    }
+}
+
 static comp_viewport_t apple_picture_viewport(uint32_t mode)
 {
     comp_viewport_t view = (mode == APPLE_FB_DISPLAY_MODE_SHR ||
@@ -1322,32 +1369,6 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
         apple_fb_reader_override_frame() :
         (const uint32_t *)(uintptr_t)comp_apple_slot_addr[slot];
     if (display_mode == APPLE_FB_DISPLAY_MODE_SHR) {
-        if (s_border_enabled != 0u) {
-            const uint16_t color = fb16_from_bgra32(border_color);
-
-            if (s_border_flood != 0u) {
-                draw_border_flood(fb,
-                                  (int)COMP_SHR_BORDER_X_OFF,
-                                  (int)COMP_SHR_BORDER_Y_OFF,
-                                  (int)COMP_SHR_BORDER_WIDTH,
-                                  (int)COMP_SHR_BORDER_HEIGHT,
-                                  color,
-                                  s_scanlines_mode,
-                                  scale);
-            }
-            draw_solid_border_ring(fb,
-                                   (int)COMP_SHR_BORDER_X_OFF,
-                                   (int)COMP_SHR_BORDER_Y_OFF,
-                                   (int)COMP_SHR_BORDER_WIDTH,
-                                   (int)COMP_SHR_BORDER_HEIGHT,
-                                   (int)COMP_SUBWIN_SHR_X_OFF,
-                                   (int)COMP_SUBWIN_SHR_Y_OFF,
-                                   (int)COMP_SUBWIN_SHR_WIDTH,
-                                   (int)COMP_SUBWIN_SHR_HEIGHT,
-                                   color,
-                                   s_scanlines_mode,
-                                   scale);
-        }
         if (compositor_apple_effects_active()) {
             blit_apple_effects_scaled(fb,
                                    (int)COMP_SUBWIN_SHR_X_OFF,
@@ -1373,6 +1394,7 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
                                     scale, scale,
                                     s_scanlines_mode);
         }
+        draw_apple_border(fb, &view, border_color, 1, scale);
         if (s_format_badge_enabled != 0u) {
             draw_format_badge(fb, (int)COMP_SUBWIN_SHR_X_OFF,
                               (int)COMP_SUBWIN_SHR_Y_OFF,
@@ -1381,39 +1403,9 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
         return 1;
     }
 
-    if (synthetic_legacy_border && s_border_enabled != 0u) {
-        /* A2Li weave and flip-merge frames contain only active pixels.
-         * Use their published border color while leaving the captured,
-         * cycle-positioned border of ordinary legacy frames untouched. */
-        const uint16_t color = fb16_from_bgra32(border_color);
-        const uint8_t vertical_scale =
-            (display_mode == APPLE_FB_DISPLAY_MODE_LEGACY_I) ?
-                scale : (uint8_t)(2U * scale);
-
-        if (s_border_flood != 0u) {
-            draw_border_flood(fb,
-                              (int)COMP_BORDER_X_OFF,
-                              (int)COMP_BORDER_Y_OFF,
-                              (int)COMP_BORDER_WIDTH,
-                              (int)COMP_BORDER_HEIGHT,
-                              color, s_scanlines_mode, vertical_scale);
-        }
-        draw_solid_border_ring(fb,
-                               (int)COMP_BORDER_X_OFF,
-                               (int)COMP_BORDER_Y_OFF,
-                               (int)COMP_BORDER_WIDTH,
-                               (int)COMP_BORDER_HEIGHT,
-                               (int)COMP_SUBWIN_X_OFF,
-                               (int)COMP_SUBWIN_Y_OFF,
-                               (int)COMP_SUBWIN_WIDTH,
-                               (int)COMP_SUBWIN_HEIGHT,
-                               color, s_scanlines_mode, vertical_scale);
-    }
-
     if (display_mode == APPLE_FB_DISPLAY_MODE_LEGACY_I) {
         /* Woven 384-row frame at the legacy stride, starting at slot
-         * row 0 with no border data. Its active rect matches legacy video;
-         * the compositor supplied the border above. */
+         * row 0 with no border data. Its active rect matches legacy video. */
         const uint32_t *srcw = src_base + COMP_APPLE_ACTIVE_X;
 
         if (compositor_apple_effects_active()) {
@@ -1441,6 +1433,7 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
                                     scale, scale,
                                     s_scanlines_mode);
         }
+        draw_apple_border(fb, &view, border_color, 1, scale);
         if (s_format_badge_enabled != 0u) {
             draw_format_badge(fb, (int)COMP_SUBWIN_X_OFF,
                               (int)COMP_SUBWIN_Y_OFF,
@@ -1459,13 +1452,6 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
     if (native_gs) {
         src_stride = (int)(COMP_APPLE_GS_STRIDE_BYTES / COMP_APPLE_BPP);
         if (s_border_enabled != 0u) {
-            if (s_border_flood != 0u) {
-                draw_border_flood(fb,
-                                  view.border_x, view.border_y,
-                                  view.border_width, view.border_height,
-                                  fb16_from_bgra32(border_color),
-                                  s_scanlines_mode, (uint8_t)(2U * scale));
-            }
             src = src_base;
             dst_x = view.border_x;
             dst_y = view.border_y;
@@ -1480,16 +1466,6 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
             src_h = (int)COMP_APPLE_GS_ACTIVE_HEIGHT;
         }
     } else if (s_border_enabled != 0u && !synthetic_legacy_border) {
-        if (s_border_flood != 0u) {
-            draw_border_flood(fb,
-                              (int)COMP_BORDER_X_OFF,
-                              (int)COMP_BORDER_Y_OFF,
-                              (int)COMP_BORDER_WIDTH,
-                              (int)COMP_BORDER_HEIGHT,
-                              fb16_from_bgra32(border_color),
-                              s_scanlines_mode,
-                              (uint8_t)(2U * scale));
-        }
         src = src_base + COMP_APPLE_LEFT_BORDER_PIXELS;
         dst_x = (int)COMP_BORDER_X_OFF;
         dst_y = (int)COMP_BORDER_Y_OFF;
@@ -1528,6 +1504,7 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
                                 scale, (uint8_t)(2U * scale),
                                 s_scanlines_mode);
     }
+    draw_apple_border(fb, &view, border_color, synthetic_legacy_border, (uint8_t)(2U * scale));
     if (s_format_badge_enabled != 0u) {
         /* The badge belongs to the active Apple image, not to the optional
          * border ring. A border setting may arrive a few frames after the
@@ -1678,6 +1655,15 @@ void compositor_set_video_pixel_mask(uint8_t mode)
     s_force_full_refresh = 1U;
 }
 
+void compositor_set_video_tone(video_tone_t tone)
+{
+    if (!video_tone_active(tone)) tone = (video_tone_t){0};
+    if (memcmp(&tone, &s_video_tone, sizeof(tone)) == 0) return;
+    s_video_tone = tone;
+    if (tone.gamma) video_tone_build(&s_tone_lut, tone);
+    s_force_full_refresh = 1U;
+}
+
 uint8_t compositor_video_pixel_mask(void)
 {
     return s_video_pixel_mask;
@@ -1725,13 +1711,14 @@ void compositor_pixel_mask_exclude(int x, int y, int width, int height)
 {
     if (!s_pixel_mask_collecting || s_writer_idx >= COMP_OUT_SLOT_COUNT) return;
     video_pixel_mask_frame_t *frame = &s_pixel_mask[s_writer_idx];
-    if (!frame->mode || width <= 0 || height <= 0) return;
+    if ((!frame->mode && !frame->tone.gamma) || width <= 0 || height <= 0) return;
     video_pixel_mask_rect_t clipped;
     if (!video_pixel_mask_clip_rect(&clipped, x, y, width, height,
                                     COMP_OUT_WIDTH, COMP_OUT_HEIGHT)) return;
     if (frame->exclusion_count == VIDEO_PIXEL_MASK_EXCLUSIONS) {
         /* A future UI widget must never silently receive a picture effect. */
         frame->mode = APPLETINI_VIDEO_PIXEL_MASK_OFF;
+        frame->tone = (video_tone_t){0};
         return;
     }
     frame->excluded[frame->exclusion_count++] = clipped;
@@ -1752,6 +1739,15 @@ static void pixel_mask_stage(uint8_t slot)
      * pending or scanning; the PL matches this tag to its latched FB base. */
     uint32_t control = frame->mode | ((uint32_t)frame->exclusion_count << 4) |
         ((uint32_t)frame->phase_x << 12) | ((uint32_t)frame->phase_y << 16);
+    if (frame->tone.gamma) {
+        /* A moved overlay only changes rectangles. Leave its LUT alone. */
+        if (!s_pixel_mask_upload_valid[slot] ||
+            memcmp(&frame->tone, &s_pixel_mask_uploaded[slot].tone, sizeof(frame->tone))) {
+            for (unsigned i = 0; i < 64; ++i)
+                REG_WRITE(FB_TONE_REG, ((uint32_t)slot << 22) | (i << 16) | s_tone_lut.rgb[i]);
+        }
+        control |= (1U << 8) | ((uint32_t)slot << 9);
+    }
     REG_WRITE(FB_MASK_BANK_REG(slot, 1), control);
     REG_WRITE(FB_MASK_BANK_REG(slot, 2), pixel_mask_bounds(frame->viewport.x0, frame->viewport.x1));
     REG_WRITE(FB_MASK_BANK_REG(slot, 3), pixel_mask_bounds(frame->viewport.y0, frame->viewport.y1));
@@ -1809,6 +1805,7 @@ void compositor_init(compositor_ui_draw_fn draw_fn)
     linear_text_overlay_init();
     s_pc_transporter_picture_active = 0;
     s_pixel_mask_supported = REG_READ(FB_MASK_CAPABILITY_REG) == FB_MASK_CAPABILITY;
+    s_tone_supported = s_pixel_mask_supported && REG_READ(FB_TONE_REG) == FB_TONE_CAPABILITY;
     s_pixel_mask_collecting = 0U;
     memset(s_pixel_mask, 0, sizeof(s_pixel_mask));
     memset(s_pixel_mask_upload_valid, 0, sizeof(s_pixel_mask_upload_valid));
@@ -1823,11 +1820,8 @@ void compositor_init(compositor_ui_draw_fn draw_fn)
         memset((void *)(uintptr_t)comp_out_slot_addr[i], 0, COMP_OUT_MAX_BYTES);
     }
 
-    /* Apple FB slots: non-cacheable on BOTH cores. CPU1 writes
-     * uncached (set up in apple_cycle_renderer_init), CPU0 reads
-     * uncached (here). 25 MB/s of pixel data at 60 Hz; even at
-     * uncached read cost (~50 ns each) the blit's ~107 K reads
-     * total ~5 ms and remains bounded. */
+    /* CPU1 copies finished pixels from its own cached memory into these
+     * slots. Both cores access the shared copies uncached. */
     for (uint32_t i = 0u; i < COMP_APPLE_SLOT_COUNT; ++i) {
         fb_mark_noncached(comp_apple_slot_addr[i], COMP_APPLE_BYTES);
     }
@@ -2128,6 +2122,7 @@ int compositor_tick(void)
 
     memset(&s_pixel_mask[s_writer_idx], 0, sizeof(s_pixel_mask[s_writer_idx]));
     s_pixel_mask[s_writer_idx].mode = s_pixel_mask_supported ? s_video_pixel_mask : 0U;
+    if (s_tone_supported) s_pixel_mask[s_writer_idx].tone = s_video_tone;
     s_pixel_mask_collecting = 1U;
 
     uint16_t *fb =
@@ -2222,6 +2217,7 @@ int compositor_tick(void)
         s_composited_apple_seq = apple_seq;
     } else {
         s_pixel_mask[s_writer_idx].mode = APPLETINI_VIDEO_PIXEL_MASK_OFF;
+        s_pixel_mask[s_writer_idx].tone = (video_tone_t){0};
     }
     s_pixel_mask_collecting = 0U;
     s_picture_rect[s_writer_idx].output_width = COMP_OUT_WIDTH;

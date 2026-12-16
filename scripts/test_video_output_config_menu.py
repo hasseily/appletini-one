@@ -343,7 +343,7 @@ def test_boot_menu_groups_boot_and_video_settings() -> None:
             "normal boot settings must contain boot controls and USB menu bindings")
     require("case CONFIG_TAB_VIDEO:\n"
             "        return CONFIG_VIDEO_ITEM_COUNT;" in source and
-            "#define CONFIG_VIDEO_ITEM_COUNT        20U" in internal and
+            "#define CONFIG_VIDEO_ITEM_COUNT        23U" in internal and
             "CONFIG_VIDEO_ITEM_ONEE_STANDARD" not in internal and
             '"ONE//e video standard"' not in video_draw,
             "video tab must not own the ONE//e PAL/NTSC control")
@@ -384,6 +384,9 @@ def test_boot_menu_groups_boot_and_video_settings() -> None:
             video_draw.index("hgr_draw_video_blur_item") <
             video_draw.index("hgr_draw_video_glow_item") <
             video_draw.index("hgr_draw_video_ghosting_item") <
+            video_draw.index('"Brightness"') <
+            video_draw.index('"Contrast"') <
+            video_draw.index('"Gamma"') <
             video_draw.index('"IIgs border"') <
             video_draw.index('"Border color"') <
             video_draw.index('"Outside ring"') <
@@ -396,8 +399,8 @@ def test_boot_menu_groups_boot_and_video_settings() -> None:
         ("VIDEO7", 3, "half_w"), ("COL140M", 3, "right_w"),
 
         ("SCANLINES", 4, "half_w"), ("PIXEL_MASK", 4, "right_w"), ("GLOW", 6, "half_w"), ("GHOSTING", 6, "right_w"),
-        ("BORDER", 7, "half_w"), ("BORDER_COLOR", 7, "right_w"), ("BORDER_FLOOD", 8, "w"),
-        ("SHOW_BEZEL", 9, "w"), ("BEZEL", 10, "w"),
+        ("BORDER", 8, "half_w"), ("BORDER_COLOR", 8, "right_w"), ("BORDER_FLOOD", 9, "half_w"),
+        ("SHOW_BEZEL", 9, "right_w"), ("BEZEL", 10, "w"),
         ("DEBUG", 11, "half_w"), ("BADGE", 11, "right_w"),
     ):
         require(re.search(

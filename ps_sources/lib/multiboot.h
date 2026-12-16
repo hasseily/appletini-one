@@ -110,6 +110,10 @@ int mb_golden_available_b1(const mb_flash_t *flash, uint32_t *boot_offset_out);
 int mb_golden_multiboot_b1(const mb_flash_t *flash, uint32_t *boot_offset_out);
 int mb_slot_verify_b1(const mb_flash_t *flash, uint32_t product, mb_image_t *out);
 int mb_slot_probe_b1(const mb_flash_t *flash, uint32_t product, mb_image_t *out);
+/* Linked Multitini CPU0 version. The installed version is advisory only. */
+int mb_multitini_installed_version(const mb_flash_t *flash, char *version, uint32_t capacity);
+int mb_multitini_update_validate(const mb_reader_t *reader, int require_b1,
+                                 char *version, uint32_t capacity);
 /* Discover the linked version in the installed Golden executable, preferring
  * the primary copy and falling back to trial only on validation/read failure.
  * Manifest images require their complete payload CRC and Golden identity.

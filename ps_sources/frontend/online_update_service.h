@@ -7,6 +7,7 @@
  * READY means a complete validated root file; no flash/reboot is performed. */
 #if defined(APPLETINI_HTTP_SERVICE) || defined(ONLINE_UPDATE_HOST)
 void online_update_init(const char *installed_f, const char *installed_b);
+void online_update_enable_multitini(const char *installed_m, uint8_t require_b1);
 void online_update_set_check_wait(uint8_t wait);
 uint8_t online_update_check_wait(void);
 int online_update_check(void);

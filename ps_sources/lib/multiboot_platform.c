@@ -125,6 +125,22 @@ int mb_platform_golden_version_cached(char *version, uint32_t capacity)
     return MB_OK;
 }
 
+int mb_platform_multitini_version(char *version, uint32_t capacity)
+{
+    const board_revision_t board = board_revision_current();
+    if (!version || !capacity) return MB_E_ARGUMENT;
+    version[0] = 0;
+    if (cache_golden_identity() != MB_OK || !golden_cached_available ||
+        (board != BOARD_REV_A3 && !(board == BOARD_REV_B1 && golden_cached_b1_multiboot)))
+        return MB_E_UNAVAILABLE;
+    int rc = mb_multitini_installed_version(&flash, version, capacity);
+    if (rc == MB_E_UNAVAILABLE || rc == MB_E_IMAGE || rc == MB_E_MANIFEST) {
+        version[0] = 0;
+        return MB_OK;
+    }
+    return rc;
+}
+
 int mb_platform_status_ui(uint32_t current_product, mb_platform_status_t *status)
 {
     const board_revision_t board = board_revision_current();

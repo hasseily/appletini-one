@@ -20,6 +20,8 @@ int mb_platform_status(uint32_t current_product, mb_platform_status_t *status);
  * This is not authorization to boot, change startup choice or write flash. */
 int mb_platform_status_ui(uint32_t current_product, mb_platform_status_t *status);
 int mb_platform_golden_version_cached(char *version, uint32_t capacity);
+/* An empty version on success means the slot is available for a first install. */
+int mb_platform_multitini_version(char *version, uint32_t capacity);
 int mb_platform_set_default(uint32_t product);
 int mb_platform_request(uint32_t product);
 int mb_platform_prepare_request(uint32_t product, uint32_t *golden_offset);

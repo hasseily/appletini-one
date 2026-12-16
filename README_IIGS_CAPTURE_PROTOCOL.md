@@ -116,10 +116,31 @@ foreground and background colors.
 Display mode 3 carries a 704×232 BGRA canvas in the existing 1 MiB slot.
 The 640×200 active area starts at (32,16). The compositor doubles native
 rows vertically and uses the existing SHR viewport. Border pixels belong
-to this canvas, allowing within-frame border and mode changes. Legacy
-14-pixel cells map to the same 16-pixel cycle span; legacy video ends at
-line 192, and SHR continues through line 199. Synthetic mode 1 keeps its
-640×400 layout.
+to this canvas. Legacy video ends at line 192 and SHR continues through
+line 199. Enable borders in the display settings to see the outer canvas.
+
+The border follows the phase estimated from the Split segment of Xmas
+Demo. A write to `$C034` takes effect two cells before the picture cell
+at the same scanner count. The tick precedes its write, so the renderer
+samples the color three ticks after deciding whether a cell shows the
+picture or the border. This preserves SHR and legacy fetch timing.
+Cycles 0 through 4 finish the preceding row before frame
+publication.
+
+In a host replay of the stock-speed Multitini Split trace, the settled
+blue/white and white/red joins moved from x=272 and 528 to x=224 and
+480. The 704-dot canvas shows 224 blue, 256 white and 224 red dots.
+The two outer stripes each lose 32 dots. The replay checks the display
+phase against Multitini. A physical IIgs capture still needs to verify it.
+
+Native IIgs text, borders, Flood and indexed legacy graphics use the
+16 master colors in [Apple IIgs Technical Note 63, Table 1](https://apple2.gs/technotes/tn-iigs-063/).
+Light green (index `$C`) is `$1D0`. The optional IIe and synthetic VidHD
+borders retain `$0D0`. SHR uses its own RAM palettes.
+
+Native IIgs DHGR rotates each four-bit color code into the GS palette.
+The host test checks all 16 colors in both cells of an AUX/main pair
+before and after leaving native IIgs mode.
 
 A gap invalidates the in-flight frame. A later snapshot can recover control
 state, but it cannot reconstruct a lost RAM write. That data needs a host

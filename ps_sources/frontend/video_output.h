@@ -89,11 +89,13 @@ static inline uint8_t apple_video_iigs_border_color_clamp(uint8_t color)
 
 static inline uint32_t apple_video_iigs_border_bgra(uint8_t color)
 {
+    /* Apple IIgs Technical Note 63, Table 1. Each RGB444 digit expands
+     * to both nibbles of the corresponding eight-bit channel. */
     static const uint16_t palette[APPLE_VIDEO_IIGS_BORDER_COLOR_COUNT] = {
         0x000U, 0xD03U, 0x009U, 0xD2DU,
         0x072U, 0x555U, 0x22FU, 0x6AFU,
         0x850U, 0xF60U, 0xAAAU, 0xF98U,
-        0x0D0U, 0xFF0U, 0x4F9U, 0xFFFU
+        0x1D0U, 0xFF0U, 0x4F9U, 0xFFFU
     };
     const uint16_t rgb = palette[apple_video_iigs_border_color_clamp(color)];
     const uint32_t r = (uint32_t)((rgb >> 8) & 0x0FU) * 17U;
@@ -101,6 +103,13 @@ static inline uint32_t apple_video_iigs_border_bgra(uint8_t color)
     const uint32_t b = (uint32_t)(rgb & 0x0FU) * 17U;
 
     return 0xFF000000U | (r << 16) | (g << 8) | b;
+}
+
+/* Keep the original IIe and synthetic VidHD border green. */
+static inline uint32_t apple_video_legacy_border_bgra(uint8_t color)
+{
+    return apple_video_iigs_border_color_clamp(color) == 12u ?
+        0xFF00DD00u : apple_video_iigs_border_bgra(color);
 }
 
 static inline int8_t apple_video_timing_phase_clamp(int8_t cycles)

@@ -57,7 +57,7 @@ def check_integration() -> None:
 
 
 def check_png(path: Path, width: int, height: int, raw_layout: int | None = None,
-              scanlines: int = 0, mask_mode: int = 0) -> None:
+              scanlines: int = 0, mask_mode: int = 0, flood: bool = False) -> None:
     image = path.read_bytes()
     assert image[:8] == b"\x89PNG\r\n\x1a\n"
     pos, idat, chunks = 8, bytearray(), []
@@ -86,7 +86,7 @@ def check_png(path: Path, width: int, height: int, raw_layout: int | None = None
             if raw_layout is None:
                 r, g, b = (x * 3 + y * 5) & 31, (x * 7 + y * 11) & 63, (x * 13 + y * 17) & 31
                 rgb = [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
-                if mask_mode and 2 <= x < 9 and 1 <= y < 6 and not (
+                if mask_mode and (flood or (2 <= x < 9 and 1 <= y < 6)) and not (
                         4 <= x < 6 and 2 <= y < 4):
                     # Independent retained-FPGA arithmetic: expand to 8 bits,
                     # dim channels at viewport-relative phase, truncate back
@@ -173,6 +173,7 @@ def main() -> int:
         check_png(output / "frozen-stride.png", 11, 7)
         for mask_mode in range(1, 4):
             check_png(output / f"full-mask-{mask_mode}.png", 11, 7, mask_mode=mask_mode)
+            check_png(output / f"flood-mask-{mask_mode}.png", 11, 7, mask_mode=mask_mode, flood=True)
     return 0
 
 

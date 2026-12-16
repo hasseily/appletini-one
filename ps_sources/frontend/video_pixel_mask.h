@@ -17,10 +17,12 @@ typedef struct {
     uint16_t x0, x1, y0, y1;
 } video_pixel_mask_rect_t;
 
-/* Metadata belongs to one completed output slot. Rectangles are half-open
- * output coordinates; the pattern origin is the Apple viewport, not a crop. */
+/* Metadata belongs to one completed output slot. Rectangles are half-open.
+ * Flood expands coverage to the screen and carries the picture's mask phase
+ * at (0,0). Other viewports start at phase zero. */
 typedef struct {
     uint8_t mode, exclusion_count;
+    uint8_t phase_x, phase_y;
     video_pixel_mask_rect_t viewport;
     video_pixel_mask_rect_t excluded[VIDEO_PIXEL_MASK_EXCLUSIONS];
 } video_pixel_mask_frame_t;
@@ -91,7 +93,8 @@ static inline uint16_t video_pixel_mask_frame_rgb565(const video_pixel_mask_fram
         if (video_pixel_mask_contains(&frame->excluded[i], x, y)) return pixel;
     }
     return video_pixel_mask_rgb565(pixel, frame->mode,
-        (unsigned)(x - frame->viewport.x0), (unsigned)(y - frame->viewport.y0));
+        (unsigned)(x - frame->viewport.x0 + frame->phase_x),
+        (unsigned)(y - frame->viewport.y0 + frame->phase_y));
 }
 
 #endif

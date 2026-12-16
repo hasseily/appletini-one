@@ -430,12 +430,18 @@ int main(int argc, char **argv)
         }
     }
 
+    for (unsigned flood = 0; flood <= 1; ++flood)
     for (unsigned mask = 1; mask <= APPLETINI_VIDEO_PIXEL_MASK_MAX; ++mask) {
         reset_case();
         frame_mask = (video_pixel_mask_frame_t){
             .mode = (uint8_t)mask, .exclusion_count = 1,
             .viewport = {2, 9, 1, 6}, .excluded = {{4, 6, 2, 4}}
         };
+        if (flood) {
+            frame_mask.viewport = (video_pixel_mask_rect_t){0, 11, 0, 7};
+            frame_mask.phase_x = 1; /* -2 mod 3 */
+            frame_mask.phase_y = 5; /* -1 mod 6 */
+        }
         queue(SCREENSHOT_SERVICE_KIND_1080P);
         assert(capture_calls == 1);
         memset(frame, 0xFF, sizeof(frame));
@@ -444,7 +450,7 @@ int main(int argc, char **argv)
         result = finish(1);
         assert(strstr(result.path, "-1080p-") != NULL);
         char name[40];
-        snprintf(name, sizeof(name), "full-mask-%u", mask);
+        snprintf(name, sizeof(name), "%s-mask-%u", flood ? "flood" : "full", mask);
         export_png(argv[1], name, &result);
     }
 

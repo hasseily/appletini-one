@@ -32,6 +32,12 @@ static uint8_t s_border_default_color = 6;
 static uint8_t s_shr_cache_invalidate, s_gs_previous_shr_cell;
 static uint32_t s_current_sw, s_scanner_frame_lines;
 static uint32_t *g_pVideoAddress;
+static volatile uint8_t aux_memory[2], main_memory[2];
+volatile uint8_t *const g_aux_bank = aux_memory, *const g_main_bank = main_memory;
+static int g_nVideoClockHorz, g_nVideoClockVert;
+#define ATN_SCANNER_HORZ_START 25u
+static uint16_t scanner_addr_hgr(int line, int cycle, uint32_t sw)
+{ (void)line; (void)sw; return (uint16_t)(cycle - ATN_SCANNER_HORZ_START); }
 static uint32_t g_aAppleWinBaseColors[16], s_aw_base_packed[16];
 static uint32_t aw_pack_bgra(uint32_t c) { return 0xFF000000u | c; }
 static unsigned resyncs;
@@ -48,10 +54,29 @@ static uint32_t shr_palette_color(uint16_t base, uint8_t index)
     for name in (
         "vidhd_shr_enabled", "vidhd_bw_forced", "shr_render_cell_320",
         "shr_render_cell_640", "gs_set_video_register", "handle_gs_state_record",
-        "aw_emit_duochrome_bits", "aw_bgr", "aw_palette_color", "aw_base_color",
+        "aw_emit_duochrome_bits", "aw_bgr", "aw_palette_color", "aw_base_color", "step_dhgr_rgb",
     ):
         code += function(helpers, name)
     code += r"""
+static void check_dhgr_colors(int native)
+{
+    for (unsigned i = 0; i < 16; ++i) {
+        /* Repeating 4-bit pattern across two AUX/main byte pairs. */
+        const unsigned bits = (i >> 1) | ((i & 1u) << 3);
+        const uint32_t repeat = bits * 0x1111111u;
+        g_aux_bank[0] = repeat & 127u;
+        g_main_bank[0] = (repeat >> 7) & 127u;
+        g_aux_bank[1] = (repeat >> 14) & 127u;
+        g_main_bank[1] = (repeat >> 21) & 127u;
+        s_aw_base_packed[i] = 0xFF880000u + i;
+        const uint32_t expected = native ? apple_video_iigs_border_bgra(i) : s_aw_base_packed[i];
+        static uint32_t pair[28];
+        g_pVideoAddress = pair;
+        for (g_nVideoClockHorz = 25; g_nVideoClockHorz <= 26; ++g_nVideoClockHorz)
+            step_dhgr_rgb(0);
+        for (unsigned x = 0; x < 28; ++x) assert(pair[x] == expected);
+    }
+}
 int main(void)
 {
     const uint64_t snapshot =
@@ -67,10 +92,20 @@ int main(void)
     assert(s_scanner_frame_lines == 312 && vidhd_shr_enabled() && !vidhd_bw_forced());
     assert(aw_palette_color(AW_HGR_BLUE) == 0xFF2222FFu);
     assert(aw_palette_color(AW_HGR_ORANGE) == 0xFFFF6600u);
-    assert(aw_palette_color(AW_HGR_GREEN) == 0xFF00DD00u);
+    assert(aw_palette_color(AW_HGR_GREEN) == 0xFF11DD00u);
     assert(aw_palette_color(AW_HGR_VIOLET) == 0xFFDD22DDu);
-    for (unsigned i = 0; i < 16; ++i)
-        assert(aw_base_color((uint8_t)i) == apple_video_iigs_border_bgra((uint8_t)i));
+    /* Apple IIgs Technical Note 63, Table 1, expanded to BGRA. */
+    static const uint32_t master[16] = {
+        0xFF000000u, 0xFFDD0033u, 0xFF000099u, 0xFFDD22DDu,
+        0xFF007722u, 0xFF555555u, 0xFF2222FFu, 0xFF66AAFFu,
+        0xFF885500u, 0xFFFF6600u, 0xFFAAAAAAu, 0xFFFF9988u,
+        0xFF11DD00u, 0xFFFFFF00u, 0xFF44FF99u, 0xFFFFFFFFu
+    };
+    for (unsigned i = 0; i < 16; ++i) {
+        assert(apple_video_iigs_border_bgra(i) == master[i]);
+        assert(aw_base_color((uint8_t)i) == master[i]);
+        assert(apple_video_legacy_border_bgra(i) == (i == 12 ? 0xFF00DD00u : master[i]));
+    }
     g_pVideoAddress = pixels;
     aw_emit_duochrome_bits(0x01, 4, 1);
     assert(pixels[0] == apple_video_iigs_border_bgra(6) && pixels[1] == pixels[0]);
@@ -92,6 +127,7 @@ int main(void)
     assert(pixels[19] == shr_palette_color(3, 7));
     gs_set_video_register(0xC029, 0x40);
     assert(!vidhd_shr_enabled());
+    check_dhgr_colors(1);
     s_gs_wait_state = 2;
     handle_gs_state_record(snapshot & ~(1ULL << (ACE_BIT_GS_C02B_LO + 4)));
     assert(s_gs_wait_state == 1 && s_scanner_frame_lines == 262);
@@ -100,6 +136,8 @@ int main(void)
     assert(!s_gs_wait_state && s_scanner_frame_lines == 312);
     handle_gs_state_record(snapshot & ~(1ULL << ACE_BIT_FRAME_EN));
     assert(!s_gs_active && !vidhd_shr_enabled());
+    check_dhgr_colors(0);
+    puts("Native and non-GS DHGR emit all 16 host colors across both cells");
     s_vidhd_newvideo = 0xE0;
     assert(vidhd_shr_enabled() && vidhd_bw_forced());
     assert(resyncs == 2);
@@ -123,7 +161,9 @@ int main(void)
     )
     start = egress.index("            if (apple_cycle_renderer_before_record)")
     end = egress.index("            g_records_processed++;", start)
-    raster = raster.replace("/* RENDERER */", "\n".join(function(helpers, n) for n in renderer_names))
+    border_defs = "\n".join(line for line in renderer.splitlines() if line.startswith("#define GS_BORDER_"))
+    raster = raster.replace("/* RENDERER */", border_defs + "\n" +
+                            "\n".join(function(helpers, n) for n in renderer_names))
     raster = raster.replace("/* EGRESS */", egress[start:end])
     with TemporaryDirectory() as tmp:
         for name, text in (("state", code), ("raster", raster)):

@@ -1328,7 +1328,7 @@ static void t10_captured_borders(void)
             legacy_full_frame(modes[mode]);
             legacy_full_frame(modes[mode]);
             const uint32_t *pixels = (const uint32_t *)s_slot_mem[s_pub_slot];
-            const uint32_t expected = apple_video_iigs_border_bgra(
+            const uint32_t expected = apple_video_legacy_border_bgra(
                 APPLE_VIDEO_IIGS_BORDER_DEFAULT);
             unsigned bad = 0;
             unsigned first_x = 0, first_y = 0;
@@ -1452,7 +1452,7 @@ static void check_captured_border(const char *label, uint32_t lines,
                                  uint32_t pump_every_lines)
 {
     const uint32_t *pixels = (const uint32_t *)s_slot_mem[s_pub_slot];
-    const uint32_t expected = apple_video_iigs_border_bgra(s_pub_border);
+    const uint32_t expected = apple_video_legacy_border_bgra(s_pub_border);
     unsigned bad = 0, first_x = 0, first_y = 0;
     uint32_t first_value = 0;
     for (unsigned y = 0; y < COMP_APPLE_VISIBLE_HEIGHT; ++y) {
@@ -1564,7 +1564,7 @@ static void t14_border_raster_frame_edge(void)
                     legacy_full_frame_timed(SW_HGR, frame_lines[timing], 1u);
                 }
                 for (unsigned x = 0; x < COMP_APPLE_VISIBLE_WIDTH; ++x) {
-                    expected[x] = apple_video_iigs_border_bgra(APPLE_VIDEO_IIGS_BORDER_DEFAULT);
+                    expected[x] = apple_video_legacy_border_bgra(APPLE_VIDEO_IIGS_BORDER_DEFAULT);
                 }
                 const uint32_t publications = s_pub_count;
                 const uint32_t close_cycle = 2u - (int32_t)phases[p];
@@ -1581,7 +1581,7 @@ static void t14_border_raster_frame_edge(void)
                     }
                     if (x >= 0) {
                         for (unsigned i = 0; i < 14; ++i) {
-                            expected[x + i] = apple_video_iigs_border_bgra(color);
+                            expected[x + i] = apple_video_legacy_border_bgra(color);
                         }
                     }
                     feed(rec_io(0xC034u, color));
@@ -1652,7 +1652,7 @@ static void t15_border_positive_preroll(void)
                 unsigned bad = 0;
                 for (unsigned x = 0; x < COMP_APPLE_BORDER_H_PIXELS; ++x) {
                     const uint8_t color = (x < 14u) ? 9u : 10u;
-                    if (row[x] != apple_video_iigs_border_bgra(color)) ++bad;
+                    if (row[x] != apple_video_legacy_border_bgra(color)) ++bad;
                 }
                 printf("preroll-border lines=%u output=%u phase=%d bad=%u\n",
                        frame_lines[timing], outputs[output], (int)phases[p], bad);

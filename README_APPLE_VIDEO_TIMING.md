@@ -38,6 +38,20 @@ a reset held for more than one frame, reset with PHI0 stopped, and later ROM
 commands. It also checks calibration after host clock loss, ONE//e reset
 behavior, and return to physical PHI0.
 
+## Flood and pixel masks
+
+With **Outside ring** set to **Flood**, the fill uses the last border
+color of the frame. The FPGA applies the pixel
+mask across the full output in Flood mode. The pattern stays anchored at
+the visible top left of the border when Flood changes. The compositor
+extends the pattern back to the screen edges and saves the phase with
+each frame for screenshots. The picture crop and UI exclusions stay unchanged.
+
+Mask control bits 13–12 and 18–16 hold the horizontal and vertical mask phases at
+screen zero in Flood mode. They are zero for a normal viewport. The
+horizontal phase repeats every three pixels. Six rows cover both the
+three-row grid and two-row shadow mask.
+
 ## ONE//e legacy flicker on F1.3.9
 
 With ONE//e in NTSC and the legacy picture visible at 1920×1080, the 1 MiB

@@ -95,7 +95,8 @@ def test_blit_and_flood_gating() -> None:
             "border fills must follow the selected legacy or SHR scanline phase")
     require("if (s_border_flood != 0u)" in source and
             "fb16_from_bgra32(" in source and
-            "apple_video_iigs_border_bgra(border_color))" in source,
+            "native_gs ? apple_video_iigs_border_bgra(border_index)" in source and
+            "apple_video_legacy_border_bgra(border_index)" in source,
             "flood must narrow the sampled frame color to 565 and honor "
             "the scanline setting")
     require("if (suppress_apple)" in tick and
@@ -146,7 +147,7 @@ def test_synthesized_legacy_border() -> None:
                 draw.index("if (display_mode == APPLE_FB_DISPLAY_MODE_LEGACY_I) {")]
     require("draw_solid_border_ring(fb," in ring and
             "draw_border_flood(fb," in ring and
-            "apple_video_iigs_border_bgra(border_color)" in ring,
+            "fb16_from_bgra32(border_color)" in ring,
             "the synthetic legacy ring and flood must use the frame-coherent border color")
 
 

@@ -1,5 +1,32 @@
 # Apple scanner timing
 
+## Renderer fault on a physical //e
+
+On F1.4.0dev31 a PAL //e in TURBO mode stopped updating the Apple
+picture. The user had set brightness to 45%, contrast to 130% and gamma
+to 0.50. The menu and HDMI continued at 50 Hz. After Ctrl-Open-Apple-Reset
+the Apple PC stayed at `$C7BE`. The ring producer held at `0x18C08` and
+the consumer at `0x18C10`, leaving only the reserved eight bytes.
+
+JTAG showed CPU1 in `Xil_DataAbortHandler`. The saved PC `0x2000B5F0`
+follows the final barrier in the PL310 row clean for slot 2, row 149.
+DFSR `0x1C06` indicates an asynchronous external write abort. The saved
+PC and DFAR do not identify the exact failing write. Resetting the Apple
+leaves the ARM handler running.
+
+Dev32 draws into private cached buffers and copies completed rows into
+uncached shared slots. CPU1 finishes the copies before it publishes the
+slot. The renderer no longer writes PL310 maintenance registers. If CPU1
+aborts again, run `:vtw status` before cycling power. CPU0 reports the
+saved PC, DFSR and DFAR from shared memory.
+
+For a board check, repeat the PAL TURBO session with the same controls.
+Check that `n` and `ring recs` advance, that gap counts stay steady, and
+that Ctrl-Open-Apple-Reset completes a SmartPort boot. Also check moving
+graphics and SHR for frame drops. The original capture only covers dev31.
+
+## Scanner phase
+
 On a physical Apple host, `apple_timing_gen` advances once per
 `ab_read.sss_en` strobe from the PHI0 sampler in `apple_bus_wrapper`.
 The counter uses 65 cycles per line and 262 NTSC or 312 PAL lines per frame.

@@ -25,8 +25,10 @@ def main():
     BUILD.mkdir(parents=True, exist_ok=True)
     # Exercise the production bit packing, without the ARM OCM/barrier code.
     handoff = (ROOT / "ps_sources/frontend/apple_fb_handoff.c").read_text()
-    packing = handoff[handoff.index("#define HANDOFF_PUBLISHED_SLOT_ADDR"):
-                      handoff.index("static void handoff_map_shared_ocm")]
+    packing = handoff[handoff.index("#define PUBLISHED_SLOT_MASK"):
+                      handoff.index("static volatile uint32_t *const s_published_slot")]
+    packing += handoff[handoff.index("static inline uint32_t handoff_normalize_display_mode"):
+                       handoff.index("static inline uint32_t pick_third")]
     wrapper = BUILD / "mono_test.c"
     wrapper.write_text('''#include <string.h>
 #include "video_mono.h"

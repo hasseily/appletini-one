@@ -41,6 +41,7 @@ module tb_smartport_shortcut;
         .rstn(rstn),
         .ab_read(ab_read),
         .apple_bus_visible(apple_bus_visible),
+        .apple_write_visible(apple_bus_visible),
         .overlay_bus_visible(overlay_bus_visible),
         .sss(sss),
         .slot_assign(3'h7), .board_model(board_model),

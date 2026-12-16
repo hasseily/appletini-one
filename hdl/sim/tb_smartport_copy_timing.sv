@@ -136,6 +136,7 @@ module tb_smartport_copy_timing;
     AxiSimple_if sp_axi();
     smartport_card card_i (
         .clk(clk), .rstn(resetn), .ab_read(ab_read), .apple_bus_visible(1'b1),
+        .apple_write_visible(1'b1),
         .overlay_bus_visible(1'b0), .sss(sss), .slot_assign(3'd7), .board_model(8'h10),
         .as_common(as_common), .as_client(sp_axi), .ab_write(smartport_write),
         .smartport_irq(), .overlay_capture_drop(1'b0), .overlay_canvas_shr_active(1'b0),

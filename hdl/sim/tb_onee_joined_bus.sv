@@ -216,6 +216,7 @@ module tb_onee_joined_bus;
         .rstn(resetn),
         .ab_read(sp_ab_read),
         .apple_bus_visible(slot7_visible),
+        .apple_write_visible(slot7_visible),
         .overlay_bus_visible(1'b0),
         .sss(disk_sss),
         .slot_assign(3'd7), .board_model(8'h10),

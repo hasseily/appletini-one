@@ -83,14 +83,19 @@ module apple_machine_policy_latch (
     input  logic [7:0] decoded_slot_mask,
     output logic       machine_identity_legacy,
     output logic       machine_identity_iigs,
+    output logic       pad_identity_iigs,
     output logic       machine_is_iiplus,
     output logic [7:0] physical_slot_allowed_mask
 );
     logic [10:0] policy_q = 11'd0;
+    // Give the bus wrapper a local copy of the IIgs policy bit. Revoke
+    // it on the very same edge as the shared card and video policy.
+    (* DONT_TOUCH = "TRUE" *) logic pad_iigs_q = 1'b0;
     wire revoke = !resetn || !host_policy_resetn || onee_enable_effective ||
                   machine_id_fault || iigs_slot_policy_fault;
 
     always_ff @(posedge clk) begin
+        pad_iigs_q <= !revoke && decoded_iigs;
         if (revoke)
             policy_q <= 11'd0;
         else
@@ -100,6 +105,7 @@ module apple_machine_policy_latch (
 
     assign machine_identity_legacy = policy_q[0];
     assign machine_identity_iigs = policy_q[1];
+    assign pad_identity_iigs = pad_iigs_q;
     assign machine_is_iiplus = policy_q[2];
     assign physical_slot_allowed_mask = policy_q[10:3];
 endmodule

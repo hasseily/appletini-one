@@ -14,6 +14,7 @@ module tb_smartport_native_pio;
     smartport_card dut (
         .clk(clk), .rstn(rstn), .ab_read(ab), .native_enable(native),
         .apple_bus_visible(1'b1), .overlay_bus_visible(1'b0),
+        .apple_write_visible(1'b1),
         .sss(sss), .slot_assign(3'd7), .board_model(8'h10),
         .as_common(ps), .as_client(axi), .ab_write(result),
         .overlay_capture_drop(1'b0), .overlay_canvas_shr_active(1'b0),

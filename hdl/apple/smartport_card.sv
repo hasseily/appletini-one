@@ -73,6 +73,7 @@ module smartport_card (
     input  logic                     rstn,
     input  globals::AppleBus_read    ab_read,
     input  logic                     apple_bus_visible,
+    input  logic                     apple_write_visible,
     input  logic                     overlay_bus_visible,
     input  globals::SoftSwitchState  sss,
     input  logic [2:0]               slot_assign,
@@ -287,7 +288,19 @@ module smartport_card (
         pop_reg_hit_q  <= pop_reg_hit;
     end
     wire sp_rd = sp_serve_en_q && ab_read.rw && apple_bus_enabled;
-    wire sp_wr = ab_read.data_en && !ab_read.rw && apple_bus_enabled;
+    // data_en never coincides with addr_en. Use the saved owner here so
+    // the live address mux doesn't drive the PIO write enables. Check the
+    // slot and reset live, including when only the text overlay is visible.
+    wire sp_wr = ab_read.data_en && !ab_read.rw && configured &&
+                 apple_write_visible && ab_read.res &&
+                 ((slot_assign != 3'h3) || sss.sw_slotc3rom);
+`ifndef SYNTHESIS
+    always @(posedge clk) begin
+        if (rstn && ab_read.res && ab_read.data_en)
+            assert (apple_write_visible === apple_bus_visible)
+                else $fatal(1, "SmartPort owner changed during the data phase");
+    end
+`endif
     wire ab_rom_read   = sp_rd && slot_rom_hit_q;
     wire ab_c8_read    = sp_rd && c8_rom_hit_q;
     wire ab_data_read  = sp_rd && data_reg_hit_q;

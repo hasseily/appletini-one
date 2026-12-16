@@ -168,6 +168,7 @@ module disk2_card (
     logic [7:0] woz_alias_hi_q;
     logic       woz_alias_drive_q [0:1];
     logic [13:0] track_length_q;
+    logic        track_has_bytes_q;
     logic [12:0] track_write_index_q;
     logic [12:0] drive_stream_pos_q [0:1];
     logic [5:0]  standard_spin_countdown_q;
@@ -177,6 +178,7 @@ module disk2_card (
     logic [9:0]  empty_drive_lss_settle_q;
     logic [15:0] empty_drive_lfsr_q;
     logic [16:0] track_bit_count_q;
+    logic        track_has_bits_q;
     logic [16:0] drive_bit_offset_q [0:1];
     logic [7:0] disk_latch_q;
     logic [7:0] woz_shift_q;
@@ -314,8 +316,8 @@ module disk2_card (
     wire selected_track_loaded =
         track_loaded_q &&
         (loaded_drive_q == drive_select_q) &&
-        (track_length_q != 14'd0) &&
-        (!track_woz_q || (track_bit_count_q != 17'd0));
+        track_has_bytes_q &&
+        (!track_woz_q || track_has_bits_q);
     // WOZ can keep one raw bitstream active across aliased quarter tracks.
     // Standard images use exact qtrack handoff; the non-WOZ load path clears
     // the alias range when TRACK_INFO is committed.
@@ -973,6 +975,7 @@ module disk2_card (
             woz_alias_drive_q[0] <= 1'b0;
             woz_alias_drive_q[1] <= 1'b0;
             track_length_q <= 14'd0;
+            track_has_bytes_q <= 1'b0;
             track_write_index_q <= 13'd0;
             drive_stream_pos_q[0] <= 13'd0;
             drive_stream_pos_q[1] <= 13'd0;
@@ -983,6 +986,7 @@ module disk2_card (
             empty_drive_lss_settle_q <= 10'd0;
             empty_drive_lfsr_q <= EMPTY_DRIVE_LFSR_SEED;
             track_bit_count_q <= 17'd0;
+            track_has_bits_q <= 1'b0;
             drive_bit_offset_q[0] <= 17'd0;
             drive_bit_offset_q[1] <= 17'd0;
             track_bit_timing_q <= 8'd32;
@@ -1843,7 +1847,7 @@ module disk2_card (
                             end else if (load_woz_v) begin
                                 automatic logic [16:0] bit_offset_next =
                                     drive_bit_offset_q[load_drive_v];
-                                if (track_bit_count_q != 17'd0 &&
+                                if (track_has_bits_q &&
                                     bit_offset_next >= track_bit_count_q)
                                     bit_offset_next = 17'd0;
                                 drive_bit_offset_q[load_drive_v] <= bit_offset_next;
@@ -1895,10 +1899,10 @@ module disk2_card (
                         automatic logic [13:0] length_next = length_tmp[13:0];
                         if (length_next > 14'(TRACK_STREAM_BYTES))
                             length_next = 14'(TRACK_STREAM_BYTES);
-                        if (length_next == 14'd0)
-                            track_length_q <= 14'd0;
-                        else
-                            track_length_q <= length_next;
+                        // Keep the reductions out of the sequencer enables.
+                        // Byte length takes 14 bits before saturation.
+                        track_length_q <= length_next;
+                        track_has_bytes_q <= |length_tmp[13:0];
                         prefetch_next_line_q <= 21'd0;
                         prefetch_valid_q <= '0;
                         prefetch_req_q <= 1'b0;
@@ -1923,6 +1927,8 @@ module disk2_card (
                         else
                             bit_count_next = bit_count_tmp[16:0];
                         track_bit_count_q <= bit_count_next;
+                        // Bit count saturates the full word at 65536.
+                        track_has_bits_q <= |bit_count_tmp;
                         woz_seam_recalc_q <= 1'b1;
                         woz_seam_arm_q <= 1'b0;
                         woz_cached_valid_q <= 1'b0;

@@ -29,6 +29,7 @@ module tb_smartport_reset;
         .rstn(rstn),
         .ab_read(ab_read),
         .apple_bus_visible(1'b1),
+        .apple_write_visible(1'b1),
         .overlay_bus_visible(1'b1),
         .sss(sss),
         .slot_assign(3'h7), .board_model(8'h10),

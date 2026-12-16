@@ -14,6 +14,7 @@ module tb_apple_machine_policy_latch;
     logic [7:0] decoded_slot_mask = 8'h00;
     logic machine_identity_legacy;
     logic machine_identity_iigs;
+    logic pad_identity_iigs;
     logic machine_is_iiplus;
     logic [7:0] physical_slot_allowed_mask;
     // This is the caller's direct physical-output isolation boundary. The
@@ -26,6 +27,8 @@ module tb_apple_machine_policy_latch;
     task automatic tick;
         @(posedge clk);
         #1;
+        if (pad_identity_iigs !== machine_identity_iigs)
+            $fatal(1, "IIgs pad and card permissions diverged");
         @(negedge clk);
     endtask
 

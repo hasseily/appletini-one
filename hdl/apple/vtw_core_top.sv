@@ -518,6 +518,8 @@ module vtw_core_top (
     logic acc_fast_wvalid_q;
     wire [9:0] acc_fast_wpage_q = acc_fast_map_q[9:0];
     wire acc_store_port, acc_fast_store;
+    wire acc_store_pending;
+    (* KEEP = "TRUE" *) wire cache_store_select;
 
     // Sample the CPU pins on the fabric edge between CPU clock edges.
     // Hold that request until the bus controller retires it. A reset or
@@ -1773,7 +1775,7 @@ module vtw_core_top (
         .byte_fill(cache_byte_fill),
         .byte_addr(cache_fill_addr), .word_fill_set(cache_fill_set),
         .word_data(shadow_a_rdata32), .byte_phys(ira_return_q ? ira_phys : xl_shadow_phys),
-        .snoop_select(shadow_a_en && shadow_a_we), .snoop_write(shadow_a_en && shadow_a_we),
+        .snoop_select(cache_store_select), .snoop_write(cache_store_select && !turbo_invalidate),
         .snoop_addr(acc_store_port ? acc_addr_q[15:0] : cycle_addr_q),
         .snoop_phys(shadow_write_addr),
         .snoop_data(shadow_wdata),
@@ -1797,13 +1799,14 @@ module vtw_core_top (
                      (turbo_write_valid_q && turbo_write_fast_q &&
                       turbo_write_tag_q == cycle_addr_q[15:8] &&
                       !overlay_capture_armed));
-    assign turbo_complete = (xstate_q == X_TURBO_DONE) && turbo_hit && pace_ok &&
-                            core_active && !turbo_invalidate && !arm_rw_flush_req;
+    wire turbo_pending = (xstate_q == X_TURBO_DONE) && turbo_hit && pace_ok &&
+                         core_active && !arm_rw_flush_req;
+    assign turbo_complete = turbo_pending && !turbo_invalidate;
     // In X_TURBO_DONE, every other core completion term is false.
     // Keep the same retirement guards in a local shadow-write cone.
-    assign turbo_shadow_write = turbo_complete && core_res_n &&
-                                !core_hold && d2_cache_time_ready &&
-                                !cycle_rw_q;
+    wire turbo_store_pending = turbo_pending && core_res_n && !core_hold &&
+                               d2_cache_time_ready && !cycle_rw_q;
+    assign turbo_shadow_write = turbo_store_pending && !turbo_invalidate;
     // A cached access is never a native Disk II bus cycle. Those use X_BUS.
 `ifndef SYNTHESIS
     always @(posedge clk) begin
@@ -1874,6 +1877,17 @@ module vtw_core_top (
     logic onee_bus_data_claimed_q;
     wire core_shadow_issue =
         (xstate_q == X_ROUTE) && xl_shadow_valid && core_res_n;
+
+    // Select the snoop port before the mapping comparison finishes. A
+    // hold blocks every tag, data and valid-bit fill in vtw_turbo_cache.
+    // Keep the late veto on both the snoop write and the actual RAM store.
+    assign cache_store_select = (core_shadow_issue && xl_is_write) ||
+                                turbo_store_pending || acc_store_pending;
+`ifndef SYNTHESIS
+    always @(posedge clk) if (rstn && !turbo_invalidate)
+        assert (cache_store_select === (shadow_a_en && shadow_a_we))
+            else $fatal(1, "Cache snoop differs from shadow RAM write");
+`endif
 
     /* No shadow traffic while the core is held: port B (ARM) owns the
      * memory, and a held core's outputs must not scribble on it. */
@@ -2209,16 +2223,18 @@ module vtw_core_top (
     // edge: shadow RAM, the cache snoop and the CPU all take it together.
     // Video, overlay and I/O pages have no fast mapping and keep their route.
     assign acc_store_port = !legacy_cpu_q && xstate_q == X_CAPTURE && !acc_rw_q;
-    wire acc_fast_store_ready = acc_store_port &&
+    wire acc_store_candidate = acc_store_port &&
         acc_request_valid && acc_active_q && acc_vda_q && !acc_vpa_q &&
         acc_fast_region_q && acc_addr_q[15:12] != 4'hC && acc_fast_stable_q &&
         acc_fast_wvalid_q && acc_fast_map_q[10] &&
         acc_fast_map_q[18:11] == acc_addr_q[15:8] &&
-        turbo_execute && core_active && !turbo_invalidate &&
+        turbo_execute && core_active &&
         !rw_flush_pending_q && !arm_rw_flush_req && !overlay_capture_armed &&
         !video_sync_active && !video_full_flush && !floating_scan_pending_q;
-    assign acc_fast_store = acc_fast_store_ready && retire_phase &&
-                            acc_can_resume && d2_cache_time_ready;
+    wire acc_fast_store_ready = acc_store_candidate && !turbo_invalidate;
+    assign acc_store_pending = acc_store_candidate && retire_phase &&
+                               acc_can_resume && d2_cache_time_ready;
+    assign acc_fast_store = acc_store_pending && !turbo_invalidate;
     wire acc_fast_ready = acc_fast_read;
     assign acc_fast_complete = acc_fast_ready && retire_phase;
     // The CPU may run from its own cache in TURBO. Dropping the permit

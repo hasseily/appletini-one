@@ -68,6 +68,21 @@ class FrontendMemoryTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "frontend stack"):
             audit_frontend_memory(symbols(stack=8192))
 
+    def test_neon_irq_stack(self):
+        linked = dict(addresses(), gic_irq_dispatch=0x120000,
+                      _IRQ_STACK_SIZE=4096, _irq_stack_end=0x05010000,
+                      __irq_stack=0x05011000)
+        self.audit_bytes(elf_fixture(linked))
+        for change in ({"_IRQ_STACK_SIZE": 1024, "__irq_stack": 0x05010400},
+                       {"__irq_stack": 0x05010400},
+                       {"_irq_stack_end": 0x05010004, "__irq_stack": 0x05011004},
+                       {"_irq_stack_end": 0x0500F000, "__irq_stack": 0x05010000}):
+            with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, "IRQ stack"):
+                self.audit_bytes(elf_fixture({**linked, **change}))
+        del linked["_irq_stack_end"]
+        with self.assertRaisesRegex(RuntimeError, "IRQ stack symbols"):
+            self.audit_bytes(elf_fixture(linked))
+
     def test_nominal_size_cannot_hide_smaller_linked_span(self):
         with self.assertRaisesRegex(RuntimeError, "frontend stack"):
             audit_frontend_memory(symbols(stack_span=8192))

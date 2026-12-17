@@ -267,6 +267,30 @@ XC7Z020-2 with +3.341 ns setup slack and +0.098 ns hold slack on internal
 paths. This test omits top-level routing and clock skew. Full-design
 timing and physical display checks remain separate.
 
+## Vertical bands in SD Card Remote Mounting
+
+On F1.4.0dev35 the live 1920x1080 framebuffer at `$3E000000` contained
+eight-pixel stripes starting on row 146. The repeating 32-bit words
+matched USB string descriptor requests. For example, the last pattern
+was `$80 $06 $0302 $0409`. The scanout underrun counter stayed at 54,344
+across 2,700 frames. The card reported zero AXI read errors and zero
+USB storage failures during the check.
+
+The menu fill kept its color in NEON registers d16 and d17. A USB setup
+interrupt reused those registers to record the four request fields.
+The BSP saved only integer registers, so the fill continued with the
+USB values. Remote mounting leaves the same picture on screen until a
+redraw. The bands can last through a copy even if they start at USB
+enumeration.
+
+The frontend now saves d0 through d31 and FPSCR around the interrupt
+dispatcher. The IRQ stack grows from 1 KiB to 4 KiB. With pyelftools and
+Unicorn, run `python scripts/test_frontend_irq_context.py frontend.elf`
+to interrupt a fill in the linked ARM code. Add `--expect-corruption`
+for the dev35 comparison. For a hardware check, enter remote mounting
+several times, let the host enumerate and inspect the screen before and
+during a copy. Eject the disk on the host before exiting the menu.
+
 ## ONE//e legacy flicker on F1.3.9
 
 With ONE//e in NTSC and the legacy picture visible at 1920×1080, the 1 MiB

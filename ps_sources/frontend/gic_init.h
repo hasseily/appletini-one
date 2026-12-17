@@ -16,6 +16,9 @@
  * non-zero on error. Idempotent: subsequent calls are no-ops. */
 int gic_init(void);
 
+/* Both shared and legacy USB setup must preserve the interrupted NEON state. */
+void gic_register_irq_handler(XScuGic *gic);
+
 /* Accessor for the shared XScuGic instance. Returns NULL if gic_init()
  * has not yet succeeded. */
 XScuGic *gic_get(void);

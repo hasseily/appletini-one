@@ -745,6 +745,8 @@ static const char *config_menu_video_pixel_mask_config(uint8_t mode)
         return "SHADOW";
     case APPLETINI_VIDEO_PIXEL_MASK_LCD:
         return "LCD";
+    case APPLETINI_VIDEO_PIXEL_MASK_DOT:
+        return "DOT";
     default:
         return "OFF";
     }
@@ -761,6 +763,9 @@ static uint8_t config_menu_video_pixel_mask_text(const char *value)
         }
         if (config_menu_str_ieq(value, "lcd") != 0U) {
             return APPLETINI_VIDEO_PIXEL_MASK_LCD;
+        }
+        if (config_menu_str_ieq(value, "dot") != 0U) {
+            return APPLETINI_VIDEO_PIXEL_MASK_DOT;
         }
     }
     return APPLETINI_VIDEO_PIXEL_MASK_OFF;

@@ -565,13 +565,15 @@ int main(void)
     assert(m.video_dot_bleed==APPLETINI_VIDEO_DOT_BLEED_LIGHT);
     printf("PASS: %u restored filter migration/load/save/reload cases and original defaults\n",migration_cases);
 
-    const char *mask_tokens[]={"OFF","APERTURE","SHADOW","LCD"};
+    const char *mask_tokens[]={"OFF","APERTURE","SHADOW","LCD","DOT"};
     unsigned mask_cases=0;
-    for (unsigned mode=0;mode<4;++mode) {
+    assert(APPLETINI_VIDEO_PIXEL_MASK_COUNT==5);
+    assert(!strcmp(appletini_video_pixel_mask_name(4),"Dot Mask"));
+    for (unsigned mode=0;mode<5;++mode) {
         assert(config_menu_video_pixel_mask_text(mask_tokens[mode])==mode);
         assert(strcmp(config_menu_video_pixel_mask_config(mode),mask_tokens[mode])==0);
         m.video_pixel_mask=mode;
-        config_menu_cycle_video_pixel_mask(&m,1); assert(m.video_pixel_mask==(mode+1)%4);
+        config_menu_cycle_video_pixel_mask(&m,1); assert(m.video_pixel_mask==(mode+1)%5);
         config_menu_cycle_video_pixel_mask(&m,-1); assert(m.video_pixel_mask==mode);
     }
     assert(config_menu_video_pixel_mask_text(NULL)==0);
@@ -580,10 +582,10 @@ int main(void)
     uint8_t runtime_mask=255;
     void *saved_context=m.platform.ctx;
     m.platform.ctx=&runtime_mask; m.platform.set_video_pixel_mask=set_pixel_mask;
-    for (unsigned mode=0;mode<5;++mode) {
-        m.video_pixel_mask=mode<4 ? mode : 255;
+    for (unsigned mode=0;mode<6;++mode) {
+        m.video_pixel_mask=mode<5 ? mode : 255;
         config_menu_apply_video_pixel_mask(&m);
-        assert(runtime_mask==(mode<4 ? mode : 0));
+        assert(runtime_mask==(mode<5 ? mode : 0));
     }
     m.platform.ctx=saved_context; m.platform.set_video_pixel_mask=NULL;
     for (unsigned loader=0;loader<3;++loader) {
@@ -629,7 +631,7 @@ int main(void)
     assert(m.video_tone.black_level==0 && m.video_tone.brightness==100 &&
            m.video_tone.contrast==200 && m.video_tone.gamma==100);
     puts("PASS: picture settings load, profile round trip, missing/invalid defaults, endpoints and Return");
-    for (int mask=-2;mask<4;++mask)
+    for (int mask=-2;mask<5;++mask)
     for (unsigned horizontal=0;horizontal<4;++horizontal)
     for (unsigned vertical=0;vertical<4;++vertical)
     for (unsigned loader=0;loader<3;++loader) {
@@ -707,7 +709,7 @@ int main(void)
             if (!mono && focus==CONFIG_VIDEO_ITEM_DOT_BLEED) continue;
             m.item_focus=focus; rendered_focus=0; resolution_visible=0; multiplier_visible=0;
             m.video_blur_strength=focus&3U;
-            m.video_pixel_mask=focus&3U;
+            m.video_pixel_mask=focus%5U;
             m.video_output_mono=mono;
             cmui_compact_begin();
             config_menu_draw_video(fb,&m,0,0,1480);
@@ -845,7 +847,7 @@ int main(void)
                 choice==3 ? CONFIG_VIDEO_ITEM_GAMMA : choice==4 ? CONFIG_VIDEO_ITEM_BLACK_LEVEL : CONFIG_VIDEO_ITEM_BLUR;
             m.video_tone=choice==4 ? (video_tone_t){45,130,50,-10} : VIDEO_TONE_DEFAULT;
             m.video_blur_strength=3;
-            m.video_pixel_mask=APPLETINI_VIDEO_PIXEL_MASK_APERTURE;
+            m.video_pixel_mask=APPLETINI_VIDEO_PIXEL_MASK_DOT;
             const char **preview_help=choice==1 ? variant_help : choice==2 ? mask_help :
                 choice==3 ? gamma_help : choice==4 ? black_help : blur_help;
             const unsigned preview_lines=choice==1 ? 6 : choice==2 ? 5 : choice>=3 ? 3 : 4;

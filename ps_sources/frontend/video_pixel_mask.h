@@ -9,9 +9,10 @@ enum {
     APPLETINI_VIDEO_PIXEL_MASK_APERTURE,
     APPLETINI_VIDEO_PIXEL_MASK_SHADOW,
     APPLETINI_VIDEO_PIXEL_MASK_LCD,
+    APPLETINI_VIDEO_PIXEL_MASK_DOT,
     APPLETINI_VIDEO_PIXEL_MASK_COUNT
 };
-#define APPLETINI_VIDEO_PIXEL_MASK_MAX 3U
+#define APPLETINI_VIDEO_PIXEL_MASK_MAX (APPLETINI_VIDEO_PIXEL_MASK_COUNT - 1U)
 #define VIDEO_PIXEL_MASK_EXCLUSIONS 8U
 
 typedef struct {
@@ -36,7 +37,7 @@ static inline uint8_t appletini_video_pixel_mask_clamp(uint8_t mode)
 
 static inline const char *appletini_video_pixel_mask_name(uint8_t mode)
 {
-    static const char *const names[] = {"Off", "Aperture grille", "Shadow mask", "LCD grid"};
+    static const char *const names[] = {"Off", "Aperture grille", "Shadow mask", "LCD grid", "Dot Mask"};
     return names[appletini_video_pixel_mask_clamp(mode)];
 }
 
@@ -66,7 +67,8 @@ static inline int video_pixel_mask_clip_rect(video_pixel_mask_rect_t *r,
 static inline uint16_t video_pixel_mask_rgb565(uint16_t pixel, uint8_t mode,
                                                unsigned x, unsigned y)
 {
-    if (mode == APPLETINI_VIDEO_PIXEL_MASK_OFF || mode >= APPLETINI_VIDEO_PIXEL_MASK_COUNT)
+    /* Dot Mask already lives in the framebuffer. Replay only FPGA modes. */
+    if (mode == APPLETINI_VIDEO_PIXEL_MASK_OFF || mode > APPLETINI_VIDEO_PIXEL_MASK_LCD)
         return pixel;
     unsigned r = pixel >> 11, g = (pixel >> 5) & 63U, b = pixel & 31U;
     r = (r << 3) | (r >> 2);

@@ -48,6 +48,7 @@
 #include "compositor_layout.h"
 #include "display_modes.h"
 #include "scanlines.h"
+#include "video_dot_mask.h"
 #include "linear_text_overlay.h"
 #include "pc_transporter_machine.h"
 #include "pc_transporter_regs.h"
@@ -201,6 +202,11 @@ static uint32_t s_effect_settled_seq[COMP_APPLE_SHR_HEIGHT];
 static uint32_t s_effect_row[EFFECT_HISTORY_STRIDE]
     __attribute__((aligned(32)));
 static uint16_t s_effect_2x_row[EFFECT_HISTORY_STRIDE * 2U]
+    __attribute__((aligned(32)));
+static video_dot_mask_t s_dot_full, s_dot_scan;
+static const video_dot_mask_t *s_dots;
+static int s_dot_origin_x;
+static uint16_t s_dot_rows[2][EFFECT_HISTORY_STRIDE * 2U]
     __attribute__((aligned(32)));
 
 /* Claimed-frame mono span. The optional colored border stays on the RGB
@@ -869,12 +875,65 @@ static void blit_apple_scaled_serviced(uint16_t *fb, int dst_x, int dst_y,
     }
 }
 
+/* Repeat a shaded pair across a solid border or blank scanline. The pair
+ * starts at x before clipping, so a clipped edge keeps its phase. */
+static void dot_fill_row(uint16_t *fb, int x, int y, int width, uint32_t pair)
+{
+    if (y < 0 || y >= FB16_HEIGHT || x >= FB16_WIDTH) return;
+    if (x < 0) {
+        if (x & 1) pair = (pair << 16) | (pair >> 16);
+        width += x;
+        x = 0;
+    }
+    if (width > FB16_WIDTH - x) width = FB16_WIDTH - x;
+    uint16_t *dst = fb + y * FB16_WIDTH + x;
+#if defined(__ARM_NEON)
+    const uint16x8_t p = vreinterpretq_u16_u32(vdupq_n_u32(pair));
+    for (; width >= 8; width -= 8, dst += 8) vst1q_u16(dst, p);
+#endif
+    for (; width >= 2; width -= 2, dst += 2) memcpy(dst, &pair, sizeof(pair));
+    if (width == 1) *dst = (uint16_t)pair;
+}
+
+/* Work in cached rows and write uncached DDR only once. A 192-line frame
+ * repeats the tile twice vertically. Weave and SHR use it once. */
+static void dot_store_row(uint16_t *fb, int x, int y, int width,
+                          uint8_t scale_y, uint8_t scanline_mode)
+{
+    const video_dot_mask_t *table = scale_y == 2 && scanline_mode ? &s_dot_scan : s_dots;
+    for (int i = 0; i < width; ++i) {
+        const uint16_t a = s_effect_2x_row[2*i], b = s_effect_2x_row[2*i+1];
+        uint64_t tile = video_dot_mask_tile(table, a);
+        if (a != b) {
+            /* Dot bleed can give the two columns different colors. */
+            const uint64_t left = UINT64_C(0x0000ffff0000ffff);
+            tile = (tile & left) | (video_dot_mask_tile(table, b) & ~left);
+        }
+        const uint32_t top = (uint32_t)tile, bottom = (uint32_t)(tile >> 32);
+        memcpy(&s_dot_rows[0][2*i], &top, sizeof(top));
+        memcpy(&s_dot_rows[1][2*i], &bottom, sizeof(bottom));
+    }
+    for (unsigned phase = 0; phase < scale_y; ++phase) {
+        if (scale_y == 4 && !appletini_scanlines_keep_quarters(phase, scale_y, scanline_mode)) {
+            /* Black can have a nonzero tone after brightness or black lift. */
+            const uint64_t black = video_dot_mask_tile(s_dots, 0);
+            dot_fill_row(fb, x, y + (int)phase, width * 2, (uint32_t)(black >> (32 * (phase & 1))));
+        } else {
+            fb16_copy_row(fb, x, y + (int)phase, s_dot_rows[phase & 1], width * 2, 0);
+        }
+    }
+}
+
 /* Dot bleed shapes two horizontal samples. At 1x, average their RGB565
  * channels before storing the row so the spot's brightness stays balanced. */
 static void effect_store_row(uint16_t *fb, int x, int y, int width,
                                uint8_t scale_x, uint8_t scale_y,
                                uint8_t scanline_mode)
 {
+    if (s_dots) {
+        dot_store_row(fb, x, y, width, scale_y, scanline_mode);
+        return;
+    }
     if (scale_x == 1U) {
         for (int i = 0; i < width; ++i) {
             const uint16_t a = s_effect_2x_row[2 * i];
@@ -967,7 +1026,7 @@ static void blit_apple_effects_scaled(uint16_t *fb,
     glow = appletini_video_glow_clamp(glow);
     if (strength == APPLETINI_VIDEO_GHOSTING_OFF &&
         blur == APPLETINI_VIDEO_BLUR_OFF &&
-        glow == APPLETINI_VIDEO_GLOW_OFF && s_mono_width == 0) {
+        glow == APPLETINI_VIDEO_GLOW_OFF && s_mono_width == 0 && !s_dots) {
         return;
     }
 
@@ -1178,7 +1237,7 @@ static inline int compositor_apple_effects_active(void)
     return (s_video_ghosting_strength != APPLETINI_VIDEO_GHOSTING_OFF) ||
            (s_video_blur_strength != APPLETINI_VIDEO_BLUR_OFF) ||
            (s_video_glow_strength != APPLETINI_VIDEO_GLOW_OFF) ||
-           s_mono_width != 0;
+           s_mono_width != 0 || s_dots != NULL;
 }
 
 /* ---------- Slot picking ---------- */
@@ -1227,6 +1286,21 @@ static void fill_border_rect(uint16_t *fb,
 {
     vertical_scale = (vertical_scale >= 4U) ? 4U :
                      (vertical_scale >= 2U) ? 2U : 1U;
+    if (s_dots) {
+        if (w <= 0 || h <= 0) return;
+        /* Align with the picture even when Flood starts at screen zero. */
+        const unsigned start = (unsigned)(x - s_dot_origin_x) & 1U;
+        for (int row = 0; row < h; ++row) {
+            unsigned phase = (unsigned)(y + row - phase_origin_y) & (vertical_scale - 1U);
+            uint16_t p = fb16_attenuate(color,
+                appletini_scanlines_keep_quarters(phase, vertical_scale, scanline_mode));
+            uint64_t tile = video_dot_mask_tile(s_dots, p);
+            uint32_t pair = (uint32_t)(tile >> (32 * (phase & 1U)));
+            if (start) pair = (pair >> 16) | (pair << 16);
+            dot_fill_row(fb, x, y + row, w, pair);
+        }
+        return;
+    }
     if (scanline_mode == APPLETINI_SCANLINES_OFF) {
         fb16_fill_rect(fb, x, y, w, h, color);
         return;
@@ -1358,6 +1432,7 @@ static comp_viewport_t apple_picture_viewport(uint32_t mode)
 
 static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
 {
+    s_dots = NULL;
     /* The frame was claimed before the background callback, so its
      * cleanup and this blit use the same display mode. */
     if (slot >= COMP_APPLE_SLOT_COUNT) {
@@ -1367,6 +1442,15 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
     const int native_gs = display_mode == APPLE_FB_DISPLAY_MODE_GS;
     const comp_viewport_t view = apple_picture_viewport(display_mode);
     const uint8_t scale = view.scale;
+    if (s_video_pixel_mask == APPLETINI_VIDEO_PIXEL_MASK_DOT && scale == 2U) {
+        const video_tone_lut_t *tone = s_video_tone.gamma ? &s_tone_lut : NULL;
+        s_dot_origin_x = view.x;
+        video_dot_mask_build(&s_dot_full, tone, 4U);
+        if (s_scanlines_mode)
+            video_dot_mask_build(&s_dot_scan, tone,
+                appletini_scanlines_keep_quarters(1, 2, s_scanlines_mode));
+        s_dots = &s_dot_full;
+    }
     const uint8_t border_index = apple_fb_reader_border_color();
     const uint32_t border_color = native_gs ? apple_video_iigs_border_bgra(border_index) :
                                              apple_video_legacy_border_bgra(border_index);
@@ -1693,12 +1777,13 @@ static void draw_supersprite_overlay(uint16_t *fb)
                 continue;  /* black => transparent, keep Apple pixel */
             }
             const uint16_t p565 = fb16_from_bgra32(p);
+            const uint64_t tile = s_dots ? video_dot_mask_tile(s_dots, p565) : 0;
             const int ox0 = view->x + (sx * view->width) / SS_VDP_WIDTH;
             const int ox1 = view->x + ((sx + 1) * view->width) / SS_VDP_WIDTH;
             for (int oy = oy0; oy < oy1; ++oy) {
                 uint16_t *drow = fb + oy * FB16_WIDTH;
                 for (int ox = ox0; ox < ox1; ++ox) {
-                    drow[ox] = p565;
+                    drow[ox] = s_dots ? video_dot_mask_sample(tile, ox - view->x, oy - view->y) : p565;
                 }
             }
         }
@@ -2179,7 +2264,9 @@ int compositor_tick(void)
     s_writer_idx = pick_safe_slot(latched, s_published_idx);
 
     memset(&s_pixel_mask[s_writer_idx], 0, sizeof(s_pixel_mask[s_writer_idx]));
-    s_pixel_mask[s_writer_idx].mode = s_pixel_mask_supported ? s_video_pixel_mask : 0U;
+    /* The FPGA only takes modes 0..3. Dot Mask lives in the Apple blit. */
+    if (s_pixel_mask_supported && s_video_pixel_mask != APPLETINI_VIDEO_PIXEL_MASK_DOT)
+        s_pixel_mask[s_writer_idx].mode = s_video_pixel_mask;
     if (s_tone_supported) s_pixel_mask[s_writer_idx].tone = s_video_tone;
     s_pixel_mask_collecting = 1U;
 
@@ -2221,20 +2308,20 @@ int compositor_tick(void)
         /* The boot and config screens own the picture, but frame-edge
          * commands must still complete while they are open. */
         linear_text_overlay_draw(NULL,
-            g_compositor_last_apple_mode == APPLE_FB_DISPLAY_MODE_SHR);
+            g_compositor_last_apple_mode == APPLE_FB_DISPLAY_MODE_SHR, NULL);
     } else {
         XTime_GetTime(&apple_start);
         if (pc_transporter_picture_active) {
             draw_pc_transporter_picture(fb, &pc_transporter_picture);
             s_composited_apple_seq = apple_seq;
             linear_text_overlay_draw(NULL,
-                g_compositor_last_apple_mode == APPLE_FB_DISPLAY_MODE_SHR);
+                g_compositor_last_apple_mode == APPLE_FB_DISPLAY_MODE_SHR, NULL);
         } else {
             apple_drawn = draw_apple_subwindow(fb, apple_slot);
             draw_supersprite_overlay(fb);
             linear_text_overlay_draw(
                 g_compositor_last_apple_mode == APPLE_FB_DISPLAY_MODE_GS ? NULL : fb,
-                g_compositor_last_apple_mode == APPLE_FB_DISPLAY_MODE_SHR);
+                g_compositor_last_apple_mode == APPLE_FB_DISPLAY_MODE_SHR, s_dots);
         }
         XTime_GetTime(&apple_end);
     }
@@ -2257,6 +2344,9 @@ int compositor_tick(void)
         s_picture_rect[s_writer_idx].height = s_border_enabled ? view.border_height : view.height;
         s_picture_rect[s_writer_idx].valid = 1;
         video_pixel_mask_frame_t *mask = &s_pixel_mask[s_writer_idx];
+        /* The software tiles already include tone. Neither the FPGA nor
+         * full output PNGs should process them a second time. */
+        if (s_dots) mask->tone = (video_tone_t){0};
         (void)video_pixel_mask_clip_rect(&mask->viewport,
             s_picture_rect[s_writer_idx].x, s_picture_rect[s_writer_idx].y,
             s_picture_rect[s_writer_idx].width, s_picture_rect[s_writer_idx].height,

@@ -32,6 +32,7 @@ def main():
     apple_drawing = compositor[compositor.index("static int draw_apple_subwindow"):
                                compositor.index("/* ---------- PC Transporter picture")]
     tick = compositor[compositor.index("int compositor_tick(void)"):]
+    begin_picture = tick[tick.index("    memset(&s_pixel_mask[s_writer_idx]"):tick.index("    s_pixel_mask_collecting = 1U;")]
     finish_picture = tick[tick.index("    if (apple_drawn) {"):tick.index("    s_pixel_mask_collecting = 0U;")]
     size_api = compositor[compositor.index("void compositor_set_size_multiplier"):
                           compositor.index("void compositor_init")]
@@ -52,6 +53,7 @@ def main():
 #include "video_glow.h"
 #include "video_ghosting.h"
 #include "video_pixel_mask.h"
+#include "video_dot_mask.h"
 #include "scanlines.h"
 #include "linear_text_overlay.h"
 #include "linear_text_overlay_font.h"
@@ -59,6 +61,9 @@ def main():
 static int smartport_service_has_pending(void) { return 0; }
 static void smartport_service_poll(void) {}
 static uint8_t s_video_dot_bleed = APPLETINI_VIDEO_DOT_BLEED_LIGHT;
+static uint8_t s_video_pixel_mask;
+static video_tone_t s_video_tone;
+static video_tone_lut_t s_tone_lut;
 static uint8_t s_force_full_refresh;
 static uint8_t s_border_enabled, s_border_flood, s_scanlines_mode;
 static uint8_t s_video_ghosting_strength, s_video_blur_strength, s_video_glow_strength;
@@ -85,12 +90,16 @@ uint32_t apple_fb_reader_claimed_seq(void) { return test_claimed_seq; }
 uint32_t apple_fb_reader_format_detail(void) { return test_format_detail; }
 uint8_t apple_fb_reader_border_color(void) { return test_border_color; }
 const uint32_t *apple_fb_reader_override_frame(void) { return NULL; }
-static int compositor_apple_effects_active(void) { return s_video_ghosting_strength != 0 || s_video_blur_strength != 0 || s_video_glow_strength != 0 || s_mono_width != 0; }
+''' + compositor[compositor.index("static inline int compositor_apple_effects_active"):compositor.index("/* ---------- Slot picking")] + r'''
 static void draw_format_badge(uint16_t *fb, int x, int y, int w) {
     (void)fb; badge_x = x; badge_y = y; badge_width = w;
 }
 ''' + apple_drawing + r'''
 static video_pixel_mask_frame_t s_pixel_mask[1];
+static void begin_picture(void) {
+    const unsigned s_writer_idx = 0, s_pixel_mask_supported = 1, s_tone_supported = 1;
+''' + begin_picture + r'''
+}
 static struct { int x, y, width, height, valid; } s_picture_rect[1];
 static uint32_t g_compositor_apple_frames_drawn, s_composited_apple_seq;
 static void finish_picture(int apple_drawn) {
@@ -259,7 +268,7 @@ static void check_overlay(int shr) {
     s_active.origin_y = 7;
     s_active.scale = 0x12;
     reset_output();
-    linear_text_overlay_draw(fb, shr);
+    linear_text_overlay_draw(fb, shr, NULL);
     check_guards();
     for (int y = 0; y < canvas_h; ++y)
         memcpy(overlay_reference + y * canvas_w,
@@ -269,7 +278,7 @@ static void check_overlay(int shr) {
     CHECK(fb16_set_size(width, height));
     v = shr ? comp_shr_viewport : comp_legacy_viewport;
     reset_output();
-    linear_text_overlay_draw(fb, shr);
+    linear_text_overlay_draw(fb, shr, NULL);
     check_guards();
     for (int y = 0; y < FB16_HEIGHT; ++y) {
         for (int x = 0; x < FB16_WIDTH; ++x) {
@@ -506,6 +515,91 @@ static void check_flood_effects(void) {
     }
     puts("PASS Flood and border CRT pixels, 45%/130%/0.50, fixed mask origin, overlays and crop in five Apple layouts");
 }
+/* Independent RGB565 model of the 2x Apple-dot preview. */
+static uint16_t dot_expected(uint16_t pixel, int x, int y) {
+    const unsigned shift[] = {0, 5, 11}, bits[] = {5, 6, 5};
+    const unsigned amount[] = {0, 6, 4, 8};
+    unsigned out = 0;
+    for (unsigned c = 0; c < 3; ++c) {
+        unsigned v = pixel >> shift[c] & ((1U << bits[c]) - 1);
+        v = c == 1 ? (v << 2) | (v >> 4) : (v << 3) | (v >> 2);
+        v -= v * amount[(x & 1) + 2*(y & 1)] / 32;
+        out |= (v >> (8 - bits[c])) << shift[c];
+    }
+    return (uint16_t)out;
+}
+static void check_dot_mask(void) {
+    const video_tone_t tone = {15, 120, 85, 6};
+    video_tone_build(&s_tone_lut, tone);
+    for (unsigned keep = 1; keep <= 4; ++keep) {
+        video_dot_mask_t table;
+        video_dot_mask_build(&table, NULL, keep);
+        for (unsigned p = 0; p < 65536; ++p) {
+            const uint64_t tile = video_dot_mask_tile(&table, p);
+            for (unsigned i = 0; i < 4; ++i) {
+                uint16_t q = fb16_attenuate(p, i < 2 ? 4 : keep);
+                CHECK(video_dot_mask_sample(tile, i, i/2) == dot_expected(q, i, i/2));
+            }
+        }
+    }
+    uint16_t *plain = malloc(FB16_MAX_WIDTH * FB16_MAX_HEIGHT * sizeof(*fb));
+    CHECK(plain != NULL);
+    for (unsigned i = 0; i < sizeof(test_apple)/sizeof(*test_apple); ++i)
+        test_apple[i] = 0xff000000U | (i * 87159U & 0xffffffU);
+    test_apple_slots[0] = (uintptr_t)test_apple;
+    test_claimed_seq = 0;
+    s_format_badge_enabled = 0;
+    s_video_dot_bleed = APPLETINI_VIDEO_DOT_BLEED_LIGHT;
+    for (unsigned n = 0; n < 20; ++n) {
+        const int w = n < 16 ? 1920 : n == 16 ? 1200 : n == 17 ? 1680 : 1024;
+        const int h = n < 16 ? 1080 : n == 16 ? 800 : n == 17 ? 1050 : 768;
+        CHECK(comp_layout_set_output_size(w, h) && fb16_set_size(w, h));
+        test_display_mode = n % 4;
+        const comp_viewport_t v = apple_picture_viewport(test_display_mode);
+        test_format_detail = n == 8 ? APPLE_FB_FORMAT_MONO_ENABLE : 0;
+        s_border_enabled = n >= 4;
+        s_border_flood = n >= 8;
+        s_scanlines_mode = n/4 % 4;
+        s_video_ghosting_strength = s_video_blur_strength = s_video_glow_strength =
+            n >= 8 && n < 12 ? 1 : 0;
+        s_video_tone = n < 4 ? (video_tone_t){0} : tone;
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            s_video_pixel_mask = pass ? APPLETINI_VIDEO_PIXEL_MASK_DOT : 0;
+            effect_clear_history();
+            reset_output();
+            begin_picture();
+            CHECK(draw_apple_subwindow(fb, 0));
+            if (test_display_mode != APPLE_FB_DISPLAY_MODE_GS)
+                linear_text_overlay_draw(fb, test_display_mode == APPLE_FB_DISPLAY_MODE_SHR, s_dots);
+            finish_picture(1);
+            check_guards();
+            CHECK(s_pixel_mask[0].mode == APPLETINI_VIDEO_PIXEL_MASK_OFF);
+            if (!pass) {
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x)
+                        plain[y*w+x] = video_pixel_mask_frame_rgb565(&s_pixel_mask[0],
+                            &s_tone_lut, fb[y*w+x], x, y);
+                continue;
+            }
+            CHECK(!!s_dots == (v.scale == 2));
+            CHECK(s_pixel_mask[0].tone.gamma == (v.scale == 2 ? 0 : s_video_tone.gamma));
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    uint16_t want = plain[y*w+x];
+                    if (v.scale == 2 && video_pixel_mask_contains(&s_pixel_mask[0].viewport,x,y))
+                        want = dot_expected(want, x-v.x, y-v.y);
+                    uint16_t got = video_pixel_mask_frame_rgb565(&s_pixel_mask[0], &s_tone_lut,
+                                                               fb[y*w+x], x, y);
+                    if (got != want)
+                        fprintf(stderr, "Dot Mask case %u (%d,%d): %04x expected %04x\n",n,x,y,got,want);
+                    CHECK(got == want);
+                }
+            }
+        }
+    }
+    free(plain);
+    puts("PASS Dot Mask: every RGB565 code, 20 full frames, tone, scanlines, effects, clipping, overlays, screenshots and 1x bypass");
+}
 int main(void) {
     /* Explicit catalog expectations catch ID or mode-list drift. */
     static const int expected[][4] = {
@@ -581,6 +675,7 @@ int main(void) {
     CHECK(ticks_to_us(7000001ULL) == 21000U);
     check_settled_rows();
     check_small_effects();
+    check_dot_mask();
     puts("PASS clipped 1x RGB/mono output with every blur/glow combination");
     free(storage);
     return 0;

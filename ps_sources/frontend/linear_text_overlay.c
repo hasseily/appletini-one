@@ -8,6 +8,7 @@
 #include "../lib/common.h"
 #include "compositor_layout.h"
 #include "linear_text_overlay_font.h"
+#include "video_dot_mask.h"
 
 #define RGB565_CONST(r, g, b) \
     (uint16_t)((((uint16_t)(r) >> 3) << 11) | \
@@ -162,7 +163,8 @@ static const uint8_t *glyph_for(uint8_t value,
            linear_text_overlay_cp437_font_8x14[value];
 }
 
-void linear_text_overlay_draw(uint16_t *framebuffer, uint8_t shr_canvas)
+void linear_text_overlay_draw(uint16_t *framebuffer, uint8_t shr_canvas,
+                              const video_dot_mask_t *dots)
 {
     const volatile uint8_t *cells;
     uint32_t cursor;
@@ -214,6 +216,11 @@ void linear_text_overlay_draw(uint16_t *framebuffer, uint8_t shr_canvas)
     cursor_y = (uint8_t)((cursor >> 8) & 0xFFU);
     cursor_ctrl = (uint8_t)((cursor >> 16) & 0xFFU);
     blink_on = blink_phase_on();
+    uint64_t tiles[16];
+    if (dots) {
+        for (unsigned i = 0; i < 16; ++i)
+            tiles[i] = video_dot_mask_tile(dots, s_vga_palette[i]);
+    }
 
     for (uint32_t row = 0U; row < s_active.rows; ++row) {
         const uint32_t cell_y = (uint32_t)s_active.origin_y +
@@ -304,12 +311,11 @@ void linear_text_overlay_draw(uint16_t *framebuffer, uint8_t shr_canvas)
                                 (output_scale == 1U && (canvas_x & 1U) != 0U)) {
                                 continue;
                             }
-                            if (set != 0U) {
-                                dst[canvas_x * output_scale / 2U] = s_vga_palette[fg];
-                            } else if ((s_active.config &
-                                       LTO_CONFIG_TRANSPARENT) == 0U) {
-                                dst[canvas_x * output_scale / 2U] = s_vga_palette[bg];
-                            }
+                            if (!set && (s_active.config & LTO_CONFIG_TRANSPARENT)) continue;
+                            const uint8_t color = set ? fg : bg;
+                            dst[canvas_x * output_scale / 2U] = dots ?
+                                video_dot_mask_sample(tiles[color], canvas_x, canvas_y) :
+                                s_vga_palette[color];
                         }
                     }
                 }

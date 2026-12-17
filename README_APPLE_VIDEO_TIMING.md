@@ -281,6 +281,27 @@ frame-counter bits met their crossing bounds. This check omits top-level
 routing and clock skew. Full-design timing and physical display checks
 remain separate.
 
+### Dot Mask
+
+F1.4.0dev39 adds **Dot Mask** after LCD grid in **Video → Pixel mask**.
+Profiles store `video.pixel_mask=DOT`. At 2×, including Max when it fits,
+the ARM draws each 560×384 Apple dot as a 2×2 tile. The top row retains
+100% and 81.25% of the channel values. The bottom row retains 87.5%
+and 75%. This gives the dot a slightly taller appearance. At 1× the
+picture has no spare pixels for gaps, so the ARM skips the mask.
+SHR and native IIgs video use their own picture size and scale.
+
+The ARM applies scanlines, tone and shading in that order while writing
+the picture and border. Flood keeps the same pattern through the screen
+edges. The FPGA and full output screenshots skip the already applied
+effects. Raw Apple screenshots keep their source pixels. The other three
+masks still use the dev38 FPGA path.
+
+Run `python scripts/test_display_scaling.py` to check the four samples
+for every RGB565 input and compare the result against 20 unmasked frames
+with the same tone, scanlines and overlays. At 1080p with 2× legacy
+video, the active 1120×768 area contains 560×384 tiles.
+
 ## Vertical bands in SD Card Remote Mounting
 
 On F1.4.0dev35 the live 1920x1080 framebuffer at `$3E000000` contained

@@ -28,12 +28,13 @@ def check_claim_order(compositor):
     source = re.sub(r"/\*.*?\*/|//[^\n]*", "", compositor, flags=re.DOTALL)
     tick = function(source, "compositor_tick")
     draw = function(source, "draw_apple_subwindow")
-    claims = list(re.finditer(r"\bapple_fb_reader_claim\s*\(", tick))
+    claim_call = re.compile(r"\bapple_fb_reader_claim\s*\(")
+    claims = list(claim_call.finditer(tick))
     assert len(claims) == 1, "each compositor pass must claim the Apple frame once"
     base = tick.index("COMPOSITOR_UI_PHASE_BASE")
     callback = tick.rfind("s_ui_draw(", 0, base)
     assert callback >= 0 and claims[0].start() < callback, "claim must precede BASE callback"
-    assert "apple_fb_reader_claim" not in draw, "Apple blit must use the frame claimed before BASE"
+    assert not claim_call.search(draw), "Apple blit must use the frame claimed before BASE"
     assignment = re.search(r"\b(\w+)\s*=\s*apple_fb_reader_claim\s*\(\s*\)", tick)
     assert assignment and re.search(
         r"draw_apple_subwindow\s*\(\s*fb\s*,\s*" + assignment[1] + r"\s*\)", tick

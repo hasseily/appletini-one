@@ -299,6 +299,14 @@ int main(void)
     pixel_mask_stage(0);
     assert(registers[FB_MASK_BANK_REG(0,1)]==(0x110U | (2U<<12) | (5U<<16)));
     assert(writes==stable+20 && tone_count[0]==64);
+    /* 1080p, 2x, Flood, border at (344,92). Bit 11 must stay clear. */
+    s_pixel_mask[2].viewport=(video_pixel_mask_rect_t){0,1920,0,1080};
+    s_pixel_mask[2].mode=APPLETINI_VIDEO_PIXEL_MASK_APERTURE;
+    s_pixel_mask[2].phase_x=1;
+    s_pixel_mask[2].phase_y=4;
+    pixel_mask_stage(2);
+    assert(registers[FB_MASK_BANK_REG(2,1)]==0x00041511U);
+    assert(writes==stable+40 && tone_count[2]==64);
     /* Changing only black level must refresh the table once per output slot. */
     compositor_set_video_tone((video_tone_t){0,100,200,10});
     for(unsigned slot=0;slot<3;slot++) {

@@ -146,11 +146,13 @@ static uint32_t ticks_to_us(XTime ticks)
 {
     uint64_t us;
 
-    if (ticks == 0U || COUNTS_PER_SECOND == 0U) {
+    /* The BSP can define COUNTS_PER_SECOND as cpu_clock / 2. */
+    const uint64_t frequency = (uint64_t)(COUNTS_PER_SECOND);
+    if (ticks == 0U || frequency == 0U) {
         return 0U;
     }
 
-    us = ((uint64_t)ticks * 1000000ULL) / (uint64_t)COUNTS_PER_SECOND;
+    us = ((uint64_t)ticks * 1000000ULL) / frequency;
     return (us > UINT32_MAX) ? UINT32_MAX : (uint32_t)us;
 }
 
@@ -189,8 +191,13 @@ static const uint8_t k_effect_numer_tail[APPLETINI_VIDEO_GHOSTING_MAX + 1U] = {
     EFFECT_NUMER_TAIL_STRONG
 };
 
+/* History is private to the compositor. Its high byte holds a fixed
+ * tail multiplier for the three RGB channels. Zero strength marks a
+ * row that still needs its first source sample. */
 static uint32_t s_effect_history[EFFECT_HISTORY_PIXELS]
     __attribute__((aligned(32)));
+static uint8_t s_effect_row_strength[COMP_APPLE_SHR_HEIGHT];
+static uint32_t s_effect_settled_seq[COMP_APPLE_SHR_HEIGHT];
 static uint32_t s_effect_row[EFFECT_HISTORY_STRIDE]
     __attribute__((aligned(32)));
 static uint16_t s_effect_2x_row[EFFECT_HISTORY_STRIDE * 2U]
@@ -250,15 +257,31 @@ static inline uint32_t effect_scale_64(uint32_t p, uint32_t numer)
         ((((p & 0x0000FF00U) * numer) >> 6) & 0x0000FF00U);
 }
 
+/* Seed only on the first draw after a reset. Restart xorshift32 at the
+ * same place for each row so neither the frame nor the width moves the
+ * pattern. Keep 6/8 of the pixels nominal, 1/8 faster and 1/8 slower. */
+static void effect_seed_history_row(uint32_t *history, const uint32_t *src,
+                                    int y, int width, uint8_t strength)
+{
+    const uint32_t base = (uint32_t)k_effect_numer_tail[strength] << 24;
+    const uint32_t rates[8] = {
+        base - (1U << 24), base + (1U << 24), base, base, base, base, base, base
+    };
+    uint32_t state = 0x9E3779B9U * (uint32_t)(y + 1);
+    for (int x = 0; x < width; ++x) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        history[x] = rates[state >> 29] | (src[x] & 0x00FFFFFFU);
+    }
+}
+
 /* Phosphor decay envelope, per frame, in 64ths. Three brightness bands
  * give the CRT feel: a SHARP initial drop from full brightness, then a
  * LONG slow release through the dim tail, then a snap to fully off so
  * near-black remnants don't dither forever.
  *
- * Tail persistence (frames from just-below-mid 0x1F down to the snap-off
- * floor): Light ~21, Strong ~43. To retune, the >=0x80 band is the initial
- * knock-down, the >=0x20 band is
- * the knee, the final band is the release rate (closer to 64 = longer). */
+ * Only the tail (peak channel 4 through 31) varies by pixel. */
 static inline uint8_t effect_decay_numer(uint32_t p, uint8_t strength)
 {
     strength = appletini_video_ghosting_clamp(strength);
@@ -275,7 +298,7 @@ static inline uint8_t effect_decay_numer(uint32_t p, uint8_t strength)
     if ((p & 0x00E0E0E0U) != 0U) {
         return k_effect_numer_knee[strength];
     }
-    return k_effect_numer_tail[strength];
+    return (uint8_t)(p >> 24);
 }
 
 static inline uint32_t effect_max_rgb(uint32_t a, uint32_t b)
@@ -309,23 +332,23 @@ static inline uint32_t effect_max_rgb(uint32_t a, uint32_t b)
 
 /* Blend one cached source row with its temporal history. The NEON path
  * applies the same whole-pixel decay-band choice as effect_decay_numer(),
- * then scales and takes the per-channel maximum eight pixels at a time. */
-static void effect_blend_history_row(uint32_t *row,
+ * then scales and takes the per-channel maximum eight pixels at a time.
+ * Return true once no RGB channel exceeds the current source. */
+static int effect_blend_history_row(const uint32_t *row,
                                      uint32_t *history,
                                      int w,
                                      uint8_t strength)
 {
     int x = 0;
+    uint32_t delta = 0U;
 
 #if defined(__ARM_NEON)
     const uint8x8_t zero = vdup_n_u8(0U);
-    const uint8x8_t full_alpha = vdup_n_u8(0xFFU);
+    uint8x8_t diff = zero;
     const uint8x8_t bright_numer =
         vdup_n_u8(k_effect_numer_bright[strength]);
     const uint8x8_t knee_numer =
         vdup_n_u8(k_effect_numer_knee[strength]);
-    const uint8x8_t tail_numer =
-        vdup_n_u8(k_effect_numer_tail[strength]);
 
     for (; x + 8 <= w; x += 8) {
         const uint8x8x4_t current =
@@ -337,7 +360,7 @@ static void effect_blend_history_row(uint32_t *row,
         const uint8x8_t active = vtst_u8(rgb_or, vdup_n_u8(0xFCU));
         const uint8x8_t knee = vtst_u8(rgb_or, vdup_n_u8(0xE0U));
         const uint8x8_t bright = vtst_u8(rgb_or, vdup_n_u8(0x80U));
-        uint8x8_t numer = vbsl_u8(active, tail_numer, zero);
+        uint8x8_t numer = vbsl_u8(active, old.val[3], zero);
         uint8x8x4_t out;
 
         numer = vbsl_u8(knee, knee_numer, numer);
@@ -348,10 +371,14 @@ static void effect_blend_history_row(uint32_t *row,
             vshrn_n_u16(vmull_u8(old.val[1], numer), 6));
         out.val[2] = vmax_u8(current.val[2],
             vshrn_n_u16(vmull_u8(old.val[2], numer), 6));
-        out.val[3] = full_alpha;
-        vst4_u8((uint8_t *)(row + x), out);
+        out.val[3] = old.val[3];
+        diff = vorr_u8(diff, veor_u8(current.val[0], out.val[0]));
+        diff = vorr_u8(diff, veor_u8(current.val[1], out.val[1]));
+        diff = vorr_u8(diff, veor_u8(current.val[2], out.val[2]));
         vst4_u8((uint8_t *)(history + x), out);
     }
+    delta = vget_lane_u32(vreinterpret_u32_u8(diff), 0) |
+            vget_lane_u32(vreinterpret_u32_u8(diff), 1);
 #endif
 
     for (; x < w; ++x) {
@@ -359,9 +386,10 @@ static void effect_blend_history_row(uint32_t *row,
         const uint8_t decay_numer = effect_decay_numer(history[x], strength);
 
         p = effect_max_rgb(p, effect_scale_64(history[x], decay_numer));
-        history[x] = p;
-        row[x] = p;
+        delta |= (p ^ row[x]) & 0x00FFFFFFU;
+        history[x] = (history[x] & 0xFF000000U) | (p & 0x00FFFFFFU);
     }
+    return delta == 0U;
 }
 
 
@@ -749,7 +777,8 @@ static uint8_t effect_scanline_blank(uint8_t phase,
 
 static void effect_clear_history(void)
 {
-    memset(s_effect_history, 0, sizeof(s_effect_history));
+    memset(s_effect_row_strength, 0, sizeof(s_effect_row_strength));
+    memset(s_effect_settled_seq, 0, sizeof(s_effect_settled_seq));
     s_flood_history = 0U;
     s_effect_history_w = 0U;
     s_effect_history_h = 0U;
@@ -860,6 +889,49 @@ static void effect_store_row(uint16_t *fb, int x, int y, int width,
     }
 }
 
+typedef struct {
+    const uint32_t *pixels;
+    int stride;
+    int doubled;
+    const uint32_t *loaded;
+} effect_input_t;
+
+/* Once history equals the source, max(source, decay(history)) cannot
+ * change until CPU1 publishes a new picture. Keep applying the spatial
+ * effects and scanlines on each draw. A zero sequence disables reuse. */
+static const uint32_t *effect_source_row(effect_input_t *input, int y, int width,
+                                         uint8_t strength, uint32_t seq)
+{
+    uint32_t *history = &s_effect_history[(uint32_t)y * EFFECT_HISTORY_STRIDE];
+    if (strength != APPLETINI_VIDEO_GHOSTING_OFF && s_effect_row_strength[y] == strength &&
+        seq != 0U && s_effect_settled_seq[y] == seq) {
+        return history;
+    }
+
+    /* CPU1 duplicates progressive SHR rows. Share the uncached read,
+     * keeping separate decay and RGB history even when one row settles
+     * first. Track the actual load in case the even row skipped it. */
+    const int sy = input->doubled ? (y & ~1) : y;
+    const uint32_t *src = input->pixels + sy * input->stride;
+    if (input->loaded != src) {
+        fb16_copy_bgra32_row(s_effect_row, src, width);
+        input->loaded = src;
+    }
+    if (strength == APPLETINI_VIDEO_GHOSTING_OFF) {
+        return s_effect_row;
+    }
+    if (s_effect_row_strength[y] != strength) {
+        /* With no prior light, the blend is exactly the source. */
+        effect_seed_history_row(history, s_effect_row, y, width, strength);
+        s_effect_row_strength[y] = strength;
+        s_effect_settled_seq[y] = seq;
+    } else {
+        const int settled = effect_blend_history_row(s_effect_row, history, width, strength);
+        s_effect_settled_seq[y] = settled ? seq : 0U;
+    }
+    return history;
+}
+
 static void blit_apple_effects_scaled(uint16_t *fb,
                                    int dst_x,
                                    int dst_y,
@@ -872,7 +944,9 @@ static void blit_apple_effects_scaled(uint16_t *fb,
                                    uint8_t scanline_mode,
                                    uint8_t strength,
                                    uint8_t blur,
-                                   uint8_t glow)
+                                   uint8_t glow,
+                                   uint32_t seq,
+                                   int doubled)
 {
     if (src == NULL || src_w <= 0 || src_h <= 0 ||
         src_w > (int)EFFECT_HISTORY_STRIDE ||
@@ -882,6 +956,7 @@ static void blit_apple_effects_scaled(uint16_t *fb,
     if (src_stride <= 0) {
         src_stride = src_w;
     }
+    effect_input_t input = {src, src_stride, doubled && seq != 0U, NULL};
     if ((scale_x != 1U && scale_x != 2U) ||
         (scale_y != 1U && scale_y != 2U && scale_y != 4U)) {
         return;
@@ -908,47 +983,34 @@ static void blit_apple_effects_scaled(uint16_t *fb,
         /* Blur/glow path: same ghosting blend, but the row is kept in
          * 8:8:8, horizontally filtered into a three-row ring, and packed
          * to 565 one source row late so the vertical tap sees both
-         * neighbors. With glow but no blur, the ring still carries the
-         * LIGHT horizontal tap purely as the halo source, and the sharp
-         * ring keeps the unfiltered base. With ghosting OFF, skip the
+         * neighbors. Glow has its own ring. With glow alone, keep the
+         * unfiltered base in the sharp ring. With ghosting OFF, skip the
          * temporal history entirely. The loop runs one extra iteration
          * to flush the delayed final row. */
-        const uint8_t ring_h_kernel = (blur != APPLETINI_VIDEO_BLUR_OFF)
-            ? blur : (uint8_t)APPLETINI_VIDEO_BLUR_LIGHT;
-
         for (int sy = 0; sy <= src_h; ++sy) {
             if ((sy & (COMPOSITOR_SP_ROWS_PER_SLICE - 1)) == 0) {
                 compositor_smartport_checkpoint();
             }
             if (sy < src_h) {
-                const uint32_t *srow = src + sy * src_stride;
-
-                fb16_copy_bgra32_row(s_effect_row, srow, src_w);
-                if (strength != APPLETINI_VIDEO_GHOSTING_OFF) {
-                    const uint32_t hist_base =
-                        (uint32_t)sy * EFFECT_HISTORY_STRIDE;
-
-                    effect_blend_history_row(
-                        s_effect_row, &s_effect_history[hist_base],
-                        src_w, strength);
-                }
+                const uint32_t *srow = effect_source_row(&input, sy, src_w, strength, seq);
                 if (blur == APPLETINI_VIDEO_BLUR_OFF) {
-                    memcpy(s_effect_sharp_ring[sy % 3], s_effect_row,
+                    memcpy(s_effect_sharp_ring[sy % 3], srow,
                            (size_t)src_w * sizeof(uint32_t));
+                } else {
+                    effect_blur_h_row(srow, s_effect_blur_ring[sy % 3],
+                                      src_w, blur);
                 }
-                effect_blur_h_row(s_effect_row, s_effect_blur_ring[sy % 3],
-                                  src_w, ring_h_kernel);
                 if (glow != APPLETINI_VIDEO_GLOW_OFF) {
                     const int inset = src_w == COMP_APPLE_VISIBLE_WIDTH &&
                         src_h == COMP_APPLE_VISIBLE_HEIGHT ? COMP_APPLE_BORDER_H_PIXELS : 0;
                     if (inset) {
-                        effect_glow_h_row(s_effect_row, s_effect_glow_ring[sy % 3], inset);
-                        effect_glow_h_row(s_effect_row + inset,
+                        effect_glow_h_row(srow, s_effect_glow_ring[sy % 3], inset);
+                        effect_glow_h_row(srow + inset,
                             s_effect_glow_ring[sy % 3] + inset, src_w - 2 * inset);
-                        effect_glow_h_row(s_effect_row + src_w - inset,
+                        effect_glow_h_row(srow + src_w - inset,
                             s_effect_glow_ring[sy % 3] + src_w - inset, inset);
                     } else {
-                        effect_glow_h_row(s_effect_row, s_effect_glow_ring[sy % 3], src_w);
+                        effect_glow_h_row(srow, s_effect_glow_ring[sy % 3], src_w);
                     }
                 }
             }
@@ -989,20 +1051,8 @@ static void blit_apple_effects_scaled(uint16_t *fb,
         if ((sy & (COMPOSITOR_SP_ROWS_PER_SLICE - 1)) == 0) {
             compositor_smartport_checkpoint();
         }
-        const uint32_t *srow = src + sy * src_stride;
-        const uint32_t hist_base = (uint32_t)sy * EFFECT_HISTORY_STRIDE;
-
-        /* Pull the uncached row into cached scratch with burst reads before
-         * blending. Reading NORM_NONCACHE source pixels in the inner loop
-         * would require one DDR round trip per pixel. */
-        fb16_copy_bgra32_row(s_effect_row, srow, src_w);
-
-        if (strength != APPLETINI_VIDEO_GHOSTING_OFF) {
-            effect_blend_history_row(s_effect_row,
-                                     &s_effect_history[hist_base],
-                                     src_w, strength);
-        }
-        effect_expand_2x_row(s_effect_2x_row, s_effect_row, src_w, sy);
+        const uint32_t *srow = effect_source_row(&input, sy, src_w, strength, seq);
+        effect_expand_2x_row(s_effect_2x_row, srow, src_w, sy);
 
         effect_store_row(fb, dst_x, dst_y + sy * scale_y, src_w,
                            scale_x, scale_y, scanline_mode);
@@ -1251,7 +1301,11 @@ static void draw_solid_border_ring(uint16_t *fb,
 static uint16_t flood_color(uint32_t pixel)
 {
     if (s_video_ghosting_strength != APPLETINI_VIDEO_GHOSTING_OFF) {
+        /* Flood represents the entire field with one nominal sample. */
+        s_flood_history = (s_flood_history & 0x00FFFFFFU) |
+            ((uint32_t)k_effect_numer_tail[s_video_ghosting_strength] << 24);
         effect_blend_history_row(&pixel, &s_flood_history, 1, s_video_ghosting_strength);
+        pixel = s_flood_history;
     }
     uint32_t base = pixel;
     if (s_video_blur_strength == APPLETINI_VIDEO_BLUR_STRONG) {
@@ -1382,7 +1436,9 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
                                    s_scanlines_mode,
                                    s_video_ghosting_strength,
                                    s_video_blur_strength,
-                                   s_video_glow_strength);
+                                   s_video_glow_strength,
+                                   apple_fb_reader_claimed_seq(),
+                                   (format_detail & APPLE_FB_FORMAT_PAGE_MASK) == 0U);
         } else {
             blit_apple_scaled_serviced(fb,
                                     (int)COMP_SUBWIN_SHR_X_OFF,
@@ -1421,7 +1477,8 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
                                    s_scanlines_mode,
                                    s_video_ghosting_strength,
                                    s_video_blur_strength,
-                                   s_video_glow_strength);
+                                   s_video_glow_strength,
+                                   0U, 0);
         } else {
             blit_apple_scaled_serviced(fb,
                                     (int)COMP_SUBWIN_X_OFF,
@@ -1492,7 +1549,8 @@ static int draw_apple_subwindow(uint16_t *fb, uint8_t slot)
                                s_scanlines_mode,
                                s_video_ghosting_strength,
                                s_video_blur_strength,
-                               s_video_glow_strength);
+                               s_video_glow_strength,
+                               0U, 0);
     } else {
         blit_apple_scaled_serviced(fb,
                                 dst_x,

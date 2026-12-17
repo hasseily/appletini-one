@@ -24,6 +24,7 @@ def main():
         raise RuntimeError("Set CC to a native GCC compiler")
     BUILD.mkdir(parents=True, exist_ok=True)
     compositor = (ROOT / "ps_sources/frontend/compositor.c").read_text(encoding="utf-8")
+    timer = compositor[compositor.index("static uint32_t ticks_to_us"):compositor.index("/* ---------- Apple subwindow ghosting")]
     effects = compositor[compositor.index("#define EFFECT_HISTORY_STRIDE"):
                          compositor.index("/* ---------- Format badge")]
     borders = compositor[compositor.index("static void fill_border_rect"):
@@ -61,7 +62,15 @@ static uint8_t s_video_dot_bleed = APPLETINI_VIDEO_DOT_BLEED_LIGHT;
 static uint8_t s_force_full_refresh;
 static uint8_t s_border_enabled, s_border_flood, s_scanlines_mode;
 static uint8_t s_video_ghosting_strength, s_video_blur_strength, s_video_glow_strength;
-''' + effects + size_api + borders + r'''
+typedef uint64_t XTime;
+#define COUNTS_PER_SECOND 666666687U / 2U
+static unsigned source_reads;
+static void count_source_read(uint32_t *dst, const uint32_t *src, int width) {
+    ++source_reads;
+    fb16_copy_bgra32_row(dst, src, width);
+}
+#define fb16_copy_bgra32_row count_source_read
+''' + timer + effects + size_api + borders + r'''
 static uint32_t test_apple[COMP_APPLE_SLOT_BYTES / sizeof(uint32_t)];
 static uintptr_t test_apple_slots[COMP_APPLE_SLOT_COUNT];
 #define comp_apple_slot_addr test_apple_slots
@@ -71,6 +80,8 @@ static uint8_t s_format_badge_enabled;
 static int badge_x, badge_y, badge_width;
 volatile uint32_t g_compositor_last_apple_slot, g_compositor_last_apple_mode;
 uint32_t apple_fb_reader_display_mode(void) { return test_display_mode; }
+static uint32_t test_claimed_seq;
+uint32_t apple_fb_reader_claimed_seq(void) { return test_claimed_seq; }
 uint32_t apple_fb_reader_format_detail(void) { return test_format_detail; }
 uint8_t apple_fb_reader_border_color(void) { return test_border_color; }
 const uint32_t *apple_fb_reader_override_frame(void) { return NULL; }
@@ -101,6 +112,69 @@ static const volatile uint8_t *shadow_slot(uint8_t slot) { (void)slot; return ov
 static uint16_t *storage, *fb;
 static uint32_t src[648 * 400];
 static uint16_t overlay_reference[1280 * 800];
+
+static void check_shr_reads(void) {
+    const comp_viewport_t *v = &comp_shr_viewport;
+    test_apple_slots[0] = (uintptr_t)test_apple;
+    test_display_mode = APPLE_FB_DISPLAY_MODE_SHR;
+    s_video_ghosting_strength = APPLETINI_VIDEO_GHOSTING_STRONG;
+    s_video_blur_strength = s_video_glow_strength = s_scanlines_mode = 0;
+    s_border_flood = s_border_enabled = 0;
+    for (unsigned pass = 0; pass < 3; ++pass) {
+        /* Progressive, interlaced, then mutable 400-line override. */
+        test_claimed_seq = pass == 2 ? 0 : pass + 1;
+        test_format_detail = APPLE_FB_FORMAT_DETAIL(APPLE_FB_FORMAT_SHR_320, 0,
+            pass == 1 ? APPLE_FB_FORMAT_PAGE_INTERLACE : APPLE_FB_FORMAT_PAGE_NONE);
+        for (unsigned y = 0; y < 400; ++y)
+            for (unsigned x = 0; x < 640; ++x)
+                test_apple[y*640+x] = (pass && (y & 1)) ? 0xff00ff00U : 0xffff0000U;
+        effect_clear_history();
+        source_reads = 0;
+        CHECK(draw_apple_subwindow(fb, 0));
+        CHECK(source_reads == (pass ? 400 : 200));
+        for (int y = 0; y < 400; ++y)
+            CHECK(fb[(v->y + y*v->scale)*FB16_WIDTH + v->x] ==
+                  fb16_from_bgra32(test_apple[y*640]));
+        source_reads = 0;
+        CHECK(draw_apple_subwindow(fb, 0));
+        CHECK(source_reads == (pass == 2 ? 400 : 0));
+    }
+    effect_clear_history();
+    test_claimed_seq = 0;
+    puts("PASS SHR input reads: 200 progressive, 400 interlaced/override, 0 settled");
+}
+
+static void check_settled_rows(void) {
+    const uint32_t bright[18] = { [17] = 0xFFFFFFFFU };
+    const uint32_t dark[18] = { 0 };
+    effect_input_t interlace = {bright, 9, 0, NULL};
+    effect_input_t paired = {dark, 9, 1, NULL};
+    const uint8_t strength = APPLETINI_VIDEO_GHOSTING_MEDIUM;
+    effect_clear_history();
+    CHECK((effect_source_row(&interlace, 0, 9, strength, 7)[8] & 255U) == 0);
+    CHECK((effect_source_row(&interlace, 1, 9, strength, 7)[8] & 255U) == 255);
+    CHECK(interlace.loaded == bright + 9);
+    effect_source_row(&paired, 0, 9, strength, 8);
+    CHECK(paired.loaded == dark && s_effect_settled_seq[0] == 8);
+    CHECK((effect_source_row(&paired, 1, 9, strength, 8)[8] & 255U) > 0);
+    CHECK(paired.loaded == dark && s_effect_settled_seq[1] == 0);
+    /* The even row has settled. The odd row must still load its input. */
+    for (int i = 0; i < 48; ++i) {
+        paired.loaded = NULL;
+        effect_source_row(&paired, 0, 9, strength, 8);
+        CHECK(paired.loaded == NULL);
+        effect_source_row(&paired, 1, 9, strength, 8);
+        if (!i) CHECK(paired.loaded == dark);
+    }
+    CHECK(paired.loaded == NULL && s_effect_settled_seq[1] == 8);
+    interlace.loaded = NULL;
+    CHECK((effect_source_row(&interlace, 1, 9, strength, 0)[8] & 255U) == 255);
+    CHECK(!s_effect_settled_seq[1]);
+    effect_clear_history();
+    CHECK((effect_source_row(&paired, 1, 9, strength, 8)[8] & 255U) == 0);
+    CHECK(paired.loaded == dark);
+    effect_clear_history();
+}
 
 static void reset_output(void) {
     for (size_t i = 0; i < (size_t)FB16_MAX_WIDTH * FB16_MAX_HEIGHT + 2 * GUARD; ++i)
@@ -133,7 +207,7 @@ static void check_blit(const comp_viewport_t *v, int shr, int woven,
     if (effects_on) {
         effect_clear_history();
         blit_apple_effects_scaled(fb, ox, oy, src, w, h, stride, sx, sy,
-                                   scan, APPLETINI_VIDEO_GHOSTING_LIGHT, 0, 0);
+                                   scan, APPLETINI_VIDEO_GHOSTING_LIGHT, 0, 0, 0, 0);
     } else {
         blit_apple_scaled_serviced(fb, ox, oy, src, w, h, stride, sx, sy, scan);
     }
@@ -224,13 +298,13 @@ static void check_small_effects(void) {
                 reset_output();
                 effect_clear_history();
                 blit_apple_effects_scaled(fb, 0, 0, src, 9, 5, 9, 1, 1, 0,
-                                           APPLETINI_VIDEO_GHOSTING_LIGHT, blur, glow);
+                                           APPLETINI_VIDEO_GHOSTING_LIGHT, blur, glow, 0, 0);
                 for (int y = 0; y < 5; ++y)
                     memcpy(reference[y], fb + y * FB16_WIDTH, sizeof(reference[y]));
                 reset_output();
                 effect_clear_history();
                 blit_apple_effects_scaled(fb, -3, -1, src, 9, 5, 9, 1, 1, 3,
-                                           APPLETINI_VIDEO_GHOSTING_LIGHT, blur, glow);
+                                           APPLETINI_VIDEO_GHOSTING_LIGHT, blur, glow, 0, 0);
                 check_guards();
                 for (int y = 0; y < 7; ++y) {
                     for (int x = 0; x < 12; ++x) {
@@ -441,12 +515,13 @@ int main(void) {
     CHECK(compositor_size_multiplier() == 0);
     for (unsigned preference = 0; preference <= 2; ++preference) {
     s_force_full_refresh = 0;
-    s_effect_history[0] = 0xFF123456;
+    s_effect_row_strength[0] = APPLETINI_VIDEO_GHOSTING_LIGHT;
+    s_effect_settled_seq[0] = 123U;
     compositor_set_size_multiplier(preference);
     CHECK(compositor_size_multiplier() == preference);
     if (preference != 0) {
         CHECK(s_force_full_refresh == 1);
-        CHECK(s_effect_history[0] == 0);
+        CHECK(!s_effect_row_strength[0] && !s_effect_settled_seq[0]);
     }
     for (unsigned mode = 0; mode < DISPLAY_MODE_COUNT; ++mode) {
         const display_mode_t *d = display_mode_get(mode);
@@ -496,7 +571,11 @@ int main(void) {
     CHECK(FB16_WIDTH == 1920 && FB16_HEIGHT == 1080);
     CHECK(comp_legacy_viewport.border_x == 344 && comp_legacy_viewport.border_y == 92);
     CHECK(comp_shr_viewport.border_x == 264 && comp_shr_viewport.border_y == 76);
+    check_shr_reads();
     check_flood_effects();
+    CHECK(ticks_to_us(333333343ULL) == 1000000U);
+    CHECK(ticks_to_us(7000001ULL) == 21000U);
+    check_settled_rows();
     check_small_effects();
     puts("PASS clipped 1x RGB/mono output with every blur/glow combination");
     free(storage);

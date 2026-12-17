@@ -1416,9 +1416,7 @@ static int UsbSetupIntrSystem(XScuGic *IntcInstancePtr,
 	 * Connect the interrupt controller interrupt handler to the hardware
 	 * interrupt handling logic in the processor.
 	 */
-	Xil_ExceptionRegisterHandler(XIL_EXCEPTION_ID_IRQ_INT,
-				     (Xil_ExceptionHandler)XScuGic_InterruptHandler,
-				     IntcInstancePtr);
+	gic_register_irq_handler(IntcInstancePtr);
 	/*
 	 * Connect the device driver handler that will be called when an
 	 * interrupt for the device occurs, the handler defined above performs

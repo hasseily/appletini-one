@@ -40,6 +40,7 @@ static uint8_t s_video_ghosting_strength, s_video_blur_strength, s_video_glow_st
 static uint8_t s_format_badge_enabled;
 volatile uint32_t g_compositor_last_apple_slot, g_compositor_last_apple_mode;
 uint32_t apple_fb_reader_display_mode(void) { return s_pub_mode; }
+uint32_t apple_fb_reader_claimed_seq(void) { return 0; }
 uint32_t apple_fb_reader_format_detail(void) { return s_pub_detail; }
 uint8_t apple_fb_reader_border_color(void) { return s_pub_border; }
 /* No override picture in this test: the compositor reads the Apple slot. */

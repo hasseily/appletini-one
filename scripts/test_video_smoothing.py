@@ -26,7 +26,7 @@ static int smartport_service_has_pending(void){return 0;}
 static void smartport_service_poll(void){}
 static uint8_t s_video_dot_bleed;
 ''' + effects + r'''
-uint32_t params[12];
+uint32_t params[13];
 uint32_t input[640*400];
 uint16_t output[(640*2+2)*(400*4+2)];
 void run_case(void) {
@@ -40,7 +40,7 @@ void run_case(void) {
     s_mono_channel_shift=video_mono_channel_shift(params[10]?params[10]:1);
     video_mono_build_tint(s_mono_tint,params[10]?params[10]:1);
     if(params[5]||params[6]||params[7]||params[8])
-        blit_apple_effects_scaled(output,1,1,input,w,h,w,sx,sy,params[4],params[5],params[6],params[8]);
+        blit_apple_effects_scaled(output,1,1,input,w,h,w,sx,sy,params[4],params[5],params[6],params[8]''' + ('' if BASELINE else ',params[11],params[12]') + r''');
     else blit_apple_scaled_serviced(output,1,1,input,w,h,w,sx,sy,params[4]);
 }
 uint32_t history_at(unsigned x,unsigned y){return s_effect_history[y*EFFECT_HISTORY_STRIDE+x];}
@@ -95,7 +95,7 @@ class Runner:
     def __init__(self,neon):
         self.neon=neon
         if not neon:
-            self.lib=build(False);self.params=(ctypes.c_uint32*12).in_dll(self.lib,'params');self.input=(ctypes.c_uint32*(640*400)).in_dll(self.lib,'input');self.output=(ctypes.c_uint16*((1282)*(1602))).in_dll(self.lib,'output')
+            self.lib=build(False);self.params=(ctypes.c_uint32*13).in_dll(self.lib,'params');self.input=(ctypes.c_uint32*(640*400)).in_dll(self.lib,'input');self.output=(ctypes.c_uint16*((1282)*(1602))).in_dll(self.lib,'output')
             return
         for p in (ROOT/'build/video_mono_neon_test/deps',ROOT/'build/video_smoothing_test/deps'):sys.path.insert(0,str(p))
         from unicorn import Uc,UC_ARCH_ARM,UC_MODE_ARM
@@ -103,19 +103,56 @@ class Runner:
         binary,self.symbols=build(True);self.cpu=Uc(UC_ARCH_ARM,UC_MODE_ARM);self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.mem_map(0x10000,0x2000000);self.cpu.mem_write(0x10000,binary)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2,0xf<<20);self.cpu.reg_write(UC_ARM_REG_FPEXC,1<<30)
-    def run(self,pixels,w,h,sx,sy,scan,ghost,horizontal,vertical,glow,reset=1,entry='run_case',tv=0):
-        params=[w,h,sx,sy,scan,ghost,horizontal,vertical,glow,reset,tv,0]
+    def run(self,pixels,w,h,sx,sy,scan,ghost,horizontal,vertical,glow,reset=1,entry='run_case',tv=0,seq=0,doubled=0):
+        params=[w,h,sx,sy,scan,ghost,horizontal,vertical,glow,reset,tv,seq,doubled]
         size=(w*sx+2)*(h*sy+2)
         if not self.neon:
             self.params[:]=params;self.input[:len(pixels)]=pixels;getattr(self.lib,entry)();return list(self.output[:size])
         from unicorn.arm_const import UC_ARM_REG_SP,UC_ARM_REG_LR,UC_ARM_REG_PC
-        c=self.cpu;s=self.symbols;c.mem_write(s['params'],struct.pack('<12I',*params));c.mem_write(s['input'],struct.pack('<%dI'%len(pixels),*pixels))
+        c=self.cpu;s=self.symbols;c.mem_write(s['params'],struct.pack('<13I',*params));c.mem_write(s['input'],struct.pack('<%dI'%len(pixels),*pixels))
         c.reg_write(UC_ARM_REG_SP,0x1f00000);c.reg_write(UC_ARM_REG_LR,0x1ff0000);c.emu_start(s[entry],0x1ff0000,count=1000000000)
         assert c.reg_read(UC_ARM_REG_PC)==0x1ff0000,'instruction budget exceeded'
         return list(struct.unpack('<%dH'%size,c.mem_read(s['output'],size*2)))
 
 def rgb(p): return [(p>>(8*i))&255 for i in range(3)]
 def pack(p): return ((p[2]&248)<<8)|((p[1]&252)<<3)|(p[0]>>3)
+
+def tail_rates(w, h, level):
+    base = (58, 60, 61)[level-1]
+    rates = []
+    for y in range(h):
+        state = (0x9e3779b9 * (y+1)) & 0xffffffff
+        for _ in range(w):
+            state ^= (state << 13) & 0xffffffff
+            state ^= state >> 17
+            state ^= (state << 5) & 0xffffffff
+            rates.append(base + (-1, 1, 0, 0, 0, 0, 0, 0)[state >> 29])
+    return rates
+
+def check_fade(current, level):
+    # Include NEON groups and a scalar tail on every row. White to black
+    # crosses every brightness band and must eventually settle at black.
+    w, h = 37, 7
+    rates = tail_rates(w, h, level)
+    assert len(set(rates)) == 3 and len(set(rates[w-5::w])) > 1
+    for repeat in range(2):
+        values = [255]*(w*h)
+        current.run([0xffffffff]*(w*h), w,h,2,2,2,level,1,0,0,seq=1)
+        for frame in range(48):
+            values = [v * ((14,18,24)[level-1] if v >= 128 else
+                           (40,48,56)[level-1] if v >= 32 else
+                           rate if v >= 4 else 0) // 64
+                      for v,rate in zip(values,rates)]
+            if frame == 2:
+                assert len(set(values)) == 1, 'bright and knee must stay uniform'
+            if frame == 10:
+                assert len(set(values)) >= 2, 'no variation in tail'
+            blur, glow = (1,2) if repeat else (0,0)
+            got = current.run([0xff000000]*(w*h), w,h,2,2,2,level,blur,0,glow,reset=0,seq=2)
+            expected = reference([0xff000000 | v*0x10101 for v in values],w,h,blur,glow,2,2,2)
+            assert got == expected, ('fixed per-pixel fade',level,repeat,frame)
+        assert not any(values)
+
 def reference(pixels,w,h,blur,glow,sx,sy,scan):
     raw=list(map(rgb,pixels))
     def at(x,y): return raw[max(0,min(h-1,y))*w+max(0,min(w-1,x))]
@@ -187,10 +224,39 @@ def main():
         for value in range(256):
             seed=[0xff000000|value*(1<<c) for c in (0,8,16)]*3
             current.run(seed,9,1,1,1,0,level,0,0,0)
-            n=0 if value<4 else (14,18,24)[level-1] if value>=128 else (40,48,56)[level-1] if value>=32 else (58,60,61)[level-1]
-            faded=[0xff000000|((value*n//64)*(1<<c)) for c in (0,8,16)]*3
+            numer=0 if value<4 else (14,18,24)[level-1] if value>=128 else (40,48,56)[level-1] if value>=32 else None
+            faded=[0xff000000 | ((value*(rate if numer is None else numer)//64) << (8*(i%3)))
+                   for i,rate in enumerate(tail_rates(9,1,level))]
             got=current.run([0xff000000]*9,9,1,1,1,0,level,0,0,0,reset=0)
             assert got==reference(faded,9,1,0,0,1,1,0),('ghost knee',level,value)
-    print('PASS 768 ghosting threshold/decay cases; '+('Cortex-A9 NEON' if args.neon else 'native scalar'))
+        check_fade(current,level)
+    print('PASS 768 threshold cases and 288 per-pixel fade frames; '+('Cortex-A9 NEON' if args.neon else 'native scalar'))
+    # Compare every redraw with a full recomputation. Include a steady row,
+    # fading vector lanes and a scalar tail, then a new frame in the same slot.
+    for level in (1,2,3):
+        first=[0xff445566]*17 + [0xff000000 | 255 << (8*(x%3)) for x in range(34)]
+        second=first[:17]+[0xff000000]*34
+        frames=[(1,first)] + [(2,second)]*48 + [(3,first),(0,second),(0,first),(3,second)]
+        def redraw(reuse):
+            return [current.run(p,17,3,2,2,i%4,level,(i//4)%4,0,(i//3)%4,
+                                reset=(i==0),seq=seq if reuse else 0)
+                    for i,(seq,p) in enumerate(frames)]
+        assert redraw(True)==redraw(False),('settled row reuse',level)
+    print('PASS repeated frames, ghost decay, changing filters and mutable overrides')
+    # A 200-line SHR source has duplicate rows but their decay rates and
+    # prior interlaced contents can differ. Compare with reading every row.
+    for level in range(4):
+        w,h=37,8
+        interlace=[0xff000000|rng.randrange(1<<24) for _ in range(w*h)]
+        doubled=[p for _ in range(h//2) for p in
+                 [0xff000000|rng.randrange(1<<24) for _ in range(w)]*2]
+        frames=[interlace,doubled]+[[0xff000000]*(w*h)]*48+[interlace]
+        def replay(pair):
+            return [current.run(p,w,h,2,2,2,level,i%4,0,(i//4)%4,reset=(i==0),
+                                seq=min(i+1,3) if i<len(frames)-1 else 0,
+                                doubled=pair and i>0)
+                    for i,p in enumerate(frames)]
+        assert replay(1)==replay(0),('doubled SHR input',level)
+    print('PASS progressive SHR with independent trails, interlaced input and override')
 
 if __name__=='__main__':main()

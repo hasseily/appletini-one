@@ -343,7 +343,7 @@ def test_boot_menu_groups_boot_and_video_settings() -> None:
             "normal boot settings must contain boot controls and USB menu bindings")
     require("case CONFIG_TAB_VIDEO:\n"
             "        return CONFIG_VIDEO_ITEM_COUNT;" in source and
-            "#define CONFIG_VIDEO_ITEM_COUNT        23U" in internal and
+            "#define CONFIG_VIDEO_ITEM_COUNT        24U" in internal and
             "CONFIG_VIDEO_ITEM_ONEE_STANDARD" not in internal and
             '"ONE//e video standard"' not in video_draw,
             "video tab must not own the ONE//e PAL/NTSC control")
@@ -385,6 +385,7 @@ def test_boot_menu_groups_boot_and_video_settings() -> None:
             video_draw.index("hgr_draw_video_glow_item") <
             video_draw.index("hgr_draw_video_ghosting_item") <
             video_draw.index('"Brightness"') <
+            video_draw.index('"Black Level", value') <
             video_draw.index('"Contrast"') <
             video_draw.index('"Gamma"') <
             video_draw.index('"IIgs border"') <

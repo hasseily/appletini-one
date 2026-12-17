@@ -1,5 +1,5 @@
-// Output-resolution display masks, matching Multitini's RGB888 attenuation
-// followed by RGB565 truncation. No line/frame store or ARM pixel work.
+// Select the mask at 1x picture coordinates. Tone, coverage and UI holes
+// still follow the output pixels. No line/frame store or ARM pixel work.
 module video_pixel_mask (
     input logic pixel_clk, resetn,
     input logic cfg_clk, tone_write,
@@ -13,10 +13,10 @@ module video_pixel_mask (
 );
     wire [1:0] mode = config_data[1:0];
     wire [3:0] count = config_data[7:4];
-    // Only full-screen Flood has a nonzero starting phase. Select between
-    // two parallel offsets to keep the existing pixel pipeline latency.
-    wire [1:0] phase_x = config_data[13:12];
-    wire [2:0] phase_y = config_data[18:16];
+    // A nonzero phase means Flood or clipping moved this axis to zero.
+    // Count output dots here so odd offsets survive the 2x conversion.
+    wire [2:0] phase_x = config_data[14:12];
+    wire [3:0] phase_y = config_data[19:16];
     wire [11:0] x0 = config_data[32 +: 12], x1 = config_data[48 +: 12];
     wire [11:0] y0 = config_data[64 +: 12], y1 = config_data[80 +: 12];
     logic [7:0] excluded;
@@ -32,7 +32,9 @@ module video_pixel_mask (
 
     logic [11:0] local_x0, local_y0;
     logic [7:0] excluded0;
-    logic viewport0;
+    logic viewport0, scale_2x0;
+    wire [11:0] mask_x = scale_2x0 ? local_x0 >> 1 : local_x0;
+    wire [11:0] mask_y = scale_2x0 ? local_y0 >> 1 : local_y0;
     logic [15:0] pixels [0:2];
     logic [1:0] modes [0:2];
     logic [2:0] timing [0:2];
@@ -106,13 +108,15 @@ module video_pixel_mask (
                 pixels[s] <= 0; modes[s] <= 0; timing[s] <= 0;
             end
             local_x0 <= 0; local_y0 <= 0; excluded0 <= 0; viewport0 <= 0;
+            scale_2x0 <= 0;
             tone0 <= 0; tone1 <= 0; bank0 <= 0;
             enable1 <= 0; enable2 <= 0; y_odd1 <= 0; y_odd2 <= 0;
             x_sum1 <= 0; y_sum1 <= 0; x_phase2 <= 0; y_phase2 <= 0;
             pixel_out <= 0; de_out <= 0; hsync_out <= 0; vsync_out <= 0;
         end else begin
-            local_x0 <= |phase_x ? x + {10'd0,phase_x} : x - x0;
-            local_y0 <= |phase_y ? y + {9'd0,phase_y} : y - y0;
+            local_x0 <= |phase_x ? x + {9'd0,phase_x} : x - x0;
+            local_y0 <= |phase_y ? y + {8'd0,phase_y} : y - y0;
+            scale_2x0 <= config_data[11];
             excluded0 <= excluded;
             viewport0 <= x >= x0 && x < x1 && y >= y0 && y < y1;
             pixels[0] <= pixel_in; modes[0] <= mode;
@@ -128,8 +132,8 @@ module video_pixel_mask (
             pixels[2] <= tone1 && enable1 ? {r1,g1,b1} : pixels[1];
             enable1 <= viewport0 && !(|excluded0);
             enable2 <= enable1;
-            y_odd1 <= local_y0[0]; y_odd2 <= y_odd1;
-            x_sum1 <= digit_sum(local_x0); y_sum1 <= digit_sum(local_y0);
+            y_odd1 <= mask_y[0]; y_odd2 <= y_odd1;
+            x_sum1 <= digit_sum(mask_x); y_sum1 <= digit_sum(mask_y);
             x_phase2 <= mod3(x_sum1); y_phase2 <= mod3(y_sum1);
             pixel_out <= {dim_r ? dim_red[7:3] : pixels[2][15:11],
                           dim_g ? dim_green[7:2] : pixels[2][10:5],

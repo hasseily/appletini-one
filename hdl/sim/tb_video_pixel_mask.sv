@@ -29,8 +29,12 @@ module tb_video_pixel_mask;
         integer r,g,b,m,selected,lx,ly,n;
         bit enabled,dim_all;
         begin
-            m=cfg[1:0]; lx=xx-int'(cfg[32+:12])+int'(cfg[13:12]);
-            ly=yy-int'(cfg[64+:12])+int'(cfg[18:16]);
+            m=cfg[1:0]; lx=xx-int'(cfg[32+:12])+int'(cfg[14:12]);
+            ly=yy-int'(cfg[64+:12])+int'(cfg[19:16]);
+            if (cfg[11]) begin
+                lx=lx/2;
+                ly=ly/2;
+            end
             enabled=xx>=cfg[32+:12] && xx<cfg[48+:12] &&
                     yy>=cfg[64+:12] && yy<cfg[80+:12];
             for(n=0;n<8;n=n+1)
@@ -95,20 +99,23 @@ module tb_video_pixel_mask;
         for(int p=0;p<12000;p++) begin
             @(negedge clk); pixel=16'($random); x=12'(p%210); y=12'((p/210)%65);
             cfg[10:8]={2'(p%3),1'(p>>3)};
-            cfg[1:0]=2'(p%4); de=1'(p%3); hs=1'(p>>4); vs=1'(p>>7);
+            cfg[11]=1'(p>>2); cfg[1:0]=2'(p%4); de=1'(p%3); hs=1'(p>>4); vs=1'(p>>7);
         end
         // Cover every Flood phase and transitions back to a clipped ring.
         // Leave the eight UI holes and tone table active.
-        for (int ph=0; ph<18; ph++) begin
-            for (int p=0; p<1024; p++) begin
-                @(negedge clk);
-                cfg[32+:32]={16'd1920, p<960 ? 16'd0 : 16'd7};
-                cfg[64+:32]={16'd1080, p<960 ? 16'd0 : 16'd11};
-                cfg[13:12]=p<960 ? 2'(ph%3) : 2'd0;
-                cfg[18:16]=p<960 ? 3'(ph/3) : 3'd0;
-                cfg[10:8]={2'(ph%3),1'b1}; cfg[1:0]=2'(p%4);
-                pixel=16'($random); x=12'((p/4)%32); y=12'(p/32);
-                de=1; hs=1'(p>>3); vs=1'(p>>9);
+        for (int scale=1; scale<=2; scale++) begin
+            for (int ph=0; ph<18*scale*scale; ph++) begin
+                for (int p=0; p<1024; p++) begin
+                    @(negedge clk);
+                    cfg[32+:32]={16'd1920, p<960 ? 16'd0 : 16'd7};
+                    cfg[64+:32]={16'd1080, p<960 ? 16'd0 : 16'd11};
+                    cfg[11]=scale==2;
+                    cfg[14:12]=p<960 ? 3'(ph%(3*scale)) : 3'd0;
+                    cfg[19:16]=p<960 ? 4'(ph/(3*scale)) : 4'd0;
+                    cfg[10:8]={2'(ph%3),1'b1}; cfg[1:0]=2'(p%4);
+                    pixel=16'($random); x=12'((p/4)%32); y=12'(p/32);
+                    de=1; hs=1'(p>>3); vs=1'(p>>9);
+                end
             end
         end
         repeat(8) @(negedge clk);

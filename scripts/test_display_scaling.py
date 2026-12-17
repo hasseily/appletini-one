@@ -476,10 +476,12 @@ static void check_flood_effects(void) {
                 for (unsigned mask = 0; mask <= 3; ++mask) {
                     f->mode = ring.mode = mask;
                     for (int row = y; row < y + 8; ++row) {
-                        /* Flood must not move any stripe, shadow row or grid line. */
-                        for (int px = x; px < x + 12; ++px)
-                            CHECK(video_pixel_mask_frame_rgb565(f, &lut, 0xFFFF, px, row) ==
-                                  video_pixel_mask_frame_rgb565(&ring, &lut, 0xFFFF, px, row));
+                        /* Both border styles keep the mask at output pixel pitch. */
+                        for (int px = x; px < x + 12; ++px) {
+                            const uint16_t expected = video_pixel_mask_rgb565(0xFFFF, mask, px - x, row - y);
+                            CHECK(video_pixel_mask_frame_rgb565(f, &lut, 0xFFFF, px, row) == expected);
+                            CHECK(video_pixel_mask_frame_rgb565(&ring, &lut, 0xFFFF, px, row) == expected);
+                        }
                         /* Compare matching mask and scanline phases across all four edges. */
                         const int col[] = {x-3, x+v.border_width, x, x};
                         const int line[] = {row, row, row-12, row+v.border_height+12-(v.border_height%12)};

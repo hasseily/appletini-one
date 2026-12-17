@@ -228,8 +228,8 @@ the fill stayed black.
 The compositor now filters that one color for ghosting, blur and glow
 before it draws the fill and its scanlines. A captured border keeps its
 individual raster colors. The FPGA applies the same tone table and pixel
-mask across the full output in Flood mode. The pattern stays anchored at
-the visible top left of the border when Flood changes. The compositor
+mask across the full output in Flood mode. The pattern starts at the
+first visible pixel at the top left of the border. The compositor
 extends the pattern back to the screen edges and saves the phase with
 each frame for screenshots. The picture crop and UI exclusions stay unchanged.
 Run `python scripts/test_display_scaling.py` to check all four edges in
@@ -256,16 +256,30 @@ Use matching FPGA and ARM builds. The ARM checks for `TON1` at framebuffer
 offset `$28` and skips the adjustment on older FPGA builds. A write to this
 offset supplies slot bits 23–22, index bits 21–16 and RGB565 bits 15–0.
 Mask control bit 8 enables the lookup and bits 10–9 select the slot.
-Bits 13–12 and 18–16 hold the horizontal and vertical mask phases at
-screen zero in Flood mode. They are zero for a normal viewport. The
-horizontal phase repeats every three pixels. Six rows cover both the
-three-row grid and two-row shadow mask.
 
-The pixel simulation checks one pixel per clock and four clocks of latency.
-With Flood phase offsets, the isolated block routed at 148.5 MHz on the
-XC7Z020-2 with +3.341 ns setup slack and +0.098 ns hold slack on internal
-paths. This test omits top-level routing and clock skew. Full-design
-timing and physical display checks remain separate.
+F1.4.0dev38 restores the dev36 mask size at 1×, 2× and Max. Each aperture
+grille stripe spans one output pixel, with an RGB repeat every three
+columns. The shadow mask shifts by one column on alternate output rows.
+The LCD grid dims every third output column and row. Full output
+screenshots use the same pitch and phase as the display.
+
+The dev37 FPGA reports `MSK2` at offset `$2C`. Dev37 set mask control
+bit 11 at 2×, which doubled stripe width and spacing. Dev38 leaves it
+clear at every picture size. Bits 14–12 and 19–16 hold the X and Y
+phases in output pixels. For the 1080p Flood capture with a border at
+(344, 92), the phases are 1 and 4. The aperture grille control word
+for tone slot 2 and one UI exclusion changes from `0x00044D11` to
+`0x00041511`.
+
+Run `python scripts/test_video_pixel_mask_rtl.py` to check one pixel per
+clock and four clocks of latency. `scripts/test_video_pixel_mask.py` and
+`scripts/test_screenshot_service.py` check the software and PNG pixels.
+With scaling, the isolated mask and its configuration block routed on
+the XC7Z020-2 with +2.410 ns setup and +0.098 ns hold slack on internal
+pixel paths at a 6.733 ns clock period. All 457 mask bits and eight
+frame-counter bits met their crossing bounds. This check omits top-level
+routing and clock skew. Full-design timing and physical display checks
+remain separate.
 
 ## Vertical bands in SD Card Remote Mounting
 

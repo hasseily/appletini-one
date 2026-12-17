@@ -89,7 +89,7 @@ def check_png(path: Path, width: int, height: int, raw_layout: int | None = None
                 if tone and inside:
                     def channel(n, top):
                         level = max(0, min(1, (n/top - 0.5)*1.2 + 0.4))
-                        return int(level**(1/1.5)*top + 0.5)
+                        return int((0.08 + 0.92*level**(1/1.5))*top + 0.5)
                     r, g, b = channel(r, 31), channel(g, 63), channel(b, 31)
                 rgb = [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
                 if mask_mode and inside:

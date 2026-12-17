@@ -511,21 +511,34 @@ void config_menu_draw_video(uint16_t *fb,
                                  right_w,
                                  (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_GHOSTING),
                                  menu->video_ghosting_strength, label_w);
-    const int third = (w - 24) / 3;
+    const int tone_w = (half_w - 12) / 2;
     const int tone_y = y + (row_h * 7);
-    const int tone_label_w = third / 2;
+    const int tone_label_w = cmui_text_width("Black Level", CMUI_BODY_SCALE);
+    const uint8_t brightness_focus = menu->item_focus == CONFIG_VIDEO_ITEM_BRIGHTNESS;
+    const uint8_t black_focus = menu->item_focus == CONFIG_VIDEO_ITEM_BLACK_LEVEL;
     char value[12];
-    (void)snprintf(value, sizeof(value), "%d%%", (int)menu->video_tone.brightness);
-    cmui_value_row_aligned(fb, x, tone_y, third,
-        (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_BRIGHTNESS), 0U,
-        "Brightness", value, tone_label_w);
+    if (cmui_compact_active()) {
+        /* Compact menus highlight whole rows. Mark the selected field too. */
+        char pair[64];
+        (void)snprintf(pair, sizeof(pair), "%cBrightness: %d%%%c  %cBlack Level: %d%%%c",
+            brightness_focus ? '[' : ' ', (int)menu->video_tone.brightness, brightness_focus ? ']' : ' ',
+            black_focus ? '[' : ' ', (int)menu->video_tone.black_level, black_focus ? ']' : ' ');
+        cmui_compact_entry(pair, NULL, brightness_focus || black_focus, 0U);
+    } else {
+        (void)snprintf(value, sizeof(value), "%d%%", (int)menu->video_tone.brightness);
+        cmui_value_row_aligned(fb, x, tone_y, tone_w, brightness_focus, 0U,
+            "Brightness", value, tone_label_w);
+        (void)snprintf(value, sizeof(value), "%d%%", (int)menu->video_tone.black_level);
+        cmui_value_row_aligned(fb, x + tone_w + 12, tone_y, half_w - tone_w - 12,
+            black_focus, 0U, "Black Level", value, tone_label_w);
+    }
     (void)snprintf(value, sizeof(value), "%u%%", (unsigned)menu->video_tone.contrast);
-    cmui_value_row_aligned(fb, x + third + 12, tone_y, third,
+    cmui_value_row_aligned(fb, right_x, tone_y, tone_w,
         (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_CONTRAST), 0U,
         "Contrast", value, tone_label_w);
     (void)snprintf(value, sizeof(value), "%u.%02u",
         menu->video_tone.gamma / 100U, menu->video_tone.gamma % 100U);
-    cmui_value_row_aligned(fb, x + 2 * (third + 12), tone_y, w - 2 * (third + 12),
+    cmui_value_row_aligned(fb, right_x + tone_w + 12, tone_y, right_w - tone_w - 12,
         (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_GAMMA), 0U,
         "Gamma", value, tone_label_w);
     hgr_draw_check_item(fb,

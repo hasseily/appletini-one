@@ -138,7 +138,22 @@ def main():
                     expected=bytearray([0xA5])*SIZE
                     if n:expected[write:write+2*n]=source[read:read+2*n]
                     runner.run([1,a,b,width,x,y,4,0],source,(read,read+n*2),(write,write+n*2),expected);count+=1
-    report={'backend':'ARM NEON' if args.neon else 'native','bgra_copy_cases':bgra,'clipped_rgb565_cases':count-bgra,
+    copied=count
+    # Exercise every RGB565 value and include both vector and scalar tails.
+    for keep in (1,2,3):
+        for start in range(0,65536,639):
+            n=min(639,65536-start)
+            pixels=range(start,start+n)
+            chunk=bytearray(source)
+            struct.pack_into('<%dH'%n,chunk,66,*pixels)
+            expected=bytearray([0xA5])*SIZE
+            shaded=[(((p>>11)*keep//4)<<11) | ((((p>>5)&63)*keep//4)<<5) |
+                    ((p&31)*keep//4) for p in pixels]
+            struct.pack_into('<%dH'%n,expected,70,*shaded)
+            runner.run([1,66,70,n,0,0,keep,0],bytes(chunk),(66,66+2*n),(70,70+2*n),expected)
+            count+=1
+    report={'backend':'ARM NEON' if args.neon else 'native','bgra_copy_cases':bgra,'clipped_rgb565_cases':copied-bgra,
+            'attenuated_cases':count-copied,
             'total_cases':count,'hashes':runner.hashes,'checks':'exact bytes and guards; all mod32 source/destination alignments; ARM source/write bounds and single access per byte'}
     (BUILD/('arm_result.json' if args.neon else 'native_result.json')).write_text(json.dumps(report,indent=2))
     print('PASS',json.dumps(report))

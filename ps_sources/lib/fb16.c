@@ -636,6 +636,18 @@ void fb16_copy_row_attenuated(uint16_t *fb, int x, int y, const uint16_t *src, i
     }
     int i = 0;
 #if defined(__ARM_NEON)
+    /* Half and quarter brightness need only a packed shift. Mask out
+     * the bits that crossed channel boundaries before writing RGB565. */
+    if (keep_quarters == 2U || keep_quarters == 1U) {
+        const uint16x8_t mask = vdupq_n_u16(keep_quarters == 2U ? 0x7BEFU : 0x39E7U);
+        const int16x8_t shift = vdupq_n_s16(keep_quarters == 2U ? -1 : -2);
+        for (; i + 16 <= width; i += 16) {
+            const uint16x8_t a = vld1q_u16(src + i);
+            const uint16x8_t b = vld1q_u16(src + i + 8);
+            vst1q_u16(dst + i, vandq_u16(vshlq_u16(a, shift), mask));
+            vst1q_u16(dst + i + 8, vandq_u16(vshlq_u16(b, shift), mask));
+        }
+    }
     const uint16x8_t rb = vdupq_n_u16(0xf81fU), g = vdupq_n_u16(0x07e0U);
     /* Shift to separate channel codes before multiplication: the red field
      * would overflow a 16-bit lane if multiplied in its packed position. */

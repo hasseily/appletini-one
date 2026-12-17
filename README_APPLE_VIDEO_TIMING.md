@@ -1,5 +1,112 @@
 # Apple scanner timing
 
+## FATDOG MAGIC on a PAL //e
+
+FATDOG MAGIC's Brooks SHR-3200 320i pictures use format `0x10C`.
+CPU1 reads both fields from memory and weaves AUX and MAIN into one
+640×400 picture. This mode does not wait for a second refresh. CPU1 can
+hold the same picture while CPU0 redraws the effects, border and overlays.
+The `apple_fps` counter counts those draws, even on a paused slide.
+
+On F1.4.0dev35, CPU0 took longer than the 19.97 ms refresh interval.
+When the picture stayed still, CPU0 waited for scanout to latch each
+draw and missed every other refresh. The old `:comp stats` reported
+one quarter of the elapsed time because the timer macro expanded to
+`cpu_clock / 2` inside another division. The table corrects the old times.
+
+| ALBUM0088 paused, median of 152 samples over 60.4 s | dev35 | ARM test with dev35 FPGA |
+| --- | ---: | ---: |
+| HDMI refresh rate | 50.08 Hz | 50.08 Hz |
+| Apple picture draws per second | 25.04 | 50.08 |
+| Apple draw | 17.63 ms | 8.15 ms |
+| Whole composite | 21.08 ms | 11.56 ms |
+
+The same PAL //e ran both tests at TURBO, 1920×1080, 2× scale, Medium
+ghosting, Light blur, glow off and Medium scanlines. Neither sample
+window added scanout underruns. A separate 30-second check with
+`:status` counted 1,502 Apple draws and 1,502 HDMI refreshes on the
+test build. On the board, 128 source samples and
+both output rows at each point matched across builds. During slide
+changes some draws still took up to 40 ms. These tests cover PAL only.
+
+CPU0 now reuses a row of ghosting history once every RGB channel
+matches the source and the claimed SHR frame sequence still matches.
+It keeps blending rows with a visible trail. It also keeps applying
+blur, glow and scanlines on each draw. Mutable override pictures bypass
+reuse. Medium and Strong scanlines use packed RGB565 shifts and masks.
+
+Run `scripts/test_video_smoothing.py --neon` and
+`scripts/test_fb16_video_copy.py --neon` with Python to check the ARM
+paths. The first compares repeated draws with full recomputation through
+ghost fades. The second checks all 65,536 RGB565 colors at each dim level.
+
+## Per-pixel ghosting
+
+The first draw after a reset seeds the history with the source RGB and
+a fixed decay rate for each pixel. Each row has its own seed and repeats
+the same pattern on every reset. The high byte of each history pixel
+holds the rate, so the ARM reads it along with the color.
+
+Only the dim end of a trail varies. When the brightest channel falls
+between 4 and 31, about three quarters of the pixels use the normal
+rate. One eighth fade faster and one eighth fade slower. At Medium
+the three rates retain 59, 60 or 61 parts out of 64 per draw. Each
+pixel uses one rate for all three channels. The bright and middle
+stages, cutoff below 4 and uniform Flood color keep their prior
+behavior. A still image keeps its original color.
+
+To see the difference, move bright text or sprites over black. The
+trailing edge should fade unevenly without any flicker in a stationary
+picture. The scalar and NEON tests check all three strengths through
+48 draws of a white-to-black transition, with and without blur and glow.
+
+## Progressive SHR on a PAL //e
+
+CPU1 writes each progressive SHR source line twice. With effects on,
+CPU0 reads the line from uncached DDR once and blends each copy with
+its own history. Either row can finish fading first. CPU0 still reads
+both fields for interlaced pictures and every row for override frames.
+
+Both uniform and variable decay took 33 ARM instructions per eight
+pixels in the first two JTAG builds. Keeping the input row intact
+removed one vector store. The final NEON loop uses 32 instructions,
+including two vector loads and one vector store.
+
+Both JTAG builds ran STARFALL on the same PAL //e at the 26 MHz
+override with Strong per-pixel ghosting, Light blur, glow off and
+Medium scanlines. The two runs used different stretches of gameplay.
+
+| STARFALL during play | Before sharing reads | With shared reads |
+| --- | ---: | ---: |
+| Sample duration | 30 s | 35 s |
+| Apple draws / HDMI refreshes | 1,364 / 1,503 | 1,752 / 1,752 |
+| Apple draws per second | 45.46 | 50.08 |
+| Median Apple draw | 17.34 ms | 14.05 ms |
+| Median whole composite | 20.78 ms | 18.27 ms |
+
+We then switched the same build to TURBO and sampled another 35 seconds
+of play. The effect settings stayed the same. The game can run several
+logic steps per draw. The compositor keeps drawing between game frames
+so the trails continue to fade.
+
+| STARFALL with shared reads | 26 MHz | TURBO |
+| --- | ---: | ---: |
+| Game frames per second | 25.70 | 30.47 |
+| Game logic steps per second | 30.47 | 30.44 |
+| SHR source frames published per second | 50.08 | 46.97 |
+| Apple draws per second | 50.08 | 50.05 |
+| Apple draws / HDMI refreshes | 1,752 / 1,752 | 1,752 / 1,753 |
+| Median whole composite | 18.27 ms | 18.20 ms |
+
+TURBO drew about one game frame per logic step. CPU1 published fewer
+SHR frames than the compositor drew, so some draws reused the last
+source. Neither sample added scanout underruns. These tests cover PAL only.
+
+Run `python scripts/test_display_scaling.py` to check the read count.
+The host test counted 200 source reads for a new progressive picture,
+400 for interlace or a mutable override, and zero on a settled redraw
+of the same claimed picture.
+
 ## Renderer fault on a physical //e
 
 On F1.4.0dev31 a PAL //e in TURBO mode stopped updating the Apple

@@ -549,6 +549,11 @@ uint8_t apple_fb_reader_claim(void)
     }
 }
 
+uint32_t apple_fb_reader_claimed_seq(void)
+{
+    return s_override_frame == NULL ? s_reader_last_seq : 0U;
+}
+
 uint32_t apple_fb_reader_display_mode(void)
 {
     return s_reader_display_mode;

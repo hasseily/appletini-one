@@ -695,8 +695,8 @@ def test_compositor_phosphor_blur_is_display_only() -> None:
         require(f'"video.{key}=%s\\n"' in source, f"persist restored {effect}")
         require(f"control_set_video_{effect}(NULL, config_menu.video_{field});" in main, f"apply {effect}")
     require("video_axis_" not in compositor and "video_crt_blend" not in compositor, "remove the later light/luma algorithms")
-    body = compositor[compositor.index("static void blit_apple_effects_scaled"):compositor.index("/* ---------- Format badge")]
-    require(body.index("effect_blend_history_row(") < body.index("effect_blur_h_row("), "filter must not feed back into history")
+    body = compositor[compositor.index("static const uint32_t *effect_source_row"):compositor.index("/* ---------- Format badge")]
+    require(body.index("effect_blend_history_row(") < body.index("effect_source_row(&input") < body.index("effect_blur_h_row("), "filter must not feed back into history")
     require("s_effect_glow_ring[3U]" in compositor and "effect_glow_h_row(" in compositor, "glow must keep its independent fixed radius")
 
 

@@ -116,6 +116,8 @@ void apple_fb_writer_publish_frame_detail(uint32_t display_mode,
  * same slot the previous call returned (i.e. the reader keeps its
  * current frame). */
 uint8_t apple_fb_reader_claim(void);
+/* Sequence of the protected slot. An override has no immutable slot. */
+uint32_t apple_fb_reader_claimed_seq(void);
 uint32_t apple_fb_reader_display_mode(void);
 uint8_t apple_fb_reader_border_color(void);
 uint32_t apple_fb_reader_format_detail(void);

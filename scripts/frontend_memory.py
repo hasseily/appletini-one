@@ -9,14 +9,18 @@ import sys
 
 FRONTEND_STACK_BYTES = 0x00010000
 FRONTEND_HEAP_BYTES = 0x04000000
+# The NEON IRQ frame adds 264 bytes ahead of the BSP and USB call stacks.
+FRONTEND_IRQ_STACK_BYTES = 0x1000
 FRONTEND_MEMORY_LINK_FLAGS = (
     f"-Wl,--defsym,_HEAP_SIZE=0x{FRONTEND_HEAP_BYTES:08X},"
-    f"--defsym,_STACK_SIZE=0x{FRONTEND_STACK_BYTES:08X}"
+    f"--defsym,_STACK_SIZE=0x{FRONTEND_STACK_BYTES:08X},"
+    f"--defsym,_IRQ_STACK_SIZE=0x{FRONTEND_IRQ_STACK_BYTES:08X}"
 )
 MEMORY_SYMBOLS = (
     "_STACK_SIZE", "_stack", "_stack_end",
     "_HEAP_SIZE", "_heap_start", "_heap_end",
 )
+IRQ_SYMBOLS = ("gic_irq_dispatch", "_IRQ_STACK_SIZE", "__irq_stack", "_irq_stack_end")
 
 
 def _record_symbol(addresses, name, value):
@@ -43,6 +47,16 @@ def _audit_addresses(addresses):
         )
     if addresses["_stack_end"] < addresses["_heap_end"]:
         raise RuntimeError("frontend stack overlaps the heap")
+    # Older images have no NEON wrapper and use the BSP's original stack.
+    if "gic_irq_dispatch" in addresses:
+        if not set(IRQ_SYMBOLS).issubset(addresses):
+            raise RuntimeError("missing linked frontend IRQ stack symbols")
+        top = addresses["__irq_stack"]
+        bottom = addresses["_irq_stack_end"]
+        if (top - bottom != addresses["_IRQ_STACK_SIZE"] or
+                top - bottom < FRONTEND_IRQ_STACK_BYTES or top % 8 or
+                bottom < addresses["_stack"]):
+            raise RuntimeError(f"invalid frontend IRQ stack: {addresses}")
     return {
         "symbols": addresses, "stack_bytes": stack_span,
         "minimum_stack_bytes": FRONTEND_STACK_BYTES, "heap_bytes": heap_span,
@@ -55,7 +69,7 @@ def audit_frontend_memory(symbols):
     addresses = {}
     for line in symbols.splitlines():
         fields = line.split()
-        if len(fields) == 3 and fields[2] in MEMORY_SYMBOLS:
+        if len(fields) == 3 and fields[2] in MEMORY_SYMBOLS + IRQ_SYMBOLS:
             try:
                 value = int(fields[0], 16)
             except ValueError as error:
@@ -104,7 +118,7 @@ def _elf_memory_symbols(data):
             if name_offset >= len(strings) or end < 0:
                 raise RuntimeError("frontend ELF symbol name is out of bounds or unterminated")
             name = strings[name_offset:end].decode("ascii", errors="replace")
-            if name not in MEMORY_SYMBOLS:
+            if name not in MEMORY_SYMBOLS + IRQ_SYMBOLS:
                 continue
             if index == 0:
                 raise RuntimeError(f"undefined linked frontend memory symbol: {name}")

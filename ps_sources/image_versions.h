@@ -10,8 +10,8 @@
 #define APPLETINI_BOOT_IMAGE_VERSION_SHORT      "B2.0.8"
 #define APPLETINI_BOOT_IMAGE_VERSION_FULL       "Boot B2.0.8"
 
-#define APPLETINI_FIRMWARE_IMAGE_VERSION_SHORT  "F1.4.0dev38"
-#define APPLETINI_FIRMWARE_IMAGE_VERSION_FULL   "Firmware F1.4.0dev38"
+#define APPLETINI_FIRMWARE_IMAGE_VERSION_SHORT  "F1.4.0dev39"
+#define APPLETINI_FIRMWARE_IMAGE_VERSION_FULL   "Firmware F1.4.0dev39"
 
 /* Current updater/flash layout configuration shown in firmware UI. */
 #define APPLETINI_FLASH_LAYOUT_LABEL            "QSPI 16MB Appletini + Multitini"

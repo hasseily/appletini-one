@@ -21,6 +21,7 @@ def source():
 #include "video_blur.h"
 #include "video_glow.h"
 #include "video_ghosting.h"
+#include "video_dot_mask.h"
 #include "scanlines.h"
 static int smartport_service_has_pending(void){return 0;}
 static void smartport_service_poll(void){}

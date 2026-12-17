@@ -336,6 +336,9 @@ void boot_menu_service_install_vtw_boot_gate(uint8_t armed)
     g_native_boot_policy_pending = 1U;
     g_native_c3_select = 0U;
     g_boot_gate_control = 0xFFU;
+    if (g_vtw_boot_gate_armed != 0U) {
+        boot_menu_service_patch_c8_byte(BOOT_MENU_VTW_C8_SYNC_OFFSET, 1U);
+    }
     boot_menu_service_update_boot_gate();
     boot_menu_service_apply_video_rom_patch();
 }
@@ -378,6 +381,9 @@ uint8_t boot_menu_service_gs_vtw_available(void)
 
 void boot_menu_service_release_vtw_boot_gate(void)
 {
+    if (g_vtw_boot_gate_armed != 0U) {
+        boot_menu_service_patch_c8_byte(BOOT_MENU_VTW_C8_SYNC_OFFSET, 0U);
+    }
     g_vtw_boot_gate_armed = 0U;
     /* A cancelled takeover still waits for a fresh native aux policy. */
     machine_refresh_boot_rom_policy();
@@ -394,14 +400,14 @@ uint8_t boot_menu_service_vtw_boot_gate_waiting(void)
     const uint32_t status = REG_READ(BOOT_MENU_REG_STATUS);
     const uint32_t handoff = REG_READ(BOOT_MENU_REG_HANDOFF_MODE);
     const uint32_t event = status >> 24;
+    const uint32_t id = (status >> 12) & 0xFU;
 
-    /* A zero ("Never") timeout can expire before the IIe probe finishes.
-     * The locked ID plus that fresh owned ROM report still proves this hold:
-     * it occurs before the first prompt, menu request, or target fetch. */
+    /* The native IIe reports its ID, measures physical $C019, then holds
+     * with CMD_VBL_START as the last event. Once vTW owns the bus, $C019
+     * reflects our own scanner. The prompt timer may have expired by now. */
     return (g_vtw_boot_gate_armed != 0U &&
             boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIE &&
-            (event == 0x22U || event == 0x23U) &&
-            ((status >> 12) & 0xFU) == (event & 0xFU) &&
+            event == 0x05U && (id == 2U || id == 3U) &&
             (status & (BOOT_MENU_STATUS_BOOT_ELIGIBLE |
                        BOOT_MENU_STATUS_WINDOW_ACTIVE |
                        BOOT_MENU_STATUS_TIMEOUT_EXPIRED)) != 0U &&

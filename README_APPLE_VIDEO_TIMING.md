@@ -159,6 +159,35 @@ Changing between physical PHI0 and the ONE//e virtual clock also allows a
 fresh calibration. ONE//e keeps its existing frame-zero seed and calibration
 reset on virtual CPU reset.
 
+### Saved vTW and the DIX menu
+
+On a PAL IIe with a B1 running F1.4.0dev35, the French Touch DIX menu
+switched to page 2 near line 184, cycle 19 on a native boot. Enabling vTW
+after that boot kept the switch near 184:20. Both displays scrolled smoothly.
+Starting the card with vTW already enabled could leave the Chat Mauve Eve
+CRT flickering while Appletini looked right. Turning vTW off and resetting
+only the Apple then put the switch at 117:7 on Appletini while the CRT
+looked right. In another bad capture it landed at 206:6. The ticker on
+lines 185–191 moved by alternating steps of zero and seven pixels instead
+of three and four.
+
+The old startup hold stopped the physical CPU at the machine ID report.
+The first VBL measurement then read vTW's own scanner through `$C019`.
+The patched C8 ROM now has the physical IIe measure motherboard VBL after
+the aux and ID reports. CPU0 waits for `CMD_VBL_START` (`$05`) before it
+takes the bus. A prompt timeout, including **Never**, still lets the native
+IIe send that calibration before handoff. A native boot with vTW off keeps
+its usual single sync. The B1 reset sequence stays unchanged.
+
+Run `python scripts/test_vtw_boot_start.py` for ROM timing and takeover
+order, and `python scripts/test_iigs_bus_safety.py` for the timeout case.
+To check the change on hardware, start the card with vTW saved on. Check
+the ticker on both displays, then disable vTW and use Ctrl–Open Apple–Reset
+without restarting Appletini. Both displays should keep the smooth scroll.
+The captures above predate the fix.
+
+### PAL mode and reset checks
+
 PAL Accurate Composite and PAL Accurate TV stay saved when the live timing
 is unknown or NTSC. The renderer uses Composite Monitor until it detects PAL,
 then applies the saved mode. This includes ONE//e startup with PAL selected.
@@ -166,8 +195,7 @@ then applies the saved mode. This includes ONE//e startup with PAL selected.
 Run `python scripts/test_apple_timing_reset.py` for the reset regression.
 It compiles the production PHI0/RES# sampler, activity detector, and timing
 counter with the timing wiring and reset block extracted from `apple_top`.
-It checks NTSC
-and PAL timing through repeated resets, active-display and frame boundaries,
+It checks NTSC and PAL timing through repeated resets, active-display and frame boundaries,
 a reset held for more than one frame, reset with PHI0 stopped, and later ROM
 commands. It also checks calibration after host clock loss, ONE//e reset
 behavior, and return to physical PHI0.

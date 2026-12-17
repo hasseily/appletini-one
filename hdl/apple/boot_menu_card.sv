@@ -823,7 +823,13 @@ module boot_menu_card (
                             video_bytes_left_q <= 3'd0;
                         end
                         CMD_VBL_START: begin
-                            if (boot_eligible_q) begin
+                            // A short or disabled prompt can expire before
+                            // the physical IIe finishes polling RDVBLBAR.
+                            // Keep calibration open until ROM handoff only.
+                            if (boot_eligible_q ||
+                                (timeout_expired_q && !handoff_pending_q &&
+                                 boot_owns_c8 && !accelerator_owns_bus &&
+                                 (machine_id_q == 4'd2 || machine_id_q == 4'd3))) begin
                                 apple_vblank_start_pulse <= 1'b1;
                             end
                         end

@@ -34,6 +34,7 @@ class RomCpu:
         self.symbols = symbols
         self.gate = symbols.get("VTW_BOOT_GATE_CONTROL", -2) + 1
         if self.gate >= 0:
+            self.ram[symbols["VTW_BOOT_SYNC_CONTROL"] + 1] = int(armed)
             self.ram[self.gate] = int(armed)
         self.machine, self.gs_mask = machine, gs_mask
         self.target, self.exit_kind = target, exit_kind
@@ -134,6 +135,7 @@ class RomCpu:
                        self.symbols["WAIT_VBL_START"], self.symbols["DIRECT_MENU_SYNC"]):
             self.frames += 1
             self.a, self.y = 5, self.ram[0xCA00]
+            self.write(0xC080 + self.y, self.a)
             self.flags(self.a)
             self.rts()
             return
@@ -255,10 +257,44 @@ def check_iiplus_pending_key(page, expansion, labels, direct_menu):
             cpu.keyboard_latch = 0xCD  # a fresh 'M' after the saved byte has been consumed
 
 
+def check_physical_sync(c8, symbols):
+    """Run the actual delay and $C019 reads for every poll-loop alignment."""
+    from py65.devices.mpu6502 import MPU
+
+    for lines, dx, dy in ((262, 0x1D, 0x74), (312, 0x54, 0x2F)):
+        period = lines * 65
+        for initial in range(192 * 65 - 4, 192 * 65 + 5):
+            cpu = MPU(pc=symbols["VTW_BOOT_SYNC_CONTROL"])
+            mem = cpu.memory
+            mem[0xC800:0xCA00] = c8
+            mem[cpu.pc + 1] = 1
+            mem[symbols["VTW_BOOT_GATE_CONTROL"] + 1] = 1
+            mem[symbols["DELAY_FRAME_X_OPCODE"] + 1] = dx
+            mem[symbols["DELAY_FRAME_Y_OPCODE"] + 1] = dy
+            mem[symbols["SLOT16"]] = 0x70
+            mem[0xC0F0] = 0x22
+            command = None
+            while cpu.processorCycles < 15 * period:
+                if cpu.pc == symbols["VTW_BOOT_GATE_CONTROL"]:
+                    break
+                if mem[cpu.pc] == 0xAD and mem[cpu.pc + 1:cpu.pc + 3] == [0x19, 0xC0]:
+                    # LDA absolute reads on its fourth cycle. The IIe status
+                    # trails the raw scanner by one cycle at both edges.
+                    t = (initial + cpu.processorCycles + 3) % period
+                    mem[0xC019] = 0x80 if 1 <= t <= 192 * 65 else 0
+                cpu.step()
+                if command is None and mem[0xC0F0] == 5:
+                    command = (initial + cpu.processorCycles - 1) % period
+            assert cpu.pc == symbols["VTW_BOOT_GATE_CONTROL"]
+            assert command == 192 * 65 + 15, (lines, initial, command)
+    print("PASS physical VBL precedes vTW hold at line 192 cycle 15 on NTSC and PAL")
+
+
 def rom_tests():
     generator = module("startup_rom_builder", ROOT / "scripts/build_vtw_boot_start_rom.py")
     slot, _reloc, c8, symbols = generator.build()
     assert generator.HEADER.read_bytes() == generator.header_text().encode("ascii")
+    check_physical_sync(c8, symbols)
     for machine in (2, 3):
         for target in (1, 2):
             for exit_kind in ("timeout", "escape", "menu"):
@@ -266,14 +302,22 @@ def rom_tests():
                                 target=target, exit_kind=exit_kind)
                 native.run(until_hold=True)
                 assert native.gate_passes == 30 and native.prompts == native.targets == 0
-                assert native.events[-1] == 0x22 and not native.pending
+                assert native.events[-3:] == [0x31, 0x22, 5] and not native.pending
+                assert native.frames == 1
+                stock = RomCpu(slot, c8, symbols, machine=machine,
+                               target=target, exit_kind=exit_kind, armed=False)
+                stock.run()
+                assert stock.targets == 1 and stock.gate_passes == 1
+                assert stock.frames == 2 and stock.prompts == int(exit_kind != "menu")
                 accelerated = RomCpu(slot, c8, symbols, machine=machine,
                                      target=target, exit_kind=exit_kind, armed=False)
+                accelerated.ram[0xC0F2] = 0x80  # PL reports vTW bus ownership
                 accelerated.run()
-                assert accelerated.targets == 1 and accelerated.gate_passes == 1
+                assert accelerated.targets == 1 and accelerated.gate_passes == 0
+                assert 0x22 not in accelerated.events
                 assert accelerated.prompts == int(exit_kind != "menu")
                 assert accelerated.opened == (exit_kind == "menu")
-                # A failed takeover clears one immediate and native ROM resumes.
+                # A failed takeover releases the wait after the physical sync.
                 native.ram[native.gate] = 0
                 native.run()
                 assert native.targets == 1 and native.prompts == int(exit_kind != "menu")
@@ -501,13 +545,19 @@ static void fixture(unsigned target) {
     vtw_service_prepare_boot_start();
     assert((boot_regs[8]&1U) && memcmp(gs_rom,gs_vtw_slot_rom,sizeof(gs_vtw_slot_rom))==0);
     assert(g_vtw_boot_gate_armed && c8_rom[BOOT_MENU_VTW_C8_GATE_OFFSET]==1);
+    assert(c8_rom[BOOT_MENU_VTW_C8_SYNC_OFFSET]==1);
 }
-static void report(unsigned id,unsigned timeout) {
+static void report_id(unsigned id,unsigned timeout) {
     if(id==2U || id==3U) card_regs[reg_index(CARD_CTRL_AUX_PROBE_REG)]=2U;
     boot_regs[0]=((0x20U+id)<<24)|(id<<12)|
         (timeout ? BOOT_MENU_STATUS_TIMEOUT_EXPIRED :
          BOOT_MENU_STATUS_BOOT_ELIGIBLE|BOOT_MENU_STATUS_WINDOW_ACTIVE);
     boot_menu_service_refresh_machine_policy();
+}
+static void report(unsigned id,unsigned timeout) {
+    report_id(id,timeout);
+    if ((id==2U || id==3U) && g_vtw_boot_gate_armed)
+        boot_regs[0]=(boot_regs[0]&0x00FFFFFFU)|(5U<<24);
 }
 static void millis(unsigned value) { now_ticks+=(XTime)value*(COUNTS_PER_SECOND/1000U); }
 static unsigned speed(void) {
@@ -530,10 +580,17 @@ static void single_boot(void) {
     for(unsigned target=1;target<=2;++target) for(unsigned timeout=0;timeout<=1;++timeout) {
         fixture(target);
         vtw_service_set_cpu(target==1 ? VTW_CPU_DEFAULT : VTW_CPU_65816);
-        report(3,timeout);reach_load();
+        report_id(target+1,timeout);
+        assert(!vtw_service_boot_start_pending());
+        vtw_service_poll();
+        assert(g_state==VTW_ST_IDLE && !core_writes && !reset_writes);
+        assert(!card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)]);
+        boot_regs[0]=(boot_regs[0]&0x00FFFFFFU)|(5U<<24);
+        reach_load();
         vtw_service_set_cpu(target==1 ? VTW_CPU_65816 : VTW_CPU_65C02);
         vtw_service_poll();
         assert(g_state==VTW_ST_RUN&&!vtw_service_boot_start_pending());
+        assert(!c8_rom[BOOT_MENU_VTW_C8_SYNC_OFFSET]);
         assert(reset_writes==1&&shadow_writes==16386&&core_writes==1);
         assert(!!(first_core_ctrl & CARD_CTRL_VTW_CTRL_65C02_BIT)==(target==1));
         assert(begin_scan&&!slot7_hidden&&first_core_target==1&&boot_regs[4]==target);
@@ -633,6 +690,7 @@ static void native_fixture(unsigned ram) {
     configured_ram=(uint8_t)ram;
     expect_native_c3_before_release=(uint8_t)ram;
     assert(!g_vtw_boot_gate_armed&&g_native_boot_policy_pending);
+    assert(!c8_rom[BOOT_MENU_VTW_C8_SYNC_OFFSET]);
     assert(c8_rom[BOOT_MENU_VTW_C8_GATE_OFFSET]==1);
     assert(!c8_rom[BOOT_MENU_NATIVE_C3_OFFSET]);
 }

@@ -23,6 +23,10 @@ module tb_boot_menu_iigs_policy;
     logic aux_probe_pulse;
     logic [1:0] aux_status;
     int aux_probe_count = 0;
+    logic vbl_start;
+    int vbl_count = 0;
+    always @(posedge clk)
+        if (vbl_start) vbl_count++;
     logic gs_b1=0, gs_busy=0, gs_launch;
     always @(posedge clk)
         if (aux_probe_pulse) aux_probe_count++;
@@ -47,7 +51,7 @@ module tb_boot_menu_iigs_policy;
         .configured_boot_target_disk2(),
         .boot_slot(),
         .boot_slot_valid(),
-        .apple_vblank_start_pulse(),
+        .apple_vblank_start_pulse(vbl_start),
         .machine_id(machine_id),
         .machine_id_fault(machine_id_fault),
         .iigs_external_slot_mask(iigs_external_slot_mask),
@@ -291,6 +295,12 @@ module tb_boot_menu_iigs_policy;
         apple_command(8'h23);
         check(machine_id == 4'd3 && !iigs_policy_fault,
               "zero-timeout IIe report succeeds");
+        apple_command(8'h05);
+        check(vbl_count == 1 && !dut.boot_eligible_q && !dut.window_active_q,
+              "physical IIe can seed VBL after timeout without reopening the menu");
+        apple_command(8'h02);
+        apple_command(8'h05);
+        check(vbl_count == 1, "handoff ends the timeout exception");
         fabric_reset();
         set_timeout(32'd0);
         open_boot_window();

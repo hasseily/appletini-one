@@ -10,18 +10,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / "ps_sources/frontend/boot_menu_vtw_start_rom.h"
 
+# The IIe path always reports CMD_MID_IIE. Load it at the send site so X
+# can hold the aux verdict without using the stack while ALTZP is on.
 OLD = """          lda AUX_RESULT
           sta BM_IO,y
           txa
           jmp mid_send
 """
-NEW = """          lda AUX_RESULT
+NEW = """          txa
           sta BM_IO,y
-          txa
-          ; This path belongs only to a physical IIe/enhanced IIe. Report
-          ; its identity before CPU0 applies the aux policy and the optional
-          ; vTW startup hold. II/II+ and IIgs keep the original return path.
+          lda #CMD_MID_IIE
           sta BM_IO,y
+          ; Only saved vTW needs an early lock. The motherboard still
+          ; supplies RDVBLBAR here. Leave $05 as the last event while
+          ; waiting, so CPU0 cannot take the bus on the ID alone.
+vtw_boot_sync_control:
+          lda #$00
+          beq vtw_boot_gate_control
+          jsr vbl_mousecard_sync
 vtw_boot_gate_control:
           lda #$00
           bne vtw_boot_gate_control
@@ -43,9 +49,17 @@ def build():
     spec.loader.exec_module(builder)
     slot, reloc, _c8, symbols = builder.build()
     source = builder.SRC_PATH.read_text(encoding="utf-8")
-    if source.count(OLD) != 1:
-        raise ValueError("retained IIe report tail changed; audit the gate again")
-    new_slot, new_reloc, c8, new_symbols = builder.build(source.replace(OLD, NEW))
+    for old, new in (
+        ("          lda #CMD_MID_IIE\n          jmp mid_aux_probe",
+         "          lda #CMD_AUX_PROBE\n          jmp mid_aux_probe"),
+        ("mid_aux_probe:\n          tax\n          lda #CMD_AUX_PROBE", "mid_aux_probe:"),
+        ("mid_aux_send:\n          sta AUX_RESULT", "mid_aux_send:\n          tax"),
+        (OLD, NEW),
+    ):
+        if source.count(old) != 1:
+            raise ValueError("retained IIe report changed; audit the gate again")
+        source = source.replace(old, new)
+    new_slot, new_reloc, c8, new_symbols = builder.build(source)
     if new_slot != slot or new_reloc != reloc:
         raise ValueError("startup gate changed the retained C7 slot ROM")
     for name in ("VBL_MOUSECARD_SYNC", "WAIT_VBL_START", "MACHINE_ID_REPORT"):
@@ -60,6 +74,7 @@ def build():
 
 def header_text():
     slot, reloc, c8, symbols = build()
+    sync = symbols["VTW_BOOT_SYNC_CONTROL"] + 1 - 0xC800
     gate = symbols["VTW_BOOT_GATE_CONTROL"] + 1 - 0xC800
     native_c3 = symbols["NATIVE_SLOT3_CONTROL"] + 1 - 0xC800
     delay_x = symbols["DELAY_FRAME_X_OPCODE"] + 1 - 0xC800
@@ -75,7 +90,8 @@ def header_text():
         " * Apple RESET is held; C7 code and its C8 call addresses stay unchanged.",
         f" * Retained C7 SHA-256: {hashlib.sha256(slot).hexdigest()}",
         f" * Retained relocation SHA-256: {hashlib.sha256(reloc).hexdigest()}",
-        " * The hold and native slot-3 selection follow only a physical IIe report. */",
+        " * Saved vTW waits for physical IIe VBL before taking the bus. */",
+        f"#define BOOT_MENU_VTW_C8_SYNC_OFFSET    0x{sync:02X}U",
         f"#define BOOT_MENU_VTW_C8_GATE_OFFSET    0x{gate:02X}U",
         f"#define BOOT_MENU_NATIVE_C3_OFFSET      0x{native_c3:02X}U",
         f"#define BOOT_MENU_VTW_C8_DELAY_X_OFFSET 0x{delay_x:02X}U",

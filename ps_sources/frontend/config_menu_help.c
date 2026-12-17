@@ -286,6 +286,11 @@ HELP(video_brightness,
     "Left and Right adjust by 5% from -100% to 100%. Return restores 0%.",
     "Large shifts can hide detail in dark or bright areas.");
 
+HELP(video_black_level,
+    "Adjust shadows after gamma while keeping white fixed.",
+    "Raise it to lighten black. Lower it to darken near-black colors.",
+    "Left and Right adjust by 1% from -25% to 25%. Return restores 0%.");
+
 HELP(video_contrast,
     "Adjust the difference between light and dark colors around middle gray.",
     "Left and Right adjust by 5% from 0% to 200%. Return restores 100%.");
@@ -379,6 +384,7 @@ static const help_override_t video_overrides[] = {
     OVERRIDE(CONFIG_VIDEO_ITEM_GLOW, video_glow),
     OVERRIDE(CONFIG_VIDEO_ITEM_GHOSTING, video_ghosting),
     OVERRIDE(CONFIG_VIDEO_ITEM_BRIGHTNESS, video_brightness),
+    OVERRIDE(CONFIG_VIDEO_ITEM_BLACK_LEVEL, video_black_level),
     OVERRIDE(CONFIG_VIDEO_ITEM_CONTRAST, video_contrast),
     OVERRIDE(CONFIG_VIDEO_ITEM_GAMMA, video_gamma),
     OVERRIDE(CONFIG_VIDEO_ITEM_BORDER, video_border),

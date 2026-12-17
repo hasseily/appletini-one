@@ -810,8 +810,8 @@ def test_page_flip_removed() -> None:
                      "s_shr_flip_parity"):
         require(obsolete not in combined,
                 f"obsolete page-flip path remains: {obsolete}")
-    require("CONFIG_VIDEO_ITEM_COUNT        23U" in menu_internal,
-            "Video menu must contain its 23 video-only controls including picture adjustments")
+    require("CONFIG_VIDEO_ITEM_COUNT        24U" in menu_internal,
+            "Video menu must contain its 24 video-only controls including picture adjustments")
 
 
 TESTS = [

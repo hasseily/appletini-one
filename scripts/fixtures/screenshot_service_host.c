@@ -436,7 +436,7 @@ int main(int argc, char **argv)
         reset_case();
         frame_mask = (video_pixel_mask_frame_t){
             .mode = (uint8_t)mask, .exclusion_count = 1,
-            .tone = tone ? (video_tone_t){-10, 120, 150} : (video_tone_t){0},
+            .tone = tone ? (video_tone_t){-10, 120, 150, 8} : (video_tone_t){0},
             .viewport = {2, 9, 1, 6}, .excluded = {{4, 6, 2, 4}}
         };
         if (flood) {

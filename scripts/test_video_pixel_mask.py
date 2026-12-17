@@ -258,7 +258,7 @@ int main(void)
     f.tone=VIDEO_TONE_DEFAULT;
     for(unsigned p=0;p<65536;++p)
         assert(video_pixel_mask_frame_rgb565(&f,&identity,p,4,3)==p);
-    compositor_set_video_tone((video_tone_t){0,100,200});
+    compositor_set_video_tone((video_tone_t){0,100,200,0});
     assert((s_tone_lut.rgb[0]==0) && ((s_tone_lut.rgb[63]>>5)==63));
     assert((s_tone_lut.rgb[8]&31)==16 && ((s_tone_lut.rgb[16]>>5)&63)==32);
     f.tone=s_video_tone;
@@ -299,15 +299,37 @@ int main(void)
     pixel_mask_stage(0);
     assert(registers[FB_MASK_BANK_REG(0,1)]==(0x110U | (2U<<12) | (5U<<16)));
     assert(writes==stable+20 && tone_count[0]==64);
-    compositor_set_video_tone((video_tone_t){-100,100,100});
+    /* Changing only black level must refresh the table once per output slot. */
+    compositor_set_video_tone((video_tone_t){0,100,200,10});
+    for(unsigned slot=0;slot<3;slot++) {
+        s_pixel_mask[slot].tone=s_video_tone;
+        pixel_mask_stage(slot);
+        assert(tone_count[slot]==128);
+    }
+    stable=writes;
+    for(unsigned i=0;i<1000;++i)pixel_mask_stage(i%3);
+    assert(writes==stable);
+    for(int black=-25; black<=25; ++black) {
+        video_tone_t t=VIDEO_TONE_DEFAULT;
+        t.black_level=black;
+        assert(video_tone_active(t)==(black!=0));
+        for(int top=31; top<=63; top+=32) {
+            for(int n=0; n<=top; ++n) {
+                int adjusted=100*n + black*(top-n);
+                unsigned expected=adjusted<0 ? 0 : (adjusted+50)/100;
+                assert(video_tone_channel(t,n,top)==expected);
+            }
+        }
+    }
+    compositor_set_video_tone((video_tone_t){-100,100,100,0});
     for(unsigned i=0;i<64;i++)assert(!s_tone_lut.rgb[i]);
-    compositor_set_video_tone((video_tone_t){100,100,100});
+    compositor_set_video_tone((video_tone_t){100,100,100,0});
     for(unsigned i=0;i<32;i++)assert(s_tone_lut.rgb[i]==65535);
-    compositor_set_video_tone((video_tone_t){0,0,100});
+    compositor_set_video_tone((video_tone_t){0,0,100,0});
     for(unsigned i=0;i<32;i++)assert(s_tone_lut.rgb[i]==0x8410);
     compositor_set_video_tone(VIDEO_TONE_DEFAULT);
     assert(!s_video_tone.gamma);
-    puts("PASS RGB565 neutral, brightness, contrast, gamma, all masks and zero uploads in steady state");
+    puts("PASS RGB565 neutral, brightness, black level, contrast, gamma, all masks and zero uploads in steady state");
     puts("PASS 5,898,240 mask values, viewport phase/exclusions, clipping, overflow, frozen slots, bank caching and legacy PL bypass");
 }
 '''

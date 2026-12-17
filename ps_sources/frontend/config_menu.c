@@ -2785,16 +2785,23 @@ static int config_menu_tone_value(const char *value, int minimum, int maximum, i
     return (int)parsed;
 }
 
-/* Left/right step by five. Return restores just the selected control. */
+/* Black level uses finer steps. Return restores just the selected control. */
 static void config_menu_adjust_tone(config_menu_t *menu, int delta)
 {
     video_tone_t *tone = &menu->video_tone;
-    int step = delta < 0 ? -5 : 5;
+    const int direction = delta < 0 ? -1 : 1;
+    const int step = direction * 5;
     int value;
     switch (menu->item_focus) {
     case CONFIG_VIDEO_ITEM_BRIGHTNESS:
         value = delta ? tone->brightness + step : 0;
         tone->brightness = (int8_t)(value < -100 ? -100 : value > 100 ? 100 : value);
+        break;
+    case CONFIG_VIDEO_ITEM_BLACK_LEVEL:
+        value = delta ? tone->black_level + direction : 0;
+        if (value < -VIDEO_BLACK_LEVEL_LIMIT) value = -VIDEO_BLACK_LEVEL_LIMIT;
+        if (value > VIDEO_BLACK_LEVEL_LIMIT) value = VIDEO_BLACK_LEVEL_LIMIT;
+        tone->black_level = (int8_t)value;
         break;
     case CONFIG_VIDEO_ITEM_CONTRAST:
         value = delta ? tone->contrast + step : 100;
@@ -3899,6 +3906,9 @@ static void config_menu_parse_key_value(config_menu_t *menu, const char *key, co
         menu->video_pixel_mask = config_menu_video_pixel_mask_text(value);
     } else if (strcmp(key, "video.brightness") == 0) {
         menu->video_tone.brightness = (int8_t)config_menu_tone_value(value, -100, 100, 0);
+    } else if (strcmp(key, "video.black_level") == 0) {
+        menu->video_tone.black_level = (int8_t)config_menu_tone_value(
+            value, -VIDEO_BLACK_LEVEL_LIMIT, VIDEO_BLACK_LEVEL_LIMIT, 0);
     } else if (strcmp(key, "video.contrast") == 0) {
         menu->video_tone.contrast = (uint8_t)config_menu_tone_value(value, 0, 200, 100);
     } else if (strcmp(key, "video.gamma") == 0) {
@@ -4150,6 +4160,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                "video.scanlines=%s\n"
                "video.pixel_mask=%s\n"
                "video.brightness=%d\n"
+               "video.black_level=%d\n"
                "video.contrast=%u\n"
                "video.gamma=%u\n"
                "video.output=%s\n"
@@ -4178,6 +4189,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                config_menu_scanlines_config(menu->scanlines_mode),
                config_menu_video_pixel_mask_config(menu->video_pixel_mask),
                (int)menu->video_tone.brightness,
+               (int)menu->video_tone.black_level,
                (unsigned)menu->video_tone.contrast,
                (unsigned)menu->video_tone.gamma,
                (menu->video_output_mono != 0U) ? "MONOCHROME" : "COLOR",

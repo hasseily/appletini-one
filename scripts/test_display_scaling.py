@@ -429,9 +429,8 @@ static void check_native_gs_canvas(void) {
     s_video_ghosting_strength = 0;
 }
 static void check_flood_effects(void) {
-    const video_tone_t tone = {45, 130, 50};
+    video_tone_t tone = {45, 130, 50, 0};
     video_tone_lut_t lut;
-    video_tone_build(&lut, tone);
     s_scanlines_mode = 3;
     s_video_ghosting_strength = APPLETINI_VIDEO_GHOSTING_MEDIUM;
     for (unsigned kind = 0; kind < 5; ++kind) {
@@ -442,6 +441,8 @@ static void check_flood_effects(void) {
         CHECK(x > 6 && y > 6);
         s_border_enabled = s_border_flood = 1;
         for (unsigned pass = 0; pass < 4; ++pass) {
+            tone.black_level = pass == 0 ? 0 : pass == 1 ? -10 : 10;
+            video_tone_build(&lut, tone);
             s_video_blur_strength = (pass + 1) % 4;
             s_video_glow_strength = pass;
             effect_clear_history();
@@ -457,9 +458,10 @@ static void check_flood_effects(void) {
                 finish_picture(1);
                 CHECK(s_picture_rect[0].x == x && s_picture_rect[0].y == y &&
                       s_picture_rect[0].width == v.border_width && s_picture_rect[0].height == v.border_height);
-                if (!pass && !step) {
-                    /* Black maps to round(0.30^2 * {31,63,31}) at 45%, 130%, 0.50. */
-                    CHECK(video_pixel_mask_frame_rgb565(f, &lut, fb[0], 0, 0) == 0x18C3);
+                if (!step) {
+                    /* 0.30^2 before black level, then 0.09, 0 or 0.181. */
+                    const uint16_t black = pass == 0 ? 0x18C3 : pass == 1 ? 0 : 0x3166;
+                    CHECK(video_pixel_mask_frame_rgb565(f, &lut, fb[0], 0, 0) == black);
                 }
                 CHECK(f->viewport.x0 == 0 && f->viewport.y0 == 0 &&
                       f->viewport.x1 == FB16_WIDTH && f->viewport.y1 == FB16_HEIGHT);

@@ -175,11 +175,14 @@ behavior, and return to physical PHI0.
 ## Video tab picture controls
 
 Left and Right adjust a value. Return restores the selected value to its
-default. The main settings file and profiles store all three as integers.
+default. The main settings file and profiles store all four as integers.
+Black Level sits beside Brightness. In the compact menu, brackets mark
+which of the two controls you can adjust.
 
 | Setting | Range | Step | Default | File key |
 | --- | --- | --- | --- | --- |
 | Brightness | −100% to +100% | 5% | 0% | `video.brightness` |
+| Black Level | −25% to +25% | 1% | 0% | `video.black_level` |
 | Contrast | 0% to 200% | 5% | 100% | `video.contrast` |
 | Gamma | 0.50 to 2.50 | 0.05 | 1.00 | `video.gamma` in hundredths |
 
@@ -206,8 +209,16 @@ legacy, interlaced, flip-merge, SHR and native IIgs video.
 
 The ARM builds an RGB565 table when the settings change. It applies contrast
 around mid-gray, adds brightness, clips to the channel range and raises each
-level to the power of 1/gamma. Higher gamma brightens midtones. The ARM
-writes 64 words per free output slot when that slot needs a new table.
+level to the power of 1/gamma. Higher gamma brightens midtones.
+
+Black Level then shifts each channel by the selected percentage of its
+remaining distance to white. Positive values lift black. Negative values
+darken shadows and clip the darkest shades to black. White stays fixed.
+At the settings in the Flood example, −10% brings the border and fill back
+to black. At 0%, older profiles keep their original colors. The table
+rounds each channel once to RGB565, so adjacent steps can look alike.
+
+The ARM writes 64 words per free output slot when that slot needs a new table.
 The display uses three dual-clock block RAMs, one for each color channel.
 The frame mailbox selects the slot at vertical blank. The table lookup
 shares the existing four pixel clocks with mask processing and runs before

@@ -82,11 +82,13 @@ static unsigned record_tabs, expected_tab, visible_tabs, active_tabs;
 static int tab_text_right;
 enum { FIELD_RESOLUTION, FIELD_SIZE, FIELD_OUTPUT, FIELD_VARIANT, FIELD_ROM,
        FIELD_SCANLINES, FIELD_MASK, FIELD_DOT, FIELD_BLUR, FIELD_GLOW,
-       FIELD_GHOST, FIELD_BORDER, FIELD_OUTSIDE, FIELD_BEZEL, FIELD_COUNT };
+       FIELD_GHOST, FIELD_BORDER, FIELD_OUTSIDE, FIELD_BEZEL,
+       FIELD_BRIGHTNESS, FIELD_BLACK, FIELD_CONTRAST, FIELD_GAMMA, FIELD_COUNT };
 static const char *field_labels[FIELD_COUNT] = {
     "Output resolution", "Size multiplier", "Video output", "Color mode", "Video ROM",
     "Scanlines", "Pixel mask", "Dot bleed", "Phosphor blur", "Phosphor glow",
-    "Phosphor ghosting", "Border color", "Outside ring", "Bezel"
+    "Phosphor ghosting", "Border color", "Outside ring", "Bezel",
+    "Brightness", "Black Level", "Contrast", "Gamma"
 };
 static unsigned record_fields, recorded_fields;
 static int pending_field=-1, field_x[FIELD_COUNT], field_y[FIELD_COUNT];
@@ -279,7 +281,7 @@ static const char *config_menu_quote_path(const char *path, char *scratch, unsig
     code += "static void config_menu_parse_key_value(config_menu_t *menu, const char *key, const char *value) {\n"
     for key in ("video.size_multiplier", "video.output", "video.color.mode", "video.blending.horizontal",
                 "video.blending.vertical", "video.blur", "video.dot.bleed", "video.pixel_mask",
-                "video.brightness", "video.contrast", "video.gamma"):
+                "video.brightness", "video.black_level", "video.contrast", "video.gamma"):
         branch_start = parser.index('} else if (strcmp(key, "' + key + '")') + 7
         branch_end = parser.index("    } else if", branch_start)
         code += "    " + parser[branch_start:branch_end] + "    }\n"
@@ -315,6 +317,8 @@ static void save_video_settings(const config_menu_t *menu, char *output, unsigne
     code += "\nstatic const char *mask_help[]={\n" + mask_lines + "\n};\n"
     gamma_lines = re.search(r"HELP\(video_gamma,\s*(.*?)\);", help_source, re.S).group(1)
     code += "\nstatic const char *gamma_help[]={\n" + gamma_lines + "\n};\n"
+    black_lines = re.search(r"HELP\(video_black_level,\s*(.*?)\);", help_source, re.S).group(1)
+    code += "\nstatic const char *black_help[]={\n" + black_lines + "\n};\n"
     code += r"""
 static uint8_t g_display_mono_enable_shadow, g_display_mono_color_shadow, g_video_color_mode_shadow;
 static uint8_t g_video7_auto_mono_enable_shadow, g_dhgr_col140m_enable_shadow;
@@ -434,7 +438,7 @@ static void save_preview(uint16_t *fb, const char *name)
     fclose(out);
 }
 static unsigned compact_index(unsigned item,unsigned mono)
-{ return item-(!mono && item>CONFIG_VIDEO_ITEM_DOT_BLEED); }
+{ return item-(!mono && item>CONFIG_VIDEO_ITEM_DOT_BLEED)-(item>=CONFIG_VIDEO_ITEM_BLACK_LEVEL); }
 int main(void)
 {
     config_menu_t m={0};
@@ -584,21 +588,23 @@ int main(void)
     m.platform.ctx=saved_context; m.platform.set_video_pixel_mask=NULL;
     for (unsigned loader=0;loader<3;++loader) {
         char saved[2048];
-        cfg_contents="video.brightness=-35\nvideo.contrast=150\nvideo.gamma=85\n";
+        cfg_contents="video.brightness=-35\nvideo.black_level=-12\nvideo.contrast=150\nvideo.gamma=85\n";
         for (int pass=0; pass<4; ++pass) {
             if (!loader) config_menu_load_settings(&m);
             else assert(config_menu_read_settings_from_path(&m,"profile/config.txt",loader-1,NULL));
             if (pass<2) {
                 assert(m.video_tone.brightness==-35 && m.video_tone.contrast==150 && m.video_tone.gamma==85);
+                assert(m.video_tone.black_level==-12);
             } else {
                 assert(m.video_tone.brightness==0 && m.video_tone.contrast==100 && m.video_tone.gamma==100);
+                assert(m.video_tone.black_level==0);
             }
             if (pass==0) {
                 save_video_settings(&m,saved,sizeof(saved));
                 cfg_contents=saved;
             } else if (pass==1) cfg_contents="video.blur=OFF\n";
-            else cfg_contents="video.brightness=-101\nvideo.contrast=201\nvideo.gamma=80junk\n";
-            m.video_tone=(video_tone_t){1,1,51};
+            else cfg_contents="video.brightness=-101\nvideo.black_level=26\nvideo.contrast=201\nvideo.gamma=80junk\n";
+            m.video_tone=(video_tone_t){1,1,51,4};
         }
     }
     m.video_tone=VIDEO_TONE_DEFAULT;
@@ -607,6 +613,7 @@ int main(void)
         for(int i=0;i<64;i++)config_menu_adjust_tone(&m,-1);
     }
     assert(m.video_tone.brightness==-100 && m.video_tone.contrast==0 && m.video_tone.gamma==50);
+    assert(m.video_tone.black_level==-25);
     for (unsigned item=CONFIG_VIDEO_ITEM_BRIGHTNESS;item<=CONFIG_VIDEO_ITEM_GAMMA;item++) {
         m.item_focus=item;
         for(int i=0;i<64;i++)config_menu_adjust_tone(&m,1);
@@ -614,6 +621,13 @@ int main(void)
     assert(m.video_tone.brightness==100 && m.video_tone.contrast==200 && m.video_tone.gamma==250);
     config_menu_adjust_tone(&m,0);
     assert(m.video_tone.brightness==100 && m.video_tone.contrast==200 && m.video_tone.gamma==100);
+    assert(m.video_tone.black_level==25);
+    m.item_focus=CONFIG_VIDEO_ITEM_BLACK_LEVEL;
+    config_menu_adjust_tone(&m,-1);
+    assert(m.video_tone.black_level==24);
+    config_menu_adjust_tone(&m,0);
+    assert(m.video_tone.black_level==0 && m.video_tone.brightness==100 &&
+           m.video_tone.contrast==200 && m.video_tone.gamma==100);
     puts("PASS: picture settings load, profile round trip, missing/invalid defaults, endpoints and Return");
     for (int mask=-2;mask<4;++mask)
     for (unsigned horizontal=0;horizontal<4;++horizontal)
@@ -697,7 +711,7 @@ int main(void)
             m.video_output_mono=mono;
             cmui_compact_begin();
             config_menu_draw_video(fb,&m,0,0,1480);
-            assert(s_compact_count==CONFIG_VIDEO_ITEM_COUNT-(!mono));
+            assert(s_compact_count==CONFIG_VIDEO_ITEM_COUNT-1-(!mono));
             assert(strstr(s_compact_rows[0].text,"Output resolution")!=NULL);
             assert(strstr(s_compact_rows[1].text,"Size multiplier")!=NULL);
             assert(strstr(s_compact_rows[2].text,"Video output")!=NULL);
@@ -714,7 +728,10 @@ int main(void)
             assert(strstr(s_compact_rows[compact_index(CONFIG_VIDEO_ITEM_PIXEL_MASK,mono)].text,
                           appletini_video_pixel_mask_name(m.video_pixel_mask)));
             assert(CONFIG_VIDEO_ITEM_GHOSTING==CONFIG_VIDEO_ITEM_GLOW+1);
-            assert(strstr(s_compact_rows[compact_index(CONFIG_VIDEO_ITEM_BRIGHTNESS,mono)].text,"Brightness"));
+            const char *pair=s_compact_rows[compact_index(CONFIG_VIDEO_ITEM_BRIGHTNESS,mono)].text;
+            assert(strstr(pair,"Brightness") && strstr(pair,"Black Level"));
+            assert((strstr(pair,"[Brightness")!=NULL)==(focus==CONFIG_VIDEO_ITEM_BRIGHTNESS));
+            assert((strstr(pair,"[Black Level")!=NULL)==(focus==CONFIG_VIDEO_ITEM_BLACK_LEVEL));
             assert(strstr(s_compact_rows[compact_index(CONFIG_VIDEO_ITEM_CONTRAST,mono)].text,"Contrast"));
             assert(strstr(s_compact_rows[compact_index(CONFIG_VIDEO_ITEM_GAMMA,mono)].text,"Gamma"));
             assert(strstr(s_compact_rows[compact_index(CONFIG_VIDEO_ITEM_GLOW,mono)].text,"Phosphor glow"));
@@ -776,7 +793,7 @@ int main(void)
                 assert(recorded_fields==((1U<<FIELD_COUNT)-1U)-(mono ? 0U : 1U<<FIELD_DOT));
                 const int left=d->width==1680 ? 674 : 768;
                 const int right=d->width==1680 ? 1306 : 1520;
-                for (unsigned field=0;field<FIELD_COUNT;++field) {
+                for (unsigned field=0;field<FIELD_BRIGHTNESS;++field) {
                     if (!mono && field==FIELD_DOT) continue;
                     const unsigned rhs=field==FIELD_SIZE || field==FIELD_VARIANT ||
                         field==FIELD_MASK || field==FIELD_GHOST || field==FIELD_BORDER ||
@@ -787,6 +804,10 @@ int main(void)
                 assert(field_y[FIELD_SCANLINES]<field_y[FIELD_BLUR]);
                 assert(field_y[FIELD_BLUR]<field_y[FIELD_GLOW]);
                 assert(field_y[FIELD_GLOW]==field_y[FIELD_GHOST]);
+                for (unsigned field=FIELD_BLACK; field<=FIELD_GAMMA; ++field) {
+                    assert(field_y[field]==field_y[FIELD_BRIGHTNESS]);
+                    assert(field_x[field]>field_x[field-1]);
+                }
                 if (mono) assert(field_y[FIELD_DOT]==field_y[FIELD_BLUR]);
                 if (m.border_flood) {
                     assert(field_fg[FIELD_BEZEL]==CMUI_COLOR_DIM);
@@ -816,17 +837,18 @@ int main(void)
             cmui_footer(fb,&footer,"Settings saved",0,0,0,NULL);
         }
         save_preview(fb,d->name);
-        for (unsigned choice=0;choice<4;++choice) {
+        for (unsigned choice=0;choice<5;++choice) {
             char preview_name[80];
             m.video_color_mode=choice==1 ? APPLE_VIDEO_COLOR_PAL_ACCURATE_COMPOSITE : APPLE_VIDEO_COLOR_IDEALIZED;
             m.item_focus=choice==1 ? CONFIG_VIDEO_ITEM_VARIANT :
                 choice==2 ? CONFIG_VIDEO_ITEM_PIXEL_MASK :
-                choice==3 ? CONFIG_VIDEO_ITEM_GAMMA : CONFIG_VIDEO_ITEM_BLUR;
+                choice==3 ? CONFIG_VIDEO_ITEM_GAMMA : choice==4 ? CONFIG_VIDEO_ITEM_BLACK_LEVEL : CONFIG_VIDEO_ITEM_BLUR;
+            m.video_tone=choice==4 ? (video_tone_t){45,130,50,-10} : VIDEO_TONE_DEFAULT;
             m.video_blur_strength=3;
             m.video_pixel_mask=APPLETINI_VIDEO_PIXEL_MASK_APERTURE;
             const char **preview_help=choice==1 ? variant_help : choice==2 ? mask_help :
-                choice==3 ? gamma_help : blur_help;
-            const unsigned preview_lines=choice==1 ? 6 : choice==2 ? 5 : choice==3 ? 3 : 4;
+                choice==3 ? gamma_help : choice==4 ? black_help : blur_help;
+            const unsigned preview_lines=choice==1 ? 6 : choice==2 ? 5 : choice>=3 ? 3 : 4;
             if (d->width>=1680 && d->height>=1000) {
                 cmui_rect_t nav,body,footer;
                 cmui_screen_rects(&nav,&body,&footer);
@@ -846,7 +868,8 @@ int main(void)
                 finish_compact(fb,CONFIG_TAB_VIDEO,"Settings saved",0);
             }
             snprintf(preview_name,sizeof(preview_name),"%s-%s",d->name,
-                     choice==1 ? "pal" : choice==2 ? "pixel-mask" : choice==3 ? "gamma" : "blur");
+                     choice==1 ? "pal" : choice==2 ? "pixel-mask" : choice==3 ? "gamma" :
+                     choice==4 ? "black-level" : "blur");
             save_preview(fb,preview_name);
         }
         m.video_color_mode=APPLE_VIDEO_COLOR_IDEALIZED;

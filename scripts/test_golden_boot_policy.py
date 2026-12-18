@@ -31,6 +31,12 @@ PREAMBLE = r'''
 #include "framebuffer.h"
 #include "psdma.h"
 static uint32_t boot_status,boot_handoff,sp_status,dma_status;
+static uint8_t g_boot_menu_open_reported;
+enum {BOOT_MENU_EVENT_NONE, BOOT_MENU_EVENT_OPEN, BOOT_MENU_EVENT_CLOSE, BOOT_MENU_EVENT_INPUT};
+typedef struct { unsigned type, input, raw_key; } boot_menu_event_t;
+static boot_menu_event_t boot_menu_no_event(void) { return (boot_menu_event_t){0}; }
+static void boot_menu_service_refresh_machine_policy(void) {}
+static int boot_menu_map_key(uint8_t k, unsigned *input) { *input=k; return 1; }
 static unsigned failed_boot_status,failed_boot_handoff,dma_reads;
 static volatile uint32_t g_cmd_pending_count;
 static psdma_owner_t g_psdma_owner=PSDMA_OWNER_NONE;
@@ -48,6 +54,7 @@ static uint32_t read_register(uint32_t address)
     return dma_status;
 }
 #define REG_READ(address) read_register(address)
+#define REG_WRITE(address, value) do { assert((address)==BOOT_MENU_REG_CONTROL); (void)(value); } while (0)
 static uint32_t sp_hw_status(void) { return sp_status; }
 '''
 
@@ -55,6 +62,18 @@ SCENARIOS = r'''
 static void initial_menu_policy(void)
 {
     unsigned flags,mode,pending,cases=0;
+    /* The Apple can finish RESET and ask for the menu while CPU0 waits
+     * inside a USB poll. Replay the requested + acknowledged dev41 status. */
+    boot_status=0x05052025U;
+    assert(boot_menu_service_poll().type==BOOT_MENU_EVENT_OPEN);
+    assert(boot_menu_service_poll().type==BOOT_MENU_EVENT_NONE);
+    boot_menu_service_apple_reset();
+    assert(boot_menu_service_poll().type==BOOT_MENU_EVENT_OPEN);
+    assert(boot_menu_service_poll().type==BOOT_MENU_EVENT_NONE);
+    boot_menu_service_apple_reset();
+    boot_status=3U;
+    assert(boot_menu_service_poll().type==BOOT_MENU_EVENT_NONE);
+    puts("PASS ROM menu survives late RESET handling without duplicate opens");
     /* Real menu acknowledgements and machine ID occupy other STATUS bits.
      * Eligibility comes from the boot ROM's live ownership, never PS ACK. */
     boot_handoff=1U;
@@ -161,6 +180,7 @@ def main() -> None:
         PREAMBLE + definitions(boot, "BOOT_MENU_") +
         definitions(smartport, "SP_ST_") + definitions(dma, "PSDMA_") +
         READBACKS + function(boot, "boot_menu_service_initial_menu_active") +
+        function(boot, "boot_menu_service_apple_reset") + function(boot, "boot_menu_service_poll") +
         function(smartport, "smartport_service_has_pending") +
         "\n".join(function(dma, name) for name in (
             "psdma_claim", "psdma_release", "psdma_acquire", "psdma_current_owner"

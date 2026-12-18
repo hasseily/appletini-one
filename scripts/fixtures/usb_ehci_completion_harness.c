@@ -16,12 +16,31 @@
 static struct ehci_qh_hw test_qh;
 static struct ehci_qtd_hw test_qtd;
 static struct ehci_hcor test_regs;
+extern struct ehci_qh_hw ehci_qh_pool[][CONFIG_USB_EHCI_QH_NUM];
+extern struct ehci_qtd_hw ehci_qtd_pool[][CONFIG_USB_EHCI_QTD_NUM];
+extern struct ehci_qh_hw g_async_qh_head[];
+static uint32_t dma_address(const void *ptr)
+{
+    if (ptr == &g_async_qh_head[0]) return 96U;
+    for (unsigned i = 0; i < CONFIG_USB_EHCI_QH_NUM; ++i)
+        if (ptr == &ehci_qh_pool[0][i]) return 128U + 32U*i;
+    for (unsigned i = 0; i < CONFIG_USB_EHCI_QTD_NUM; ++i)
+        if (ptr == &ehci_qtd_pool[0][i]) return 1024U + 32U*i;
+    return 0;
+}
 static struct ehci_qh_hw *qh_address(uint32_t address)
 {
+    address &= ~31U;
+    if (address == 96U) return &g_async_qh_head[0];
+    if (address >= 128U && address < 128U + 32U*CONFIG_USB_EHCI_QH_NUM)
+        return &ehci_qh_pool[0][(address-128U)/32U];
     return (address & ~31U) == 32U ? &test_qh : NULL;
 }
 static struct ehci_qtd_hw *qtd_address(uint32_t address)
 {
+    address &= ~31U;
+    if (address >= 1024U && address < 1024U + 32U*CONFIG_USB_EHCI_QTD_NUM)
+        return &ehci_qtd_pool[0][(address-1024U)/32U];
     return (address & ~31U) == 64U ? &test_qtd : NULL;
 }
 
@@ -29,6 +48,10 @@ static struct ehci_qtd_hw *qtd_address(uint32_t address)
 #undef EHCI_ADDR2QH
 #undef EHCI_ADDR2QTD
 #undef EHCI_HCOR
+#undef EHCI_PTR2ADDR
+#undef QH_HLP_QH
+#define EHCI_PTR2ADDR(ptr) dma_address(ptr)
+#define QH_HLP_QH(ptr) (dma_address(ptr) | 2U)
 #define EHCI_ADDR2QH(addr) qh_address((uint32_t)(addr))
 #define EHCI_ADDR2QTD(addr) qtd_address((uint32_t)(addr))
 #define EHCI_HCOR ((void)bus, &test_regs)
@@ -45,7 +68,9 @@ static uint32_t logged_token;
 
 size_t usb_osal_enter_critical_section(void) { return 0U; }
 void usb_osal_leave_critical_section(size_t flags) { (void)flags; }
-int usb_osal_sem_give(usb_osal_sem_t sem) { (void)sem; return 0; }
+static unsigned signals;
+int usb_osal_sem_give(usb_osal_sem_t sem) { (void)sem; ++signals; return 0; }
+void usb_osal_sem_reset(usb_osal_sem_t sem) { (void)sem; signals = 0U; }
 void usb_dcache_clean(uintptr_t addr, size_t size) { (void)addr; (void)size; }
 void usb_dcache_invalidate(uintptr_t addr, size_t size) { (void)addr; (void)size; }
 void usb_dcache_flush(uintptr_t addr, size_t size) { (void)addr; (void)size; }
@@ -68,8 +93,17 @@ void usb_osal_sem_delete(usb_osal_sem_t sem)
 int usb_osal_sem_take(usb_osal_sem_t sem, uint32_t timeout)
 {
     (void)sem; (void)timeout;
-    CHECK(0, "unexpected synchronous wait");
-    return -1;
+    if (!signals) {
+        /* Complete the three control stages and let EHCI acknowledge unlink. */
+        for (unsigned i = 0; i < 3; ++i)
+            ehci_qtd_pool[0][i].hw.token &= ~(QTD_TOKEN_STATUS_ACTIVE | QTD_TOKEN_NBYTES_MASK);
+        ehci_scan_list(&g_usbhost_bus[0], &g_async_qh_head[0], false);
+        test_regs.usbintr = test_regs.usbsts = EHCI_USBSTS_IAA;
+        USBH_IRQHandler(0);
+    }
+    CHECK(signals == 1, "completion did not signal its own waiter");
+    --signals;
+    return 0;
 }
 uint8_t usbh_get_port_speed(struct usbh_bus *bus, const uint8_t port)
 {
@@ -157,6 +191,59 @@ static void run_case(uint32_t status, uint32_t pid, unsigned cerr,
     }
 }
 
+static void control_then_xbox(void)
+{
+    struct usbh_bus *bus = &g_usbhost_bus[0];
+    struct usbh_hub *root = &bus->hcd.roothub;
+    struct usbh_hubport *port = &root->child[0];
+    struct usb_setup_packet setup = {.bmRequestType=0xC1, .bRequest=1, .wLength=20};
+    struct usb_endpoint_descriptor ep = {.bEndpointAddress=0x81, .bmAttributes=3,
+                                         .wMaxPacketSize=32, .bInterval=4};
+    struct usbh_urb report = {0};
+    uint8_t buf[64] = {0};
+    root->is_roothub = true;
+    port->connected = true;
+    port->parent = root;
+    port->port = 1;
+    port->bus = bus;
+    port->speed = USB_SPEED_FULL;
+    port->ep0.wMaxPacketSize = 64;
+    test_regs.portsc[0] = EHCI_PORTSC_CCS;
+    test_regs.usbcmd = EHCI_USBCMD_RUN;
+    g_async_qh_head[0].hw.hlp = QH_HLP_QH(&g_async_qh_head[0]);
+    g_periodic_qh_head[0].hw.hlp = QH_HLP_END;
+    signals = 1;
+    usbh_control_urb_fill(&port->ep0_urb, port, &setup, buf, 20U, 1000U, NULL, NULL);
+    int result = usbh_submit_urb(&port->ep0_urb);
+    usbh_int_urb_fill(&report, port, &ep, buf, 32U, 0U, NULL, NULL);
+    CHECK(usbh_submit_urb(&report) == 0, "Xbox IN submit failed");
+    CHECK(g_async_qh_head[0].hw.hlp != g_periodic_qh_head[0].hw.hlp,
+          "premature wake shared one live queue head between control and interrupt schedules");
+    CHECK(result == 0 && port->ep0_urb.actual_length == 20U &&
+          g_async_qh_head[0].hw.hlp == QH_HLP_QH(&g_async_qh_head[0]),
+          "control transfer freed before async advance");
+    CHECK(usbh_kill_urb(&report) == 0, "interrupt cleanup failed");
+    puts("PASS stale wakeup, control completion and Xbox interrupt reuse");
+
+    struct usbh_urb led = {0};
+    struct usb_endpoint_descriptor out = ep;
+    out.bEndpointAddress = 1;
+    usbh_int_urb_fill(&led, port, &out, buf, 3U, 0U, NULL, NULL);
+    CHECK(!usbh_submit_urb(&report) && !usbh_submit_urb(&led), "Xbox pair submit");
+    struct ehci_qh_hw *in_qh = report.hcpriv, *out_qh = led.hcpriv;
+    in_qh->hw.hlp = QH_HLP_QH(out_qh);
+    test_regs.usbintr = test_regs.usbsts = EHCI_USBSTS_INT;
+    USBH_IRQHandler(0);
+    CHECK(cherryusb_ehci_faulted(0) && !(test_regs.usbcmd & EHCI_USBCMD_RUN),
+          "two-node periodic loop blocked poll or left controller running");
+    CHECK(!usbh_kill_urb(&led) && !usbh_kill_urb(&report), "faulted teardown");
+    ehci_fault[0] = 0;
+    test_regs.usbsts = 0x000CD488U;
+    USBH_IRQHandler(0);
+    CHECK(cherryusb_ehci_faulted(0), "missed halt after fatal status was cleared");
+    puts("PASS cyclic Xbox IN/OUT schedule, teardown and dev41 halted controller");
+}
+
 int main(void)
 {
     const uint32_t halt = QTD_TOKEN_STATUS_HALTED;
@@ -183,5 +270,6 @@ int main(void)
     run_case(active | mmf, QTD_TOKEN_PID_OUT, 3U, 0, 1U, 1U);
     run_case(mmf, QTD_TOKEN_PID_OUT, 3U, 32, 0U, 1U);
     puts("PASS EHCI completion: 23 IN/OUT retry, split, STALL, babble, and success cases");
+    control_then_xbox();
     return 0;
 }

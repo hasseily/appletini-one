@@ -39,7 +39,7 @@ def main() -> int:
         print(compiled.stdout)
         return 1
     result = subprocess.run([str(executable)], cwd=ROOT, text=True, env=environment,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
     print(result.stdout, end="")
     return result.returncode
 

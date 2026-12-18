@@ -8,6 +8,7 @@
 #include "xiltimer.h"
 
 #include "usb_config.h"
+#include "usb_errno.h"
 #include "usb_osal.h"
 #include "usb_util.h"
 
@@ -190,9 +191,15 @@ int usb_osal_sem_take(usb_osal_sem_t sem, uint32_t timeout)
         cherryusb_baremetal_poll_irq();
         cherryusb_background_poll();
 
+        /* The IRQ poll can finish the transfer just before a long draw.
+         * Consume that completion before checking the deadline. */
+        if (s->count != 0U) {
+            s->count--;
+            return 0;
+        }
         if (timeout != USB_OSAL_WAITING_FOREVER &&
             (cherryusb_baremetal_ms() - start) >= timeout) {
-            return -1;
+            return -USB_ERR_TIMEOUT;
         }
 
         usleep(100U);

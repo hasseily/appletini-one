@@ -349,6 +349,9 @@ static inline uint8_t pal_positive_phase_preroll_cycle(uint32_t raw_line,
 static uint8_t  s_vidhd_screen_color = 0u;
 static uint8_t  s_vidhd_newvideo = 0u;
 static uint8_t s_gs_active;
+/* GS capture stays active even when we draw a complete tagged picture. */
+enum { GS_NATIVE, GS_SHR4, GS_A2LI };
+static uint8_t s_gs_extended;
 static uint8_t s_gs_newvideo;
 static uint8_t s_gs_screen_color;
 static uint8_t s_gs_langsel;
@@ -599,7 +602,7 @@ static inline uint32_t shr_read_palette_color(uint16_t palette_base, uint8_t idx
     const uint8_t b = (uint8_t)((raw & 0x000Fu) * 16u);
     const uint8_t g = (uint8_t)(((raw >> 4) & 0x000Fu) * 16u);
     const uint8_t r = (uint8_t)(((raw >> 8) & 0x000Fu) * 16u);
-    if (s_gs_active) {
+    if (s_gs_active && !s_gs_extended) {
         return shr_pack_bgra((uint8_t)(r | (r >> 4)),
                              (uint8_t)(g | (g >> 4)),
                              (uint8_t)(b | (b >> 4)));
@@ -609,8 +612,8 @@ static inline uint32_t shr_read_palette_color(uint16_t palette_base, uint8_t idx
 
 static inline uint32_t shr_palette_color(uint16_t palette_base, uint8_t idx)
 {
-    return s_gs_active ? s_gs_line_palette[idx & 0x0Fu] :
-                         shr_read_palette_color(palette_base, idx);
+    return s_gs_active && !s_gs_extended ? s_gs_line_palette[idx & 0x0Fu] :
+                                          shr_read_palette_color(palette_base, idx);
 }
 
 /* ---------- Mode pick ---------- */
@@ -2392,7 +2395,9 @@ static void render_shr_frame_full(void)
         }
         g_acr_shr4_frames++;
     }
-    shr_update_post_wide((s_shr_interlace_mode || flip_merge) ? 1u : 0u);
+    if (!s_gs_active) {
+        shr_update_post_wide((s_shr_interlace_mode || flip_merge) ? 1u : 0u);
+    }
 
     if (s_shr4_frame_active &&
         shr4_field_uses_selector(g_aux_bank, 2u)) {
@@ -3399,8 +3404,47 @@ static void gs_raster_visible_cycle(uint32_t line, uint32_t cycle, uint32_t sw)
     if (tick >= first + GS_BORDER_SAMPLE_DELAY) g_acr_cycles_rendered++;
 }
 
+static void on_frame_start(void);
+
+static void gs_select_extended(uint8_t mode)
+{
+    if (s_gs_extended == mode) return;
+    /* The last published slot may belong to the other renderer, even
+     * when no bytes changed (TEXT or NEWVIDEO alone can switch paths). */
+    s_gs_extended = mode;
+    s_shr_cache_valid = 0u;
+    s_shr_settle_armed = 0u;
+    s_legacy_cache_valid = 0u;
+    s_legacy_settle_armed = 0u;
+    s_legacy_load_hold_q = 0u;
+    s_legacy_flip_q = 0u;
+    s_just_resynced = 1u;
+}
+
+static uint8_t gs_extended_mode(void)
+{
+    /* Only consult the signature belonging to the active graphics mode.
+     * Page holes and SHR control bytes can survive a switch to text. */
+    if (vidhd_shr_enabled()) {
+        return shr4_magic_present(g_aux_bank) && g_aux_bank[SHR_CTRL_ADDR] <= 2u
+            ? GS_SHR4 : GS_NATIVE;
+    }
+    if (sw_text(s_current_sw)) return GS_NATIVE;
+    if (s_gs_extended && legacy_load_hold_requested()) return s_gs_extended;
+    return legacy_paged_mode() ? GS_A2LI : GS_NATIVE;
+}
+
 static void gs_raster_begin_frame(void)
 {
+    /* The preceding border is complete. Choose once, after the ordered
+     * GS state snapshot. Both paths consume the same timed GS records. */
+    s_gs_raster_start = 0u;
+    g_resync_pending = 0u;
+    gs_select_extended(gs_extended_mode());
+    if (s_gs_extended) {
+        on_frame_start();
+        return;
+    }
     apply_video_rom_if_changed();
     apply_video_settings_if_changed();
     s_cached_writer_slot = apple_fb_writer_slot();
@@ -3409,12 +3453,11 @@ static void gs_raster_begin_frame(void)
     shr_badge_begin();
     s_shr_color_bank = g_aux_bank;
     s_gs_raster_armed = 1u;
-    s_gs_raster_start = 0u;
-    g_resync_pending = 0u;
 }
 
 static void gs_raster_drop(void)
 {
+    gs_select_extended(GS_NATIVE);
     s_gs_crt_valid = 0u;
     s_gs_crt_shift = 0;
     s_gs_raster_armed = 0u;
@@ -3592,7 +3635,7 @@ static void on_frame_start_work(void) {
     s_records_in_frame = 0u;
 
     /* Flash counter: AppleWin uses 16-frame period. */
-    if ((g_acr_frames_complete % 16u) == 0u) {
+    if (!s_gs_active && (g_acr_frames_complete % 16u) == 0u) {
         g_nTextFlashMask = (uint16_t)(g_nTextFlashMask ^ 0xFFFFu);
     }
 

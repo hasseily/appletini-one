@@ -679,6 +679,11 @@ def test_apple_reset_closes_active_menu() -> None:
             "        ui_set_boot_menu_visible(s, menu, 0U);\n"
             "    }" in source,
             "Apple reset must close every visible menu")
+    require("g_apple_reset_seq_last = reset_seq;\n    boot_menu_service_apple_reset();" in source,
+            "observing RESET must rearm delivery of the current ROM request")
+    require("USB1_BOOT_SETTLE_LIMIT_US" in source and
+            "ticks_to_us(now - g_usb1_boot_settle.started) < USB1_BOOT_SETTLE_LIMIT_US" in source,
+            "USB reconnects must not renew the boot hold indefinitely")
 
 
 def test_usb_close_request_exits_apple_owned_boot_menu_in_rom() -> None:

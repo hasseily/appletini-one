@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "xiltimer.h"
+#include "sleep.h"
 #include "usb_config.h"
 #include "usb_osal.h"
 #include "cherryusb_platform.h"
@@ -13,7 +14,21 @@ static XTime now_ticks;
 static unsigned sleep_calls, timer_calls;
 
 void XTime_GetTime(XTime *value) { *value = now_ticks; }
-void cherryusb_baremetal_poll_irq(void) {}
+static usb_osal_sem_t completion;
+static unsigned complete_on_poll;
+void cherryusb_baremetal_poll_irq(void)
+{
+    if (complete_on_poll) {
+        complete_on_poll = 0U;
+        usb_osal_sem_give(completion);
+    }
+}
+
+void cherryusb_background_poll(void)
+{
+    /* One compositor draw can carry the polling pass across the deadline. */
+    if (completion) usleep(2000U);
+}
 
 void usleep(uint32_t microseconds)
 {
@@ -59,6 +74,14 @@ int main(void)
     cherryusb_baremetal_osal_poll(); assert(timer_calls == 1U);
     cherryusb_baremetal_osal_poll(); assert(timer_calls == 1U);
     usb_osal_timer_delete(timer);
+    completion = usb_osal_sem_create(0U);
+    assert(completion);
+    complete_on_poll = 1U;
+    assert(usb_osal_sem_take(completion, 1U) == 0);
+    assert(usb_osal_sem_take(completion, 0U) < 0);
+    assert(usb_osal_sem_take(completion, 1U) < 0);
+    usb_osal_sem_delete(completion);
+    puts("PASS completion at timeout leaves no wakeup for the next USB request");
     puts("PASS CherryUSB real-BSP clock macro: millisecond boundaries/wrap, sleep and timer deadlines");
     return 0;
 }

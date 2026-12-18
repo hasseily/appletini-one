@@ -168,7 +168,6 @@ module video_top (
     // fb_reader -- reads the RGB565 framebuffer over AXI HP0, feeds
     // pixels through an async FIFO into the pixel clock domain.
     // ------------------------------------------------------------------
-    logic        fb_pixel_rd_en;
     logic [15:0] fb_pixel;       // RGB565 from fb_reader
     logic [31:0] fb_reader_last_latched;
     logic        fb_reader_vblank_pulse;
@@ -210,7 +209,9 @@ module video_top (
         .vblank_start    (video_vblank_start_clk),
 
         .pixel_clk       (pixel_clk),
-        .pixel_rd_en     (fb_pixel_rd_en),
+        // The FWFT FIFO already presents this pixel. Advance on the same
+        // edge that the mask samples it, including the first pixel of a row.
+        .pixel_rd_en     (video_de_i),
         .pixel_rgb565    (fb_pixel),
         .axi_read_err    (fb_reader_axi_read_err),
         .dbg_state       (fb_reader_dbg_state),
@@ -370,13 +371,7 @@ module video_top (
             dvi_de_r <= 0;
             dvi_hsync_r <= 0;
             dvi_vsync_r <= 0;
-            fb_pixel_rd_en <= 0;
         end else begin
-            /* Only pop fb_reader's FIFO on data-enable cycles. The
-             * FIFO is FWFT, so the front of the FIFO is the pixel for
-             * the current cycle; rd_en advances to the next pixel. */
-            fb_pixel_rd_en <= video_de_i;
-
             /* A3 uses the upper bits. B1 fills the new low bits by
              * repeating the high bits of each RGB565 channel. */
             dvi_red_r <= masked_pixel[15:11];

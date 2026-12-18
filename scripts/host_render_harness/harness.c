@@ -1662,6 +1662,100 @@ static void t15_border_positive_preroll(void)
     }
 }
 
+/* Replay ordered GS snapshots and scanner ticks through the full renderer.
+ * feed() already handles memory writes between frames. */
+static void gs_frame(uint8_t newvideo, uint32_t sw)
+{
+    feed(((uint64_t)ACE_RECORD_KIND_GS_STATE << ACE_BIT_RECORD_KIND_LO) |
+         (1ULL << ACE_BIT_FRAME_EN) | (1ULL << ACE_BIT_GS_PHASE_LOCKED) |
+         (1ULL << ACE_BIT_GS_FRAME_SELECTED) |
+         ((uint64_t)newvideo << ACE_BIT_GS_C029_LO) |
+         ((uint64_t)sw << ACE_BIT_SW_DHIRES));
+    for (unsigned line = 0; line < 262; ++line) {
+        for (unsigned cycle = 0; cycle < 65; ++cycle) {
+            const uint64_t rec = rec_frame(line, cycle, sw);
+            apple_cycle_renderer_before_record(rec);
+            feed(rec);
+        }
+    }
+}
+
+static void gs_extended_frames(void)
+{
+    static const uint8_t shr4[] = {0xD3, 0xC8, 0xD2, 0xB4};
+    static const uint8_t a2li[] = {0xC1, 0xB2, 0xCC, 0xE9};
+    for (unsigned i = 0; i < 4; ++i) {
+        feed(rec_write(0x019DFC + i, shr4[i]));
+        feed(rec_write(0x009DFC + i, shr4[i]));
+        feed(rec_write(0x004078 + i, a2li[i]));
+    }
+    feed(rec_write(0x019DF8, 1));
+    feed(rec_write(0x00407C, 1));
+    feed(rec_write(0x019E01, 0x0F));
+    feed(rec_write(0x009E00, 0x0F));
+    gs_frame(0xC1, SW_HGR);
+    expect(s_pub_count == 0, "GS paired upload waits for a stable frame");
+    gs_frame(0xC1, SW_HGR);
+    const uint32_t *rgb = (const uint32_t *)s_slot_mem[s_pub_slot % COMP_APPLE_SLOT_COUNT];
+    expect(s_pub_count == 1 && s_pub_mode == APPLE_FB_DISPLAY_MODE_SHR &&
+           rgb[0] == 0xFFF00000 && rgb[640] == 0xFF0000F0,
+           "GS SHR4 interlace uses the two field palettes");
+    gs_frame(0xC1, SW_HGR);
+    expect(s_pub_count == 1, "GS reuses unchanged SHR4 frame");
+    feed(rec_write(0x009E00, 0xF0));
+    gs_frame(0xC1, SW_HGR);
+    gs_frame(0xC1, SW_HGR);
+    expect(s_pub_count == 2 && ((uint32_t *)s_slot_mem[s_pub_slot])[640] == 0xFF00F000,
+           "GS main field change reaches the next frame");
+    feed(rec_write(0x019DF8, 2));
+    gs_frame(0xC1, SW_HGR);
+    gs_frame(0xC1, SW_HGR);
+    expect((s_pub_detail & APPLE_FB_FORMAT_PAGE_MASK) ==
+           (APPLE_FB_FORMAT_PAGE_FLIP_MERGE << APPLE_FB_FORMAT_PAGE_SHIFT),
+           "GS SHR4 flip merge");
+    feed(rec_write(0x019DF8, 0));
+    gs_frame(0xC1, SW_HGR);
+    expect(s_pub_mode == APPLE_FB_DISPLAY_MODE_SHR &&
+           (s_pub_detail & APPLE_FB_FORMAT_PAGE_MASK) == APPLE_FB_FORMAT_PAGE_NONE,
+           "GS progressive SHR4");
+    feed(rec_write(0x019DF8, 3));
+    gs_frame(0xC1, SW_HGR);
+    gs_frame(0xC1, SW_HGR);
+    expect(s_pub_mode == APPLE_FB_DISPLAY_MODE_GS, "GS invalid page uses native SHR");
+    gs_frame(1, SW_HGR);
+    gs_frame(1, SW_HGR);
+    expect(s_pub_mode == APPLE_FB_DISPLAY_MODE_LEGACY_I &&
+           (s_pub_detail & APPLE_FB_FORMAT_BASE_MASK) == APPLE_FB_FORMAT_HGR,
+           "GS HGRi with stale SHR4 bytes");
+    gs_frame(1, SW_TEXT_ONLY);
+    gs_frame(1, SW_TEXT_ONLY);
+    expect(s_pub_mode == APPLE_FB_DISPLAY_MODE_GS, "GS TEXT ignores both signatures");
+    gs_frame(1, SW_HGR);
+    gs_frame(1, SW_HGR);
+    expect(s_pub_mode == APPLE_FB_DISPLAY_MODE_LEGACY_I,
+           "GS HGRi re-entry without memory writes");
+    gs_frame(1, SW_DHGR);
+    gs_frame(1, SW_DHGR);
+    expect((s_pub_detail & APPLE_FB_FORMAT_BASE_MASK) == APPLE_FB_FORMAT_DHGR,
+           "GS DHGRi");
+    uint32_t count = s_pub_count;
+    feed(rec_write(0x00407C, 0xFF));
+    gs_frame(1, SW_DHGR);
+    gs_frame(1, SW_DHGR);
+    expect(s_pub_count == count, "GS A2Li load hold");
+    feed(rec_write(0x00407C, 2));
+    gs_frame(1, SW_DHGR);
+    gs_frame(1, SW_DHGR);
+    expect(s_pub_mode == APPLE_FB_DISPLAY_MODE_LEGACY &&
+           (s_pub_detail & APPLE_FB_FORMAT_PAGE_MASK) ==
+           (APPLE_FB_FORMAT_PAGE_FLIP_MERGE << APPLE_FB_FORMAT_PAGE_SHIFT),
+           "GS DHGR flip merge");
+    feed(rec_write(0x004078, 0));
+    gs_frame(1, SW_DHGR);
+    gs_frame(1, SW_DHGR);
+    expect(s_pub_mode == APPLE_FB_DISPLAY_MODE_GS, "GS A2Li removal restores raster");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 5 && strcmp(argv[1], "--check-exact-file") == 0) {
@@ -1675,13 +1769,14 @@ int main(int argc, char **argv)
     }
     const int mono_only = argc == 2 && strcmp(argv[1], "--mono-only") == 0;
     const int border_only = argc == 2 && strcmp(argv[1], "--border-only") == 0;
-    if (argc != 3 && !mono_only && !border_only) {
+    const int gs_only = argc == 2 && strcmp(argv[1], "--gs-extended") == 0;
+    if (argc != 3 && !mono_only && !border_only && !gs_only) {
         fprintf(stderr,
                 "usage: harness <repo_root> <out_dir>\n"
                 "       harness --check-exact-file <root> <file> <bytes>\n");
         return 2;
     }
-    if (!mono_only && !border_only) {
+    if (argc == 3) {
         snprintf(s_repo, sizeof s_repo, "%s", argv[1]);
         snprintf(s_out, sizeof s_out, "%s", argv[2]);
     }
@@ -1695,6 +1790,10 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    if (gs_only) {
+        gs_extended_frames();
+        return s_failures ? 1 : 0;
+    }
     if (mono_only) {
         t9_mono_frame_tags();
         return s_failures ? 1 : 0;

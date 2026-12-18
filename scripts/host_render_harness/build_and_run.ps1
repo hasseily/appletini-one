@@ -28,6 +28,8 @@ $sources = @(
 
 cmd /c "`"$vcvars`" >nul 2>&1 && cl /nologo /W3 /O2 /std:c11 /D_CRT_SECURE_NO_WARNINGS /FI $repo\scripts\host_render_harness\harness_prefix.h /I $repo\scripts\host_render_harness /I $repo\scripts\host_render_harness\xil_stub /I $repo\ps_sources\frontend /Fo$work\build\ /Fe$work\build\harness.exe $sources"
 if ($LASTEXITCODE -ne 0) { throw "compile failed" }
+& "$work\build\harness.exe" --gs-extended
+if ($LASTEXITCODE -ne 0) { throw "IIgs extended video checks failed" }
 
 $shortRoot = Join-Path $work "short asset root"
 New-Item -ItemType Directory -Force $shortRoot | Out-Null

@@ -444,12 +444,18 @@ PAL and NTSC frame wrap, stale and incoherent samples, next-tick phase
 seeding, clock loss, and warm reset. Production RTL also parsed with `xvlog`.
 
 `python scripts/test_iigs_video_renderer.py` compiles production renderer
-helpers and the egress write-dispatch body. It passed state, bank-write
+helpers and the egress write-dispatch body. It checks state, bank-write
 replay, native SHR selection, 320/640 decode, line palettes, C022 colors,
-border changes, mixed modes, phase gating, full-canvas coverage, and gap
-recovery. Native A2Li and synthetic SHR signatures did not change the output
-mode. The existing VidHD/SHR 17/17 and AppleWin SHR 6/6 checks passed again.
-Renderer, egress, and handoff passed ARM syntax checks using the existing BSP.
+border changes, mixed modes, phase gating, full-canvas coverage and gap
+recovery. The VidHD/SHR and AppleWin SHR suites pass 17 and 6 checks.
+
+`scripts/host_render_harness/build_and_run.ps1` runs the full C renderer.
+Its `--gs-extended` checks cover separate field palettes, changed MAIN
+pixels, SHR4 progressive, interlace and flip merge, invalid page controls,
+HGRi, DHGRi, A2Li load hold, text, re-entry and return to native graphics.
+On the host, the F1.4.0dev45 IIgs path matches the reference RGB values
+at all 640 by 400 pixels for each of the 32 distinct Ring pictures and
+15 Vortex pictures from GSLA Play. Physical IIgs playback remains untested.
 
 Cross-review found and fixed three further cases: pre-ID writes now use
 shadow-only records that bypass synthetic signatures; native legacy-only

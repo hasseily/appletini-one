@@ -46,6 +46,32 @@ and cached PHY results. Reading status does not enumerate devices or run
 new ULPI transactions. The cache records startup/shutdown checks; PORTSC
 reports the current controller state.
 
+## Stalled USB host at the Apple prompt
+
+On a //e running F1.4.0dev41 with a 2109:2822 hub, USB1 reported valid
+power but no active HID interfaces. The host had stopped (USBCMD
+`00010B30`, USBSTS `000CD498`). The log showed repeated descriptor
+failures. After a USB restart the driver reached the 045e:028e Xbox 360
+controller, reported a busy control transfer and stopped answering the
+UART. JTAG showed CPU0 scanning the asynchronous list. It had reached
+two interrupt transfers that pointed at each other, Xbox input and LED
+output. The Apple had requested the menu and CPU0 had acknowledged it
+(`05052025`), but the frontend had closed the display.
+
+Native tests reproduce a way to mix those two lists. If a transfer
+finishes on the last poll, the old wait could time out with its completion
+still pending. The next request could then free a queue head while the
+controller still owned it. The capture shows the broken lists but does
+not identify the first missed completion.
+
+The host consumes completions before checking the deadline, clears old
+signals on reuse and checks for a finished transfer before freeing its
+queue head. It limits list walks and tries one USB1 restart after a halt
+or a broken schedule. A second fault stops USB1 until a manual refresh.
+Ordinary device errors and an empty port do not trigger a restart.
+The frontend also checks for a new ROM menu request after Apple RESET
+and limits the extra USB settling wait to five seconds at the next poll.
+
 ## Binding keyboard media keys and controls
 
 In the Apple boot menu, open **Boot Settings**, select an action under
@@ -225,6 +251,8 @@ For USB joystick input, axis mapping, and paddle timing, see
 
 ```text
 python scripts/test_usb1_phy_startup.py
+python scripts/test_usb_ehci_completion.py
+python scripts/test_golden_boot_policy.py
 python scripts/test_usb_hid_service.py
 python scripts/test_usb_gamepad_input.py
 python scripts/test_usb_controller_identity.py

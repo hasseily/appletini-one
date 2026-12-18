@@ -38,6 +38,7 @@ void boot_menu_service_set_handoff(boot_menu_handoff_t handoff);
 void boot_menu_service_request_rom_close(void);
 void boot_menu_service_debug_snapshot(boot_menu_debug_snapshot_t *snapshot);
 boot_menu_event_t boot_menu_service_poll(void);
+void boot_menu_service_apple_reset(void);
 void boot_menu_service_refresh_machine_policy(void);
 
 /* Check support before taking the bus. Rearm slot 7 only under RESET. */

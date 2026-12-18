@@ -108,6 +108,7 @@
 #define UI_DISK_ACTIVITY_Y ((APPLE_VIEW_Y - UI_DISK_ACTIVITY_H - 10) > 0 ? \
                            (APPLE_VIEW_Y - UI_DISK_ACTIVITY_H - 10) : 0)
 #define USB1_BOOT_SETTLE_QUIET_US 750000U
+#define USB1_BOOT_SETTLE_LIMIT_US 5000000U
 #define USB1_BOOT_HOLD_TIMEOUT_TICKS 0xFFFFFFFFU
 
 typedef struct {
@@ -120,6 +121,7 @@ typedef struct {
 typedef struct {
     uint8_t active;
     uint32_t last_count;
+    XTime started;
     XTime last_change;
 } usb1_boot_settle_t;
 
@@ -3142,6 +3144,7 @@ static void usb1_boot_settle_begin(void)
 
     XTime_GetTime(&now);
     g_usb1_boot_settle.active = 1U;
+    g_usb1_boot_settle.started = now;
     g_usb1_boot_settle.last_count = usb_hid_service_activity_count();
     g_usb1_boot_settle.last_change = now;
     boot_menu_service_set_timeout_ticks(USB1_BOOT_HOLD_TIMEOUT_TICKS);
@@ -3164,8 +3167,8 @@ static void usb1_boot_settle_poll(config_menu_t *menu)
         g_usb1_boot_settle.last_count = count;
         g_usb1_boot_settle.last_change = now;
     }
-    if (ticks_to_us(now - g_usb1_boot_settle.last_change) <
-        USB1_BOOT_SETTLE_QUIET_US) {
+    if (ticks_to_us(now - g_usb1_boot_settle.last_change) < USB1_BOOT_SETTLE_QUIET_US &&
+        ticks_to_us(now - g_usb1_boot_settle.started) < USB1_BOOT_SETTLE_LIMIT_US) {
         return;
     }
 
@@ -4263,6 +4266,7 @@ static void ui_handle_apple_reset(ui_state_t *s, config_menu_t *menu)
     }
 
     g_apple_reset_seq_last = reset_seq;
+    boot_menu_service_apple_reset();
     if (menu != NULL) {
         config_menu_apply_boot_runtime(menu);
     }

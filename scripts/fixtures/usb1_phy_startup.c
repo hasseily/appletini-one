@@ -314,6 +314,7 @@ static void test_drive_readback_failure(void)
 /* These two public lifecycle functions come verbatim from usb_hid_service.c.
  * Stub unrelated HID/mouse state, but keep the production PHY glue below them. */
 static unsigned g_started, g_power_shutdown_required, g_ready;
+static uint8_t g_host_restart_used;
 static unsigned g_report_count, g_submit_error_count, g_transfer_error_count;
 static int g_last_error, g_x, g_y;
 static unsigned init_calls, deinit_calls;
@@ -372,8 +373,14 @@ static void test_public_lifecycle(void)
     CHECK(usb_hid_service_start() == 0);
     CHECK(g_started == 1U && init_calls == 1U);
     CHECK(usb_hid_service_start() == 0 && init_calls == 1U);
+    hid_host_fault();
+    CHECK(g_started && g_host_restart_used && init_calls == 2U && deinit_calls == 1U);
+    hid_host_fault();
+    CHECK(!g_started && init_calls == 2U && deinit_calls == 2U);
+    CHECK(usb_hid_service_start() == 0 && !g_host_restart_used);
     usb_hid_service_stop();
-    CHECK(g_started == 0U && g_power_shutdown_required == 0U && deinit_calls == 1U);
+    CHECK(g_started == 0U && g_power_shutdown_required == 0U && deinit_calls == 3U);
+    puts("PASS USB1 one automatic restart, second fault stops, manual refresh rearms");
     puts("PASS USB1 public HID start/stop sequences controller and connector power");
 }
 

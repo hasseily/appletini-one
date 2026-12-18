@@ -171,6 +171,7 @@ typedef struct {
 } usb_hid_slot_t;
 
 static uint8_t g_started;
+static uint8_t g_host_restart_used;
 /* A failed PHY shutdown must be retried before the next host start. */
 static uint8_t g_power_shutdown_required;
 static uint8_t g_ready;
@@ -3066,6 +3067,7 @@ int usb_hid_service_start(void)
     mouse_publish_state(0U, g_x, g_y, 0U);
 
     uart_puts(UART0_BASE, "[usb1] CherryUSB host start\r\n");
+    g_host_restart_used = 0U;
     rc = usbh_initialize(CHERRYUSB_USB1_BUSID, USB1_BASE, cherry_event_handler);
     g_power_shutdown_required = 1U;
     if (rc == 0) {
@@ -3125,6 +3127,21 @@ void usb_hid_service_stop(void)
         g_power_shutdown_required = 1U;
         g_last_error = power_rc;
         cherryusb_printf("[usb1] host VBUS shutdown pending: %d\r\n", power_rc);
+    }
+}
+
+/* Only restart after the host poll returns. A second fault leaves the
+ * Apple and its menu usable until an explicit USB refresh. */
+static void hid_host_fault(void)
+{
+    usb_hid_service_stop();
+    if (!g_host_restart_used) {
+        uart_puts(UART0_BASE, "[usb1] restarting halted host\r\n");
+        (void)usb_hid_service_start();
+        g_host_restart_used = 1U;
+    } else {
+        g_last_error = -USB_ERR_IO;
+        uart_puts(UART0_BASE, "[usb1] repeated host fault, stopped\r\n");
     }
 }
 
@@ -3678,6 +3695,10 @@ void usb_hid_service_poll(void)
     onee_input_service_poll();
     if (g_started != 0U) {
         cherryusb_host_poll(CHERRYUSB_USB1_BUSID);
+        if (cherryusb_ehci_faulted(CHERRYUSB_USB1_BUSID)) {
+            hid_host_fault();
+            return;
+        }
         usb_xbox_one_poll();
         usb_xbox_360_poll();
         hid_poll_relative_inputs();

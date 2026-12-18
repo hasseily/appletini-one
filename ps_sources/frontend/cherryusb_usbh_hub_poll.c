@@ -520,6 +520,7 @@ static void usbh_hub_events(struct usbh_hub *hub)
     }
 
     for (uint8_t port = 0; port < hub->nports; port++) {
+        if (cherryusb_ehci_faulted(hub->bus->busid)) return;
         USB_LOG_DBG("Port change:0x%02x\r\n", portchange_index);
 
         if (!(portchange_index & (1 << (port + 1)))) {
@@ -576,7 +577,8 @@ static void usbh_hub_events(struct usbh_hub *hub)
                 }
                 if (ret < 0) {
                     USB_LOG_ERR("Failed to clear port %u, change mask:%04x, errorcode:%d\r\n", port + 1, mask, ret);
-                    continue;
+                    /* Leave this bit for the next hub notification. */
+                    break;
                 }
                 portchange &= (~mask);
             }
@@ -584,6 +586,7 @@ static void usbh_hub_events(struct usbh_hub *hub)
             feat++;
         }
 
+        if (portchange) continue;
         portchange = port_status.wPortChange;
 
         /* Second, if port changes, debounces first */
@@ -591,6 +594,7 @@ static void usbh_hub_events(struct usbh_hub *hub)
             uint16_t connection = 0;
             uint16_t debouncestable = 0;
             for (uint32_t debouncetime = 0; debouncetime < HUB_DEBOUNCE_TIMEOUT; debouncetime += HUB_DEBOUNCE_STEP) {
+                if (cherryusb_ehci_faulted(hub->bus->busid)) return;
                 /* Read hub port status */
                 ret = usbh_hub_get_portstatus(hub, port + 1, &port_status);
                 if (debug != NULL) {
@@ -851,6 +855,7 @@ void cherryusb_host_poll(uint8_t busid)
 
     cherryusb_baremetal_osal_poll();
     cherryusb_baremetal_poll_irq();
+    if (cherryusb_ehci_faulted(busid)) return;
 
     hub = &bus->hcd.roothub;
     portsc = cherryusb_usb1_portsc();
@@ -871,6 +876,7 @@ void cherryusb_host_poll(uint8_t busid)
     }
 
     for (uint8_t i = 0U; i < 8U; ++i) {
+        if (cherryusb_ehci_faulted(busid)) return;
         if (usb_osal_mq_recv(bus->hub_mq, &hub_value, 0U) < 0) {
             break;
         }

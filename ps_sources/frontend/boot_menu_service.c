@@ -837,6 +837,13 @@ void boot_menu_service_refresh_machine_policy(void)
     machine_observe_status(REG_READ(BOOT_MENU_REG_STATUS));
 }
 
+void boot_menu_service_apple_reset(void)
+{
+    /* USB enumeration can span RESET and a new ROM menu request. The PL
+     * clears the old request on RESET. Let poll deliver the live one. */
+    g_boot_menu_open_reported = 0U;
+}
+
 boot_menu_event_t boot_menu_service_poll(void)
 {
     uint32_t budget;

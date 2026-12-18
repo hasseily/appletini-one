@@ -103,6 +103,7 @@ void cherryusb_baremetal_poll_irq(void);
  * moving while USB1 resets, debounces, or completes a control transfer. */
 void cherryusb_background_poll(void);
 void cherryusb_host_poll(uint8_t busid);
+uint8_t cherryusb_ehci_faulted(uint8_t busid);
 void cherryusb_host_debug_snapshot(uint8_t busid, cherryusb_host_debug_t *snapshot);
 void cherryusb_host_debug_note_control(const struct usbh_hubport *hport,
                                        const struct usb_setup_packet *setup,

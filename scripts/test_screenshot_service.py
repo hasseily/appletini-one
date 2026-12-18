@@ -57,7 +57,8 @@ def check_integration() -> None:
 
 
 def check_png(path: Path, width: int, height: int, raw_layout: int | None = None,
-              scanlines: int = 0, mask_mode: int = 0, tone: bool = False, flood: bool = False) -> None:
+              scanlines: int = 0, mask_mode: int = 0, tone: bool = False,
+              flood: bool = False, scale: int = 1) -> None:
     image = path.read_bytes()
     assert image[:8] == b"\x89PNG\r\n\x1a\n"
     pos, idat, chunks = 8, bytearray(), []
@@ -97,12 +98,16 @@ def check_png(path: Path, width: int, height: int, raw_layout: int | None = None
                     # dim channels at viewport-relative phase, truncate back
                     # to 565, then PNG expands the resulting output channels.
                     mx, my = x - 2, y - 1
-                    if mask_mode == 3:
-                        dim = [mx % 3 == 2 or my % 3 == 2] * 3
+                    if mask_mode == 4:
+                        tile = ((0, 3), (2, 4)) if scale == 1 else (
+                            (7, 2, 2, 7), (3, 0, 0, 3), (3, 0, 0, 3), (7, 2, 2, 7))
+                        loss = [tile[my % len(tile)][mx % len(tile)]] * 3
+                    elif mask_mode == 3:
+                        loss = [4 if mx % 3 == 2 or my % 3 == 2 else 0] * 3
                     else:
                         selected = (mx % 3 + (my & 1 if mask_mode == 2 else 0)) % 3
-                        dim = [channel != selected for channel in range(3)]
-                    rgb = [value - (value >> 2) if dim[channel] else value
+                        loss = [4 if channel != selected else 0 for channel in range(3)]
+                    rgb = [value - value * loss[channel] // 16
                            for channel, value in enumerate(rgb)]
                     r, g, b = rgb[0] >> 3, rgb[1] >> 2, rgb[2] >> 3
                     rgb = [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
@@ -177,11 +182,12 @@ def main() -> int:
         check_png(output / "wide.png", 1360, 768)
         check_png(output / "frozen-stride.png", 11, 7)
         for tone in (0, 1):
-            for mask_mode in range(4):
-                check_png(output / f"full-tone-{tone}-mask-{mask_mode}.png", 11, 7,
-                          mask_mode=mask_mode, tone=bool(tone))
-                check_png(output / f"flood-tone-{tone}-mask-{mask_mode}.png", 11, 7,
-                          mask_mode=mask_mode, tone=bool(tone), flood=True)
+            for mask_mode in range(5):
+                for scale in ((1, 2) if mask_mode == 4 else (1,)):
+                    for border in ("full", "flood"):
+                        name = f"{border}-tone-{tone}-mask-{mask_mode}-{scale}x.png"
+                        check_png(output / name, 11, 7, mask_mode=mask_mode, tone=bool(tone),
+                                  flood=border == "flood", scale=scale)
     return 0
 
 

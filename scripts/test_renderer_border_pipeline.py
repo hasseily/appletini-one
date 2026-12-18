@@ -31,12 +31,7 @@ def main():
 #include "video_blur.h"
 #include "video_glow.h"
 #include "video_ghosting.h"
-#include "video_pixel_mask.h"
-#include "video_dot_mask.h"
 #include "scanlines.h"
-static uint8_t s_video_pixel_mask;
-static video_tone_t s_video_tone;
-static video_tone_lut_t s_tone_lut;
 static int smartport_service_has_pending(void) { return 0; }
 static void smartport_service_poll(void) {}
 static uint8_t s_video_dot_bleed = APPLETINI_VIDEO_DOT_BLEED_LIGHT;

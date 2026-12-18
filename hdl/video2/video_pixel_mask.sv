@@ -1,5 +1,34 @@
-// Select the mask at 1x picture coordinates. Tone, coverage and UI holes
-// still follow the output pixels. No line/frame store or ARM pixel work.
+// Each fixed shade is a function of at most six input bits. Build its
+// truth table at elaboration so the last pixel stage needs no multiplier.
+module video_mask_channel #(parameter integer WIDTH = 5) (
+    input wire [WIDTH-1:0] code,
+    input wire dim,
+    input wire [2:0] dot_shade,
+    output logic [WIDTH-1:0] result
+);
+    localparam integer LEVELS = 1 << WIDTH;
+    wire [WIDTH-1:0] top [0:LEVELS-1], side [0:LEVELS-1];
+    wire [WIDTH-1:0] quarter [0:LEVELS-1], corner [0:LEVELS-1];
+    for (genvar i = 0; i < LEVELS; i++) begin : shades
+        // Repeat high bits to RGB888, truncate the loss, then return RGB565.
+        localparam integer V = (i << (8-WIDTH)) | (i >> (2*WIDTH-8));
+        assign top[i]     = (V - ((V * 2) >> 4)) >> (8-WIDTH);
+        assign side[i]    = (V - ((V * 3) >> 4)) >> (8-WIDTH);
+        assign quarter[i] = (V - ((V * 4) >> 4)) >> (8-WIDTH);
+        assign corner[i]  = (V - ((V * 7) >> 4)) >> (8-WIDTH);
+    end
+    always_comb begin
+        case (dot_shade)
+            3'd2: result = top[code];
+            3'd3: result = side[code];
+            3'd4: result = quarter[code];
+            3'd7: result = corner[code];
+            default: result = dim ? quarter[code] : code;
+        endcase
+    end
+endmodule
+
+// Tone, coverage and UI holes always follow the output pixels.
 module video_pixel_mask (
     input logic pixel_clk, resetn,
     input logic cfg_clk, tone_write,
@@ -11,7 +40,7 @@ module video_pixel_mask (
     output logic [15:0] pixel_out,
     output logic de_out, hsync_out, vsync_out
 );
-    wire [1:0] mode = config_data[1:0];
+    wire [2:0] mode = config_data[2:0];
     wire [3:0] count = config_data[7:4];
     // A nonzero phase means Flood or clipping moved this axis to zero.
     // Count output dots here so odd offsets survive the 2x conversion.
@@ -36,7 +65,7 @@ module video_pixel_mask (
     wire [11:0] mask_x = scale_2x0 ? local_x0 >> 1 : local_x0;
     wire [11:0] mask_y = scale_2x0 ? local_y0 >> 1 : local_y0;
     logic [15:0] pixels [0:2];
-    logic [1:0] modes [0:2];
+    logic [2:0] modes [0:2];
     logic [2:0] timing [0:2];
     logic enable1, enable2, y_odd1, y_odd2;
     logic [4:0] x_sum1, y_sum1;
@@ -86,13 +115,11 @@ module video_pixel_mask (
             default: mod3 = 2;
         endcase
     endfunction
-    function automatic [7:0] dim(input [7:0] value);
-        dim = value - (value >> 2);
-    endfunction
-    wire [7:0] red = {pixels[2][15:11],pixels[2][15:13]};
-    wire [7:0] green = {pixels[2][10:5],pixels[2][10:9]};
-    wire [7:0] blue = {pixels[2][4:0],pixels[2][4:2]};
-    wire [7:0] dim_red = dim(red), dim_green = dim(green), dim_blue = dim(blue);
+    // At 2x the outer columns and rows are 0 and 3, the center is 1..2.
+    // Use the unscaled position so the 4x4 corners get their own shade.
+    wire outer_x = scale_2x0 ? ~^local_x0[1:0] : local_x0[0];
+    wire outer_y = scale_2x0 ? ~^local_y0[1:0] : local_y0[0];
+    logic [2:0] dot_shade1, dot_shade2;
     wire [1:0] selected = modes[2] == 2 && y_odd2 ?
         (x_phase2 == 2 ? 2'd0 : x_phase2 + 2'd1) : x_phase2;
     wire grid_dim = modes[2] == 3 && (x_phase2 == 2 || y_phase2 == 2);
@@ -100,6 +127,10 @@ module video_pixel_mask (
     wire dim_r = enable2 && (grid_dim || (stripe && selected != 0));
     wire dim_g = enable2 && (grid_dim || (stripe && selected != 1));
     wire dim_b = enable2 && (grid_dim || (stripe && selected != 2));
+    wire [15:0] shaded;
+    video_mask_channel #(.WIDTH(5)) red   (pixels[2][15:11], dim_r, dot_shade2, shaded[15:11]);
+    video_mask_channel #(.WIDTH(6)) green (pixels[2][10:5],  dim_g, dot_shade2, shaded[10:5]);
+    video_mask_channel #(.WIDTH(5)) blue  (pixels[2][4:0],   dim_b, dot_shade2, shaded[4:0]);
 
     integer s;
     always_ff @(posedge pixel_clk) begin
@@ -109,6 +140,7 @@ module video_pixel_mask (
             end
             local_x0 <= 0; local_y0 <= 0; excluded0 <= 0; viewport0 <= 0;
             scale_2x0 <= 0;
+            dot_shade1 <= 0; dot_shade2 <= 0;
             tone0 <= 0; tone1 <= 0; bank0 <= 0;
             enable1 <= 0; enable2 <= 0; y_odd1 <= 0; y_odd2 <= 0;
             x_sum1 <= 0; y_sum1 <= 0; x_phase2 <= 0; y_phase2 <= 0;
@@ -132,12 +164,17 @@ module video_pixel_mask (
             pixels[2] <= tone1 && enable1 ? {r1,g1,b1} : pixels[1];
             enable1 <= viewport0 && !(|excluded0);
             enable2 <= enable1;
+            case ({outer_y,outer_x})
+                2'b01: dot_shade1 <= 3'd3;
+                2'b10: dot_shade1 <= 3'd2;
+                2'b11: dot_shade1 <= scale_2x0 ? 3'd7 : 3'd4;
+                default: dot_shade1 <= 0;
+            endcase
+            dot_shade2 <= enable1 && modes[1] == 4 ? dot_shade1 : 3'd0;
             y_odd1 <= mask_y[0]; y_odd2 <= y_odd1;
             x_sum1 <= digit_sum(mask_x); y_sum1 <= digit_sum(mask_y);
             x_phase2 <= mod3(x_sum1); y_phase2 <= mod3(y_sum1);
-            pixel_out <= {dim_r ? dim_red[7:3] : pixels[2][15:11],
-                          dim_g ? dim_green[7:2] : pixels[2][10:5],
-                          dim_b ? dim_blue[7:3] : pixels[2][4:0]};
+            pixel_out <= shaded;
             {de_out,hsync_out,vsync_out} <= timing[2];
         end
     end

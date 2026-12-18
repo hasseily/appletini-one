@@ -274,7 +274,7 @@ for tone slot 2 and one UI exclusion changes from `0x00044D11` to
 Run `python scripts/test_video_pixel_mask_rtl.py` to check one pixel per
 clock and four clocks of latency. `scripts/test_video_pixel_mask.py` and
 `scripts/test_screenshot_service.py` check the software and PNG pixels.
-With scaling, the isolated mask and its configuration block routed on
+In dev37 the isolated mask and its configuration block routed on
 the XC7Z020-2 with +2.410 ns setup and +0.098 ns hold slack on internal
 pixel paths at a 6.733 ns clock period. All 457 mask bits and eight
 frame-counter bits met their crossing bounds. This check omits top-level
@@ -283,24 +283,60 @@ remain separate.
 
 ### Dot Mask
 
-F1.4.0dev39 adds **Dot Mask** after LCD grid in **Video → Pixel mask**.
-Profiles store `video.pixel_mask=DOT`. At 2×, including Max when it fits,
-the ARM draws each 560×384 Apple dot as a 2×2 tile. The top row retains
-100% and 81.25% of the channel values. The bottom row retains 87.5%
-and 75%. This gives the dot a slightly taller appearance. At 1× the
-picture has no spare pixels for gaps, so the ARM skips the mask.
-SHR and native IIgs video use their own picture size and scale.
+Choose **Video → Pixel mask → Dot Mask** after LCD grid. Profiles store
+`video.pixel_mask=DOT`. F1.4.0dev39 skipped this mask at 1× and used
+a fixed 2×2 tile at 2×. From dev40 the pattern follows the picture.
+At 1× the base tile retains 100% and 81.25% of the channel values on
+its top row and 87.5% and 75% on the bottom. Dev40 doubled each shade
+at 2×. Dev41 centers the four brightest pixels of each 4×4 tile and
+dims its corners to soften the outline. The picture still contains
+280×192 tiles in legacy video and 320×200 in SHR and native IIgs video.
 
-The ARM applies scanlines, tone and shading in that order while writing
-the picture and border. Flood keeps the same pattern through the screen
-edges. The FPGA and full output screenshots skip the already applied
-effects. Raw Apple screenshots keep their source pixels. The other three
-masks still use the dev38 FPGA path.
+The 2× tile keeps these fractions of each channel before rounding to
+RGB565. The top and bottom edges stay brighter than the sides so that
+the dots look slightly taller than they are wide.
 
-Run `python scripts/test_display_scaling.py` to check the four samples
-for every RGB565 input and compare the result against 20 unmasked frames
-with the same tone, scanlines and overlays. At 1080p with 2× legacy
-video, the active 1120×768 area contains 560×384 tiles.
+```text
+ 9/16  14/16  14/16   9/16
+13/16  16/16  16/16  13/16
+13/16  16/16  16/16  13/16
+ 9/16  14/16  14/16   9/16
+```
+
+Selecting 1× always gives a 2×2 tile. Max and a request for 2× use the
+largest picture that fits. The table gives the tile size in output pixels.
+
+| Output | Legacy | SHR and native IIgs |
+| --- | --- | --- |
+| 1024×768 | 2×2 | 2×2 |
+| 1200×800 or 1360×768 | 4×4 | 2×2 |
+| 1280×1024, 1680×1050 or 1920×1080 | 4×4 | 4×4 |
+
+On dev42, CPU0 applied Dot Mask while drawing each frame. On a physical
+Apple //e at 1080p, PAL and 2× with light blur, glow and ghosting, the
+median frame time rose from 12.62 ms with the mask off to 19.06 ms with
+it on. The test sampled 32 frames on, 64 off and 32 on again. The card
+kept up with all 740 refreshes across those intervals. The mask left
+about 0.91 ms of the 19.97 ms frame interval for other work.
+
+From dev43, CPU0 draws the same RGB565 pixels with Dot Mask on or off.
+It still applies scanlines. The FPGA applies tone and then shades the
+picture and border as the display reads each pixel. Flood and clipped
+borders keep the dots aligned to the Apple picture. Full output PNGs
+replay tone and shading from the captured slot. Raw Apple screenshots
+keep their source pixels.
+
+The FPGA reports `MSK3` at framebuffer offset `$30`. Each slot uses
+mask control bits 2–0 for the mode. Only Dot Mask (4) sets bit 11 at
+2×. The other three masks keep their dev38 pitch. The third mode bit
+brings the number of active mailbox bits to 458. An ARM build from
+dev43 skips Dot Mask if it cannot read `MSK3` on an older FPGA.
+
+Run `python scripts/test_display_scaling.py` to check every RGB565 input,
+compare 88 pairs of ARM frames byte for byte and check the final pixels
+against an independent mask calculation. These checks
+cover all six resolutions at Max, 1× and 2×, including clipped borders,
+tone, scanlines and text overlays.
 
 ## Vertical bands in SD Card Remote Mounting
 

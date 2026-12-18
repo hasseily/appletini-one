@@ -68,7 +68,10 @@ static uint16_t oracle(unsigned p, unsigned mode, unsigned x, unsigned y)
                      channels[c] / (1U << (2*bits[c]-8));
         int dim = mode == 3 ? (x % 3 == 2 || y % 3 == 2) :
                   mode == 1 || mode == 2 ? c != (x+(mode==2 ? y%2 : 0))%3 : 0;
-        if (dim) v -= v/4;
+        if (mode == 4) {
+            const int loss[2][2] = {{0,3},{2,4}};
+            v -= v*loss[y%2][x%2]/16;
+        } else if (dim) v -= v/4;
         out[c] = v / (1U << (8-bits[c]));
     }
     return (uint16_t)((out[0]<<11)|(out[1]<<5)|out[2]);
@@ -202,7 +205,7 @@ int main(void)
         for (unsigned y=0; y<6; ++y)
             for (unsigned x=0; x<3; ++x)
                 for (unsigned p=0; p<=65535; ++p)
-                    assert(video_pixel_mask_rgb565(p,mode,x,y)==oracle(p,mode,x,y));
+                    assert(video_pixel_mask_rgb565(p,mode,x,y,0)==oracle(p,mode,x,y));
     video_pixel_mask_frame_t f = {.mode=2,.viewport={4,12,3,10},.exclusion_count=1,
                                   .excluded={{6,9,5,7}}};
     for (int y=-1;y<13;++y) for(int x=-1;x<15;++x) {
@@ -307,6 +310,18 @@ int main(void)
     pixel_mask_stage(2);
     assert(registers[FB_MASK_BANK_REG(2,1)]==0x00041511U);
     assert(writes==stable+40 && tone_count[2]==64);
+    /* Only Dot Mask sets bit 11. A scale change must not reload tone. */
+    s_pixel_mask[2].mode=APPLETINI_VIDEO_PIXEL_MASK_DOT;
+    s_pixel_mask[2].dot_2x=1;
+    s_pixel_mask[2].phase_x=0;
+    s_pixel_mask[2].phase_y=3;
+    pixel_mask_stage(2);
+    assert(registers[FB_MASK_BANK_REG(2,1)]==0x00030d14U);
+    s_pixel_mask[2].dot_2x=0;
+    s_pixel_mask[2].phase_y=1;
+    pixel_mask_stage(2);
+    assert(registers[FB_MASK_BANK_REG(2,1)]==0x00010514U);
+    assert(writes==stable+80 && tone_count[2]==64);
     /* Changing only black level must refresh the table once per output slot. */
     compositor_set_video_tone((video_tone_t){0,100,200,10});
     for(unsigned slot=0;slot<3;slot++) {

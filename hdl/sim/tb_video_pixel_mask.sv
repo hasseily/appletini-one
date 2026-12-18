@@ -26,12 +26,12 @@ module tb_video_pixel_mask;
     function automatic [15:0] reference_pixel;
         input [15:0] p;
         input integer xx,yy;
-        integer r,g,b,m,selected,lx,ly,n;
+        integer r,g,b,m,selected,lx,ly,n,loss;
         bit enabled,dim_all;
         begin
-            m=cfg[1:0]; lx=xx-int'(cfg[32+:12])+int'(cfg[14:12]);
+            m=cfg[2:0]; lx=xx-int'(cfg[32+:12])+int'(cfg[14:12]);
             ly=yy-int'(cfg[64+:12])+int'(cfg[19:16]);
-            if (cfg[11]) begin
+            if (cfg[11] && m!=4) begin
                 lx=lx/2;
                 ly=ly/2;
             end
@@ -54,6 +54,24 @@ module tb_video_pixel_mask;
             if(enabled && (dim_all || ((m==1 || m==2) && selected!=0))) r-=r>>2;
             if(enabled && (dim_all || ((m==1 || m==2) && selected!=1))) g-=g>>2;
             if(enabled && (dim_all || ((m==1 || m==2) && selected!=2))) b-=b>>2;
+            if (enabled && m==4) begin
+                if (cfg[11]) begin
+                    case ({ly[1:0],lx[1:0]})
+                        0,3,12,15: loss=7;
+                        1,2,13,14: loss=2;
+                        4,7,8,11: loss=3;
+                        default: loss=0;
+                    endcase
+                end else begin
+                    case ({ly[0],lx[0]})
+                        1: loss=3;
+                        2: loss=2;
+                        3: loss=4;
+                        default: loss=0;
+                    endcase
+                end
+                r-=r*loss/16; g-=g*loss/16; b-=b*loss/16;
+            end
             reference_pixel=16'(((r>>3)<<11)|((g>>2)<<5)|(b>>3));
         end
     endfunction
@@ -81,13 +99,23 @@ module tb_video_pixel_mask;
                 de=1; hs=1'(p>>3); vs=1'(p>>9);
             end
         end
+        // Every RGB565 code at every dot position, starting on odd origins.
+        for (int size=2; size<=4; size+=2)
+            for (int k=0; k<size*size; k++)
+                for (int p=0; p<65536; p++) begin
+                    @(negedge clk);
+                    cfg[2:0]=4; cfg[11]=size==4;
+                    pixel=16'(p); x=12'(7+k%size); y=12'(11+k/size);
+                    hs=1'(p>>3); vs=1'(p>>9);
+                end
+        @(negedge clk); cfg[11]=0;
         for(int bank=0;bank<3;bank++) upload(bank);
         for(int bank=0;bank<3;bank++) begin
             @(negedge clk); cfg[10:8]={2'(bank),1'b1};
             for(int p=0;p<65536;p++) begin
                 @(negedge clk);
                 pixel=16'(p); x=12'(7+p%1920); y=12'(11+(p/3)%1080);
-                cfg[1:0]=2'(p>>5); hs=1'(p>>3); vs=1'(p>>9);
+                cfg[2:0]=3'((p>>5)%5); hs=1'(p>>3); vs=1'(p>>9);
             end
         end
         // All eight exclusions, half-open edges, nonzero origins and blanks.
@@ -99,7 +127,7 @@ module tb_video_pixel_mask;
         for(int p=0;p<12000;p++) begin
             @(negedge clk); pixel=16'($random); x=12'(p%210); y=12'((p/210)%65);
             cfg[10:8]={2'(p%3),1'(p>>3)};
-            cfg[11]=1'(p>>2); cfg[1:0]=2'(p%4); de=1'(p%3); hs=1'(p>>4); vs=1'(p>>7);
+            cfg[11]=1'(p>>2); cfg[2:0]=3'(p%5); de=1'(p%3); hs=1'(p>>4); vs=1'(p>>7);
         end
         // Cover every Flood phase and transitions back to a clipped ring.
         // Leave the eight UI holes and tone table active.
@@ -112,7 +140,7 @@ module tb_video_pixel_mask;
                     cfg[11]=scale==2;
                     cfg[14:12]=p<960 ? 3'(ph%(3*scale)) : 3'd0;
                     cfg[19:16]=p<960 ? 4'(ph/(3*scale)) : 4'd0;
-                    cfg[10:8]={2'(ph%3),1'b1}; cfg[1:0]=2'(p%4);
+                    cfg[10:8]={2'(ph%3),1'b1}; cfg[2:0]=3'(p%5);
                     pixel=16'($random); x=12'((p/4)%32); y=12'(p/32);
                     de=1; hs=1'(p>>3); vs=1'(p>>9);
                 end

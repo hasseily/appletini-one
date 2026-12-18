@@ -72,9 +72,7 @@ typedef struct {
 
 void linear_text_overlay_init(void);
 uint8_t linear_text_overlay_poll_frame_latch(uint8_t prior_publish_latched);
-struct video_dot_mask;
-void linear_text_overlay_draw(uint16_t *framebuffer, uint8_t shr_canvas,
-                              const struct video_dot_mask *dots);
+void linear_text_overlay_draw(uint16_t *framebuffer, uint8_t shr_canvas);
 
 void linear_text_overlay_capture_init(void);
 void linear_text_overlay_capture_poll(void);

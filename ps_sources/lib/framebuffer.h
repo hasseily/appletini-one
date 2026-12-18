@@ -48,6 +48,8 @@
 #define FB_TONE_CAPABILITY    0x544F4E31U /* TON1 */
 #define FB_MASK_CAPABILITY_REG (FB_CONTROL_BASE + 0x24U)
 #define FB_MASK_CAPABILITY     0x4D534B31U /* MSK1 */
+#define FB_MASK_DOT_REG        (FB_CONTROL_BASE + 0x30U)
+#define FB_MASK_DOT_CAPABILITY 0x4D534B33U /* MSK3 */
 #define FB_MASK_BANK_REG(slot, word) \
     (FB_CONTROL_BASE + 0x100U + (uint32_t)(slot) * 0x80U + (uint32_t)(word) * 4U)
 /* Three slot banks: framebuffer tag, mode/count, viewport X/Y bounds,

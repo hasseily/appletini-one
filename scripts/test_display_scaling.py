@@ -53,7 +53,6 @@ def main():
 #include "video_glow.h"
 #include "video_ghosting.h"
 #include "video_pixel_mask.h"
-#include "video_dot_mask.h"
 #include "scanlines.h"
 #include "linear_text_overlay.h"
 #include "linear_text_overlay_font.h"
@@ -96,6 +95,7 @@ static void draw_format_badge(uint16_t *fb, int x, int y, int w) {
 }
 ''' + apple_drawing + r'''
 static video_pixel_mask_frame_t s_pixel_mask[1];
+static int s_dot_mask_supported = 1;
 static void begin_picture(void) {
     const unsigned s_writer_idx = 0, s_pixel_mask_supported = 1, s_tone_supported = 1;
 ''' + begin_picture + r'''
@@ -268,7 +268,7 @@ static void check_overlay(int shr) {
     s_active.origin_y = 7;
     s_active.scale = 0x12;
     reset_output();
-    linear_text_overlay_draw(fb, shr, NULL);
+    linear_text_overlay_draw(fb, shr);
     check_guards();
     for (int y = 0; y < canvas_h; ++y)
         memcpy(overlay_reference + y * canvas_w,
@@ -278,7 +278,7 @@ static void check_overlay(int shr) {
     CHECK(fb16_set_size(width, height));
     v = shr ? comp_shr_viewport : comp_legacy_viewport;
     reset_output();
-    linear_text_overlay_draw(fb, shr, NULL);
+    linear_text_overlay_draw(fb, shr);
     check_guards();
     for (int y = 0; y < FB16_HEIGHT; ++y) {
         for (int x = 0; x < FB16_WIDTH; ++x) {
@@ -487,7 +487,7 @@ static void check_flood_effects(void) {
                     for (int row = y; row < y + 8; ++row) {
                         /* Both border styles keep the mask at output pixel pitch. */
                         for (int px = x; px < x + 12; ++px) {
-                            const uint16_t expected = video_pixel_mask_rgb565(0xFFFF, mask, px - x, row - y);
+                            const uint16_t expected = video_pixel_mask_rgb565(0xFFFF, mask, px - x, row - y, 0);
                             CHECK(video_pixel_mask_frame_rgb565(f, &lut, 0xFFFF, px, row) == expected);
                             CHECK(video_pixel_mask_frame_rgb565(&ring, &lut, 0xFFFF, px, row) == expected);
                         }
@@ -515,15 +515,19 @@ static void check_flood_effects(void) {
     }
     puts("PASS Flood and border CRT pixels, 45%/130%/0.50, fixed mask origin, overlays and crop in five Apple layouts");
 }
-/* Independent RGB565 model of the 2x Apple-dot preview. */
-static uint16_t dot_expected(uint16_t pixel, int x, int y) {
+/* Use explicit output-pixel tiles, independent of the phase logic. */
+static uint16_t dot_expected(uint16_t pixel, unsigned x, unsigned y, unsigned scale) {
     const unsigned shift[] = {0, 5, 11}, bits[] = {5, 6, 5};
-    const unsigned amount[] = {0, 6, 4, 8};
+    const unsigned original[2][2] = {{0, 6}, {4, 8}};
+    const unsigned rounded[4][4] = {
+        {14, 4, 4, 14}, {6, 0, 0, 6}, {6, 0, 0, 6}, {14, 4, 4, 14}
+    };
+    const unsigned amount = scale == 1 ? original[y%2][x%2] : rounded[y%4][x%4];
     unsigned out = 0;
     for (unsigned c = 0; c < 3; ++c) {
         unsigned v = pixel >> shift[c] & ((1U << bits[c]) - 1);
         v = c == 1 ? (v << 2) | (v >> 4) : (v << 3) | (v >> 2);
-        v -= v * amount[(x & 1) + 2*(y & 1)] / 32;
+        v -= v * amount / 32;
         out |= (v >> (8 - bits[c])) << shift[c];
     }
     return (uint16_t)out;
@@ -531,14 +535,20 @@ static uint16_t dot_expected(uint16_t pixel, int x, int y) {
 static void check_dot_mask(void) {
     const video_tone_t tone = {15, 120, 85, 6};
     video_tone_build(&s_tone_lut, tone);
-    for (unsigned keep = 1; keep <= 4; ++keep) {
-        video_dot_mask_t table;
-        video_dot_mask_build(&table, NULL, keep);
+    s_dot_mask_supported = 0;
+    s_video_pixel_mask = APPLETINI_VIDEO_PIXEL_MASK_DOT;
+    begin_picture();
+    CHECK(s_pixel_mask[0].mode == 0);
+    s_video_pixel_mask = APPLETINI_VIDEO_PIXEL_MASK_LCD;
+    begin_picture();
+    CHECK(s_pixel_mask[0].mode == APPLETINI_VIDEO_PIXEL_MASK_LCD);
+    s_dot_mask_supported = 1;
+    for (unsigned scale = 1; scale <= 2; ++scale) {
         for (unsigned p = 0; p < 65536; ++p) {
-            const uint64_t tile = video_dot_mask_tile(&table, p);
-            for (unsigned i = 0; i < 4; ++i) {
-                uint16_t q = fb16_attenuate(p, i < 2 ? 4 : keep);
-                CHECK(video_dot_mask_sample(tile, i, i/2) == dot_expected(q, i, i/2));
+            for (unsigned y = 0; y < 2*scale; ++y)
+            for (unsigned x = 0; x < 2*scale; ++x) {
+                CHECK(video_pixel_mask_rgb565(p, APPLETINI_VIDEO_PIXEL_MASK_DOT, x, y, scale == 2)
+                      == dot_expected(p, x, y, scale));
             }
         }
     }
@@ -550,13 +560,18 @@ static void check_dot_mask(void) {
     test_claimed_seq = 0;
     s_format_badge_enabled = 0;
     s_video_dot_bleed = APPLETINI_VIDEO_DOT_BLEED_LIGHT;
-    for (unsigned n = 0; n < 20; ++n) {
-        const int w = n < 16 ? 1920 : n == 16 ? 1200 : n == 17 ? 1680 : 1024;
-        const int h = n < 16 ? 1080 : n == 16 ? 800 : n == 17 ? 1050 : 768;
+    /* Start with the 1080p effect combinations. Then cycle all six
+     * resolutions through Max, 1x and 2x, including forced 1x fits. */
+    for (unsigned n = 0; n < 16 + DISPLAY_MODE_COUNT * 12; ++n) {
+        unsigned cfg = n < 16 ? 0 : (n - 16) / 4;
+        const display_mode_t *d = display_mode_get(n < 16 ? 4 : cfg / 3);
+        const int w = d->width, h = d->height;
+        comp_layout_set_size_multiplier(cfg % 3);
         CHECK(comp_layout_set_output_size(w, h) && fb16_set_size(w, h));
         test_display_mode = n % 4;
         const comp_viewport_t v = apple_picture_viewport(test_display_mode);
-        test_format_detail = n == 8 ? APPLE_FB_FORMAT_MONO_ENABLE : 0;
+        test_format_detail = n == 8 || (n >= 16 && cfg % 3 == 1 && n % 4 == 0)
+            ? APPLE_FB_FORMAT_MONO_ENABLE : 0;
         s_border_enabled = n >= 4;
         s_border_flood = n >= 8;
         s_scanlines_mode = n/4 % 4;
@@ -570,24 +585,27 @@ static void check_dot_mask(void) {
             begin_picture();
             CHECK(draw_apple_subwindow(fb, 0));
             if (test_display_mode != APPLE_FB_DISPLAY_MODE_GS)
-                linear_text_overlay_draw(fb, test_display_mode == APPLE_FB_DISPLAY_MODE_SHR, s_dots);
+                linear_text_overlay_draw(fb, test_display_mode == APPLE_FB_DISPLAY_MODE_SHR);
             finish_picture(1);
             check_guards();
-            CHECK(s_pixel_mask[0].mode == APPLETINI_VIDEO_PIXEL_MASK_OFF);
+            CHECK(s_pixel_mask[0].mode == s_video_pixel_mask);
+            CHECK(s_pixel_mask[0].dot_2x == (pass && v.scale == 2));
+            CHECK(s_pixel_mask[0].tone.gamma == s_video_tone.gamma);
             if (!pass) {
-                for (int y = 0; y < h; ++y)
-                    for (int x = 0; x < w; ++x)
-                        plain[y*w+x] = video_pixel_mask_frame_rgb565(&s_pixel_mask[0],
-                            &s_tone_lut, fb[y*w+x], x, y);
+                memcpy(plain, fb, w*h*sizeof(*fb));
                 continue;
             }
-            CHECK(!!s_dots == (v.scale == 2));
-            CHECK(s_pixel_mask[0].tone.gamma == (v.scale == 2 ? 0 : s_video_tone.gamma));
+            /* Dot Mask must leave every byte of the ARM framebuffer untouched. */
+            CHECK(!memcmp(plain, fb, w*h*sizeof(*fb)));
+            video_pixel_mask_frame_t unmasked = s_pixel_mask[0];
+            unmasked.mode = 0;
             for (int y = 0; y < h; ++y) {
                 for (int x = 0; x < w; ++x) {
-                    uint16_t want = plain[y*w+x];
-                    if (v.scale == 2 && video_pixel_mask_contains(&s_pixel_mask[0].viewport,x,y))
-                        want = dot_expected(want, x-v.x, y-v.y);
+                    uint16_t want = video_pixel_mask_frame_rgb565(&unmasked, &s_tone_lut,
+                                                                   plain[y*w+x], x, y);
+                    if (video_pixel_mask_contains(&s_pixel_mask[0].viewport,x,y)) {
+                        want = dot_expected(want, x - v.x, y - v.y, v.scale);
+                    }
                     uint16_t got = video_pixel_mask_frame_rgb565(&s_pixel_mask[0], &s_tone_lut,
                                                                fb[y*w+x], x, y);
                     if (got != want)
@@ -598,7 +616,7 @@ static void check_dot_mask(void) {
         }
     }
     free(plain);
-    puts("PASS Dot Mask: every RGB565 code, 20 full frames, tone, scanlines, effects, clipping, overlays, screenshots and 1x bypass");
+    puts("PASS FPGA Dot Mask: original 1x and rounded 2x, every RGB565 code, 88 identical ARM frame pairs, Max/1x/2x, all resolutions, tone, scanlines, effects, clipping, overlays and screenshots");
 }
 int main(void) {
     /* Explicit catalog expectations catch ID or mode-list drift. */

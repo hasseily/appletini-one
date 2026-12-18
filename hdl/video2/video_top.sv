@@ -75,6 +75,7 @@ module video_top (
     localparam [7:0] FB_REGIDX_MODE_BASE    = 8'h08;
     localparam [7:0] FB_REGIDX_MASK_CAP     = 8'h09; // MSK1 at byte 0x24
     localparam [7:0] FB_REGIDX_MASK_SCALE   = 8'h0b; // MSK2 at byte 0x2c
+    localparam [7:0] FB_REGIDX_MASK_DOT     = 8'h0c; // MSK3 at byte 0x30
     // Stage a 128-byte-aligned MODE_BASE, then write MODE_REQUEST[3:0].
     // STATUS: [31:24]=A9, [11]=held, [10]=locked, [9]=error,
     // [8]=busy, [3:0]=active mode. A successful fallback retains error.
@@ -313,6 +314,7 @@ module video_top (
                 FB_REGIDX_MODE_BASE: as_client_rdata_q <= mode_base_q;
                 FB_REGIDX_MASK_CAP: as_client_rdata_q <= 32'h4d534b31;
                 FB_REGIDX_MASK_SCALE: as_client_rdata_q <= 32'h4d534b32;
+                FB_REGIDX_MASK_DOT: as_client_rdata_q <= 32'h4d534b33;
                 FB_REGIDX_TONE: as_client_rdata_q <= 32'h544f4e31; // TON1
                 FB_REGIDX_MODE_STATUS: as_client_rdata_q <= {
                     8'hA9, 12'b0, video_hold, clock_locked_clk, mode_error, mode_busy,

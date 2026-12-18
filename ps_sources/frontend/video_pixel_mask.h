@@ -20,11 +20,12 @@ typedef struct {
 } video_pixel_mask_rect_t;
 
 /* Metadata belongs to one completed output slot. Rectangles are half-open.
- * Flood expands coverage to the screen and carries the picture's mask phase
- * at (0,0). Other viewports start at phase zero. */
+ * Flood and clipped borders carry the phase at the new origin. Bit 11
+ * selects the 4x4 Dot Mask only. All other masks use fixed output pitch. */
 typedef struct {
     uint8_t mode, exclusion_count;
     uint8_t phase_x, phase_y;
+    uint8_t dot_2x;
     video_tone_t tone;
     video_pixel_mask_rect_t viewport;
     video_pixel_mask_rect_t excluded[VIDEO_PIXEL_MASK_EXCLUSIONS];
@@ -65,16 +66,24 @@ static inline int video_pixel_mask_clip_rect(video_pixel_mask_rect_t *r,
  * Applying the shift directly to a five/six-bit channel gives different
  * rounding at dark levels. Masks follow software scanlines and blending. */
 static inline uint16_t video_pixel_mask_rgb565(uint16_t pixel, uint8_t mode,
-                                               unsigned x, unsigned y)
+                                               unsigned x, unsigned y, uint8_t dot_2x)
 {
-    /* Dot Mask already lives in the framebuffer. Replay only FPGA modes. */
-    if (mode == APPLETINI_VIDEO_PIXEL_MASK_OFF || mode > APPLETINI_VIDEO_PIXEL_MASK_LCD)
+    if (mode == APPLETINI_VIDEO_PIXEL_MASK_OFF || mode >= APPLETINI_VIDEO_PIXEL_MASK_COUNT)
         return pixel;
     unsigned r = pixel >> 11, g = (pixel >> 5) & 63U, b = pixel & 31U;
     r = (r << 3) | (r >> 2);
     g = (g << 2) | (g >> 4);
     b = (b << 3) | (b >> 2);
-    if (mode == APPLETINI_VIDEO_PIXEL_MASK_LCD) {
+    if (mode == APPLETINI_VIDEO_PIXEL_MASK_DOT) {
+        /* Full-output screenshots replay the FPGA's loss in sixteenths. */
+        const unsigned edge_x = dot_2x ? ((x + 3U) >> 1) & 1U : x & 1U;
+        const unsigned edge_y = dot_2x ? ((y + 3U) >> 1) & 1U : y & 1U;
+        const unsigned loss = edge_y ? (edge_x ? (dot_2x ? 7U : 4U) : 2U)
+                                     : (edge_x ? 3U : 0U);
+        r -= (r * loss) >> 4;
+        g -= (g * loss) >> 4;
+        b -= (b * loss) >> 4;
+    } else if (mode == APPLETINI_VIDEO_PIXEL_MASK_LCD) {
         if (x % 3U == 2U || y % 3U == 2U) {
             r -= r >> 2; g -= g >> 2; b -= b >> 2;
         }
@@ -105,7 +114,7 @@ static inline uint16_t video_pixel_mask_frame_rgb565(const video_pixel_mask_fram
     }
     return video_pixel_mask_rgb565(pixel, frame->mode,
         (unsigned)(x - frame->viewport.x0 + frame->phase_x),
-        (unsigned)(y - frame->viewport.y0 + frame->phase_y));
+        (unsigned)(y - frame->viewport.y0 + frame->phase_y), frame->dot_2x);
 }
 
 #endif

@@ -109,9 +109,34 @@ Tests prove the chosen replay order, not exact VGC raster timing. Pixel
 writes retain cycle order within the line.
 
 Native `$C029` bit 7 selects SHR without requiring bit 6. Bit 5 controls
-legacy monochrome behavior and must not desaturate native SHR. Native mode
-ignores Appletini synthetic graphics signatures. `$C022` supplies text
-foreground and background colors.
+legacy monochrome behavior and must not desaturate native SHR. `$C022`
+supplies text foreground and background colors.
+
+### Appletini extended pictures
+
+At the start of a selected, phase-locked frame, CPU1 finishes the preceding
+border, then checks the active mode and the captured memory. The native
+raster handles text and ordinary unmarked pictures. The graphics modes
+below use the full-frame renderer on Appletini video output.
+
+* With SHR enabled, high-ASCII `SHR4` at AUX `$9DFC` selects the extended
+  decoder. AUX `$9DF8` selects progressive (0), interlace (1) or flip
+  merge (2). Each field supplies its own palette, controls and pixels.
+  Use slow bank `$E0` for MAIN `$6000-$9FFF` in paired pictures. Normal
+  GS shadowing of MAIN ends at the top of HGR page 2.
+* With SHR and TEXT off, high-ASCII `A2Li` at MAIN `$4078` for hires or
+  `$0878` for lores selects interlace (1) or flip merge (2) through the
+  following byte. Use `$FF` to hold a picture during a paged load.
+* Leave both fields unchanged across two frame starts for a paired
+  update. Clear the signature or select text to resume native rendering.
+  The renderer keeps tracking GS registers, writes and scanner time
+  during extended playback. A gap, reset or loss of lock drops the
+  pending frame. Video mirroring and CPU speed do not select the mode.
+
+These modes affect the Appletini output. The IIgs motherboard output
+follows its own video hardware.
+
+### Native canvas
 
 Display mode 3 carries a 704×232 BGRA canvas in the existing 1 MiB slot.
 The 640×200 active area starts at (32,16). The compositor doubles native

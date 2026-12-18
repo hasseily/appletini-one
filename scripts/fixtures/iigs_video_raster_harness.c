@@ -22,6 +22,18 @@
 #define ATN_SCANNER_MAX_VERT_NTSC 262u
 
 static uint8_t s_vidhd_newvideo, s_gs_active, s_gs_newvideo, s_gs_screen_color;
+enum { GS_NATIVE, GS_SHR4, GS_A2LI };
+static uint8_t s_gs_extended, s_shr_cache_valid, s_shr_settle_armed;
+static uint8_t s_legacy_cache_valid, s_legacy_settle_armed, s_legacy_load_hold_q;
+static uint8_t s_legacy_flip_q, s_just_resynced;
+#define SHR_CTRL_ADDR 0x9DF8u
+#define SHR_MAGIC_ADDR 0x9DFCu
+#define LEGACY_A2LI_LOAD_HOLD 0xFFu
+#define SW_BIT(name) (1u << ACE_SWB_##name##_BIT)
+static int sw_text(uint32_t sw) { return !!(sw & SW_BIT(TEXT)); }
+static int sw_hires(uint32_t sw) { return !!(sw & SW_BIT(HIRES)); }
+static unsigned extended_frames;
+static void on_frame_start(void) { ++extended_frames; }
 static uint8_t s_gs_langsel, s_gs_wait_state, s_vidhd_border_color;
 static uint16_t s_gs_recovery_records;
 static uint32_t g_acr_gs_capture_gaps;
@@ -455,7 +467,7 @@ int main(int argc, char **argv)
     write_aux(0, 0x9DFC, 0xD3);
     write_aux(0, 0x9DFD, 0xC8);
     write_aux(0, 0x9DFE, 0xD2);
-    write_aux(0, 0x9DFF, 0xB4);
+    write_aux(0, 0x9DFF, 0xB5); /* Near miss must stay on the native raster. */
     assert(!post_wide);
 
     /* Prepare AUX while SHR is still off. */
@@ -556,6 +568,7 @@ int main(int argc, char **argv)
     feed_record(legacy_snapshot);
     finish_top_border();
     assert(publishes == 3 && s_frame_format_detail == APPLE_FB_FORMAT_UNKNOWN);
+    assert(extended_frames == 0);
     puts("Native before-write raster replay, border, SCB, mode changes and gap recovery");
     check_crt_frame(legacy_snapshot);
     check_legacy_width(legacy_snapshot);

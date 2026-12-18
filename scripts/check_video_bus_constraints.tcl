@@ -118,11 +118,11 @@ video_cdc_check_bound "mask frame-token Gray" \
     $checked_mask_gray_sources $checked_mask_gray_targets 8 \
     $checked_pixel_clock $checked_fabric_clock [get_property PERIOD $checked_pixel_clock]
 
-# The 616-bit mailbox carries mode/count (6), tone enable and bank (3),
+# The 616-bit mailbox carries mode/count (3 + 4), tone enable and bank (3),
 # size (1), phase X/Y (3 + 4), viewport (48), exclusions (384) and frame token (8).
 # Synthesis drops reserved bits. XPM handshake buses wider than 100 bits use
 # min(source period, destination period), not the four-stage latency bound.
-set checked_mask_mailbox_bits [expr {6 + 3 + 1 + 3 + 4 + 48 + 384 + 8}]
+set checked_mask_mailbox_bits [expr {3 + 4 + 3 + 1 + 3 + 4 + 48 + 384 + 8}]
 set checked_mask_mailbox_sources [get_cells -hierarchical -filter \
     {NAME =~ *video_top_i/mask_config_i/config_mailbox/src_hsdata_ff_reg*}]
 set checked_mask_mailbox_targets [get_cells -hierarchical -filter \

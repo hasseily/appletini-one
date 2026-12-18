@@ -278,7 +278,7 @@ HELP(video_pixel_mask,
     "Add a pixel texture to the Apple picture and its optional border.",
     "Aperture grille repeats RGB columns. Shadow mask staggers each row.",
     "LCD grid dims every third row or column. These masks keep a fixed pitch.",
-    "Dot Mask shades each Apple dot at 2x. At 1x it leaves dots unchanged.",
+    "Dot Mask uses 2x2 dots at 1x and rounded 4x4 dots at 2x.",
     "The decorative bezel, menus and status overlays stay unchanged.");
 
 HELP(video_brightness,

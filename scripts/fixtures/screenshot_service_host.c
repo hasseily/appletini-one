@@ -432,17 +432,23 @@ int main(int argc, char **argv)
 
     for (unsigned flood = 0; flood <= 1; ++flood)
     for (unsigned tone = 0; tone <= 1; ++tone)
-    for (unsigned mask = 0; mask <= APPLETINI_VIDEO_PIXEL_MASK_MAX; ++mask) {
+    for (unsigned mask = 0; mask <= APPLETINI_VIDEO_PIXEL_MASK_MAX; ++mask)
+    for (unsigned scale = 1; scale <= (mask == APPLETINI_VIDEO_PIXEL_MASK_DOT ? 2U : 1U); ++scale) {
         reset_case();
         frame_mask = (video_pixel_mask_frame_t){
-            .mode = (uint8_t)mask, .exclusion_count = 1,
+            .mode = (uint8_t)mask, .exclusion_count = 1, .dot_2x = scale == 2,
             .tone = tone ? (video_tone_t){-10, 120, 150, 8} : (video_tone_t){0},
             .viewport = {2, 9, 1, 6}, .excluded = {{4, 6, 2, 4}}
         };
         if (flood) {
             frame_mask.viewport = (video_pixel_mask_rect_t){0, 11, 0, 7};
-            frame_mask.phase_x = 1; /* -2 mod 3 */
-            frame_mask.phase_y = 5; /* -1 mod 6 */
+            if (mask == APPLETINI_VIDEO_PIXEL_MASK_DOT) {
+                frame_mask.phase_x = 2*scale - 2;
+                frame_mask.phase_y = 2*scale - 1;
+            } else {
+                frame_mask.phase_x = 1; /* -2 mod 3 */
+                frame_mask.phase_y = 5; /* -1 mod 6 */
+            }
         }
         queue(SCREENSHOT_SERVICE_KIND_1080P);
         assert(capture_calls == 1);
@@ -452,7 +458,7 @@ int main(int argc, char **argv)
         result = finish(1);
         assert(strstr(result.path, "-1080p-") != NULL);
         char name[40];
-        snprintf(name, sizeof(name), "%s-tone-%u-mask-%u", flood ? "flood" : "full", tone, mask);
+        snprintf(name, sizeof(name), "%s-tone-%u-mask-%u-%ux", flood ? "flood" : "full", tone, mask, scale);
         export_png(argv[1], name, &result);
     }
 

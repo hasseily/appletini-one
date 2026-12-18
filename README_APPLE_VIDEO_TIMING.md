@@ -338,6 +338,18 @@ against an independent mask calculation. These checks
 cover all six resolutions at Max, 1× and 2×, including clipped borders,
 tone, scanlines and text overlays.
 
+## DVI pixel alignment
+
+Through dev43 the FPGA delayed the framebuffer FIFO read by one pixel
+clock. A test row starting with 1, 2, 3 and ending with 1919, 1920 came
+out as 1, 1, 2 through 1918, 1919. That shifted the picture one pixel
+right under the mask. Full output PNGs kept the correct pixel positions.
+
+From dev44 the FIFO advances on the same edge that the mask samples each
+active pixel. Run `python scripts/test_video_pixel_mask_rtl.py` to check
+three rows at the DVI outputs with the Xilinx FIFO model. The test checks
+both ends of each row and all repeated low color bits.
+
 ## Vertical bands in SD Card Remote Mounting
 
 On F1.4.0dev35 the live 1920x1080 framebuffer at `$3E000000` contained

@@ -162,6 +162,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C6-5, C6-7, A8 | Advanced FLASH on legacy frame starts even while publication stops. Disabled HGR half-dot delay with DHIRES alone and required DHIRES for double lores. The native renderer passed 16 held MIXED frames, adjacent HGR phase settings and distinct lores banks, including pixel comparisons. |
 | C6-3 | Decoded PNG tests passed for all 384 woven rows at 2x and the active 192 rows of a merged page with borders enabled, plus the existing layouts. |
 | C5-17, C5-18 | HTTP and 1WWW tests passed for a colon in a relative query, unsupported schemes and a nested mixed-case color property. |
+| V2 | Capped PNG input at 16 MiB and checked IHDR before decode (1920x1080 bezel, 2048x2048 profile). Kept live pixels on a failed custom load. Native LodePNG accepted 1920x1080 and rejected truncated input and width 1921. Menu and exFAT checks passed. |
 
 ## Recovery rules
 

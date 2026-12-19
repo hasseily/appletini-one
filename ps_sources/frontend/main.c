@@ -4547,7 +4547,7 @@ static int ui_apply_bezel_path(const char *path)
         if (ui_load_bezel_file(path, "custom") == 0) {
             return 0;
         }
-        if (ui_load_auto_bezel(path) == 0) {
+        if (g_bezel_565 != NULL || ui_load_auto_bezel(path) == 0) {
             return -1;
         }
         (void)ui_load_embedded_bezel();

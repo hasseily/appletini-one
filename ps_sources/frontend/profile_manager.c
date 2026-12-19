@@ -10,7 +10,7 @@
 #include "sd_volume.h"
 
 #include "../lib/crc32.h"
-#include "../lib/lodepng.h"
+#include "menu_png.h"
 
 #define PROFILE_PNG_ADLER_MOD 65521U
 #define PROFILE_PNG_ADLER_NMAX 5552U
@@ -478,7 +478,7 @@ static int profile_read_file(const char *path,
         profile_set_error(errbuf, errbuf_size, "PNG file is empty: %s", path);
         return -1;
     }
-    if (file_size > (FSIZE_t)SIZE_MAX) {
+    if (file_size > (FSIZE_t)MENU_PNG_MAX_BYTES) {
         (void)f_close(&file);
         profile_set_error(errbuf, errbuf_size, "PNG file is too large: %s", path);
         return -1;
@@ -541,7 +541,7 @@ static int profile_decode_png_bgra32(const unsigned char *png_data,
     *out_w = 0U;
     *out_h = 0U;
 
-    error = lodepng_decode32(&rgba, &w, &h, png_data, png_size);
+    error = menu_png_decode(&rgba, &w, &h, png_data, png_size, 2048U, 2048U);
     if (error != 0U) {
         profile_set_error(errbuf, errbuf_size, "PNG decode failed for %s: %s",
                           label, lodepng_error_text(error));
@@ -889,7 +889,7 @@ int profile_manager_normalize_thumb_png(const char *src_png_path,
         return -1;
     }
 
-    error = lodepng_decode32(&src_rgba, &src_w, &src_h, png_data, png_size);
+    error = menu_png_decode(&src_rgba, &src_w, &src_h, png_data, png_size, 2048U, 2048U);
     free(png_data);
     if (error != 0U) {
         profile_set_error(errbuf, errbuf_size, "PNG decode failed for %s: %s",

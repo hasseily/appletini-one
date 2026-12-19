@@ -88,6 +88,10 @@ static void sp_crclog_add2(uint8_t dev, uint32_t block, const uint8_t *buf, uint
 
 static uint8_t *cache_ptr_from_addr(uint32_t);
 #define TEST_RAM32
+static uintptr_t cleaned, clean_size;
+static int ordered;
+#define Xil_DCacheFlushRange(base, count) (cleaned = (base), clean_size = (count))
+#define dsb() (ordered = clean_size != 0)
 #define FR_DENIED 7
 #define FR_WRITE_PROTECTED 10
 #define FA_READ 1
@@ -190,6 +194,10 @@ static void test_ram32(void)
     assert(dir[0x21] == 1 && dir[0x28] == 'A' && !(bitmap[block / 8] & (0x80 >> (block % 8))));
     assert(!sp_cache_get_block(&g_devices[1], dir[0x27 + 0x11], 0, 0, &address));
     assert(!memcmp(cache_ptr_from_addr(address), payload, sizeof(payload)));
+    sp_prepare_dma_source(SP_CACHE_DDR_BASE, 512);
+    assert(!clean_size && !ordered);
+    sp_prepare_dma_source(address + 8, 496);
+    assert(ordered && cleaned == address && clean_size == 512);
 }
 
 static void test_2mg_layout(void)

@@ -54,6 +54,7 @@ def cache_source() -> str:
         function("sp_sync_overwrite"),
         function("sp_write_block_to_image"),
         "#ifdef TEST_RAM32",
+        function("sp_prepare_dma_source"),
         source[source.index("static uint8_t ascii_lower"):source.index("static uint32_t le32_load")],
         *[function(name) for name in (
             "service_device_to_index", "sp_image_path_duplicate", "close_device",

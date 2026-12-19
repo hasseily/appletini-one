@@ -484,6 +484,18 @@ static uint8_t sp_vtw_flush_ramworks_cache(void)
                ? SP_VTW_COPY_FALLBACK : SP_VTW_COPY_FATAL;
 }
 
+/* HP1 does not snoop the A9 cache. RAM32 is cached, unlike the
+ * file image window. A split span can start or end within a line. */
+static void sp_prepare_dma_source(uintptr_t addr, uint32_t length)
+{
+    if (addr >= SP_RAMDISK_BASE && addr < SP_RAMDISK_BASE + SP_RAMDISK_BLOCKS * SP_BLOCK_SIZE) {
+        const uintptr_t first = addr & ~(uintptr_t)31;
+        const uintptr_t end = (addr + length + 31U) & ~(uintptr_t)31;
+        Xil_DCacheFlushRange(first, end - first);
+        dsb();
+    }
+}
+
 static uint8_t sp_psdma_to_ramworks(uint32_t psram_addr,
                                     const uint8_t *data,
                                     uint32_t length)
@@ -497,6 +509,7 @@ static uint8_t sp_psdma_to_ramworks(uint32_t psram_addr,
         return SP_VTW_COPY_FALLBACK;
     }
 
+    sp_prepare_dma_source((uintptr_t)data, length);
     /* The shared helper owns the one-command port, uses a real time limit,
      * and drains an accepted AXI/PSRAM operation before returning from a
      * timeout. Only a failed drain is fatal to the frozen vTW session. */

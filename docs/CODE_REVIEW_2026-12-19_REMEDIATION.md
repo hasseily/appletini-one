@@ -108,6 +108,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | X-1, A4 | Shared the split seconds and ticks conversion. Kept all seven time limits. Timer calibration passed one second and 3 ms across the old wrap. ARM syntax and SmartPort, browser, NET, HTTP, entropy, probe and compositor host tests passed. Compare vTW fallback counts on the board. |
 | G1 | Restricted 10 ns paths to distributed RAM clock pins and the reader clock. Signoff now checks both FIFO widths and all Gray bits. Vivado accepted 58 request and 46 message data bits at 10 ns and both 5-bit and 3-bit Gray pairs at 5 ns on the existing v44a route with the new constraints. Check again on the new route. |
 | H1-1 | Reproduced early release at 630 ns after a good 490 ns read. Held the selected reply through stretched PHI0 and kept the raw fall gate. XSim passed 28 slot-7 configurations plus eight with external DMA and all 11 IIgs policy and isolation benches. Scope checks remain open. |
+| C3-5 | Cleaned complete A9 cache lines and ordered the clean before HP1 reads RAM32. SmartPort host tests checked a split span and skipped the uncached window. ARM syntax passed. Physical RamWorks readback remains open. |
 
 ## Recovery rules
 

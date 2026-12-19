@@ -34,6 +34,11 @@ def main() -> int:
     require(not missing,
             "UART help omits live top-level commands: " + ", ".join(missing))
 
+    # These legacy register offsets now launch PS DMA.
+    for cmd in "pid pqpi pqpix pres ptr pqr pqw psr psw pd ps".split():
+        require(cmd not in commands and f'"{cmd}"' not in parser,
+                f"obsolete raw PSRAM command {cmd} can still dispatch")
+
     for text in (
             "shadow [main|aux|a2li]",
             "disk2 verify",
@@ -41,7 +46,6 @@ def main() -> int:
             "dma write <addr> [verify]",
             "bustail find <addr16>",
             "sswatch [on|off]",
-            "pqw <hex-addr> <hex-hi> <hex-lo>",
             "rtc get | rtc set"):
         require(text in help_body, f"UART help omits {text!r}")
 

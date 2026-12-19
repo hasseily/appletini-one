@@ -2,7 +2,7 @@
 
 **Start with DMA cancellation, B1 bus release and storage integrity.** A cancelled transfer must leave the next transfer clean. A failed write must preserve recoverable data and report the failure. Keep the user interface and unrelated services responsive during recovery.
 
-This plan covers [the original review](CODE_REVIEW_2026-12-19.md), [its audit](CODE_REVIEW_2026-12-19_AUDIT.md) and follow-up checks against `moonshot` at `1ed0282a1ad3a65c49f5f8203325b0b6c8950985`. The [recovery rules](#recovery-rules) explain how the storage fixes work together. All changes and tests remain proposals. [Baseline evidence](#baseline-evidence-to-preserve) records the checks already made.
+This plan covers [the original review](CODE_REVIEW_2026-12-19.md), [its audit](CODE_REVIEW_2026-12-19_AUDIT.md) and follow-up checks against `moonshot` at `1ed0282a1ad3a65c49f5f8203325b0b6c8950985`. The [recovery rules](#recovery-rules) explain how the storage fixes work together. See [implementation progress](#implementation-progress) for changes and checks. [Baseline evidence](#baseline-evidence-to-preserve) records the checks already made.
 
 ## Scope and priorities
 
@@ -70,6 +70,14 @@ Each line groups related changes. Keep independently testable fixes in separate 
 - Address C7-3 and C2-2 before wider menu changes. Check C3-10 and C7-9 at each mount entry point. Use C7-6 and C2-9 to exercise failed saves before switching media or rebooting.
 - Apply X-1 and A4 before measuring update, browser or printer budgets. Test C5-1, C5-2, C5-3 and C5-15 with cancellation enabled. Do A7 with C5-3. Perform C5-10 before C5-11.
 - Complete the remaining rows in priority order within each subsystem. Keep P2 and P3 changes independent of urgent fixes unless the fixes share a prerequisite.
+
+## Implementation progress
+
+Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM handler reproduces the delay and the owner approves a change. After the code pass, bump the dev version and build test firmware. Require positive setup and hold slack. Leave further optimization for after testing.
+
+| IDs | Change and checks |
+|---|---|
+| C2-1 | Removed all eleven raw commands, callbacks and MMIO helpers. UART help and parser source checks passed. No live UART test yet. |
 
 ## Recovery rules
 

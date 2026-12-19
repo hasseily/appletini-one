@@ -91,17 +91,6 @@ typedef struct {
                             uint32_t *boot_offset_out);
     void (*reboot_qspi_image)(void *ctx, uint32_t boot_offset);
     void (*reboot_system)(void *ctx);
-    void (*psram_qpi)(void *ctx);
-    void (*psram_qpi_exit)(void *ctx);
-    void (*psram_qspi_read)(void *ctx, const char* addr);
-    void (*psram_qspi_write)(void *ctx, const char* addr, const char* datahi, const char* datalo);
-    void (*psram_spi_read)(void *ctx, const char* addr);
-    void (*psram_spi_write)(void *ctx, const char* addr, const char* datahi, const char* datalo);
-    void (*psram_reset)(void *ctx);
-    void (*psram_toggle_wrap)(void *ctx);
-    void (*psram_set_delay)(void *ctx, const char* delay);
-    void (*psram_scan_delay)(void *ctx, const char* addr);
-    void (*psram_read_id)(void *ctx);
     int (*smartport_reset_media)(void *ctx);
     int (*smartport_read_block)(void *ctx,
                                 uint32_t block_num,

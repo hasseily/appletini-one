@@ -505,11 +505,10 @@ static int w5100_raw_send(const uint8_t *frame, uint16_t len)
     uint8_t interrupt;
 
     for (uint16_t poll = 0U; poll < 200U; ++poll) {
-        if (uthernet2_w5100_read16_stable(
-                uthernet2_w5100_socket_reg(0U, W5100_SN_TX_FSR),
-                &free_size) != 0) {
-            return -1;
-        }
+        int rc = uthernet2_w5100_read16_stable(
+            uthernet2_w5100_socket_reg(0U, W5100_SN_TX_FSR), &free_size);
+        if (rc == UTHERNET2_COUNTER_CHANGING) free_size = 0;
+        else if (rc) return -1;
         if (free_size >= len) {
             break;
         }
@@ -565,11 +564,10 @@ static int w5100_raw_receive(uint8_t *frame,
     uint16_t copy_len;
 
     *frame_len = 0U;
-    if (uthernet2_w5100_read16_stable(
-            uthernet2_w5100_socket_reg(0U, W5100_SN_RX_RSR),
-            &received_size) != 0) {
-        return -1;
-    }
+    int rc = uthernet2_w5100_read16_stable(
+        uthernet2_w5100_socket_reg(0U, W5100_SN_RX_RSR), &received_size);
+    if (rc == UTHERNET2_COUNTER_CHANGING) return 1;
+    if (rc) return -1;
     if (received_size < 2U) {
         return 1;
     }

@@ -449,7 +449,7 @@ def main():
             loop_pos > start_pos and poll_pos > loop_pos,
             "Boot DHCP must start after Apple release and advance from the main loop")
     require("static uint8_t last_ready = 0xFFU;" in frontend and
-            "if (ready == last_ready)" in frontend and
+            "ready == last_ready)" in frontend and
             "last_ready == 0xFFU ||" not in frontend,
             "Boot-attached SD media must trigger the deferred settings load")
     test_start = config.find("static void config_menu_ethernet_test")

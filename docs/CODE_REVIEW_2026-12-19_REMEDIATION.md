@@ -101,6 +101,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C3-8 (CRC) | Added an equal-length CRC-32 replacement helper. Compared span updates at varying offsets with full CRCs in the FatFs harness. ARM syntax passed. |
 | C3-8, S2 | Added D2D1.RDO and D2D2.RDO. The FatFs test counted three syncs per overwrite, preserved partial-byte bit counts, replayed a torn CRC and a failed WOZ1 TMAP update, and restored every original WOZ2 byte after short appends on both write and replay. Disk II host tests and ARM syntax passed. Board power cuts remain open. |
 | C5-9, A3 | Rechecked the RX count after FIN. The HTTP host fixture received the late 128 bytes, then EOF, and rejected CLOSED. Network, core, mobile and setup suites passed. Left TLS EOF policy intact. |
+| C5-4, A1 | Sampled FTP status before the RX count and bounded unstable counter retries by socket and direction. Raw DHCP now retries changing counts. Real FatFs with modeled W5100S accepted the final 128 bytes after a transient count and aborted persistent instability. FTP, layout and Uthernet II simulation passed. |
 
 ## Recovery rules
 

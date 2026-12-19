@@ -86,6 +86,7 @@ typedef struct {
     uint8_t active;
     uint8_t listen_socket;
     uint8_t linger[FTP_SOCKET_COUNT];
+    uint8_t unstable[FTP_SOCKET_COUNT][2];
     uint16_t next_passive;
     uint64_t linger_since[FTP_SOCKET_COUNT];
     FATFS fs;
@@ -95,8 +96,20 @@ typedef struct {
 
 static ftp_sd_state_t g_ftp;
 
+/* Each socket has independent RX and TX progress. A stable control
+ * count must not renew a stalled data transfer. */
+static int socket_count(uint8_t socket, uint8_t reg, uint16_t *value)
+{
+    uint8_t *tries = &g_ftp.unstable[socket][reg == W5100_SN_TX_FSR];
+    int rc = uthernet2_w5100_read16_stable(uthernet2_w5100_socket_reg(socket, reg), value);
+    if (rc == UTHERNET2_COUNTER_CHANGING) return ++*tries < 64 ? rc : -1;
+    *tries = 0;
+    return rc ? -1 : 0;
+}
+
 static void socket_close(uint8_t socket)
 {
+    memset(g_ftp.unstable[socket], 0, sizeof(g_ftp.unstable[socket]));
     (void)uthernet2_w5100_socket_command(socket, W5100_CR_CLOSE);
     (void)uthernet2_write_reg(
         uthernet2_w5100_socket_reg(socket, W5100_SN_IR), 0xFFU);
@@ -151,11 +164,8 @@ static int socket_receive(uint8_t socket,
         return -1;
     }
     *received = 0U;
-    if (uthernet2_w5100_read16_stable(
-            uthernet2_w5100_socket_reg(socket, W5100_SN_RX_RSR),
-            &available) != 0) {
-        return -1;
-    }
+    int rc = socket_count(socket, W5100_SN_RX_RSR, &available);
+    if (rc) return rc;
     if (available == 0U) {
         return 0;
     }
@@ -218,12 +228,9 @@ static int socket_send_start(uint8_t socket,
     uint16_t free_size;
     uint16_t pointer;
 
-    if (src == NULL || len == 0U || pending == NULL || *pending != 0U ||
-        uthernet2_w5100_read16_stable(
-            uthernet2_w5100_socket_reg(socket, W5100_SN_TX_FSR),
-            &free_size) != 0) {
-        return -1;
-    }
+    if (src == NULL || len == 0U || pending == NULL || *pending != 0U) return -1;
+    int rc = socket_count(socket, W5100_SN_TX_FSR, &free_size);
+    if (rc) return rc == UTHERNET2_COUNTER_CHANGING ? 0 : -1;
     if (free_size < len) {
         return 0;
     }
@@ -347,6 +354,7 @@ static void socket_release(uint8_t socket)
         return;
     }
     socket_disconnect(socket);
+    memset(g_ftp.unstable[socket], 0, sizeof(g_ftp.unstable[socket]));
     g_ftp.linger[socket] = 1U;
     g_ftp.linger_since[socket] = ftp_now_ms();
 }
@@ -587,7 +595,7 @@ static uint8_t data_socket_available(const ftp_session_t *s)
         uthernet2_w5100_socket_status(s->data_socket, &status) != 0) {
         return 0U;
     }
-    return (uint8_t)(status == W5100_SR_LISTEN ||
+    return (uint8_t)(status == W5100_SR_LISTEN || status == W5100_SR_CLOSE_WAIT ||
                      status == W5100_SR_ESTABLISHED);
 }
 
@@ -1100,7 +1108,7 @@ static void ftp_control_input_poll(ftp_session_t *s)
                            (uint8_t *)&s->control_rx[s->control_rx_len],
                            (uint16_t)(sizeof(s->control_rx) -
                                       s->control_rx_len - 1U),
-                           &received) != 0) {
+                           &received) < 0) {
             ftp_session_end(s, 0U);
             return;
         }
@@ -1244,7 +1252,7 @@ static uint8_t ftp_data_connect_poll(ftp_session_t *s, uint8_t status)
             (void)ftp_reply(s, "425 Cannot open the data connection.\r\n");
             return 0U;
         }
-        if (status != W5100_SR_ESTABLISHED) {
+        if (status != W5100_SR_ESTABLISHED && status != W5100_SR_CLOSE_WAIT) {
             return 0U;
         }
     } else if (s->data_listening != 0U) {
@@ -1409,9 +1417,8 @@ static void ftp_send_transfer_poll(ftp_session_t *s)
     }
 }
 
-static void ftp_store_transfer_poll(ftp_session_t *s)
+static void ftp_store_transfer_poll(ftp_session_t *s, uint8_t status)
 {
-    uint8_t status;
     uint16_t received;
     uint32_t room = (uint32_t)sizeof(s->store_buffer) - s->store_len;
 
@@ -1419,10 +1426,12 @@ static void ftp_store_transfer_poll(ftp_session_t *s)
     if (room > FTP_STORE_RECEIVE_MAX) {
         room = FTP_STORE_RECEIVE_MAX;
     }
-    if (socket_receive(s->data_socket,
-                       &s->store_buffer[s->store_len],
-                       (uint16_t)room,
-                       &received) != 0) {
+    /* ftp_data_poll sampled status before this count. Only a stable
+     * empty ring sampled after FIN can finish the upload. */
+    int rc = socket_receive(s->data_socket, &s->store_buffer[s->store_len],
+                            (uint16_t)room, &received);
+    if (rc == UTHERNET2_COUNTER_CHANGING) return;
+    if (rc) {
         ftp_finish_transfer(s, 0U);
         return;
     }
@@ -1434,9 +1443,7 @@ static void ftp_store_transfer_poll(ftp_session_t *s)
         }
         return;
     }
-    if (uthernet2_w5100_socket_status(s->data_socket, &status) != 0) {
-        ftp_finish_transfer(s, 0U);
-    } else if (status == W5100_SR_CLOSE_WAIT || status == W5100_SR_CLOSED) {
+    if (status == W5100_SR_CLOSE_WAIT) {
         ftp_finish_transfer(s, 1U);
     }
 }
@@ -1456,7 +1463,7 @@ static void ftp_data_poll(ftp_session_t *s)
         return;
     }
     if (s->transfer == FTP_TRANSFER_STOR) {
-        ftp_store_transfer_poll(s);
+        ftp_store_transfer_poll(s, status);
     } else {
         /* A client may half-close its write side after issuing RETR or LIST.
          * W5100S still permits server-to-client sends in CLOSE_WAIT, so keep

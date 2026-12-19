@@ -108,6 +108,14 @@ def run_cache_tests(bsp=None):
                             str(HARNESS.with_name("disk2_fatfs_harness.c")), "-o", str(exe)],
                            check=True, env=env)
             subprocess.run([str(exe)], check=True, env=env)
+            (Path(tmp) / "xiltimer.h").write_text(
+                "typedef uint64_t XTime;\n#define COUNTS_PER_SECOND 1000U\n"
+                "#define XTime_GetTime(p) (*(p) = 10U)\n")
+            subprocess.run([compiler, "-std=c11", "-O2", "-fno-strict-aliasing", "-DSDT",
+                            "-I", tmp, "-I", str(src / "include"), str(src / "ff.c"),
+                            str(src / "ffunicode.c"), str(HARNESS.with_name("ftp_fatfs_harness.c")),
+                            "-o", str(exe)], check=True, env=env)
+            subprocess.run([str(exe)], check=True, env=env)
 
 
 def test_smartport_cache():

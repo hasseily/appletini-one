@@ -42,7 +42,8 @@ uint8_t profile_manager_is_profile_dir(const char *dir);
 FRESULT profile_manager_list_dir(const char *dir,
                                  profile_manager_entry_t *entries,
                                  uint16_t max_entries,
-                                 uint16_t *out_count);
+                                 uint16_t *out_count,
+                                 uint8_t *more, uint8_t *long_path);
 uint8_t profile_manager_profile_name_valid(const char *name);
 FRESULT profile_manager_create_profile(const char *parent_dir,
                                        const char *name,

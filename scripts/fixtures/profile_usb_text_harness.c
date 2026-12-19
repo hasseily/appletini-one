@@ -41,8 +41,15 @@ usb_hid_menu_source_t config_menu_usb_open_close_binding_source(const config_men
 usb_hid_menu_source_t config_menu_usb_screenshot_a2_binding_source(const config_menu_t *m){return m->usb_menu_bindings[CONFIG_MENU_USB_BIND_ACTION_SCREENSHOT_A2];}
 usb_hid_menu_source_t config_menu_usb_screenshot_1080p_binding_source(const config_menu_t *m){return m->usb_menu_bindings[CONFIG_MENU_USB_BIND_ACTION_SCREENSHOT_1080P];}
 usb_hid_menu_source_t config_menu_usb_vtw_binding_source(const config_menu_t *m,uint32_t action){return m->usb_menu_bindings[action];}
-static void profile_refresh_carousel(config_menu_t *m){(void)m;++refreshes;}
-static void profile_move(config_menu_t *m,int delta){(void)m;(void)delta;}
+static config_profile_ui_entry_t g_profile_entries[CONFIG_PROFILE_MAX_ENTRIES];
+static unsigned folders;
+static void profile_thumb_cache_clear_all(void){++refreshes;}
+FRESULT profile_manager_ensure_root(void){return FR_OK;}
+FRESULT profile_manager_list_dir(const char *p,profile_manager_entry_t *e,uint16_t max,
+                                 uint16_t *count,uint8_t *more,uint8_t *long_path){
+ (void)p; *count=folders>max?max:folders; *more=folders>max; *long_path=0;
+ memset(e,0,*count*sizeof(*e)); return FR_OK;
+}
 static void profile_select(config_menu_t *m){(void)m;}
 FRESULT f_unlink(const char *p){(void)p;return FR_OK;}
 uint8_t profile_manager_is_root(const char *p){return strcmp(p,"0:/profiles")==0;}
@@ -97,6 +104,13 @@ static void keyboard_profile_roundtrip(void)
 }
 
 int main(void){
+ setup(1,0,1);
+ config_menu_profiles_open_carousel(&menu);
+ CHECK(!menu.profile_carousel_active,"empty carousel does not trap input");
+ folders=65;
+ config_menu_profiles_open_carousel(&menu);
+ profile_move(&menu,-1);
+ CHECK(menu.profile_carousel_active && menu.profile_more && menu.profile_selected==63,"overflow and wrap");
  keyboard_profile_roundtrip();
  for(unsigned mode=0;mode<2;mode++){
   setup(!mode,mode,1);open_save();

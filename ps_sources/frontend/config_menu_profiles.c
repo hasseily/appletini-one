@@ -126,6 +126,7 @@ static void profile_refresh_carousel(config_menu_t *menu)
 {
     static profile_manager_entry_t entries[CONFIG_PROFILE_MAX_ENTRIES];
     uint16_t child_count = 0U;
+    uint8_t was_active;
     FRESULT fr;
 
     if (menu == NULL) {
@@ -137,7 +138,9 @@ static void profile_refresh_carousel(config_menu_t *menu)
                            PROFILE_MANAGER_ROOT);
     }
 
+    was_active = menu->profile_carousel_active;
     menu->profile_count = 0U;
+    menu->profile_carousel_active = 0U;
     profile_thumb_cache_clear_all();
 
     fr = profile_manager_ensure_root();
@@ -155,8 +158,8 @@ static void profile_refresh_carousel(config_menu_t *menu)
 
     fr = profile_manager_list_dir(menu->profile_dir,
                                   entries,
-                                  CONFIG_PROFILE_MAX_ENTRIES,
-                                  &child_count);
+                                  CONFIG_PROFILE_MAX_ENTRIES - menu->profile_count,
+                                  &child_count, &menu->profile_more, &menu->profile_long_path);
     if (fr != FR_OK) {
         config_menu_set_status(menu, 1U, "PROFILE FOLDER READ FAILED");
         return;
@@ -176,8 +179,11 @@ static void profile_refresh_carousel(config_menu_t *menu)
     }
 
     if (menu->profile_count == 0U) {
-        profile_add_entry(menu, CONFIG_PROFILE_UI_EMPTY, "[NO PROFILES]", "", "", "");
+        config_menu_set_status(menu, 1U, menu->profile_long_path ?
+                               "PROFILE PATH TOO LONG" : "NO PROFILES");
+        return;
     }
+    menu->profile_carousel_active = was_active;
     if (menu->profile_selected >= menu->profile_count) {
         menu->profile_selected = (menu->profile_count == 0U) ?
             0U : (uint16_t)(menu->profile_count - 1U);
@@ -1037,17 +1043,21 @@ static void profile_draw_carousel(uint16_t *fb,
                       CMUI_SMALL_SCALE);
     (void)snprintf(line,
                    sizeof(line),
-                   "%u/%u",
+                   "%u/%u%s",
                    (unsigned)(menu->profile_selected + 1U),
-                   (unsigned)menu->profile_count);
+                   (unsigned)menu->profile_count, menu->profile_more ? "+" : "");
     cmui_text(fb,
-              fb_x + fb_w - 110,
+              fb_x + fb_w - 160,
               fb_y + 10,
               line,
               CMUI_COLOR_TEXT,
               CMUI_COLOR_PANEL,
               CMUI_BODY_SCALE);
 
+    if (menu->profile_long_path) {
+        cmui_text(fb, fb_x + fb_w - 160, fb_y + 46, "LONG PATH",
+                  CMUI_COLOR_WARN, CMUI_COLOR_PANEL, CMUI_SMALL_SCALE);
+    }
     if (menu->profile_count > 1U) {
         const uint16_t prev = (menu->profile_selected == 0U) ?
             (uint16_t)(menu->profile_count - 1U) :

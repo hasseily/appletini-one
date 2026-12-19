@@ -231,20 +231,26 @@ static void profile_sort_entries(profile_manager_entry_t *entries, uint16_t coun
     }
 }
 
+static int profile_paths_fit(const char *dir, size_t capacity);
+
 FRESULT profile_manager_list_dir(const char *dir,
                                  profile_manager_entry_t *entries,
                                  uint16_t max_entries,
-                                 uint16_t *out_count)
+                                 uint16_t *out_count,
+                                 uint8_t *more, uint8_t *long_path)
 {
     DIR fat_dir;
     FILINFO info;
     FRESULT fr;
     uint16_t count = 0U;
 
-    if (entries == NULL || out_count == NULL || max_entries == 0U) {
+    if (entries == NULL || out_count == NULL || more == NULL ||
+        long_path == NULL || max_entries == 0U) {
         return FR_INVALID_PARAMETER;
     }
     *out_count = 0U;
+    *more = 0U;
+    *long_path = 0U;
 
     fr = profile_manager_ensure_root();
     if (fr != FR_OK) {
@@ -268,14 +274,19 @@ FRESULT profile_manager_list_dir(const char *dir,
             (info.fattrib & AM_DIR) == 0U) {
             continue;
         }
-        if (count < max_entries) {
+        if (count == max_entries) {
+            *more = 1U;
+            break;
+        } else {
             profile_manager_entry_t *entry = &entries[count];
             char child_path[PROFILE_MANAGER_PATH_LEN];
 
             if (profile_manager_join_path(dir,
                                           info.fname,
                                           child_path,
-                                          sizeof(child_path)) == 0U) {
+                                          sizeof(child_path)) == 0U ||
+                !profile_paths_fit(child_path, sizeof(child_path))) {
+                *long_path = 1U;
                 continue;
             }
 

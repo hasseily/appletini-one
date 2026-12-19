@@ -23,6 +23,7 @@ static unsigned ir_reads, rx_reads, closes, connects, sends, clear_flags;
 static unsigned tx_bytes;
 static uint8_t dns_wire[520];
 static uint16_t rx_available;
+static int last_packet;
 static int fail_ir, counter_changing, delay_dns_close;
 static uint8_t host_dns[4];
 void uart_puts(uint32_t uart,const char *text) { (void)uart;(void)text; }
@@ -59,7 +60,13 @@ int uthernet2_w5100_socket_command(uint8_t socket,uint8_t command)
     return 0;
 }
 int uthernet2_w5100_socket_status(uint8_t socket,uint8_t *out)
-{ *out = socket == SOCKET_DNS && delay_dns_close ? UDP_READY : socket_state; return 0; }
+{
+    if (socket == SOCKET_TCP && last_packet) {
+        rx_available = last_packet;
+        last_packet = 0;
+        socket_state = W5100_SR_CLOSE_WAIT;
+    }
+    *out = socket == SOCKET_DNS && delay_dns_close ? UDP_READY : socket_state; return 0; }
 /* These network-state cases model NIC access; separate controller tests
  * exercise the actual W5100S allocation/readback and wrap helpers. */
 int uthernet2_w5100_set_rx_layout(uint8_t update_only)
@@ -74,7 +81,7 @@ int uthernet2_w5100_write16(uint16_t a,uint16_t value) { (void)a;(void)value;ret
 int uthernet2_read_block(uint16_t a,uint8_t *out,uint16_t n) { (void)a;memset(out,0,n);return 0; }
 int uthernet2_write_block(uint16_t a,const uint8_t *p,uint16_t n) { (void)a;(void)p;(void)n;return 0; }
 int uthernet2_w5100_socket_ring_read(uint8_t s,uint16_t a,uint8_t *p,uint16_t n)
-{ assert(s==SOCKET_DNS&&a+n<=sizeof(dns_wire));memcpy(p,dns_wire+a,n);return 0; }
+{ assert((s==SOCKET_DNS || s==SOCKET_TCP) && a+n<=sizeof(dns_wire));memcpy(p,dns_wire+a,n);return 0; }
 int uthernet2_w5100_socket_ring_write(uint8_t s,uint16_t a,const uint8_t *p,uint16_t n)
 { (void)a;assert(s==SOCKET_DNS&&p[0]==0x12&&p[1]==0x34);tx_bytes+=n;return 0; }
 int uthernet2_read_network_config(uthernet2_network_config_t *out)
@@ -125,6 +132,18 @@ int main(void)
     assert(!request_config()&&!memcmp(g_http.dns,configured_dns,4));
     g_http.reseed_needed=1;assert(request_config()==HTTP_E_SEED);
     g_http.reseed_needed=0;
+    setup(HTTP_S_READ);
+    socket_state = W5100_SR_ESTABLISHED;
+    last_packet = 128;
+    memset(dns_wire, 0x5a, 128);
+    g_http.credit = 3;
+    g_http.read_deadline = host_time + 1000;
+    assert(socket_receive(NULL, g_http.receive, IO_CHUNK) == 128);
+    assert(!memcmp(dns_wire, g_http.receive, 128));
+    rx_available = 0;
+    assert(socket_receive(NULL, g_http.receive, IO_CHUNK) == 0);
+    socket_state = W5100_SR_CLOSED;
+    assert(socket_receive(NULL, g_http.receive, IO_CHUNK) < 0);
     setup(HTTP_S_WRITE);
     g_http.request_length = 1;
     counter_changing = 1;

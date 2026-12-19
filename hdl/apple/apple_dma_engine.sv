@@ -130,6 +130,8 @@ module apple_dma_engine #(
     logic [LENGTH_W:0] mc_lines_left_q;    // MC lines not yet written
     logic [4:0]        burst_remaining_q;  // beats still to xfer in current AR/AW burst
 
+    wire state_t after_mc_abort = (burst_remaining_q != 0) ? S_ABORT_DDR_R : S_ABORT_DONE;
+
     // Per-line / per-beat fetch obligations: how many more DDR beats /
     // MC lines need to be loaded before the current line / beat is ready.
     // Set at line/beat boundaries, decrement on each load completion.
@@ -247,7 +249,7 @@ module apple_dma_engine #(
     // ---------------- Output drives ----------------
     always_comb begin
         req_ready             = (state_q == S_IDLE);
-        req_done              = (state_q == S_DONE);
+        req_done              = (state_q == S_DONE) && !req_abort;
         req_abort_done        = (state_q == S_ABORT_DONE);
 
         dma_line_addr         = '0;
@@ -290,13 +292,13 @@ module apple_dma_engine #(
             S_W_RMW_REQ: begin
                 dma_line_addr        = first_mc_line + 21'(line_idx_q);
                 dma_rw               = 1'b1;
-                dma_valid            = 1'b1;
+                dma_valid            = !req_abort;
             end
             S_W_MC_WRITE: begin
                 dma_line_addr        = first_mc_line + 21'(line_idx_q);
                 dma_rw               = 1'b0;
                 dma_wdata            = merged_mc_line;
-                dma_valid            = 1'b1;
+                dma_valid            = !req_abort;
             end
             S_R_MC_REQ: begin
                 dma_line_addr        = first_mc_line + 21'(mc_lines_loaded_q);
@@ -365,20 +367,16 @@ module apple_dma_engine #(
             ar_burst_size_q <= ar_burst_size_d;
             aw_burst_size_q <= aw_burst_size_d;
 
-            /* SmartPort only aborts DDR-to-PSRAM requests. If a future
-             * caller aborts the reverse direction, let its AXI write finish
-             * first; the held abort request is acknowledged from S_IDLE.
-             * For DDR-to-PSRAM, stop before the next PSRAM write but drain
-             * any transaction already accepted by AXI or the PSRAM port. */
+            // Hold any presented address until acceptance. For an AXI
+            // write keep fetching the promised data through the B reply.
             if (req_abort && !abort_state &&
-                ((state_q == S_IDLE) || rw_q)) begin
+                (rw_q || state_q == S_IDLE || state_q == S_DONE ||
+                 state_q == S_R_AW_PREP)) begin
                 unique case (state_q)
                     S_W_DDR_AR: begin
                         if (axi_hp1_read.arready) begin
                             burst_remaining_q <= ar_burst_size;
                             state_q           <= S_ABORT_DDR_R;
-                        end else begin
-                            state_q <= S_ABORT_DONE;
                         end
                     end
                     S_W_DDR_R: begin
@@ -390,20 +388,15 @@ module apple_dma_engine #(
                             state_q <= S_ABORT_DDR_R;
                         end
                     end
-                    S_W_LINE_BEGIN: begin
-                        state_q <= (burst_remaining_q != 5'd0)
-                                 ? S_ABORT_DDR_R : S_ABORT_DONE;
+                    // dma_ready acknowledges admission on the previous
+                    // edge. Finish that operation before discarding R data.
+                    S_W_RMW_REQ, S_W_MC_WRITE: begin
+                        state_q <= dma_ready ? S_ABORT_MC_WAIT : after_mc_abort;
                     end
-                    S_W_RMW_REQ,
-                    S_W_MC_WRITE: begin
-                        state_q <= dma_ready ? S_ABORT_MC_WAIT
-                                             : S_ABORT_DONE;
+                    S_W_RMW_WAIT, S_W_MC_WRITE_WAIT: begin
+                        state_q <= dma_rvalid ? after_mc_abort : S_ABORT_MC_WAIT;
                     end
-                    S_W_RMW_WAIT,
-                    S_W_MC_WRITE_WAIT: begin
-                        state_q <= dma_rvalid ? S_ABORT_DONE
-                                              : S_ABORT_MC_WAIT;
-                    end
+                    S_W_LINE_BEGIN: state_q <= after_mc_abort;
                     default: state_q <= S_ABORT_DONE;
                 endcase
             end else begin
@@ -657,7 +650,9 @@ module apple_dma_engine #(
 
                 S_R_DDR_B: begin
                     if (axi_hp1_write.bvalid) begin
-                        if (beats_left_q == 0)
+                        if (req_abort)
+                            state_q <= S_ABORT_DONE;
+                        else if (beats_left_q == 0)
                             state_q <= S_DONE;
                         else
                             state_q <= S_R_AW;
@@ -678,7 +673,7 @@ module apple_dma_engine #(
 
                 S_ABORT_MC_WAIT: begin
                     if (dma_rvalid)
-                        state_q <= S_ABORT_DONE;
+                        state_q <= after_mc_abort;
                 end
 
                 S_ABORT_DONE: begin

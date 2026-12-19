@@ -628,7 +628,13 @@ static int socket_receive(void *ctx, unsigned char *bytes, size_t length)
     if (count) return io_failure("read RX count", SOCKET_TCP);
     if (!available) {
         if (uthernet2_w5100_socket_status(SOCKET_TCP,&status)) return io_failure("read socket status", SOCKET_TCP);
-        return status == W5100_SR_CLOSED || status == W5100_SR_CLOSE_WAIT ? 0 : MBEDTLS_ERR_SSL_WANT_READ;
+        if (status == W5100_SR_CLOSED) return io_failure("connection closed", SOCKET_TCP);
+        if (status != W5100_SR_CLOSE_WAIT) return MBEDTLS_ERR_SSL_WANT_READ;
+        /* FIN may have followed the last packet between the two reads. */
+        count = uthernet2_w5100_read16_stable(uthernet2_w5100_socket_reg(SOCKET_TCP,W5100_SN_RX_RSR),&available);
+        if (count == UTHERNET2_COUNTER_CHANGING) return MBEDTLS_ERR_SSL_WANT_READ;
+        if (count) return io_failure("read final RX count", SOCKET_TCP);
+        if (!available) return 0;
     }
     if (length > IO_CHUNK) length = IO_CHUNK;
     if (available > length) available = (uint16_t)length;

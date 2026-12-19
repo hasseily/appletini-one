@@ -1534,6 +1534,7 @@ static int menu_platform_ethernet_test(void *ctx,
 
 static int menu_platform_ethernet_dhcp_start(
     void *ctx,
+    const uthernet2_network_config_t *initial,
     const uint8_t mac[UTHERNET2_MAC_LEN],
     char *detail,
     size_t detail_len)
@@ -1546,7 +1547,7 @@ static int menu_platform_ethernet_dhcp_start(
             (void)snprintf(detail, detail_len, "FINISH OR CANCEL ONLINE UPDATE FIRST");
         return -1;
     }
-    result = uthernet2_dhcp_start(mac, detail, detail_len);
+    result = uthernet2_dhcp_start(mac, initial, detail, detail_len);
     if (result == 0) {
         XTime_GetTime(&g_ethernet_dhcp_started);
     }
@@ -1562,11 +1563,6 @@ static int menu_platform_ethernet_dhcp_poll(
     int result;
 
     (void)ctx;
-    if (menu_platform_ethernet_update_busy()) {
-        if (detail != NULL && detail_len != 0U)
-            (void)snprintf(detail, detail_len, "ONLINE UPDATE IN PROGRESS");
-        return 0; /* Preserve the pending DHCP until the NIC is available. */
-    }
     result = uthernet2_dhcp_poll(lease, detail, detail_len);
     if (result != 0 && g_ethernet_dhcp_started != 0U) {
         boot_timing_log(result > 0 ?
@@ -1581,7 +1577,6 @@ static int menu_platform_ethernet_dhcp_poll(
 static void menu_platform_ethernet_dhcp_cancel(void *ctx)
 {
     (void)ctx;
-    if (menu_platform_ethernet_update_busy()) return;
     uthernet2_dhcp_cancel();
     g_ethernet_dhcp_started = 0U;
 }

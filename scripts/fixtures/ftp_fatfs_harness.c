@@ -18,7 +18,9 @@ static uint16_t available;
 
 int http_seed_path_private(const char *path) { return 0; }
 void screenshot_service_note_local_sd_write_complete(void) {}
-int uthernet2_read_network_config(uthernet2_network_config_t *c) { return -1; }
+int uthernet2_claim(uthernet2_owner_t owner) { (void)owner; return 0; }
+void uthernet2_release(uthernet2_owner_t owner) { (void)owner; }
+int uthernet2_read_config_owned(uthernet2_network_config_t *c) { return -1; }
 uint16_t uthernet2_w5100_socket_reg(uint8_t s, uint16_t r) { return r; }
 int uthernet2_w5100_socket_command(uint8_t s, uint8_t cmd) { return 0; }
 int uthernet2_w5100_socket_status(uint8_t s, uint8_t *out) { *out = state; return 0; }

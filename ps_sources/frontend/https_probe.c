@@ -151,6 +151,7 @@ static int claim_ethernet(void)
 {
     if (ftp_sd_service_active()) return -1;
     if (!g_probe.owns_eth) {
+        if (uthernet2_claim(ETH_DIAG)) return -1;
         g_probe.saved_slot_mask = REG_READ(CARD_CTRL_SLOT_ENABLE_REG);
         REG_WRITE(CARD_CTRL_SLOT_ENABLE_REG, g_probe.saved_slot_mask & ~(1UL << 1));
         g_probe.owns_eth = 1U;
@@ -166,6 +167,7 @@ static void release_ethernet(void)
         mask = (mask & ~(1UL << 1)) | (g_probe.saved_slot_mask & (1UL << 1));
         REG_WRITE(CARD_CTRL_SLOT_ENABLE_REG, mask);
         g_probe.owns_eth = 0U;
+        uthernet2_release(ETH_DIAG);
     }
 }
 
@@ -613,9 +615,8 @@ int https_probe_command(int argc, char **argv, uint32_t uart_base)
         } else uart_puts(uart_base, "[https-net] unavailable\r\n");
         return 1;
     } else if (argc == 2 && !strcmp(argv[1], "dhcp")) {
-        if (claim_ethernet()) goto unavailable;
         if (uthernet2_read_network_config(&net.config) ||
-            uthernet2_dhcp_start(net.config.mac, line, sizeof(line))) {
+            uthernet2_dhcp_start(net.config.mac, NULL, line, sizeof(line))) {
             release_ethernet(); goto unavailable;
         }
         g_probe.state = PROBE_DHCP;

@@ -66,6 +66,16 @@ typedef struct {
 
 void uthernet2_default_config(uthernet2_network_config_t *config);
 uint8_t uthernet2_mac_is_valid(const uint8_t mac[UTHERNET2_MAC_LEN]);
+/* CPU0 polls these clients cooperatively. Only the current owner may use
+ * raw registers, socket operations and the _owned helpers. */
+typedef enum {
+    ETH_FREE, ETH_DHCP, ETH_HTTP, ETH_FTP, ETH_DIAG
+} uthernet2_owner_t;
+int uthernet2_claim(uthernet2_owner_t owner);
+void uthernet2_release(uthernet2_owner_t owner);
+void uthernet2_cached_dns(uint8_t dns[4]);
+int uthernet2_read_config_owned(uthernet2_network_config_t *config);
+int uthernet2_test_owned(uthernet2_test_result_t *result);
 int uthernet2_read_reg(uint16_t addr, uint8_t *value);
 int uthernet2_write_reg(uint16_t addr, uint8_t value);
 int uthernet2_read_block(uint16_t addr, uint8_t *dst, uint16_t len);
@@ -97,6 +107,7 @@ int uthernet2_write_network_config(const uthernet2_network_config_t *config);
 int uthernet2_restore_network_config(const uthernet2_network_config_t *saved);
 int uthernet2_test(uthernet2_test_result_t *result);
 int uthernet2_dhcp_start(const uint8_t mac[UTHERNET2_MAC_LEN],
+                         const uthernet2_network_config_t *initial,
                          char *detail,
                          size_t detail_len);
 /* Returns 0 while pending, 1 after a lease is acquired, and -1 on failure. */

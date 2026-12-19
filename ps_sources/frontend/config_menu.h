@@ -222,6 +222,7 @@ typedef struct {
                                  const uthernet2_network_config_t *config);
     int (*ethernet_test)(void *ctx, uthernet2_test_result_t *result);
     int (*ethernet_dhcp_start)(void *ctx,
+                               const uthernet2_network_config_t *initial,
                                const uint8_t mac[UTHERNET2_MAC_LEN],
                                char *detail,
                                size_t detail_len);

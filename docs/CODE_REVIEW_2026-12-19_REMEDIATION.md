@@ -131,6 +131,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H5-2, H5-3 reads | READMOUSE samples X, Y and status on X-low and consumes that snapshot at $C0AD. Repeated causes survive and SERVEMOUSE releases only IRQ. py65 and XSim passed rollover and repeated movement. The rebuilt slot ROM has three spare bytes. |
 | H5-3 writes, G4 mouse | POSMOUSE commits at Y-high and clamp bounds commit on command. The ARM posts signed 17-bit deltas with COMMIT bit 8. Both axes honor byte strobes. XSim passed simultaneous writes, a button-only report below the minimum and signed rollover. ARM syntax, HID, PHY and gamepad fixtures passed. |
 | H5-1, C6-2 | Gated slot 7 and its frame tick while hidden. Latched the first fifth sprite and collision until read. Sent neutral samples outside sprite modes. SuperSprite checks and XSim passed, including an event on the read edge and hiding with IRQ pending. |
+| C5-6, H3-3 (PS) | Claimed the W5100S before boot config, DHCP, FTP, HTTP and diagnostics. DHCP keeps slot 1 visible. DNS uses the cache. Final release sends ETH_CMD bit 2. ARM syntax and the MMIO, update, HTTP, throughput and FTP tests passed, including zero writes on conflict and one release after a link test. |
 
 ## Recovery rules
 

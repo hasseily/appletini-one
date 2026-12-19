@@ -3220,21 +3220,12 @@ uint8_t config_menu_start_ethernet_dhcp(config_menu_t *menu, uint8_t report)
         menu->ethernet_dhcp_pending = 0U;
         menu->ethernet_dhcp_report = 0U;
     }
-    if (menu->ethernet_config_enabled != 0U &&
-        (menu->platform.ethernet_write_config == NULL ||
-         menu->platform.ethernet_write_config(menu->platform.ctx,
-                                              &menu->ethernet_config) != 0)) {
-        if (report != 0U) {
-            config_menu_set_status(menu, 1U, "UTHERNET II CONFIG WRITE FAILED");
-        }
-        return 0U;
-    }
-
     detail[0] = '\0';
     if (report != 0U) {
         config_menu_set_status(menu, 1U, "DHCP REQUEST IN PROGRESS");
     }
     if (menu->platform.ethernet_dhcp_start(menu->platform.ctx,
+                                           menu->ethernet_config_enabled ? &menu->ethernet_config : NULL,
                                            menu->ethernet_config.mac,
                                            detail,
                                            sizeof(detail)) != 0) {

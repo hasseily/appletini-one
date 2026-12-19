@@ -73,7 +73,8 @@ int uthernet2_test(uthernet2_test_result_t *result) {
     ++nic_tests;
     return 0;
 }
-int uthernet2_dhcp_start(const uint8_t mac[UTHERNET2_MAC_LEN],char *detail,size_t size) {
+int uthernet2_dhcp_start(const uint8_t mac[UTHERNET2_MAC_LEN],const uthernet2_network_config_t *initial,char *detail,size_t size) {
+    if (initial) ++nic_writes;
     writes_at_dhcp_start = nic_writes;
     (void)mac;(void)detail;(void)size;++dhcp_starts;return 0;
 }
@@ -527,19 +528,19 @@ int main(void)
         g_ethernet_dhcp_started=123;
         char message[64]={0};uthernet2_test_result_t test={0};
         assert(menu_platform_ethernet_write_config(NULL,&menu.ethernet_config)!=0 && !nic_writes && !timing_logs);
-        assert(menu_platform_ethernet_dhcp_start(NULL,menu.ethernet_config.mac,message,sizeof(message))!=0);
+        assert(menu_platform_ethernet_dhcp_start(NULL,NULL,menu.ethernet_config.mac,message,sizeof(message))!=0);
         assert(!dhcp_starts && strstr(message,"ONLINE UPDATE"));
-        assert(menu_platform_ethernet_dhcp_start(NULL,menu.ethernet_config.mac,NULL,0)!=0);
+        assert(menu_platform_ethernet_dhcp_start(NULL,NULL,menu.ethernet_config.mac,NULL,0)!=0);
         assert(menu_platform_ethernet_dhcp_poll(NULL,&menu.ethernet_config,message,sizeof(message))==0);
-        assert(!dhcp_polls && strstr(message,"ONLINE UPDATE") && g_ethernet_dhcp_started==123);
-        menu_platform_ethernet_dhcp_cancel(NULL);assert(!dhcp_cancels && g_ethernet_dhcp_started==123);
+        assert(dhcp_polls==1 && g_ethernet_dhcp_started==123);
+        menu_platform_ethernet_dhcp_cancel(NULL);assert(dhcp_cancels==1 && !g_ethernet_dhcp_started);
         assert(!menu_platform_ethernet_read_config(NULL,&menu.ethernet_config) && nic_reads==1);
         assert(!menu_platform_ethernet_test(NULL,&test) && nic_tests==1);
     }
     reset(&menu,&ui);http_owner=HTTP_OWNER_NONE;clock_ticks=123;
     char message[64]={0};
     assert(!menu_platform_ethernet_write_config(NULL,&menu.ethernet_config) && nic_writes==1 && timing_logs==1);
-    assert(!menu_platform_ethernet_dhcp_start(NULL,menu.ethernet_config.mac,message,sizeof(message)) && dhcp_starts==1 && g_ethernet_dhcp_started==123);
+    assert(!menu_platform_ethernet_dhcp_start(NULL,NULL,menu.ethernet_config.mac,message,sizeof(message)) && dhcp_starts==1 && g_ethernet_dhcp_started==123);
     assert(!menu_platform_ethernet_dhcp_poll(NULL,&menu.ethernet_config,message,sizeof(message)) && dhcp_polls==1);
     menu_platform_ethernet_dhcp_cancel(NULL);assert(dhcp_cancels==1 && !g_ethernet_dhcp_started);
     const uint8_t blocked_states[]={ONLINE_UPDATE_CHECKING,ONLINE_UPDATE_DOWNLOADING,ONLINE_UPDATE_VERIFYING};

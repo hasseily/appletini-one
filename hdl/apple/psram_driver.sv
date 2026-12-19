@@ -52,7 +52,8 @@ module psram_driver (
     assign phy_active = sh_clken_tape[31];
 
     // ------------------------------------------------------------------------
-    // Forwarded clock
+    // Sample the enable on the rising edge so the last pulse stays high
+    // until the falling edge, even as the tape advances.
     // ------------------------------------------------------------------------
     logic psram_clk_oddr;
 
@@ -64,9 +65,9 @@ module psram_driver (
         .Q (psram_clk_oddr),
         .C (clk),
         .CE(1),
-        .D1(1'b1),
+        .D1(phy_active),
         .D2(1'b0),
-        .R (~phy_active),
+        .R (1'b0),
         .S (1'b0)
     );
 
@@ -127,14 +128,16 @@ module psram_driver (
     // be holding valid (it sees rvalid that cycle and drops valid the next),
     // and we must not re-accept the stale valid as a new command.
     // ce_rest_cycles holds ready low while the CE-high tail is in flight.
-    assign ready = (state == IDLE) && (ce_rest_cycles == 0) && !rvalid;
+    // CMD_Q can finish one clock before CE rises and starts the rest count.
+    assign ready = (state == IDLE) && prev_ce_n && (ce_rest_cycles == 0) && !rvalid;
 
     always @(posedge clk) begin
         if (!resetn) begin
             state <= IDLE;
             start_pulse <= 0;
             prev_ce_n <= 1;
-            ce_rest_cycles <= 0;
+            // Reset can release CE in the middle of a transaction.
+            ce_rest_cycles <= 3'd5;
             prev_clken_q <= 1'b0;
             prev_rd_en_q <= 1'b0;
             rvalid <= 1'b0;
@@ -206,7 +209,7 @@ module psram_driver (
     localparam [31:0] CMD_S_RD_EN_TAPE = {{32{1'b0}}};           // read is sampled on next posedge
 
     // tape for QPI general commands
-    localparam [31:0] CMD_Q_CE_N_TAPE  = {{ 3{1'b0}}, {28{1'b1}}};
+    localparam [31:0] CMD_Q_CE_N_TAPE  = {{ 4{1'b0}}, {28{1'b1}}};
     localparam [31:0] CMD_Q_CLKEN_TAPE = {{ 2{1'b1}}, {30{1'b0}}};
     localparam [31:0] CMD_Q_OE_TAPE    = {{ 2{1'b1}}, {30{1'b0}}};
     localparam [31:0] CMD_Q_RD_EN_TAPE = {{32{1'b0}}};
@@ -218,7 +221,7 @@ module psram_driver (
     localparam [31:0] QPIW_RD_EN_TAPE  = {{32{1'b0}}};
 
     // tape for QPI read
-    localparam [31:0] QPIR_CE_N_TAPE   = {{24{1'b0}}, {7{1'b1}}}; // 2 extra cycles of CE at the end
+    localparam [31:0] QPIR_CE_N_TAPE   = {{25{1'b0}}, {7{1'b1}}}; // hold CE through the last read sample
     localparam [31:0] QPIR_CLKEN_TAPE  = {{22{1'b1}}, {10{1'b0}}}; // 22 active cycles of events
     localparam [31:0] QPIR_OE_TAPE     = {{ 8{1'b1}}, {24{1'b0}}};
     // The eight-sample capture window starts after 16 idle tape slots to align

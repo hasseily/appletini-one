@@ -119,6 +119,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C6-4 | CPU1 drains ordered C029 records first. Repair waits 100 us at the board clock and checks both DDR and PL producers. Delayed and missing writes passed in the renderer harness. VidHD, phase and ARM checks passed. The delay uses the configured 2048-clock flush limit. Board latency remains unmeasured. |
 | H4-6 | Stopped voices withdraw requests. The fetcher holds AR and drains R, discarding a withdrawn voice's reply across restart. XSim passed the two-voice stall and 35,200 exact stereo samples. |
 | H4-1, H4-3 | Shared the 48 kHz mixer step with S/PDIF. Left and right now use one pair and one consumer status bit per frame. XSim decoded 193 pairs through block wrap, including preambles, C25 and parity. Receiver lock still needs hardware. |
+| H3-8 | Moved the clock enable to ODDR D1. Kept the CE waveforms and closed early ready windows after CMD_Q and reset. XSim counted 8, 2, 16 and 22 full pulses and checked seven clocks between selections. IDDR reset and handshake stress passed. Scope both chips on hardware. |
 
 ## Recovery rules
 

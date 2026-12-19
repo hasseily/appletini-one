@@ -34,6 +34,8 @@ static const char *speed_table[] = { "error-speed", "low-speed", "full-speed", "
 #if CONFIG_USBHOST_MAX_EXTHUBS > 0
 static struct usbh_hub g_hub_class[CONFIG_USBHOST_MAX_EXTHUBS];
 static uint32_t g_devinuse = 0;
+static uint8_t hub_retries[CONFIG_USBHOST_MAX_EXTHUBS];
+static bool hub_stalled[CONFIG_USBHOST_MAX_EXTHUBS];
 
 static struct usbh_hub *usbh_hub_class_alloc(void)
 {
@@ -43,6 +45,8 @@ static struct usbh_hub *usbh_hub_class_alloc(void)
         if ((g_devinuse & (1U << devno)) == 0) {
             g_devinuse |= (1U << devno);
             memset(&g_hub_class[devno], 0, sizeof(struct usbh_hub));
+            hub_retries[devno] = 0;
+            hub_stalled[devno] = false;
             g_hub_class[devno].index = EXTHUB_FIRST_INDEX + devno;
             return &g_hub_class[devno];
         }
@@ -312,27 +316,68 @@ static void hub_int_complete_callback(void *arg, int nbytes)
     struct usbh_hub *hub = (struct usbh_hub *)arg;
 
     if (!hub->connected) return;
-    if (nbytes > 0) {
+    unsigned index = hub->index - EXTHUB_FIRST_INDEX;
+    if (nbytes >= 0 || nbytes == -USB_ERR_NAK)
+        hub_retries[index] = 0;
+    else if (++hub_retries[index] > 4)
+        return;
+    if (nbytes == -USB_ERR_STALL)
+        hub_stalled[index] = true;
+    if (nbytes > 0 || hub_stalled[index])
         usbh_hub_thread_wakeup(hub);
-    } else if (nbytes == -USB_ERR_NAK) {
-        /* Restart timer to submit urb again */
-        USB_LOG_DBG("Restart timer\r\n");
+    else
         usb_osal_timer_start(hub->int_timer);
-    } else {
+}
+
+/* Run from the hub poll, outside the completion callback. */
+static bool hub_recover_stall(struct usbh_hub *hub)
+{
+    unsigned index = hub->index - EXTHUB_FIRST_INDEX;
+    if (!hub_stalled[index]) return false;
+
+    struct usbh_hubport *port = hub->parent;
+    if (!hub->connected || !port->connected) return true;
+    if (!port->ep0_urb.hcpriv && !hub->intin_urb.hcpriv) {
+        struct usb_setup_packet *setup = port->setup;
+        setup->bmRequestType = USB_REQUEST_DIR_OUT | USB_REQUEST_STANDARD | USB_REQUEST_RECIPIENT_ENDPOINT;
+        setup->bRequest = USB_REQUEST_CLEAR_FEATURE;
+        setup->wValue = USB_FEATURE_ENDPOINT_HALT;
+        setup->wIndex = hub->intin->bEndpointAddress;
+        setup->wLength = 0;
+        int rc = usbh_control_transfer(port, setup, NULL);
+        if (rc >= 0) {
+            hub_stalled[index] = false;
+            hub->intin_urb.data_toggle = 0;
+        } else if ((rc == -USB_ERR_NOMEM || rc == -USB_ERR_BUSY) && !port->ep0_urb.hcpriv) {
+            /* A control retry after NOMEM sees the stale BUSY code. */
+            port->ep0_urb.errorcode = 0;
+        }
     }
+    if (hub->connected && (!hub_stalled[index] || ++hub_retries[index] <= 4))
+        usb_osal_timer_start(hub->int_timer);
+    return true;
 }
 
 static void hub_int_timeout(void *arg)
 {
     struct usbh_hub *hub = (struct usbh_hub *)arg;
 
-    if (!hub->connected || hub->intin_urb.hcpriv) return;
+    if (!hub->connected) return;
+    if (hub_stalled[hub->index - EXTHUB_FIRST_INDEX]) {
+        usbh_hub_thread_wakeup(hub);
+        return;
+    }
+    if (hub->intin_urb.hcpriv) return;
     /* Bit zero belongs to the hub. Port 8 needs the next byte. */
     uint32_t bytes = (hub->nports + 8U) / 8U;
     memset(hub->int_buffer, 0, bytes);
     usbh_int_urb_fill(&hub->intin_urb, hub->parent, hub->intin, hub->int_buffer,
                       bytes, 0, hub_int_complete_callback, hub);
-    usbh_submit_urb(&hub->intin_urb);
+    int rc = usbh_submit_urb(&hub->intin_urb);
+    if (rc < 0 && !hub->intin_urb.hcpriv) {
+        if (rc == -USB_ERR_NOMEM) hub->intin_urb.errorcode = 0;
+        hub_int_complete_callback(hub, rc);
+    }
 }
 
 static int usbh_hub_connect(struct usbh_hubport *hport, uint8_t intf)
@@ -511,6 +556,9 @@ static void usbh_hub_events(struct usbh_hub *hub)
         return;
     }
 
+#if CONFIG_USBHOST_MAX_EXTHUBS > 0
+    if (!hub->is_roothub && hub_recover_stall(hub)) return;
+#endif
     if (hub->bus != NULL && hub->bus->busid < CONFIG_USBHOST_MAX_BUS) {
         debug = &g_host_debug[hub->bus->busid];
         debug->event_calls++;

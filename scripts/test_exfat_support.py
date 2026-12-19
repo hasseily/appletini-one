@@ -75,7 +75,7 @@ def main() -> int:
     helper = disk2.index("static int file_size_u32")
     limit = disk2.index("size > (FSIZE_t)UINT32_MAX", helper)
     helper_cast = disk2.index("*size_out = (uint32_t)size", limit)
-    require(limit < helper_cast and disk2.count("file_size_u32(&file") == 3,
+    require(limit < helper_cast and "file_size_u32(&file, &info.file_size)" in disk2,
             "Disk II must range-check every narrowed FatFs file size")
     require("(uint32_t)f_size(" not in disk2,
             "Disk II must not narrow f_size directly")

@@ -259,37 +259,10 @@ def test_running_firmware_selfupdate_callback_boots_verified_trial() -> None:
     control = read(UART_CONTROL_C)
     frontend = read(FRONTEND_MAIN_C)
 
-    require("int (*self_update_boot)(void *ctx," in header and
-            "uint32_t *boot_offset_out);" in header and
-            "void (*reboot_qspi_image)(void *ctx, uint32_t boot_offset);" in header,
-            "UART ops must carry the verified updater boot offset to a reboot callback")
-
-    command = section(
-        control,
-        'if (str_ieq(argv[0], "selfupdate"))',
-        'if (str_ieq(argv[0], "reboot") || str_ieq(argv[0], "reset"))',
-    )
-    require("argc != 1" in command and
-            "config_menu_usb0_sd_remote_active" in command and
-            "config_menu_ethernet_ftp_sd_remote_active" in command,
-            "running firmware selfupdate must reject arguments and active SD sharing")
-    require(command.index("ops->self_update_boot(ops->ctx,") <
-            command.index("ops->reboot_qspi_image(ops->ctx, boot_offset);"),
-            "UART command must reboot only after its self-update callback succeeds")
-
-    callback = section(frontend, "static int control_self_update_boot(",
-                       "static const uart_control_ops_t g_uart_control_ops")
-    require('golden_self_update_run("0:/BOOT.BIN",' in callback and
-            '"0:/BOOT.OK"' not in callback and
-            "result.updated == 0" in callback and
-            "result.verified == 0" in callback and
-            "result.reset_required == 0" in callback and
-            "result.boot_offset != GOLDEN_SELF_UPDATE_TRIAL_OFFSET" in callback and
-            "*boot_offset_out = result.boot_offset;" in callback,
-            "frontend callback must return only the shared updater's verified B offset")
-    require(".self_update_boot = control_self_update_boot," in frontend and
-            ".reboot_qspi_image = control_reboot_qspi_image," in frontend,
-            "frontend must bind both update and reboot-to-offset callbacks")
+    require("int (*request_restart)" in header and "ops->request_restart" in control and
+            ".request_restart = control_request_restart" in frontend and
+            "reboot_qspi_image" not in frontend,
+            "UART must defer reboot and selfupdate to the guarded menu services")
 
 
 def test_fixed_slots_and_fault_cut_model() -> None:

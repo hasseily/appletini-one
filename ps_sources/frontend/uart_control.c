@@ -3190,55 +3190,15 @@ static uart_control_event_t process_command(
         return event;
     }
 
-    if (str_ieq(argv[0], "selfupdate")) {
-        uint32_t boot_offset = 0U;
-
+    if (str_ieq(argv[0], "selfupdate") || str_ieq(argv[0], "reboot") ||
+        str_ieq(argv[0], "reset")) {
         if (argc != 1) {
-            uart_puts(control->control_uart_base,
-                      "usage: selfupdate\r\n");
-            return event;
-        }
-        if (g_config_menu != NULL &&
-            (config_menu_usb0_sd_remote_active(g_config_menu) != 0U ||
-             config_menu_ethernet_ftp_sd_remote_active(g_config_menu) != 0U)) {
-            uart_puts(control->control_uart_base,
-                      "selfupdate: stop USB or FTP SD sharing first\r\n");
-            return event;
-        }
-        if (ops->self_update_boot == NULL) {
-            uart_puts(control->control_uart_base,
-                      "selfupdate: unavailable\r\n");
-            return event;
-        }
-
-        uart_puts(control->control_uart_base,
-                  "selfupdate: checking 0:/BOOT.BIN and recovery firmware\r\n");
-        if (ops->self_update_boot(ops->ctx,
-                                  control->control_uart_base,
-                                  control->debug_uart_base,
-                                  &boot_offset) == 0) {
-            uart_puts(control->control_uart_base,
-                      "selfupdate: trial verified; rebooting into golden B\r\n");
-            if (ops->reboot_qspi_image != NULL) {
-                ops->reboot_qspi_image(ops->ctx, boot_offset);
-            } else {
-                uart_puts(control->control_uart_base,
-                          "selfupdate: reboot-to-trial service unavailable\r\n");
-            }
+            uart_puts(control->control_uart_base, "usage: selfupdate | reboot | reset\r\n");
+        } else if (!ops->request_restart ||
+                   ops->request_restart(ops->ctx, str_ieq(argv[0], "selfupdate")) != 0) {
+            uart_puts(control->control_uart_base, "Restart refused. Check SD sharing or pending saves.\r\n");
         } else {
-            uart_puts(control->control_uart_base,
-                      "selfupdate: failed; see the update log\r\n");
-        }
-        return event;
-    }
-
-    if (str_ieq(argv[0], "reboot") || str_ieq(argv[0], "reset")) {
-        uart_puts(control->control_uart_base, "rebooting...\r\n");
-        uart_puts(control->debug_uart_base, "[uartctl] reboot requested\r\n");
-        if (ops->reboot_system != NULL) {
-            ops->reboot_system(ops->ctx);
-        } else {
-            uart_puts(control->control_uart_base, "reboot unavailable\r\n");
+            uart_puts(control->control_uart_base, "Restart queued. Checking media and saving changes.\r\n");
         }
         return event;
     }

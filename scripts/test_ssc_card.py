@@ -58,8 +58,6 @@ def test_sources():
     require("DIPSW1_VALUE = 8'hE2" in card and
             "DIPSW2_VALUE = 8'h20" in card,
             "SSC DIP switches must select 9600/PPC printer mode with LF-gen")
-    require("ACIA_STATUS_VALUE = 8'h10" in card,
-            "SSC ACIA status must always report transmit-ready")
     require("assert_irq = 1'b0" in card,
             "the printer SSC never raises IRQ")
     require("(ab_read.addr[10:0] != 11'h7FF)" in card,

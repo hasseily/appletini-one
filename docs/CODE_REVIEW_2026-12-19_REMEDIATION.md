@@ -120,6 +120,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H4-6 | Stopped voices withdraw requests. The fetcher holds AR and drains R, discarding a withdrawn voice's reply across restart. XSim passed the two-voice stall and 35,200 exact stereo samples. |
 | H4-1, H4-3 | Shared the 48 kHz mixer step with S/PDIF. Left and right now use one pair and one consumer status bit per frame. XSim decoded 193 pairs through block wrap, including preambles, C25 and parity. Receiver lock still needs hardware. |
 | H3-8 | Moved the clock enable to ODDR D1. Kept the CE waveforms and closed early ready windows after CMD_Q and reset. XSim counted 8, 2, 16 and 22 full pulses and checked seven clocks between selections. IDDR reset and handshake stress passed. Scope both chips on hardware. |
+| C1-1 | SSC now drops transmit ready at capacity. UART0 reports a drop before clearing overflow. The ROM, interpreter and XSim tests passed, including all bytes after a full FIFO resumes. The printer service passed ARM syntax. |
 
 ## Recovery rules
 

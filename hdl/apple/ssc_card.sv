@@ -4,16 +4,14 @@
 //
 // The card serves the real 1981 SSC firmware (slot page + 2 KB $C800 ROM,
 // built by scripts/build_ssc_rom.py) and emulates just enough of a 6551
-// ACIA for the firmware's printer path: the status register always reports
-// "transmit ready", and every byte written to the transmit data register
-// lands in a FIFO that the PS drains through apple_top's card-control
-// registers. There is no receive path and no IRQ.
+// ACIA for printing. The PS drains the FIFO through the card-control
+// registers. A full FIFO clears transmit ready. No receive path or IRQ.
 //
 // Apple slot I/O (DEVSEL, $C0n0-$C0nF):
 //   $C0n1: DIP switch block 1 (read)   -- hardwired printer-mode value
 //   $C0n2: DIP switch block 2 (read)   -- hardwired printer-mode value
 //   $C0n8: ACIA transmit data (write -> FIFO), receive data (read, $00)
-//   $C0n9: ACIA status (read, always $10), programmed reset (write)
+//   $C0n9: ACIA status ($10 ready, $00 full), programmed reset (write)
 //   $C0nA: ACIA command register (read/write latch)
 //   $C0nB: ACIA control register (read/write latch)
 //   $C0nC-$C0nF alias $C0n8-$C0nB, as on the real card (A3 selects the
@@ -146,7 +144,7 @@ module ssc_card (
         end else begin
             case (io_idx[1:0])
                 2'b00: io_read_byte = 8'h00;              // RDR: no input
-                2'b01: io_read_byte = ACIA_STATUS_VALUE;  // always ready
+                2'b01: io_read_byte = tx_full ? 8'h00 : ACIA_STATUS_VALUE;
                 2'b10: io_read_byte = cmd_q;
                 2'b11: io_read_byte = ctl_q;
             endcase
@@ -218,8 +216,7 @@ module ssc_card (
 
             if (tdr_write && tx_full) begin
                 tx_overflow_q <= 1'b1;
-            end
-            if (tx_overflow_clear) begin
+            end else if (tx_overflow_clear) begin
                 tx_overflow_q <= 1'b0;
             end
 

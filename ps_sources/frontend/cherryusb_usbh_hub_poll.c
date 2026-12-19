@@ -22,7 +22,7 @@
 #define EXTHUB_FIRST_INDEX 2
 
 USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t g_hub_buf[CONFIG_USBHOST_MAX_BUS][USB_ALIGN_UP(32, CONFIG_USB_ALIGN_SIZE)];
-USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t g_hub_intbuf[CONFIG_USBHOST_MAX_BUS][CONFIG_USBHOST_MAX_EXTHUBS + 1][USB_ALIGN_UP(1, CONFIG_USB_ALIGN_SIZE)];
+USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t g_hub_intbuf[CONFIG_USBHOST_MAX_BUS][CONFIG_USBHOST_MAX_EXTHUBS + 1][USB_ALIGN_UP((CONFIG_USBHOST_MAX_EHPORTS + 8U) / 8U, CONFIG_USB_ALIGN_SIZE)];
 
 static cherryusb_host_debug_t g_host_debug[CONFIG_USBHOST_MAX_BUS];
 
@@ -311,6 +311,7 @@ static void hub_int_complete_callback(void *arg, int nbytes)
 {
     struct usbh_hub *hub = (struct usbh_hub *)arg;
 
+    if (!hub->connected) return;
     if (nbytes > 0) {
         usbh_hub_thread_wakeup(hub);
     } else if (nbytes == -USB_ERR_NAK) {
@@ -325,7 +326,12 @@ static void hub_int_timeout(void *arg)
 {
     struct usbh_hub *hub = (struct usbh_hub *)arg;
 
-    usbh_int_urb_fill(&hub->intin_urb, hub->parent, hub->intin, hub->int_buffer, 1, 0, hub_int_complete_callback, hub);
+    if (!hub->connected || hub->intin_urb.hcpriv) return;
+    /* Bit zero belongs to the hub. Port 8 needs the next byte. */
+    uint32_t bytes = (hub->nports + 8U) / 8U;
+    memset(hub->int_buffer, 0, bytes);
+    usbh_int_urb_fill(&hub->intin_urb, hub->parent, hub->intin, hub->int_buffer,
+                      bytes, 0, hub_int_complete_callback, hub);
     usbh_submit_urb(&hub->intin_urb);
 }
 
@@ -335,6 +341,7 @@ static int usbh_hub_connect(struct usbh_hubport *hport, uint8_t intf)
     struct hub_port_status port_status;
     int ret;
 
+    uint8_t nports;
     struct usbh_hub *hub = usbh_hub_class_alloc();
     if (hub == NULL) {
         USB_LOG_ERR("Fail to alloc hub_class\r\n");
@@ -376,7 +383,7 @@ static int usbh_hub_connect(struct usbh_hubport *hport, uint8_t intf)
         }
 
         parse_hub_ss_descriptor(&hub->hub_ss_desc, USB_SIZEOF_HUB_SS_DESC);
-        hub->nports = hub->hub_ss_desc.bNbrPorts;
+        nports = hub->hub_ss_desc.bNbrPorts;
         hub->powerdelay = hub->hub_ss_desc.bPwrOn2PwrGood * 2;
         hub->tt_think = 0U;
     } else {
@@ -386,16 +393,17 @@ static int usbh_hub_connect(struct usbh_hubport *hport, uint8_t intf)
         }
 
         parse_hub_descriptor(&hub->hub_desc, USB_SIZEOF_HUB_DESC);
-        hub->nports = hub->hub_desc.bNbrPorts;
+        nports = hub->hub_desc.bNbrPorts;
         hub->powerdelay = hub->hub_desc.bPwrOn2PwrGood * 2;
         hub->tt_think = ((hub->hub_desc.wHubCharacteristics & HUB_CHAR_TTTT_MASK) >> 5);
     }
 
-    if (hub->nports > CONFIG_USBHOST_MAX_EHPORTS) {
-        USB_LOG_ERR("Hub nports %u overflow\r\n", hub->nports);
-        return -USB_ERR_NOMEM;
+    /* The core still calls disconnect after a failed class connect. */
+    if (!nports || nports > sizeof(hub->child) / sizeof(hub->child[0])) {
+        USB_LOG_ERR("Invalid hub port count %u\r\n", nports);
+        return -USB_ERR_INVAL;
     }
-
+    hub->nports = nports;
     for (uint8_t port = 0; port < hub->nports; port++) {
         hub->child[port].port = port + 1;
         hub->child[port].parent = hub;
@@ -432,7 +440,6 @@ static int usbh_hub_connect(struct usbh_hubport *hport, uint8_t intf)
         }
     }
 
-    hub->connected = true;
     snprintf(hport->config.intf[intf].devname, CONFIG_USBHOST_DEV_NAMELEN, DEV_FORMAT, hub->index);
 
     USB_LOG_INFO("Register HUB Class:%s\r\n", hport->config.intf[intf].devname);
@@ -444,6 +451,7 @@ static int usbh_hub_connect(struct usbh_hubport *hport, uint8_t intf)
         USB_LOG_ERR("No memory to alloc int_timer\r\n");
         return -USB_ERR_NOMEM;
     }
+    hub->connected = true;
     usb_osal_timer_start(hub->int_timer);
     return 0;
 }
@@ -456,7 +464,10 @@ static int usbh_hub_disconnect(struct usbh_hubport *hport, uint8_t intf)
     struct usbh_hub *hub = (struct usbh_hub *)hport->config.intf[intf].priv;
 
     if (hub) {
-        if (hub->intin) {
+        hub->connected = false;
+        hport->config.intf[intf].priv = NULL;
+        hport->self = NULL;
+        if (hub->intin_urb.hcpriv) {
             usbh_kill_urb(&hub->intin_urb);
         }
 

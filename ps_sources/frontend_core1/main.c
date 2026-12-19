@@ -418,13 +418,13 @@ int main(void)
         }
         apple_cycle_renderer_set_vtw_1mhz(
             (apple_status & CARD_CTRL_APPLE_RESET_VTW_1MHZ_BIT) != 0U);
-        apple_cycle_renderer_sync_shr_mode(
-            (apple_status & CARD_CTRL_APPLE_RESET_SHR_ACTIVE_BIT) != 0U);
         linear_text_overlay_capture_poll();
         pc_transporter_cga_capture_poll();
         {
             const uint32_t poll_start = cpu1_cycles();
             apple_cycle_egress_poll();
+            apple_cycle_renderer_sync_shr_mode(
+                (apple_status & CARD_CTRL_APPLE_RESET_SHR_ACTIVE_BIT) != 0U);
             const uint32_t now = cpu1_cycles();
             load_poll += now - poll_start;
             if ((now - load_start) >= CPU1_LOAD_INTERVAL_CYCLES) {

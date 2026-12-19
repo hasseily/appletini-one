@@ -380,6 +380,7 @@ volatile uint32_t g_acr_gs_capture_gaps;
  * SHR active; hold off adopting it so the stale image cannot flash
  * back. A real C029 record always releases the hold. */
 static uint8_t  s_shr_sync_hold = 0u;
+static uint8_t  s_shr_sync_pending;
 static uint8_t  s_vidhd_border_color = APPLE_VIDEO_IIGS_BORDER_DEFAULT;
 static uint8_t  s_vidhd_shadow = 0u;
 static uint8_t  s_vidhd_bw_force_seen = 0xFFu;
@@ -2890,6 +2891,7 @@ void apple_cycle_renderer_reset_local_video_state(void)
 {
     /* Native reset is delivered in capture order by the GS state record. */
     if (s_gs_active) return;
+    s_shr_sync_pending = 0u;
     s_shr_sync_hold = 1u;
     const uint32_t text_sw = SW_BIT(TEXT);
     const uint32_t settings = apple_fb_video_settings_get();
@@ -3047,29 +3049,32 @@ static void shr_mode_switch_resync(void)
 /* Diagnostic: PL-vs-local C029 SHR disagreements repaired. */
 volatile uint32_t g_acr_shr_mode_resyncs = 0u;
 
-/* CPU1 calls this each drain batch with the PL's authoritative
- * fake-SHR capture state. The local C029 shadow normally tracks it
- * through I/O records; if a capture drop eats the C029 record itself,
- * the two diverge and the renderer waits forever for frame markers
- * that never come (or ignores the ones arriving). Repair by adopting
- * the PL's state -- it is the side that actually gates the stream. */
+/* Ordered C029 records take precedence. The writer flushes a partial
+ * batch in about 15 us. Allow 100 us on the 667 MHz CPU, and check
+ * both producer pointers again before repairing a missing write. */
 void apple_cycle_renderer_sync_shr_mode(uint8_t pl_shr_active)
 {
-    if (s_gs_active) return;
+    static uint32_t since;
     const int local = vidhd_shr_enabled();
-
-    if (s_shr_sync_hold) {
-        if (!pl_shr_active) {
-            s_shr_sync_hold = 0u;
-        }
+    if (s_gs_active || s_shr_sync_hold || pl_shr_active == local) {
+        s_shr_sync_pending = 0u;
+        if (!pl_shr_active) s_shr_sync_hold = 0u;
         return;
     }
-    if (pl_shr_active && !local) {
-        s_vidhd_newvideo |= 0xC0u;
-    } else if (!pl_shr_active && local) {
-        s_vidhd_newvideo &= (uint8_t)~0x40u;
-    } else {
+    if (!apple_cycle_egress_drained()) return;
+    const uint32_t now = acr_cpu_cycles();
+    if (!s_shr_sync_pending) {
+        since = now;
+        s_shr_sync_pending = 1u;
         return;
+    }
+    if (now - since < 66700u) return;
+    s_shr_sync_pending = 0u;
+
+    if (pl_shr_active) {
+        s_vidhd_newvideo |= 0xC0u;
+    } else {
+        s_vidhd_newvideo &= (uint8_t)~0x40u;
     }
     g_acr_shr_mode_resyncs++;
     apply_video_settings_if_changed();
@@ -3091,6 +3096,7 @@ static void handle_vidhd_io_record(uint64_t rec)
         break;
     case 0xC029U:
         s_vidhd_newvideo = data;
+        s_shr_sync_pending = 0u;
         s_shr_sync_hold = 0u;       /* real write beats the reset hold */
         apply_video_settings_if_changed();
         break;

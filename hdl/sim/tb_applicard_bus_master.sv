@@ -86,6 +86,8 @@ module tb_applicard_bus_master #(
     logic tini_data_dir_pin;
 
     logic [31:0] dbg_ghost_write_w;
+    wire [15:0] sample_addr;
+    wire sample_late;
     apple_bus_wrapper #(
         .EXTERNAL_BOARD_PADS(BOARD_B1), .SEPARATE_ADDR_REQUESTS(1'b1)
     ) wrapper_i (
@@ -136,6 +138,7 @@ module tb_applicard_bus_master #(
         .tini_addr_dir_pin(tini_addr_dir_pin),
         .tini_data_dir_pin(tini_data_dir_pin),
         .ab_read(ab_read),
+        .sample_addr(sample_addr), .sample_late_en(sample_late),
         .ab_write(ab_write)
     );
 
@@ -145,10 +148,26 @@ module tb_applicard_bus_master #(
         .ab_write(ab_write)
     );
 
+    globals::AppleBus_read slot_read;
+    wire selected;
+    apple_b1_slot_decode decode (
+        .clk(clk), .board_b1(BOARD_B1), .enabled(BOARD_B1),
+        .apple_reset_n(ab_read.res), .sample_en(sample_late && ab_read.cycle_valid),
+        .address(sample_addr), .iosel_n(1'b1), .iostrb_n(1'b1), .devsel_n(1'b1),
+        .internal_cn(1'b0), .internal_c8(1'b0), .virtual_slots(7'b0010000),
+        .expansion_claim('0), .slot_expansion_claim(), .selected(selected)
+    );
+    always_comb begin
+        slot_read = ab_read;
+        slot_read.serve_en = ab_read.serve_en && selected;
+        slot_read.data_en = ab_read.data_en && selected;
+    end
+
     applicard_card card_i (
         .clk(clk),
         .rstn(rstn),
-        .ab_read(ab_read),
+        .ab_read(slot_read),
+        .physical_data_en(ab_read.data_en),
         .card_enabled(1'b1),
         .disk2_timing_active(1'b0),
         .vtw_enabled(1'b0),
@@ -573,10 +592,25 @@ module tb_applicard_bus_master #(
                        dma_sessions - sessions_before);
         end
 
+        if (BOARD_B1) begin
+            automatic int before_write = write_edges;
+            axi_write(REG_BUS_COMMAND, 32'h8069_C0C0);
+            wait_done(status);
+            if (write_edges != before_write + 1 || mb_ram[16'hC0C0] !== 8'h69)
+                $fatal(1, "unselected device write did not complete once");
+            mb_ram[16'hCFFF] = 8'hB6;
+            axi_write(REG_BUS_COMMAND, 32'hC100_CFFF);
+            wait_done(status);
+            axi_read(REG_BUS_BUFFER0, word);
+            if (word[7:0] !== 8'hB6)
+                $fatal(1, "unselected bulk read returned %08X", word);
+        end
+
         // A monitor reset is also a hard DMA cancel. It must release every
         // pin and return DONE+ERROR instead of leaving PS blocked forever.
-        axi_write(REG_BUS_COMMAND, 32'hC103_2400);
+        axi_write(REG_BUS_COMMAND, BOARD_B1 ? 32'hC103_CFFF : 32'hC103_2400);
         wait (apple_dma_pin === 1'b0);
+        if (BOARD_B1) wait (tini_addr_dir_pin && apple_addr_pin === 16'hCFFF);
         repeat (2) @(posedge clk);
         axi_write(REG_AD_CONTROL, 32'h0000_0040);
         repeat (4) @(negedge phi0);

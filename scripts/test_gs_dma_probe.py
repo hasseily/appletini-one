@@ -17,7 +17,7 @@ SOURCES = (
     "hdl/apple/apple_gs_fast_ram.sv", "hdl/apple/apple_gs_boot_master.sv", "hdl/sim/tb_gs_boot_read_reply.sv",
     "hdl/sim/tb_apple_gs_boot_master.sv",
     "hdl/sim/tb_apple_gs_dma_probe.sv", "hdl/apple/applicard_card.sv",
-    "hdl/sim/tb_applicard_bus_master.sv",
+    "hdl/apple/apple_b1_slot_decode.sv", "hdl/sim/tb_applicard_bus_master.sv",
 )
 # The GS and legacy RAM writers share a start counter, with different
 # release times. Check both boards whenever that counter changes.

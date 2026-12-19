@@ -36,6 +36,7 @@ module tb_applicard_card;
         .clk(clk),
         .rstn(rstn),
         .ab_read(ab_read),
+        .physical_data_en(ab_read.data_en),
         .card_enabled(card_enabled),
         .disk2_timing_active(disk2_timing_active),
         .vtw_enabled(vtw_enabled),

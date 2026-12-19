@@ -2167,6 +2167,7 @@ module apple_top(
         .clk(clk),
         .rstn(rstn[2]),
         .ab_read(gate_slot_ab(slot_data_phase_ab_read, card_slot5_bus_enable, 8'h20, iigs_bus_permissions)),
+        .physical_data_en(physical_ab_read.data_en),
         .card_enabled(card_slot5_bus_enable),
         .disk2_timing_active(disk2_sound_spinning),
         // A stand-alone motherboard owns the only virtual bus even before

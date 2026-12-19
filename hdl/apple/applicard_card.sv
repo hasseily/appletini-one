@@ -13,6 +13,7 @@ module applicard_card (
     input  logic                     clk,
     input  logic                     rstn,
     input  globals::AppleBus_read    ab_read,
+    input  logic                     physical_data_en,
     input  logic                     card_enabled,
     input  logic                     disk2_timing_active,
     input  logic                     vtw_enabled,
@@ -191,8 +192,9 @@ module applicard_card (
     // can enter its acquisition sequence in the other's handoff window.
     wire bus_blocked = disk2_timing_active || vtw_enabled || vtw_bus_owned;
     wire bus_busy = bus_pending_q || (bus_state_q != BUS_IDLE);
+    // A master cycle completes even when no local slot decodes its address.
     wire buffer_bus_write = bus_state_q == BUS_DRIVE &&
-                            ab_read.data_en && bus_rw_q && bus_bulk_q &&
+                            physical_data_en && bus_rw_q && bus_bulk_q &&
                             !ab_read.b1_dma_abort;
     wire buffer_axi_write = as_client.awvalid &&
                             as_common.awaddr == AXI_REG_BUS_BUFFER0 &&
@@ -572,7 +574,7 @@ module applicard_card (
                 end
                 BUS_DRIVE: begin
                     bus_dma_q <= 1'b1;
-                    if (ab_read.data_en) begin
+                    if (physical_data_en) begin
                         if (bus_rw_q) begin
                             bus_rdata_q <= ab_read.data;
                         end
@@ -632,7 +634,7 @@ module applicard_card (
                      * ever samples, so it cannot decay into a ghost write
                      * the way a full guarded float cycle could. /DMA itself
                      * returns at that drive point. */
-                    if (ab_read.data_en) begin
+                    if (physical_data_en) begin
                         bus_addr_drive_q <= 1'b0;
                     end
                     if (ab_read.drive_en) begin

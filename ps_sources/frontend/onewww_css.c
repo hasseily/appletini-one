@@ -1153,15 +1153,29 @@ void onewww_css_free(onewww_css_t *css)
 
 /* ---- Matching ---------------------------------------------------------- */
 
+/* All rule lists for one element share a limit on backtracking. */
+static unsigned match_left;
+static int match_cancelled;
+
+static int match_step(void)
+{
+    if (!match_left) return 0;
+    if (!(--match_left & 255U) && onewww_pause && onewww_pause()) {
+        match_cancelled = 1;
+        match_left = 0;
+    }
+    return match_left != 0U;
+}
+
 static const onewww_node_t *before(const onewww_node_t *e)
 {
-    for (e = e->prev; e != NULL && e->tag == OW_TEXT; e = e->prev) {}
+    for (e = e->prev; e != NULL && e->tag == OW_TEXT; e = e->prev) { if (!match_step()) return NULL; }
     return e;
 }
 
 static const onewww_node_t *after(const onewww_node_t *e)
 {
-    for (e = e->next; e != NULL && e->tag == OW_TEXT; e = e->next) {}
+    for (e = e->next; e != NULL && e->tag == OW_TEXT; e = e->next) { if (!match_step()) return NULL; }
     return e;
 }
 
@@ -1225,7 +1239,7 @@ static int rule_ok(const rule_t *rule, int at, const onewww_node_t *e)
 {
     const compound_t *c = &rule->parts[at];
 
-    if (!compound_ok(c, e)) return 0;
+    if (!match_step() || !compound_ok(c, e) || !match_left) return 0;
     if (at == 0) return 1;
     switch (c->combinator) {
     case '>':
@@ -1234,12 +1248,12 @@ static int rule_ok(const rule_t *rule, int at, const onewww_node_t *e)
         e = before(e);
         return e != NULL && rule_ok(rule, at - 1, e);
     case '~':
-        for (e = before(e); e != NULL; e = before(e)) {
+        for (e = before(e); match_left && e != NULL; e = before(e)) {
             if (rule_ok(rule, at - 1, e)) return 1;
         }
         return 0;
     default:
-        for (e = e->parent; e != NULL; e = e->parent) {
+        for (e = e->parent; match_left && e != NULL; e = e->parent) {
             if (rule_ok(rule, at - 1, e)) return 1;
         }
         return 0;
@@ -1257,7 +1271,8 @@ static void collect(const rule_t *rule, const onewww_node_t *e,
     for (; rule != NULL; rule = rule->next) {
         uint64_t key;
         int at;
-        if (*count >= MAX_MATCH || !rule_ok(rule, rule->count - 1, e)) continue;
+        if (*count >= MAX_MATCH || !match_left) break;
+        if (!rule_ok(rule, rule->count - 1, e)) continue;
         key = ((uint64_t)rule->author << 56) | ((uint64_t)rule->specificity << 28) | rule->order;
         for (at = (*count)++; at > 0 && list[at - 1].key > key; at--) list[at] = list[at - 1];
         list[at].key = key; list[at].rule = rule;
@@ -1404,6 +1419,8 @@ static int style_element(onewww_css_t *css, onewww_dom_t *dom, onewww_node_t *e)
     parent_font = s->font_px;
     e->style = s;
 
+    match_left = 4096U;
+    match_cancelled = 0;
     if (e->id[0] != '\0') collect(css->by_hash[hash_text('#', e->id)], e, list, &count);
     for (const char *p = e->classes; *p != '\0';) {
         char name[128];
@@ -1415,6 +1432,7 @@ static int style_element(onewww_css_t *css, onewww_dom_t *dom, onewww_node_t *e)
     }
     collect(css->by_tag[e->tag], e, list, &count);
     collect(css->universal, e, list, &count);
+    if (match_cancelled) return -2;
     for (first_author = 0; first_author < count && list[first_author].rule->author == 0U; first_author++) {}
 
     if (e->length >= 7U && has(e->text, e->length, "style") &&
@@ -1453,8 +1471,8 @@ int onewww_css_resolve(onewww_css_t *css, onewww_dom_t *dom)
     s_parsing = css;            /* style attributes can use var() too */
     while (e != NULL && result == 0) {
         if (e->tag != OW_TEXT) {
-            if (style_element(css, dom, e) != 0) result = -1;
-            if ((++steps & 31U) == 0U && onewww_pause != NULL && onewww_pause()) result = -1;
+            result = style_element(css, dom, e);
+            if (!result && (++steps & 31U) == 0U && onewww_pause && onewww_pause()) result = -2;
         }
         if (e->first != NULL && e->tag != OW_TEXT) e = e->first;
         else {

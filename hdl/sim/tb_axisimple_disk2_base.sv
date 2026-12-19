@@ -300,7 +300,7 @@ module tb_axisimple_disk2_base;
         end
     endtask
 
-    task automatic force_live_cache_and_fifo;
+    task automatic force_live_cache;
         begin
             force card_i.prefetch_current_line_q = 21'h12345;
             force card_i.prefetch_next_line_q = 21'h12346;
@@ -311,16 +311,10 @@ module tb_axisimple_disk2_base;
             force card_i.woz_cached_valid_q = 1'b1;
             force card_i.woz_cached_ready_q = 1'b1;
             force card_i.woz_seam_arm_q = 1'b1;
-            force card_i.write_fifo_head_q = 4'd3;
-            force card_i.write_fifo_tail_q = 4'd8;
-            force card_i.write_fifo_count_q = 5'd5;
-            force card_i.disk_write_pending_q = 1'b1;
-            force card_i.woz_write_pending_q = 1'b1;
-            force card_i.write_req_q = 1'b1;
         end
     endtask
 
-    task automatic release_live_cache_and_fifo;
+    task automatic release_live_cache;
         begin
             release card_i.prefetch_current_line_q;
             release card_i.prefetch_next_line_q;
@@ -331,12 +325,6 @@ module tb_axisimple_disk2_base;
             release card_i.woz_cached_valid_q;
             release card_i.woz_cached_ready_q;
             release card_i.woz_seam_arm_q;
-            release card_i.write_fifo_head_q;
-            release card_i.write_fifo_tail_q;
-            release card_i.write_fifo_count_q;
-            release card_i.disk_write_pending_q;
-            release card_i.woz_write_pending_q;
-            release card_i.write_req_q;
         end
     endtask
 
@@ -353,13 +341,6 @@ module tb_axisimple_disk2_base;
                   !card_i.woz_cached_ready_q &&
                   !card_i.woz_seam_arm_q,
                   "BASE apply invalidated cached byte and patch state");
-            check(card_i.write_fifo_head_q == 4'd0 &&
-                  card_i.write_fifo_tail_q == 4'd0 &&
-                  card_i.write_fifo_count_q == 5'd0 &&
-                  !card_i.disk_write_pending_q &&
-                  !card_i.woz_write_pending_q &&
-                  !card_i.write_req_q,
-                  "BASE apply canceled the staged write queue");
         end
     endtask
 
@@ -434,7 +415,7 @@ module tb_axisimple_disk2_base;
         wbase = card_write_count;
         bbase = b_count;
         @(negedge clk);
-        force_live_cache_and_fifo();
+        force_live_cache();
         s_awaddr = DISK2_BASE_ADDR;
         s_awid = 12'h301;
         s_awvalid = 1'b1;
@@ -449,7 +430,7 @@ module tb_axisimple_disk2_base;
         check(as_clients[6].awvalid &&
               card_i.psram_base_q == 32'h00CD_3400,
               "first queued BASE is visible but not applied early");
-        release_live_cache_and_fifo();
+        release_live_cache();
 
         @(negedge clk);
         s_awid = 12'h302;
@@ -487,6 +468,18 @@ module tb_axisimple_disk2_base;
         read_disk2_base(12'h383, read_value);
         check(read_value == 32'h0030_0000,
               "B-then-read returned the last back-to-back BASE value");
+
+        // An accepted AXI command cannot drop a pending track write.
+        force card_i.write_fifo_count_q = 5'd1;
+        bbase = b_count;
+        send_w(32'h0040_0000, 4'hF);
+        send_aw(DISK2_BASE_ADDR, 12'h390);
+        release card_i.write_fifo_count_q;
+        @(posedge clk);
+        #1ps;
+        check(card_i.psram_base_q == 32'h0030_0000 && card_i.write_busy,
+              "busy BASE kept the old track and pending write");
+        wait_for_b(bbase + 1, "busy BASE still returned B");
 
         // A W beat accepted without AW is outstanding, not a Disk II command.
         // Reset must cancel it before a later address can select the card.

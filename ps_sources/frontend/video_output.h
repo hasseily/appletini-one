@@ -69,6 +69,26 @@ static inline uint8_t apple_video_mono_color_clamp(uint8_t color)
     }
 }
 
+/* Both signal decoders pass a full-range luminance here. */
+static inline uint32_t apple_video_mono_bgra(uint8_t color, uint32_t y)
+{
+    uint32_t r = y, g = y, b = y;
+    switch (color) {
+    case APPLE_VIDEO_MONO_BLACK:
+        return 0xFF000000U;
+    case APPLE_VIDEO_MONO_AMBER:
+        g = y * 0x80U / 255U;
+        b = y / 255U;
+        break;
+    case APPLE_VIDEO_MONO_GREEN:
+        r = y * 0x08U / 255U;
+        g = y * 0xB5U / 255U;
+        b = y * 0x52U / 255U;
+        break;
+    }
+    return 0xFF000000U | (r << 16) | (g << 8) | b;
+}
+
 static inline uint8_t apple_video_color_mode_clamp(uint8_t mode)
 {
     return (mode < APPLE_VIDEO_COLOR_COUNT) ?

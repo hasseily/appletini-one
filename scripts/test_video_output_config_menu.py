@@ -222,12 +222,8 @@ def test_border_flood_excludes_bezel_and_debugging() -> None:
     coerce = source[source.index("static void config_menu_coerce_border"):
                     source.index("static void config_menu_apply_border")]
 
-    require("if (menu->border_flood != 0u) {\n"
-            "        menu->show_bezel = 0U;\n"
-            "        menu->show_debugging = 0U;\n"
-            "    }" in coerce and
-            source.count("config_menu_coerce_border(menu);") >= 3,
-            "flood must override bezel and debugging after normal and profile config loads")
+    require("menu->show_bezel =" not in coerce and "menu->show_debugging =" not in coerce,
+            "flood must preserve the user's bezel and debugging choices")
     require("hgr_draw_check_item_dimmed : hgr_draw_check_item" in main_tabs and
             re.search(r"menu->item_focus == CONFIG_VIDEO_ITEM_BEZEL\),\s+"
                       r"\(uint8_t\)\(menu->border_flood != 0U\)", main_tabs) is not None,
@@ -562,16 +558,15 @@ def test_ntsc_core_implements_modes_and_mono_tints() -> None:
             "NTSC color lookup must handle all clean render/color modes")
     require("APPLE_VIDEO_COLOR_PAL_ACCURATE" not in source,
             "PAL-accurate modes must not be folded into the NTSC color decoder")
-    require("case APPLE_VIDEO_MONO_AMBER:" in source and
-            "case APPLE_VIDEO_MONO_GREEN:" in source and
-            "case APPLE_VIDEO_MONO_WHITE:" in source,
-            "NTSC mono lookup must tint white, green, and amber")
+    require("apple_video_mono_bgra(mono_color, y)" in read(PAL_TIMING_C) and
+            "apple_video_mono_bgra(" in read(VIDEO_OUTPUT_H),
+            "PAL and NTSC must share mono tint conversion")
     # The tint is now a table, built once for each change of the colour.
     require("    if (s_video_mono_enable != 0U) {\n"
             "        return s_mono_tint_table[g_nSignalBitsNTSC];\n"
             "    }\n"
             "    return atn_pack_bgra(" in source and
-            "atn_pack_bgra(atn_tint_mono(g_aBnWMonitor[s]));" in source,
+            "apple_video_mono_bgra(color, g_aBnWMonitor[s].r);" in source,
             "mono tint color must only affect forced monochrome mode")
     require("if (!atn_get_color_burst() || s_video_mono_enable != 0U) {" in source,
             "forced monochrome must override colorburst rendering")

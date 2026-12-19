@@ -720,5 +720,15 @@ set_max_delay -datapath_only 5.000 \
 # A FIFO word is written at least two reader clocks before the reader may
 # use it. Its path from the RAM runs on into the reader's logic, so give it
 # a bound of its own, still below two periods of the faster clock.
+# Use the RAM write clock pins. The mem_reg prefix alone also matches
+# LUTs on the address path. The read pointer stays on normal setup timing.
 set_max_delay -datapath_only 10.000 \
-    -from [get_cells -hierarchical -filter {NAME =~ *acc_island_i/*_fifo_i/mem_reg*}]
+    -from [get_pins -of_objects [get_cells -hierarchical -filter \
+        {NAME =~ *acc_island_i/request_fifo_i/mem_reg* && REF_NAME == RAMD32}] \
+        -filter {REF_PIN_NAME == CLK}] \
+    -to [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0]
+set_max_delay -datapath_only 10.000 \
+    -from [get_pins -of_objects [get_cells -hierarchical -filter \
+        {NAME =~ *acc_island_i/message_fifo_i/mem_reg* && REF_NAME == RAMD32}] \
+        -filter {REF_PIN_NAME == CLK}] \
+    -to [get_clocks clk_out3_zynq_ps_bd_clk_wiz_1_0]

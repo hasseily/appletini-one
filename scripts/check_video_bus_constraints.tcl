@@ -163,3 +163,36 @@ foreach port $checked_dvi_ports {
     lappend checked_dvi_registers $driver
 }
 puts "PASS: all 27 distinct DVI output registers retain IOB properties and package-matched OLOGIC.OUTFF placement."
+
+# Each RAMD32 supplies one bit. RAM32M can leave spare cells without
+# reader paths. Count live paths against the two widths in vtw_acc_island.
+foreach {fifo writer reader width ptr_bits} {request 3 1 58 5 message 1 3 46 3} {
+    set wr [get_clocks clk_out${writer}_zynq_ps_bd_clk_wiz_1_0]
+    set rd [get_clocks clk_out${reader}_zynq_ps_bd_clk_wiz_1_0]
+    set pattern "*acc_island_i/${fifo}_fifo_i"
+    set rams [get_cells -hierarchical -filter "NAME =~ $pattern/mem_reg* && REF_NAME == RAMD32"]
+    set launched 0
+    foreach pin [get_pins -of_objects $rams -filter {REF_PIN_NAME == CLK}] {
+        set path [get_timing_paths -quiet -from $pin -to $rd -max_paths 1]
+        if {![llength $path]} continue
+        if {[get_clocks -of_objects $pin] ne $wr ||
+            [get_property REQUIREMENT $path] != 10.0 || [get_property SLACK $path] < 0} {
+            error "Invalid 10 ns FIFO data path from $pin to $rd"
+        }
+        incr launched
+    }
+    if {$launched != $width} {error "$fifo FIFO has $launched of $width data bits timed"}
+    foreach {ptr src dst} [list wr $wr $rd rd $rd $wr] {
+        set meta [get_cells -hierarchical -filter "NAME =~ $pattern/${ptr}_gray_meta_reg*"]
+        set ends [get_pins -of_objects $meta -filter {REF_PIN_NAME == D}]
+        if {[llength $ends] != $ptr_bits} {error "$fifo FIFO missing $ptr Gray inputs"}
+        foreach pin $ends {
+            set path [get_timing_paths -quiet -from $src -to $pin -max_paths 1]
+            if {[llength $path] != 1 || [get_property REQUIREMENT $path] != 5.0 ||
+                [get_property ENDPOINT_CLOCK $path] ne $dst || [get_property SLACK $path] < 0} {
+                error "Invalid 5 ns Gray pointer path to $pin"
+            }
+        }
+    }
+    puts "$fifo FIFO bounds passed on $width data bits and both $ptr_bits-bit Gray pointers."
+}

@@ -15,6 +15,7 @@
 #define PSDMA_DONE_BIT         (1UL << 0)
 #define PSDMA_BUSY_BIT         (1UL << 1)
 #define PSDMA_ABORTED_BIT      (1UL << 2)
+#define PSDMA_ERROR_BIT        (1UL << 3)
 #define PSDMA_ABORT_BIT        (1UL << 0)
 
 static psdma_owner_t g_psdma_owner = PSDMA_OWNER_NONE;
@@ -106,10 +107,11 @@ psdma_result_t psdma_transfer_checked(psdma_owner_t owner,
     uint32_t status;
 
     if ((direction != PSDMA_MC_TO_DDR && direction != PSDMA_DDR_TO_MC) ||
-        length == 0U || length > 0xFFFFU ||
+        length == 0U || length > 1023U ||
         (mc_addr & 7U) != 0U || (ddr_addr & 7U) != 0U ||
         (length & 7U) != 0U ||
         mc_addr > 0x01000000U - length ||
+        ddr_addr > UINT32_MAX - (length - 1U) ||
         timeout_us == 0U || abort_timeout_us == 0U) {
         return PSDMA_ERR_ARG;
     }
@@ -146,6 +148,10 @@ psdma_result_t psdma_transfer_checked(psdma_owner_t owner,
             return (rc == PSDMA_OK) ? PSDMA_ERR_CANCELLED : PSDMA_ERR_ABORT;
         }
         status = REG_READ(PSDMA_STATUS_REG);
+        if ((status & PSDMA_ERROR_BIT) != 0U) {
+            psdma_release(owner);
+            return PSDMA_ERR_ARG;
+        }
         if ((status & PSDMA_DONE_BIT) != 0U) {
             psdma_release(owner);
             return PSDMA_OK;

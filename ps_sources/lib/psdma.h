@@ -31,7 +31,7 @@ typedef enum {
     PSDMA_ERR_CANCELLED = -6
 } psdma_result_t;
 
-/* Run one aligned transfer and release ownership before returning.
+/* Run one 8-byte aligned transfer of 8 to 1016 bytes and release ownership before returning.
  * timeout_us bounds the transfer. abort_timeout_us bounds the drain after
  * a timeout. PSDMA_ERR_TIMEOUT means the abort drained safely;
  * PSDMA_ERR_ABORT means the engine did not prove that all accepted work

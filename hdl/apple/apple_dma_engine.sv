@@ -310,6 +310,8 @@ module apple_dma_engine #(
             end
             S_R_DDR_W: begin
                 axi_hp1_write.wdata   = beat_ddr_data_q;
+                if (is_last_ddr_beat_q && length_q[2:0] != 0)
+                    axi_hp1_write.wstrb = (8'h01 << length_q[2:0]) - 8'd1;
                 axi_hp1_write.wlast   = (burst_remaining_q == 5'd1);
                 axi_hp1_write.wvalid  = 1'b1;
             end

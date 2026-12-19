@@ -84,6 +84,65 @@ module tb_apple_dma_abort;
         axi_read.rvalid = 1'b0;
     endtask
 
+    // The longest register command starts one byte into a PSRAM line.
+    // Cross a page after one DDR beat, then check both partial-line guards.
+    task automatic boundary_copy;
+        logic [63:0] line [0:127];
+        logic [63:0] data;
+        int beat, count;
+        req_mc_addr = 1;
+        req_ddr_addr = 32'h30000ff8;
+        dma_ready = 0;
+        for (int reverse = 0; reverse < 2; reverse++) begin
+            req_rw = !reverse;
+            start_write(1023);
+            beat = 0;
+            count = 0;
+            while (!req_done) begin
+                @(negedge clk);
+                if (axi_read.arvalid || axi_write.awvalid) begin
+                    check(count == 0, "overlapping bursts");
+                    count = 1 + (reverse ? axi_write.awlen : axi_read.arlen);
+                    check((reverse ? axi_write.awaddr : axi_read.araddr) ==
+                          req_ddr_addr + beat * 8, "burst address");
+                    if (!beat) check(count == 1, "split at 4 KiB");
+                end
+                if (axi_read.rready) begin
+                    for (int b = 0; b < 8; b++) data[b*8 +: 8] = 8'(beat*8+b);
+                    axi_read.rdata = data;
+                    axi_read.rvalid = 1;
+                    beat++;
+                    count--;
+                end else axi_read.rvalid = 0;
+                dma_rvalid = dma_ready;
+                dma_ready = dma_valid && !dma_ready;
+                if (dma_ready) begin
+                    check(dma_line_addr < 128, "PSRAM end guard");
+                    if (dma_rw)
+                        dma_rdata = reverse ? line[dma_line_addr] : '1;
+                    else
+                        line[dma_line_addr] = dma_wdata;
+                end
+                axi_write.bvalid = axi_write.bready;
+                if (axi_write.wvalid) begin
+                    check(axi_write.wlast == (count == 1), "burst end");
+                    check(axi_write.wstrb == (beat == 127 ? 8'h7f : 8'hff),
+                          "DDR end guard");
+                    for (int b = 0; b < 8; b++)
+                        if (axi_write.wstrb[b])
+                            check(axi_write.wdata[b*8 +: 8] == 8'(beat*8+b),
+                                  "round trip byte");
+                    beat++;
+                    count--;
+                end
+            end
+            check(beat == 128 && count == 0, "1023-byte copy");
+            check(line[0][7:0] == 8'hff, "PSRAM leading guard");
+            for (int i = 1; i <= 1023; i++)
+                check(line[i/8][(i%8)*8 +: 8] == 8'(i-1), "PSRAM byte");
+        end
+    endtask
+
     always @(posedge clk) begin
         if (dma_valid && dma_ready && !dma_rw)
             psram_write_accepts <= psram_write_accepts + 1;
@@ -153,6 +212,7 @@ module tb_apple_dma_abort;
         req_abort = 1'b0;
         wait (req_ready);
 
+        boundary_copy();
         if (fails == 0) $display("APPLE DMA ABORT PASS");
         else            $display("APPLE DMA ABORT FAILED: %0d checks", fails);
         $finish;

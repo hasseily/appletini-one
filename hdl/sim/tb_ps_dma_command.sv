@@ -17,7 +17,7 @@ module tb_ps_dma_command;
 
     logic [23:0] dma_req_mc_addr;
     logic [31:0] dma_req_ddr_addr;
-    logic [15:0] dma_req_length;
+    logic [9:0]  dma_req_length;
     logic dma_req_rw;
     logic dma_req_valid;
     logic dma_req_abort;
@@ -51,11 +51,12 @@ module tb_ps_dma_command;
     endtask
 
     task automatic reg_write(input logic [7:0] addr,
-                             input logic [31:0] data);
+                             input logic [31:0] data,
+                             input logic [3:0] strb = 4'hF);
         @(negedge clk);
         as_common.awaddr = addr;
         as_common.wdata = data;
-        as_common.wstrb = 4'hF;
+        as_common.wstrb = strb;
         as_if.awvalid = 1'b1;
         @(negedge clk);
         as_if.awvalid = 1'b0;
@@ -82,10 +83,37 @@ module tb_ps_dma_command;
         rstn = 1'b1;
         repeat (4) @(posedge clk);
 
+        reg_write(0, 1);
+        reg_write(1, 32'h30000ff8);
+        for (int rw = 0; rw < 2; rw++) begin
+            reg_write(2, (rw << 31) | 1024, 4'b1010);
+            reg_read(3, status);
+            check(status == 8 && !dma_req_valid, "partial length overflow");
+        end
+        reg_write(2, 0);
+        reg_read(3, status);
+        check(status == 8 && !dma_req_valid, "zero length");
+        reg_write(1, 32'hfffffff8);
+        reg_write(2, 16);
+        reg_read(3, status);
+        check(status == 8 && !dma_req_valid, "DDR wrap");
+        reg_write(1, 1);
+        reg_write(2, 8);
+        reg_read(3, status);
+        check(status == 8 && !dma_req_valid, "unaligned DDR");
+        reg_write(0, 24'hfffffe);
+        reg_write(1, 0);
+        reg_write(2, 3);
+        reg_read(3, status);
+        check(status == 8 && !dma_req_valid, "PSRAM wrap");
+
         reg_write(8'h00, 32'h00123456);
         reg_write(8'h01, 32'h30001000);
         reg_write(8'h02, 32'h80000200);
-        check(dma_req_valid && dma_req_rw && dma_req_length == 16'h0200 &&
+        reg_write(0, 0);
+        reg_write(1, 0);
+        reg_write(2, 0);
+        check(dma_req_valid && dma_req_rw && dma_req_length == 10'h200 &&
               dma_req_mc_addr == 24'h123456 &&
               dma_req_ddr_addr == 32'h30001000,
               "command write publishes the complete DMA request");

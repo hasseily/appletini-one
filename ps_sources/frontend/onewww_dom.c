@@ -377,6 +377,7 @@ onewww_dom_t *onewww_dom_parse(const uint8_t *html, size_t length,
     const char *p = (const char *)html, *end = p + length;
     onewww_node_t *cur, *body;
     unsigned steps = 0U;
+    const char *last_poll = p;
 
     if (dom == NULL) return NULL;
     dom->latin1 = (uint8_t)charset_latin1(html, length, content_type);
@@ -388,9 +389,9 @@ onewww_dom_t *onewww_dom_parse(const uint8_t *html, size_t length,
 
     while (p < end && !dom->failed) {
         const char *q;
-        if ((++steps & 255U) == 0U && onewww_pause != NULL && onewww_pause()) {
-            dom->failed = 1U;
-            break;
+        if ((++steps & 255U) == 0U || p - last_poll >= 4096) {
+            last_poll = p;
+            if (onewww_pause && onewww_pause()) { dom->failed = 1U; break; }
         }
         if (*p != '<') {
             onewww_node_t *t;
@@ -427,19 +428,25 @@ onewww_dom_t *onewww_dom_parse(const uint8_t *html, size_t length,
             onewww_node_t *node;
             char quote = 0;
 
-            while (name + n < end && is_name((unsigned char)name[n])) n++;
+            while (name + n < end && n < 256U && is_name((unsigned char)name[n])) n++;
             tag = tag_find(name, n);
             attrs = name + n;
             for (q = attrs; q < end; q++) {
-                if (quote != 0) { if (*q == quote) quote = 0; }
+                if (q - last_poll >= 4096) {
+                    last_poll = q;
+                    if (onewww_pause && onewww_pause()) { dom->failed = 1U; break; }
+                }
+                /* Discard an oversized tag at the next delimiter. Never
+                 * rescan from an unmatched quote. */
+                if (q - attrs >= 16384) {
+                    if (*q == '>') break;
+                } else if (quote != 0) { if (*q == quote) quote = 0; }
                 else if (*q == '"' || *q == '\'') quote = *q;
                 else if (*q == '>') break;
             }
-            if (q >= end && quote != 0) {       /* an unclosed quote */
-                q = memchr(attrs, '>', (size_t)(end - attrs));
-                if (q == NULL) q = end;
-            }
+            if (dom->failed) break;
             p = q < end ? q + 1 : end;
+            if (q == end || q - attrs >= 16384) continue;
             if (tag == OW_HTML || tag == OW_BODY) {
                 /* The first tag gives its attributes to the fixed element. */
                 onewww_node_t *fixed = tag == OW_HTML ? dom->root : body;

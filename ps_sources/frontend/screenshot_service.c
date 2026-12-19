@@ -847,10 +847,19 @@ int screenshot_service_request(screenshot_service_kind_t kind,
             surface.scale_y = 2U;
             width = COMP_APPLE_SHR_WIDTH * 2U;
             height = COMP_APPLE_SHR_HEIGHT * 2U;
+        } else if (mode == APPLE_FB_DISPLAY_MODE_LEGACY_I) {
+            surface.stride_pixels = COMP_APPLE_ROW_PIXELS;
+            surface.x_offset = COMP_APPLE_ACTIVE_X;
+            surface.scale_y = 2U;
+            width = COMP_APPLE_WIDTH * 2U;
+            height = COMP_APPLE_HEIGHT * 4U;
         } else {
+            const uint32_t page = (apple_fb_reader_format_detail() &
+                APPLE_FB_FORMAT_PAGE_MASK) >> APPLE_FB_FORMAT_PAGE_SHIFT;
             surface.stride_pixels = COMP_APPLE_ROW_PIXELS;
             surface.scale_y = 4U;
-            if (apple_video_settings_border_enabled(video_settings) != 0U) {
+            if (page != APPLE_FB_FORMAT_PAGE_FLIP_MERGE &&
+                apple_video_settings_border_enabled(video_settings) != 0U) {
                 surface.x_offset = COMP_APPLE_LEFT_BORDER_PIXELS;
                 width = COMP_APPLE_VISIBLE_WIDTH * 2U;
                 height = COMP_APPLE_VISIBLE_HEIGHT * 4U;

@@ -460,6 +460,24 @@ def assemble_source(source_text: str,
                     include_symbols: bool = False,
                     slot_base: int = 0xC700
                     ) -> tuple[bytearray, bytearray] | tuple[bytearray, bytearray, dict[str, int]]:
+    def origin(address: int) -> int:
+        nonlocal limit
+        if address < pc:
+            raise ValueError(f"overlapping origin at ${address:04X}")
+        if slot_base <= address < slot_base + 0x100:
+            limit = slot_base + 0x100
+        elif 0xC800 <= address < 0xD000:
+            limit = 0xD000
+        else:
+            raise ValueError(f"invalid ROM origin ${address:04X}")
+        return address
+
+    def advance(size: int) -> int:
+        if size < 0 or pc + size > limit:
+            raise ValueError(f"ROM layout error at ${pc:04X}, size {size}")
+        return pc + size
+
+    limit = 0
     lines = source_text.splitlines()
     symbols: dict[str, int] = {}
     pc = 0
@@ -487,20 +505,24 @@ def assemble_source(source_text: str,
             continue
 
         if line.lower().startswith(".org"):
-            pc = eval_expr(line[4:], symbols, pc)
+            pc = origin(eval_expr(line[4:], symbols, pc))
             continue
 
         if line.lower().startswith(".byte"):
-            pc += len(split_items(line[5:].strip()))
+            pc = advance(len(split_items(line[5:].strip())))
             continue
 
         if line.lower().startswith(".res"):
-            pc += eval_expr(line[4:], symbols, pc)
+            pc = advance(eval_expr(line[4:], symbols, pc))
             continue
 
         opcode, operand = parse_instruction(line)
-        pc += estimate_instruction_size(opcode, operand, symbols, pc)
+        pc = advance(estimate_instruction_size(opcode, operand, symbols, pc))
 
+    if "CONFIG" in symbols and symbols["CONFIG"] != slot_base + 0xF0:
+        raise ValueError("CONFIG moved out of its slot entry")
+    dispatch = {symbols[label] + i for label, size in (("PDCMD", 3), ("SPCMD", 10))
+                if label in symbols for i in range(size)}
     memory = bytearray(0x10000)
     assembler = Assembler(MPU())
     pc = 0
@@ -522,17 +544,22 @@ def assemble_source(source_text: str,
             continue
 
         if line.lower().startswith(".org"):
-            pc = eval_expr(line[4:], symbols, pc)
+            pc = origin(eval_expr(line[4:], symbols, pc))
             continue
 
         if line.lower().startswith(".byte"):
             for item in split_items(line[5:].strip()):
+                if pc in dispatch:
+                    # The dispatcher pushes $C8 and the low byte of target-1.
+                    if not item.startswith("<") or not 0xC800 <= eval_expr(item[1:], symbols, pc) <= 0xC8FF:
+                        raise ValueError(f"invalid RTS dispatch at ${pc:04X}: {item}")
+                end = advance(1)
                 memory[pc] = eval_expr(item, symbols, pc) & 0xFF
-                pc += 1
+                pc = end
             continue
 
         if line.lower().startswith(".res"):
-            pc += eval_expr(line[4:], symbols, pc)
+            pc = advance(eval_expr(line[4:], symbols, pc))
             continue
 
         opcode, operand = parse_instruction(line)
@@ -550,9 +577,9 @@ def assemble_source(source_text: str,
         if operand:
             formatted += " " + format_operand(opcode, operand, symbols, pc)
         encoded = assembler.assemble(formatted, pc)
-        for byte in encoded:
-            memory[pc] = byte
-            pc += 1
+        end = advance(len(encoded))
+        memory[pc:end] = bytes(encoded)
+        pc = end
 
     slot_data = memory[slot_base:slot_base + 0x100]
     cont_data = memory[0xC800:0xD000]
@@ -676,12 +703,12 @@ def write_mem(path: Path, data: bytearray) -> None:
 
 def main() -> None:
     source_text = preprocess_reference_source()
-    ASM_OUTPUT_PATH.write_text(source_text)
     slot_data, cont_data, symbols = assemble_source(source_text, include_symbols=True)
     # The SmartPort variant requires C707=$00; the reference source carries
     # the documented $3C template value.
     slot_data[7] = 0x00
     apply_appletini_entries(slot_data, symbols)
+    ASM_OUTPUT_PATH.write_text(source_text)
     write_mem(SLOT_MEM_PATH, slot_data)
     write_mem(CONT_MEM_PATH, cont_data)
     print(f"Wrote {ASM_OUTPUT_PATH}")

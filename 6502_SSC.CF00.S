@@ -120,6 +120,7 @@ BEXIT   LDA CHARACTER
         STA BLEAVE      ; LEAVE A2RETRONET BASIC MODE
         RTS
 
+.IF 1-SSC
         .RES $CF94-*
 ; ProDOS issued READ from the slot page. All errors and other hosts
 ; use the normal status, direct-copy and IIgs DMA paths.
@@ -167,4 +168,5 @@ PIOTWO  STA $CFF8
         LDA $CFF8
         LDY #$00
         RTS
+.ENDIF
         .RES $D000-*

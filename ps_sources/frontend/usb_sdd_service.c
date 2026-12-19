@@ -21,6 +21,7 @@
 #include "usb_sdd_vendor.h"
 
 #include "../lib/common.h"
+#include "capture_reset.h"
 #include "../lib/uart.h"
 #include "card_control_regs.h"
 #include "boot_menu_service.h"
@@ -125,14 +126,19 @@ static void sdd_pl_stream_start(void)
     volatile uint32_t *producer =
         (volatile uint32_t *)(uintptr_t)SDD_PRODUCER_PTR_ADDR;
 
-    REG_WRITE(SDD_REG_CFG_ENABLE,         0U);
+    SddStreamStarted = 0U;
+    if (capture_stop_and_reset(SDD_REG_CFG_ENABLE, SDD_REG_CFG_RESET_PULSE)) {
+        SddForwarding = 0U;
+        SddOverflowLatched = 1U;
+        SddStatusPending = 1U;
+        return;
+    }
     REG_WRITE(SDD_REG_CFG_RING_BASE,      SDD_RING_BASE);
     REG_WRITE(SDD_REG_CFG_RING_SIZE_LOG2, SDD_RING_SIZE_LOG2);
     REG_WRITE(SDD_REG_CFG_PRODUCER_ADDR,  SDD_PRODUCER_PTR_ADDR);
     REG_WRITE(SDD_REG_CFG_CONSUMER_PTR,   0U);
     *producer = 0U;
     __asm__ volatile("dsb" ::: "memory");
-    REG_WRITE(SDD_REG_CFG_RESET_PULSE, 1U);
     SddConsumerPtr = 0U;
     SddStreamStarted = 1U;
     REG_WRITE(SDD_REG_CFG_ENABLE, 1U);

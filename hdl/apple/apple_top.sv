@@ -1279,6 +1279,7 @@ module apple_top(
     logic [31:0] egress_cfg_producer_ptr_addr_q;
     logic [31:0] egress_cfg_consumer_ptr_q;
     logic        egress_cfg_reset_pulse;
+    logic        egress_reset_pending, egress_reset_toggle;
 
     logic [31:0] egress_stat_producer_ptr;
     logic [31:0] egress_stat_records_written;
@@ -1299,7 +1300,7 @@ module apple_top(
     end
     apple_cycle_capture apple_cycle_capture_i (
         .clk(clk),
-        .resetn(rstn[0]),
+        .resetn(rstn[0] && egress_cfg_enable_q),
         .soft_reset(!ab_read.res),
         .ab_read(data_phase_ab_read),
         .sss(capture_sss),
@@ -1339,7 +1340,10 @@ module apple_top(
 
     apple_cycle_egress apple_cycle_egress_i (
         .clk                       (clk),
-        .resetn                    (rstn[0] && !egress_cfg_reset_pulse),
+        .resetn                    (rstn[0]),
+        .reset_request             (egress_cfg_reset_pulse),
+        .reset_pending             (egress_reset_pending),
+        .reset_toggle              (egress_reset_toggle),
         .cycle_capture_data        (cycle_capture_data_internal),
         .cycle_capture_empty       (cycle_capture_empty_internal),
         .cycle_capture_rd_en       (cycle_capture_rd_en_internal),
@@ -1380,6 +1384,7 @@ module apple_top(
     logic [31:0] sdd_cfg_producer_ptr_addr_q;
     logic [31:0] sdd_cfg_consumer_ptr_q;
     logic        sdd_cfg_reset_pulse;
+    logic        sdd_reset_pending, sdd_reset_toggle;
 
     /* PS-visible machine mode: 0=unknown, 1=II/II+, 2=IIe, 3=IIgs. It may
      * narrow feature policy, but it cannot grant physical-bus ownership.
@@ -1613,7 +1618,10 @@ module apple_top(
 
     apple_cycle_egress sdd_cycle_egress_i (
         .clk                       (clk),
-        .resetn                    (rstn[0] && !sdd_cfg_reset_pulse),
+        .resetn                    (rstn[0]),
+        .reset_request             (sdd_cfg_reset_pulse),
+        .reset_pending             (sdd_reset_pending),
+        .reset_toggle              (sdd_reset_toggle),
         .cycle_capture_data        (sdd_tap_data_internal),
         .cycle_capture_empty       (sdd_tap_empty_internal),
         .cycle_capture_rd_en       (sdd_tap_rd_en_internal),
@@ -3349,8 +3357,7 @@ module apple_top(
             vtw_arm_rw_flush_busy_q         <= 1'b0;
             vtw_arm_rw_flush_count_q        <= 30'd0;
         end else begin
-            // cfg_reset_pulse is a one-cycle pulse: cleared every cycle and
-            // set only when an awvalid lands on 8'h25.
+            // Each writer latches its request until the last B response.
             egress_cfg_reset_pulse <= 1'b0;
             sdd_cfg_reset_pulse <= 1'b0;
             psram_dcount_wr_pulse_q <= 1'b0;
@@ -3538,7 +3545,7 @@ module apple_top(
                                 egress_cfg_producer_ptr_addr_q, as_common.wdata, as_common.wstrb);
                     8'h24: egress_cfg_consumer_ptr_q <= globals::apply_wstrb(
                                 egress_cfg_consumer_ptr_q, as_common.wdata, as_common.wstrb);
-                    8'h25: egress_cfg_reset_pulse <= as_common.wdata[0];
+                    8'h25: egress_cfg_reset_pulse <= as_common.wstrb[0] && as_common.wdata[0];
                     8'h50: begin
                         automatic logic [31:0] tmp = globals::apply_wstrb(
                             {31'b0, sdd_cfg_enable_q}, as_common.wdata, as_common.wstrb);
@@ -3556,7 +3563,7 @@ module apple_top(
                                 sdd_cfg_producer_ptr_addr_q, as_common.wdata, as_common.wstrb);
                     8'h54: sdd_cfg_consumer_ptr_q <= globals::apply_wstrb(
                                  sdd_cfg_consumer_ptr_q, as_common.wdata, as_common.wstrb);
-                    8'h55: sdd_cfg_reset_pulse <= as_common.wdata[0];
+                    8'h55: sdd_cfg_reset_pulse <= as_common.wstrb[0] && as_common.wdata[0];
                     8'h60: begin
                         /* A PS command may restrict an unknown/legacy host,
                          * but cannot downgrade a latched GS or invert its
@@ -3722,6 +3729,7 @@ module apple_top(
                 8'h22:   as_client_rdata_q <= {27'b0, egress_cfg_ring_size_log2_q};
                 8'h23:   as_client_rdata_q <= egress_cfg_producer_ptr_addr_q;
                 8'h24:   as_client_rdata_q <= egress_cfg_consumer_ptr_q;
+                8'h25:   as_client_rdata_q <= {1'b1, 29'b0, egress_reset_pending, egress_reset_toggle};
                 8'h26:   as_client_rdata_q <= egress_stat_producer_ptr;
                 8'h27:   as_client_rdata_q <= egress_stat_records_written;
                 8'h28:   as_client_rdata_q <= egress_stat_gap_markers;
@@ -3753,6 +3761,7 @@ module apple_top(
                 8'h52:   as_client_rdata_q <= {27'b0, sdd_cfg_ring_size_log2_q};
                 8'h53:   as_client_rdata_q <= sdd_cfg_producer_ptr_addr_q;
                 8'h54:   as_client_rdata_q <= sdd_cfg_consumer_ptr_q;
+                8'h55:   as_client_rdata_q <= {1'b1, 29'b0, sdd_reset_pending, sdd_reset_toggle};
                 8'h56:   as_client_rdata_q <= sdd_stat_producer_ptr;
                 8'h57:   as_client_rdata_q <= sdd_stat_records_written;
                 8'h58:   as_client_rdata_q <= sdd_stat_gap_markers;

@@ -30,6 +30,9 @@ module apple_cycle_egress
 
     // Configuration (driven from apple_top register cases)
     input  logic                        cfg_enable,
+    input  logic                        reset_request,
+    output logic                        reset_pending,
+    output logic                        reset_toggle,
     // TURBO direct records are lossless under ring backpressure. Keep
     // staged records intact and wait for the consumer instead of emitting
     // a gap merely because the ring is temporarily full.
@@ -148,6 +151,20 @@ module apple_cycle_egress
         S_GAP_PREP
     } state_t;
     state_t state_q;
+
+    // Once AWVALID is visible the complete burst belongs to AXI, even
+    // if AWREADY is low. Stop before launching any subsequent burst.
+    wire reset_wait = reset_request || reset_pending;
+    wire reset_now = reset_wait && state_q != S_AW && state_q != S_W && state_q != S_B;
+    always_ff @(posedge clk) begin
+        if (!resetn) begin
+            reset_pending <= 1'b0;
+            reset_toggle <= 1'b0;
+        end else begin
+            reset_pending <= reset_wait && !reset_now;
+            if (reset_now) reset_toggle <= !reset_toggle;
+        end
+    end
 
     // ---------------- Burst registers ----------------
     logic [4:0]  aw_burst_size_q;     // 1..16
@@ -274,7 +291,7 @@ module apple_cycle_egress
     assign stage_can_accept = (stage_count_q < 5'(STAGE_DEPTH));
 
     logic stage_pull;
-    assign stage_pull = !cycle_capture_empty
+    assign stage_pull = cfg_enable && !reset_wait && !cycle_capture_empty
                         && stage_can_accept
                         && (state_q == S_DRAIN)
                         && !gap_pending_q;
@@ -346,7 +363,7 @@ module apple_cycle_egress
 
     // ---------------- FSM update ----------------
     always_ff @(posedge clk) begin
-        if (~resetn) begin
+        if (!resetn || reset_now) begin
             state_q                       <= S_IDLE;
             producer_ptr_q                <= 32'h0;
             stage_count_q                 <= 5'd0;

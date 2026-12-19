@@ -30,7 +30,7 @@ module tb_gs_capture_recovery;
     apple_cycle_egress writer (
         .clk, .resetn, .cycle_capture_data(record), .cycle_capture_rd_en(pop),
         .cycle_capture_empty(empty), .capture_drop_sticky(dropped), .capture_drop_ack(ack),
-        .cfg_enable(1'b1), .cfg_lossless(1'b0), .cfg_ring_base_addr(32'h3F20_0000),
+        .reset_request(1'b0), .cfg_enable(1'b1), .cfg_lossless(1'b0), .cfg_ring_base_addr(32'h3F20_0000),
         .cfg_ring_size_log2(5'd12), .cfg_producer_ptr_addr(32'h3F00_0000),
         .cfg_consumer_ptr(consumer), .stat_records_written(records),
         .stat_gap_markers(gaps), .axi_hp0_write(axi)

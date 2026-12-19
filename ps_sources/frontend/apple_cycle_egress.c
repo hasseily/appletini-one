@@ -16,6 +16,7 @@
 #include "xil_mmu.h"      /* Xil_SetTlbAttributes, NORM_NONCACHE */
 
 #include "../lib/common.h"
+#include "capture_reset.h"
 #include "../lib/uart.h"
 
 #include "apple_cycle_egress.h"
@@ -98,6 +99,8 @@ int apple_cycle_egress_init(void)
     Xil_SetTlbAttributes(ACE_MMU_CONTROL_SECTION, NORM_NONCACHE);
     Xil_SetTlbAttributes(ACE_MMU_RING_SECTION, NORM_NONCACHE);
 
+    if (capture_stop_and_reset(ACE_REG_CFG_ENABLE, ACE_REG_CFG_RESET_PULSE)) return -1;
+
     /* (2) Zero producer-ptr slot. */
     REG_WRITE(ACE_PRODUCER_PTR_ADDR, 0U);
 
@@ -121,18 +124,13 @@ int apple_cycle_egress_init(void)
 
     /* (5) Program egress config with cfg_enable=0 to gate writes during
      *     setup. */
-    REG_WRITE(ACE_REG_CFG_ENABLE,         0U);
     REG_WRITE(ACE_REG_CFG_RING_BASE,      ACE_RING_BASE);
     REG_WRITE(ACE_REG_CFG_RING_SIZE_LOG2, ACE_RING_SIZE_LOG2);
     REG_WRITE(ACE_REG_CFG_PRODUCER_ADDR,  ACE_PRODUCER_PTR_ADDR);
     REG_WRITE(ACE_REG_CFG_CONSUMER_PTR,   0U);
 
-    /* (6) Strobe internal egress reset. Diagnostic counters remain cumulative. */
-    REG_WRITE(ACE_REG_CFG_RESET_PULSE, 1U);
-
-    /* (7) Initialise PS-side state. Producer slot is 0 -> empty ring. */
-    s_consumer_ptr  = 0U;
-    /* (8) Enable. From here on the FPGA may write records. */
+    s_consumer_ptr = 0U;
+    __asm__ volatile ("dsb sy" ::: "memory");
     REG_WRITE(ACE_REG_CFG_ENABLE, 1U);
 
     uart_puts(UART0_BASE,

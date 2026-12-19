@@ -4835,7 +4835,9 @@ static void config_menu_load_settings(config_menu_t *menu)
     }
 
     fr = f_read(&file, buffer, sizeof(buffer) - 1U, &bytes_read);
-    (void)f_close(&file);
+    if (fr == FR_OK && (bytes_read != f_size(&file) || memchr(buffer, '\0', bytes_read)))
+        fr = FR_DISK_ERR;
+    if (f_close(&file) != FR_OK && fr == FR_OK) fr = FR_DISK_ERR;
     if (fr != FR_OK) {
         menu->settings_loaded = 0U;
         menu->session_only = 1U;
@@ -5218,7 +5220,9 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
     }
 
     fr = f_read(&file, buffer, sizeof(buffer) - 1U, &bytes_read);
-    (void)f_close(&file);
+    if (fr == FR_OK && (bytes_read != f_size(&file) || memchr(buffer, '\0', bytes_read)))
+        fr = FR_DISK_ERR;
+    if (f_close(&file) != FR_OK && fr == FR_OK) fr = FR_DISK_ERR;
     if (fr != FR_OK) {
         menu->settings_loaded = 0U;
         menu->session_only = 1U;
@@ -7521,6 +7525,27 @@ static void config_menu_browser_sort(config_menu_t *menu)
     }
 }
 
+/* Accept only canonical FatFs components. Trailing spaces and dots
+ * otherwise give one directory several spellings. */
+uint8_t config_menu_printout_path(const char *path, uint8_t file)
+{
+    if (!path || strlen(path) >= CONFIG_MENU_PATH_LEN || strchr(path, '\\')) return 0U;
+    for (const char *root = PRINTER_SERVICE_DIR; *root; ++root, ++path) {
+        if (config_menu_ascii_lower(*path) != config_menu_ascii_lower(*root)) return 0U;
+    }
+    if (!*path) return !file;
+    while (*path) {
+        if (*path++ != '/') return 0U;
+        const char *part = path;
+        while (*path && *path != '/') {
+            if ((unsigned char)*path < 32 || *path == ':') return 0U;
+            ++path;
+        }
+        if (path == part || path[-1] == ' ' || path[-1] == '.') return 0U;
+    }
+    return 1U;
+}
+
 static FRESULT config_menu_browser_refresh(config_menu_t *menu)
 {
     DIR dir;
@@ -7532,6 +7557,8 @@ static FRESULT config_menu_browser_refresh(config_menu_t *menu)
     }
 
     menu->browser_count = 0U;
+    if (menu->browser_target == CONFIG_BROWSER_TARGET_PRINTOUT &&
+        !config_menu_printout_path(menu->browser_dir, 0U)) return FR_INVALID_OBJECT;
     /* The printout browser is jailed to its directory: its root shows
      * [CLOSE] instead of [..], and it has no [EMPTY] selection row. */
     if (config_menu_path_is_root(menu->browser_dir) != 0U ||
@@ -7803,6 +7830,8 @@ static void config_menu_browser_set_dir(config_menu_t *menu, const char *dir)
     if (menu == NULL) {
         return;
     }
+    if (menu->browser_target == CONFIG_BROWSER_TARGET_PRINTOUT &&
+        !config_menu_printout_path(dir, 0U)) return;
     config_menu_text_reader_close();
     config_menu_copy_text(menu->browser_dir, sizeof(menu->browser_dir),
                           (dir != NULL && dir[0] != '\0') ? dir : "0:/");
@@ -7861,7 +7890,9 @@ static void config_menu_open_browser(config_menu_t *menu, uint8_t target)
     /* Reopen where this feature was last used, if that directory is still
      * reachable; otherwise fall back to the feature default, then to the
      * card root (an unreachable remembered path reverts to top level). */
-    if (config_menu_dir_accessible(menu->browser_last_dir[cat]) != 0U) {
+    if ((target != CONFIG_BROWSER_TARGET_PRINTOUT ||
+         config_menu_printout_path(menu->browser_last_dir[cat], 0U)) &&
+        config_menu_dir_accessible(menu->browser_last_dir[cat]) != 0U) {
         config_menu_copy_text(menu->browser_dir, sizeof(menu->browser_dir),
                               menu->browser_last_dir[cat]);
     } else {
@@ -7869,6 +7900,11 @@ static void config_menu_open_browser(config_menu_t *menu, uint8_t target)
                                         menu->browser_dir,
                                         sizeof(menu->browser_dir));
         if (config_menu_dir_accessible(menu->browser_dir) == 0U) {
+            if (target == CONFIG_BROWSER_TARGET_PRINTOUT) {
+                config_menu_browser_close(menu);
+                config_menu_set_status(menu, 1U, "PRINTOUT DIRECTORY NOT AVAILABLE");
+                return;
+            }
             config_menu_copy_text(menu->browser_dir,
                                   sizeof(menu->browser_dir), "0:/");
         }
@@ -8646,10 +8682,6 @@ static void config_menu_activate_item(config_menu_t *menu)
         if (menu->item_focus == CONFIG_PRINTING_ITEM_ENABLE) {
             config_menu_printing_toggle_ssc(menu);
         } else if (menu->item_focus == CONFIG_PRINTING_ITEM_BROWSE) {
-            /* Make the jail root reachable before the browser opens. */
-            if (config_menu_mount_sd() == FR_OK) {
-                (void)f_mkdir(PRINTER_SERVICE_DIR);
-            }
             config_menu_open_browser(menu, CONFIG_BROWSER_TARGET_PRINTOUT);
         }
         break;

@@ -130,7 +130,7 @@ static uint8_t printout_action_set_target(config_menu_t *menu,
                                           const char *name,
                                           const char *path)
 {
-    if (menu == NULL || name == NULL || path == NULL) {
+    if (menu == NULL || name == NULL || !config_menu_printout_path(path, 1U)) {
         return 0U;
     }
     (void)snprintf(menu->printout_action_name,
@@ -236,7 +236,8 @@ static void printout_delete_commit(config_menu_t *menu)
     char text[CONFIG_MENU_STATUS_LEN];
 
     menu->printout_delete_confirm_active = 0U;
-    fr = config_menu_mount_sd();
+    fr = config_menu_printout_path(menu->printout_action_path, 1U) ?
+        config_menu_mount_sd() : FR_INVALID_NAME;
     if (fr == FR_OK) {
         fr = f_unlink(menu->printout_action_path);
     }
@@ -298,6 +299,11 @@ static void printout_rename_commit(config_menu_t *menu)
         return;
     }
 
+    if (!config_menu_printout_path(menu->printout_action_path, 1U) ||
+        !config_menu_printout_path(new_path, 1U)) {
+        config_menu_set_status(menu, 1U, "INVALID PRINTOUT PATH");
+        return;
+    }
     if (strcasecmp(new_path, menu->printout_action_path) == 0) {
         printout_editor_close(menu);
         return;

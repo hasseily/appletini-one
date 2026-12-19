@@ -250,6 +250,7 @@ typedef struct { int unused; } FIL;
 #define CONFIG_DEFAULT_VTW_TURBO_ENABLED 0
 #define config_menu_slot2_reset(menu) ((void)(menu))
 static const char *cfg_contents;
+#define f_size(file) strlen(cfg_contents)
 static int cfg_read_result;
 static unsigned cfg_saves, cfg_saved_multiplier;
 static FRESULT config_menu_open_cfg(FIL *file, unsigned flags)

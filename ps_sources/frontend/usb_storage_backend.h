@@ -42,6 +42,9 @@ typedef struct {
 
 const char *usb_storage_backend_name(void);
 s32 usb_storage_init(void);
+s32 usb_storage_begin_share(void);
+int usb_storage_end_share(void);
+s32 usb_storage_sync(void);
 int usb_storage_medium_ready(void);
 s32 usb_storage_try_reinit(void);
 u32 usb_storage_block_count(void);

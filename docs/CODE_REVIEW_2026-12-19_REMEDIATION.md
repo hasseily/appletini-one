@@ -88,6 +88,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C3-11, V1 | Local applications share one FatFs registration. FTP and USB suspend it. Blocked raw trace saves during a share. The BSP FatFs harness kept a download and SmartPort image writable after a missing thumbnail on FAT and exFAT. Screenshot, printer, HTTP setup, download and online update tests passed. |
 | C7-1 | Removed menu, profile, text reader and screenshot resets after local I/O. Real card arrival and return from sharing still reopen media. Config ownership, browser, profile, text, menu, boot reset and HTTP media handoff checks passed. |
 | C2-4, C3-4 | Service the mailbox and vTW while sharing. A split write to SD across handoff returns offline after consuming its payload. RAM32 retains its prefix. The media harness checked both preflight states. Boot reset, service, FTP and native syntax checks passed. Full guest exchanges remain to verify. |
+| C3-14, C7-4 | Pinned the shared driver CID and volume mapping per share. Deferred global saves and suppressed local arrival refresh. The host rejected a clone, a serial change and a moved partition. Handover, FTP, profiles, download, screenshot and SDD tests passed. ARM syntax checked both generated driver patches on copies. Real removal and DHCP during a share still need a board check. |
 
 ## Recovery rules
 

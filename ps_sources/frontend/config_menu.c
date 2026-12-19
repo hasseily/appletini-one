@@ -4090,6 +4090,14 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
     if (menu == NULL || path == NULL || path[0] == '\0') {
         return 0U;
     }
+    if (menu->usb0_sd_remote_active || menu->ethernet_ftp_sd_remote_active ||
+        !sd_volume_local()) {
+        if (global_cfg) {
+            menu->sd_save_deferred = 1U;
+            menu->session_only = 1U;
+        }
+        return 0U;
+    }
 
     config_menu_format_mac(menu->ethernet_config.mac,
                            ethernet_mac,
@@ -5741,6 +5749,17 @@ void config_menu_set_sdd_stream(config_menu_t *menu, uint8_t enable)
                                "SDD STREAM OFF - USB0 DETACHED");
 }
 
+static int config_menu_finish_sd_save(config_menu_t *menu)
+{
+    if (!menu->sd_save_deferred) return 1;
+    menu->sd_save_deferred = 0U;
+    if (!menu->sd_share_verified) {
+        config_menu_set_status(menu, 1U, "SD CARD NOT VERIFIED. SETTINGS IN RAM ONLY");
+        return 0;
+    }
+    return config_menu_save_settings_to_path(menu, APPLETINI_CFG_PATH, NULL);
+}
+
 static void config_menu_close_usb0_sd_remote(config_menu_t *menu,
                                              const char *status)
 {
@@ -5751,6 +5770,7 @@ static void config_menu_close_usb0_sd_remote(config_menu_t *menu,
         menu->platform.set_usb0_sd_remote_mount(menu->platform.ctx, 0U);
     }
     menu->usb0_sd_remote_active = 0U;
+    if (!config_menu_finish_sd_save(menu)) return;
     config_menu_set_status(menu,
                            0U,
                            (status != NULL) ?
@@ -5787,6 +5807,7 @@ static void config_menu_start_usb0_sd_remote(config_menu_t *menu)
         config_menu_set_status(menu, 1U, "USB0 SD REMOTE MOUNT UNAVAILABLE");
         return;
     }
+    menu->sd_share_verified = 0U;
     menu->usb0_sd_remote_active = 1U;
     menu->platform.set_usb0_sd_remote_mount(menu->platform.ctx, 1U);
     config_menu_set_status(menu, 1U, "SD CARD REMOTE MOUNTING - ENTER/ESC EXITS");
@@ -5813,6 +5834,7 @@ static void config_menu_close_ethernet_ftp_sd_remote(config_menu_t *menu,
                                                         sizeof(detail));
     }
     menu->ethernet_ftp_sd_remote_active = 0U;
+    if (!config_menu_finish_sd_save(menu)) return;
     config_menu_set_status(menu,
                            0U,
                            status != NULL ? status : "SD CARD FTP SHARING STOPPED");
@@ -5843,6 +5865,7 @@ void config_menu_start_ethernet_ftp_sd_remote(config_menu_t *menu)
         return;
     }
     detail[0] = '\0';
+    menu->sd_share_verified = 0U;
     if (menu->platform.set_ethernet_ftp_sd_remote(menu->platform.ctx,
                                                   1U,
                                                   detail,

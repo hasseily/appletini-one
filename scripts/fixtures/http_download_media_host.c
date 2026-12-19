@@ -9,7 +9,12 @@
 #define CARD_CTRL_SLOT_ETHERNET 3U
 #define CARD_CTRL_SLOT_DISK2 6U
 #define SMARTPORT_SERVICE_ALL_DEVICES 255U
-typedef struct { uint8_t usb, ftp; } config_menu_t;
+typedef struct { uint8_t sd_share_verified; } config_menu_t;
+static config_menu_t menu, *g_config_menu_state = &menu;
+static void control_restore_shared_sd(void);
+static int same_card = 1;
+static int usb_storage_begin_share(void) { return 0; }
+static int usb_storage_end_share(void) { return same_card; }
 static uint8_t g_usb0_sd_handover_pending;
 static uint8_t g_shared_sd_active;
 static uint32_t g_card_slot_enable_mask, g_shared_sd_saved_slot_mask;
@@ -114,6 +119,7 @@ int main(void)
     sd_bytes[0] = 2;
     sd_bytes[1] = 7;
     control_set_usb0_sd_remote_mount(NULL,0);
+    assert(menu.sd_share_verified);
     assert(!busy && disconnects==1 && cached_bytes[0]==2 && probes[0]==1 && probes[1]==1 && g_card_slot_enable_mask==0xff);
 
     assert(g_devices[0].cached == 7 && g_devices[1].cached == 55);
@@ -135,7 +141,9 @@ int main(void)
     g_vtw_write_preflight.active = 1;
     g_vtw_write_preflight.interrupted = 0;
     g_vtw_write_preflight.prefix[1] = 0xf0;
+    same_card = 0;
     control_set_ethernet_ftp_sd_remote(NULL,0,detail,sizeof detail);
+    assert(!menu.sd_share_verified);
     assert(g_vtw_write_preflight.active && !g_vtw_write_preflight.interrupted);
     assert(probes[0]==2 && probes[1]==2 && cached_bytes[0]==-1 && !g_shared_sd_active && g_card_slot_enable_mask==0xff);
     assert(cached_bytes[1] == 8 && g_devices[0].cached == 8 && g_devices[1].cached == 55);

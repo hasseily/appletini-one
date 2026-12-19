@@ -1647,6 +1647,8 @@ static void control_set_sdd_stream_enabled(void *ctx, uint8_t enable)
     }
 }
 
+static void control_restore_shared_sd(void);
+
 static int control_suspend_shared_sd(uint32_t suppressed_slots)
 {
     g_shared_sd_saved_slot_mask = g_card_slot_enable_mask;
@@ -1659,6 +1661,10 @@ static int control_suspend_shared_sd(uint32_t suppressed_slots)
     }
     smartport_service_suspend_sd();
     g_shared_sd_active = 1U;
+    if (usb_storage_begin_share() != 0) {
+        control_restore_shared_sd();
+        return -1;
+    }
     return 0;
 }
 
@@ -1667,6 +1673,7 @@ static void control_restore_shared_sd(void)
     if (g_shared_sd_active == 0U) {
         return;
     }
+    const int same_card = usb_storage_end_share();
     /* Disk II opens its paths on the volume registered by SmartPort. */
     const int smartport_rc = smartport_service_resume_sd();
     const int disk2_rc = disk2_service_resume_sd();
@@ -1675,6 +1682,9 @@ static void control_restore_shared_sd(void)
     }
     card_control_write_slot_mask(g_shared_sd_saved_slot_mask);
     g_shared_sd_active = 0U;
+    if (g_config_menu_state != NULL) {
+        g_config_menu_state->sd_share_verified = same_card && !smartport_rc && !disk2_rc;
+    }
 }
 
 static void control_set_usb0_sd_remote_mount(void *ctx, uint8_t enable)
@@ -2995,7 +3005,8 @@ static void ui_poll_sd_media_arrival(config_menu_t *menu)
     const uint8_t ready = (usb_storage_medium_ready() != 0) ? 1U : 0U;
     int rc;
 
-    if (ready == last_ready) {
+    if (g_shared_sd_active || g_usb0_sd_handover_pending || menu->usb0_sd_remote_active ||
+        menu->ethernet_ftp_sd_remote_active || ready == last_ready) {
         return;
     }
     if (ready != 0U && (http_download_active()

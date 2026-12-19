@@ -89,3 +89,28 @@ uint32_t crc32_finish(uint32_t crc)
 {
     return crc ^ 0xFFFFFFFFU;
 }
+
+/* Multiply by a power of x in the reflected CRC-32 representation.
+ * Bit 31 is x^0, and a right shift advances one bit. */
+static uint32_t crc32_product(uint32_t a, uint32_t b)
+{
+    uint32_t product = 0;
+    for (; a; a <<= 1) {
+        if (a & 0x80000000U) product ^= b;
+        b = (b >> 1) ^ ((b & 1U) ? 0xEDB88320U : 0U);
+    }
+    return product;
+}
+
+uint32_t crc32_replace(uint32_t crc, const void *before, const void *after,
+                       size_t length, uint32_t trailing)
+{
+    uint32_t delta = crc32_update(0, before, length) ^ crc32_update(0, after, length);
+    uint32_t power = 1U << 23; /* x^8 */
+    while (trailing) {
+        if (trailing & 1U) delta = crc32_product(power, delta);
+        trailing >>= 1;
+        power = crc32_product(power, power);
+    }
+    return crc ^ delta;
+}

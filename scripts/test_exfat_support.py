@@ -81,7 +81,7 @@ def main() -> int:
             "Disk II must not narrow f_size directly")
     require("file_size > (FSIZE_t)UINT32_MAX" in smartport,
             "SmartPort must reject files above its 32-bit size limit")
-    require("file_size > (FSIZE_t)SIZE_MAX" in profiles,
+    require("file_size > (FSIZE_t)MENU_PNG_MAX_BYTES" in profiles,
             "profile loads must reject files too large for size_t")
     require('"213 %llu\\r\\n"' in ftp and "%10llu" in ftp,
             "FTP must format FatFs sizes without 32-bit truncation")

@@ -12,7 +12,7 @@
 #define LODEPNG_NO_COMPILE_ENCODER
 #define LODEPNG_NO_COMPILE_DISK
 
-#include "../lib/lodepng.h"
+#include "menu_png.h"
 
 static void set_error(char *errbuf, size_t errbuf_size, const char *fmt, ...)
 {
@@ -64,7 +64,7 @@ static int read_file_from_sd(const char *path,
         set_error(errbuf, errbuf_size, "PNG file is empty: %s", path);
         return -1;
     }
-    if (file_size > (FSIZE_t)SIZE_MAX) {
+    if (file_size > (FSIZE_t)MENU_PNG_MAX_BYTES) {
         (void)f_close(&file);
         set_error(errbuf, errbuf_size, "PNG file is too large: %s", path);
         return -1;
@@ -134,7 +134,7 @@ int bezel_loader_decode_png_rgb565(const unsigned char *png_data,
     *out_w = 0U;
     *out_h = 0U;
 
-    error = lodepng_decode32(&rgba, &w, &h, png_data, png_size);
+    error = menu_png_decode(&rgba, &w, &h, png_data, png_size, 1920U, 1080U);
     if (error != 0U) {
         set_error(errbuf, errbuf_size, "PNG decode failed for %s: %s",
                   label, lodepng_error_text(error));

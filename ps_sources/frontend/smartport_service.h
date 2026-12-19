@@ -14,10 +14,11 @@ int smartport_service_init(uint32_t uart_base);
 #define SMARTPORT_SERVICE_DEVICE_COUNT 8U
 #define SMARTPORT_SERVICE_ALL_DEVICES  0xFFU
 #define SMARTPORT_SERVICE_ERR_DUPLICATE_PATH (-3)
+#define SMARTPORT_SERVICE_ERR_NO_UNIT (-4)
 
 /* Select the SD-card image used by a SmartPort unit. Device numbers are SmartPort units 1..8,
  * matching the Apple-visible SP1..SP8 numbering.
- * An empty path clears the image for that unit. A duplicate path returns
+ * An empty path clears the SD image and leaves RAM32 alone. A duplicate path returns
  * SMARTPORT_SERVICE_ERR_DUPLICATE_PATH.
  * The path must be a FatFS path such as
  * "0:/DISK1.hdv", "0:/DISK1.2mg", or "0:/DISK1.2img". Call

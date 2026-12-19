@@ -3128,10 +3128,16 @@ static void config_menu_apply_smartport_paths(config_menu_t *menu)
     if (menu == NULL || menu->platform.set_smartport_image_path == NULL) {
         return;
     }
-    for (uint8_t device = 1U; device <= SMARTPORT_DEVICE_COUNT; ++device) {
-        (void)menu->platform.set_smartport_image_path(menu->platform.ctx,
-                                                      device,
-                                                      "");
+    /* Release only changed paths first, so two images can trade slots. */
+    if (menu->platform.get_smartport_image_path != NULL) {
+        for (uint8_t device = 1U; device <= SMARTPORT_DEVICE_COUNT; ++device) {
+            const uint8_t i = device - 1U;
+            const char *old = menu->platform.get_smartport_image_path(device);
+            if (old && old[0] && (!menu->smartport_slots[i] ||
+                strcmp(old, menu->smartport_disk_paths[i]) != 0)) {
+                (void)menu->platform.set_smartport_image_path(menu->platform.ctx, device, "");
+            }
+        }
     }
     for (uint8_t device = 1U; device <= SMARTPORT_DEVICE_COUNT; ++device) {
         const uint8_t index = (uint8_t)(device - 1U);
@@ -8295,7 +8301,7 @@ static void config_menu_activate_item(config_menu_t *menu)
                 menu->sp_ramdisk_enabled ? 0U : 1U;
             config_menu_set_status(menu, 0U, menu->sp_ramdisk_enabled
                 ? "RAM32 32MB RAM DISK ON (VOLATILE)"
-                : "RAM DISK OFF - CONTENTS DROPPED");
+                : "RAM DISK OFF - CONTENTS KEPT UNTIL REBOOT");
             config_menu_save_settings(menu);
             break;
         }

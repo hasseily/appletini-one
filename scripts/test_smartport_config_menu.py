@@ -111,10 +111,6 @@ def test_menu_applies_all_smartport_paths() -> None:
 
     require("for (uint8_t device = 1U; device <= SMARTPORT_DEVICE_COUNT; ++device)" in source,
             "runtime apply must iterate SmartPort devices 1..8")
-    require("menu->platform.set_smartport_image_path(menu->platform.ctx,\n"
-            "                                                      device,\n"
-            "                                                      \"\")" in source,
-            "runtime apply must clear stale SmartPort paths before publishing enabled devices")
     require("if (menu->smartport_slots[index] != 0U &&\n"
             "            config_menu_smartport_path_used_before(\n"
             "                menu,\n"

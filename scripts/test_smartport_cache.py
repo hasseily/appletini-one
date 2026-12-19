@@ -20,13 +20,13 @@ def cache_source() -> str:
     header = SERVICE.with_suffix(".h").read_text(encoding="utf-8")
 
     def function(name):
-        definitions = list(re.finditer(r"^static \w+ " + name + r"\(", source, re.M))
+        definitions = list(re.finditer(r"^(?:static )?\w+ " + name + r"\(", source, re.M))
         start = definitions[-1].start()
         return source[start:source.index("\n}", start) + 2]
 
     constants = re.findall(
-        r"^#define (?:SP_(?:BLOCK_SIZE|RAMDISK_BASE|CACHE_DDR_BASE|CACHE_BLOCK_COUNT|"
-        r"MAX_DEVICES|IMAGE_PATH_MAX|2MG_\w+)|SMARTPORT_SERVICE_ALL_DEVICES)\s+[^\n]+",
+        r"^#define (?:SP_(?:BLOCK_SIZE|RAMDISK_\w+|CACHE_DDR_BASE|CACHE_BLOCK_COUNT|"
+        r"MAX_DEVICES|IMAGE_PATH_MAX|2MG_\w+)|SMARTPORT_SERVICE_ALL_DEVICES|SMARTPORT_SERVICE_ERR_\w+)\s+[^\n]+",
         source + "\n" + header, re.M)
     return "\n".join([
         *constants,
@@ -53,6 +53,14 @@ def cache_source() -> str:
         function("sp_read_command_block"),
         function("sp_sync_overwrite"),
         function("sp_write_block_to_image"),
+        "#ifdef TEST_RAM32",
+        source[source.index("static uint8_t ascii_lower"):source.index("static uint32_t le32_load")],
+        *[function(name) for name in (
+            "service_device_to_index", "sp_image_path_duplicate", "close_device",
+            "load_device", "load_all_devices", "sp_ramdisk_bitmap_mark_used",
+            "sp_ramdisk_format", "sp_ramdisk_refresh", "smartport_service_set_image_path",
+            "smartport_service_reset_media")],
+        "#endif",
     ])
 
 

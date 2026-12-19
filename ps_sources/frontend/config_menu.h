@@ -202,6 +202,7 @@ typedef struct {
     void (*set_mouse_source)(void *ctx, const usb_controller_identity_t *source);
     void (*set_disk2_sound_volume)(void *ctx, uint8_t volume);
     void (*play_disk2_sound_event)(void *ctx, uint8_t event);
+    const char *(*get_smartport_image_path)(uint8_t device);
     int (*set_smartport_image_path)(void *ctx, uint8_t device, const char *path);
     int (*reset_smartport_media)(void *ctx, uint8_t device);
     int (*set_disk2_image_path)(void *ctx, uint8_t drive, const char *path);

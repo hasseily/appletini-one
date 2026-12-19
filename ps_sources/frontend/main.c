@@ -57,6 +57,8 @@
 #include "http_entropy.h"
 #include "http_download.h"
 #include "online_update_service.h"
+#include "online_update_bundle.h"
+#include "sd_volume.h"
 #include "cogs_service.h"
 #include "net_service.h"
 #include "http_bench.h"
@@ -4932,6 +4934,9 @@ int main(void)
     online_update_init(APPLETINI_FIRMWARE_IMAGE_VERSION_SHORT, g_installed_golden_version);
     {
         char installed_m[ONLINE_UPDATE_VERSION_BYTES];
+        if (sd_volume_local() &&
+            update_bundle_recover(mb_platform_flash(), board_revision_current() == BOARD_REV_B1))
+            uart_puts(UART0_BASE, "Multitini bundle recovery incomplete. Check SD backups.\r\n");
         if (mb_platform_multitini_version(installed_m, sizeof installed_m) == MB_OK)
             online_update_enable_multitini(installed_m, board_revision_current() == BOARD_REV_B1);
     }

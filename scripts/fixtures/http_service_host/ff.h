@@ -11,6 +11,7 @@ typedef struct { int unused; } FATFS;
 #define FR_OK 0
 #define FR_DISK_ERR 1
 #define FR_NO_FILE 4
+#define FR_NO_PATH 5
 #define FR_DENIED 7
 #define FR_EXIST 8
 #define FR_INVALID_OBJECT 9

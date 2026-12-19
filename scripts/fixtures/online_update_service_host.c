@@ -1,5 +1,7 @@
-/* Production updater with deterministic HTTP/FatFs adapters. No flash adapter
- * exists in this executable: every state, including READY, is SD-only. */
+/* Production SD updater with modeled HTTP/FatFs. Only the test of a
+ * subsequent Golden boot installs the image into a memory buffer. */
+#include <setjmp.h>
+#include "online_update_bundle.h"
 #include "online_update_service.h"
 #include "http_service.h"
 #include "ff.h"
@@ -15,6 +17,7 @@ static input_t documents[5];
 #define SLOTS 320U
 static struct { char path[200]; unsigned char *data; size_t size; int used,open,dir; } fs[SLOTS];
 static int multi, rename_injected;
+static jmp_buf power_cut;
 static unsigned handles,creates,renames,unlinks,writes,reads,starts,releases,cancels,polls;
 static int readonly_sd,write_error,short_write,sync_error,close_error,read_error,rename_error,unlink_error,rename_race;
 static unsigned byte_limit,fail_after;
@@ -70,10 +73,10 @@ FRESULT f_open(FIL *file,const char *path,int mode)
     int slot=find(path);
     if (mode&FA_WRITE) {
         assert((mode&FA_CREATE_NEW)&&!(mode&FA_CREATE_ALWAYS));
-        assert(strstr(path,".part")!=NULL);
+        assert(strstr(path,".part")!=NULL || (multi && same(path,"0:/MTU1.STG")));
         if(readonly_sd)return FR_WRITE_PROTECTED;
         if(slot>=0)return FR_EXIST;
-        slot=make(path,NULL,0);++creates;
+        slot=make(path,NULL,0);if(strstr(path,".part"))++creates;
     } else if(slot<0)return FR_NO_FILE;
     assert(!fs[slot].open);++fs[slot].open;++handles;
     file->slot=slot;file->position=0;file->size=fs[slot].size;file->mode=mode;return FR_OK;
@@ -109,7 +112,7 @@ FRESULT f_sync(FIL *file)
 FRESULT f_unlink(const char *path)
 {
     ++unlinks;
-    assert(strstr(path,".part")!=NULL || (multi && strstr(path,".bak")));
+    assert(strstr(path,".part")!=NULL || (multi && (strstr(path,".bak") || strstr(path,"MTU1."))));
     if(unlink_error)return FR_DISK_ERR;
     int slot=find(path);if(slot<0)return FR_NO_FILE;assert(!fs[slot].open);
     free(fs[slot].data);memset(&fs[slot],0,sizeof fs[slot]);return FR_OK;
@@ -124,7 +127,13 @@ FRESULT f_rename(const char *old,const char *next)
     if(rename_error)return FR_DISK_ERR;
     if(rename_race&&find(next)<0) { make(next,"RACE",4);rename_race=0;return FR_EXIST; }
     if(find(next)>=0)return FR_EXIST;
-    strcpy(fs[slot].path,next);++renames;return FR_OK;
+    if(is("multi-cut-stage") && same(next,"0:/MTU1.PUB")) longjmp(power_cut,1);
+    strcpy(fs[slot].path,next);++renames;
+    if ((is("multi-cut-member") && same(next,"0:/multitini/cores/amiga/core.cfg") && strstr(old,".part")) ||
+        (is("multi-cut-final") && same(next,"0:/MTU1.FIN")) ||
+        ((is("multi-cut-ready") || is("multi-cut-golden")) && same(next,"0:/FIRMWARE-MULTITINI.BIN")))
+        longjmp(power_cut,1);
+    return FR_OK;
 }
 FRESULT f_mkdir(const char *path) {
     assert(multi && !strncmp(path,"0:/multitini",12));
@@ -314,6 +323,13 @@ static int installed_read(void *ctx,uint32_t offset,void *dst,uint32_t length)
     return 0;
 }
 
+static int memory_read(void *ctx, uint32_t offset, void *dst, uint32_t n)
+{ memcpy(dst, (uint8_t *)ctx + offset, n); return 0; }
+static int memory_program(void *ctx, uint32_t offset, const void *src, uint32_t n)
+{ memcpy((uint8_t *)ctx + offset, src, n); return 0; }
+static int memory_erase(void *ctx, uint32_t offset, uint32_t n)
+{ memset((uint8_t *)ctx + offset, 0xff, n); return 0; }
+
 static int check_multitini(char **argv)
 {
     const char *cfg="0:/multitini/cores/amiga/core.cfg";
@@ -324,7 +340,8 @@ static int check_multitini(char **argv)
     load(&documents[0],argv[2]);load(&documents[2],argv[3]);
     load(&documents[3],argv[4]);load(&documents[4],argv[5]);
     make(cfg,"old",3);make(media,"my disk",7);make(rom,"my rom",6);
-    make(fw,"old-fw",6);make("0:/user.po","keep",4);
+    if (is("multi-pending")) make(fw,"old-fw",6);
+    make("0:/user.po","keep",4);
     online_update_init("F1.3.3","B2.0.5");
     online_update_enable_multitini(is("multi-current")?"M0.9.1":
         is("multi-newer")?"M0.9.2dev1":is("multi-first")?"":"M0.9.1dev1",
@@ -344,6 +361,34 @@ static int check_multitini(char **argv)
     if(is("multi-part")) make("0:/MTU0000.part","foreign",7);
     if(is("multi-short")) short_write=1;
     if(is("multi-read")) read_error=1;
+    const char *ok = "0:/FIRMWARE-MULTITINI.OK";
+    if (is("multi-cut-member") || is("multi-cut-final") || is("multi-cut-stage"))
+        make(ok,"stale",5);
+    if (setjmp(power_cut)) {
+        assert(!handles);
+        if (is("multi-cut-golden")) {
+            int slot = find(fw);
+            mb_reader_t reader = { fs[slot].data, memory_read, (uint32_t)fs[slot].size };
+            mb_flash_t nor = { malloc(MB_FLASH_SIZE), memory_read, memory_erase,
+                               memory_program, MB_FLASH_SIZE };
+            mb_image_t installed;
+            memset(nor.context, 0xff, MB_FLASH_SIZE);
+            assert(!f_rename(fw,ok));
+            assert(update_bundle_recover(&nor,0) && find("0:/MTU0000.bak") >= 0);
+            assert(mb_install(&nor,&reader,&installed)==MB_OK);
+            assert(!update_bundle_recover(&nor,0));
+            free(nor.context);
+        } else assert(!update_bundle_recover(NULL,0));
+        assert(!update_bundle_recover(NULL,0));
+        int published = is("multi-cut-golden") || is("multi-cut-ready");
+        expect_old(cfg,published?"new":"old");
+        if (!published) expect_old(ok,"stale");
+        expect_old(media,"my disk");
+        assert((find(fw)>=0) == is("multi-cut-ready"));
+        assert(find("0:/MTU0000.bak")<0 && find("0:/MTU0000.part")<0);
+        printf("PASS %s repeat recovery\n", scenario);
+        return 0;
+    }
     assert(!online_update_start(ONLINE_UPDATE_MULTITINI));
     while(online_update_active() && polls<30000U) {
         step(1,0);
@@ -378,7 +423,9 @@ static int check_multitini(char **argv)
         if(is("multi-conflict"))expect_old("0:/FIRMWARE.BIN","foreign");
         if(is("multi-part"))expect_old("0:/MTU0000.part","foreign");
         if(is("multi-digest"))assert(!creates&&s.result==ONLINE_UPDATE_E_DIGEST);
-        expect_old(fw,"old-fw");expect_old(cfg,"old");
+        if (is("multi-pending")) expect_old(fw,"old-fw");
+        else assert(find(fw)<0);
+        expect_old(cfg,"old");
         assert(find("0:/multitini/cores/amiga/core.bin")==-1);
         assert(!*online_update_ready_path());
         printf("PASS %s rc=%d original files intact\n",scenario,s.result);

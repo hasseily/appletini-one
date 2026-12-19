@@ -1016,6 +1016,10 @@ module vtw_core_top (
      * tracker the still-high valid would re-latch and double-execute the
      * I/O access. Gate valid off from handshake until response. */
     logic        req_inflight_q;
+    // The mux can change owners while the physical cycle is in flight.
+    typedef enum logic [1:0] {BUS_NONE, BUS_CPU, BUS_ARM, BUS_VIDEO} bus_owner_t;
+    bus_owner_t req_owner_q;
+    wire cpu_reply = eng_resp_valid && req_owner_q == BUS_CPU;
     wire         eng_req_valid_raw;
 
     assign arm_owns_bus      = !core_run;
@@ -1162,27 +1166,16 @@ module vtw_core_top (
     end
 
     always_ff @(posedge clk) begin
-        if (!rstn) begin
+        if (!rstn || !ab_read.res || eng_resp_valid) begin
             req_inflight_q <= 1'b0;
-        end
-        else begin
-            if (eng_req_valid && eng_req_ready) begin
-                req_inflight_q <= 1'b1;
-            end
-            if (eng_resp_valid) begin
-                req_inflight_q <= 1'b0;
-            end
-            /* Apple RES# transaction boundary (matches the engine dropping
-             * its pending request on reset): without this, a request
-             * interrupted by a bouncing reset release could leave the
-             * tracker set -- or worse, its late response could pair with
-             * the first post-reset request and hand the //e firmware
-             * another cycle's data (a poisoned BIT $C015 there latches
-             * INTCXROM on machine-wide via the trampoline's faithful
-             * state preservation). */
-            if (!ab_read.res) begin
-                req_inflight_q <= 1'b0;
-            end
+            req_owner_q <= BUS_NONE;
+        end else if (eng_req_valid && eng_req_ready) begin
+            req_inflight_q <= 1'b1;
+            req_owner_q <= video_sync_active ? BUS_VIDEO : arm_owns_bus ? BUS_ARM : BUS_CPU;
+        end else if ((!core_res_n && req_owner_q == BUS_CPU) ||
+                     (!enable && req_owner_q == BUS_ARM)) begin
+            // Drain an abandoned request without replying to a new session.
+            req_owner_q <= BUS_NONE;
         end
     end
 
@@ -1204,7 +1197,7 @@ module vtw_core_top (
                 arm_rw_q      <= arm_req_rw;
                 arm_wdata_q   <= arm_req_wdata;
             end
-            if (arm_owns_bus && arm_pending_q && eng_resp_valid && !video_sync_active) begin
+            if (arm_pending_q && eng_resp_valid && req_owner_q == BUS_ARM) begin
                 arm_pending_q    <= 1'b0;
                 arm_rdata_q      <= eng_resp_rdata;
                 arm_resp_valid_q <= 1'b1;
@@ -2084,7 +2077,7 @@ module vtw_core_top (
         .sync_req_valid(video_sync_req_valid), .sync_req_addr(video_sync_req_addr),
         .sync_req_rw(video_sync_req_rw), .sync_req_wdata(video_sync_req_wdata),
         .sync_req_ready(video_sync_req_ready),
-        .sync_resp_valid(eng_resp_valid && video_sync_active)
+        .sync_resp_valid(eng_resp_valid && req_owner_q == BUS_VIDEO)
     );
     assign video_mirror_ready = !eng_post_full && engine_enable;
     vtw_video_coalescer video_coalescer_i (
@@ -2298,7 +2291,7 @@ module vtw_core_top (
                     end
                 end
             end
-            if (xstate_q == X_BUS && eng_resp_valid && !video_sync_active &&
+            if (xstate_q == X_BUS && cpu_reply &&
                 keyboard_read && eng_resp_rdata[7]) begin
                 physical_key_q <= 1'b1;
                 physical_lower_q <= physical_lower;
@@ -3029,7 +3022,7 @@ module vtw_core_top (
                 end
 
                 X_BUS: begin
-                    if (eng_resp_valid && !video_sync_active) begin
+                    if (cpu_reply) begin
                         /* Fully floating $C030-$C05F reads return the
                          * same-cycle scanner byte fetched from main shadow.
                          * The physical bus cycle still performed any side

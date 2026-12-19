@@ -21,6 +21,9 @@
 
 package globals;
 
+    // 48 kHz at 400/3 MHz, shared by the mixer and S/PDIF.
+    localparam logic [31:0] AUDIO_SAMPLE_STEP = 32'd1546188;
+
     function automatic [31:0] apply_wstrb(
         input [31:0] current_value,
         input [31:0] new_value,

@@ -10,7 +10,7 @@ module audio_spdif_pcm_tx (
     output logic               spdif_out
 );
 
-    localparam logic [31:0] HALF_BIT_INC = 32'h0BD377B1;
+    localparam logic [31:0] HALF_BIT_INC = globals::AUDIO_SAMPLE_STEP << 7;
 
     localparam logic [7:0] PRE_X_PREV0 = 8'b11100010;
     localparam logic [7:0] PRE_Y_PREV0 = 8'b11100100;
@@ -21,6 +21,7 @@ module audio_spdif_pcm_tx (
 
     logic [32:0] hb_acc;
     logic [31:0] subframe;
+    logic [23:0] right_sample_q;
     logic [8:0] block_idx;
     logic channel_right;
     logic in_preamble;
@@ -35,7 +36,7 @@ module audio_spdif_pcm_tx (
 
     function automatic [31:0] make_subframe(
         input logic [23:0] sample24,
-        input logic        chan_right
+        input logic [8:0]  frame_index
     );
         logic [31:0] s;
         begin
@@ -43,7 +44,7 @@ module audio_spdif_pcm_tx (
             s[27:4] = sample24;
             s[28] = 1'b0;
             s[29] = 1'b0;
-            s[30] = chan_right;
+            s[30] = (frame_index == 9'd25); // Consumer PCM, 48 kHz
             s[31] = ^s[30:4];
             make_subframe = s;
         end
@@ -62,16 +63,13 @@ module audio_spdif_pcm_tx (
         input logic [8:0] next_block_idx,
         input logic prev_level
     );
-        logic [23:0] sample24;
         begin
-            sample24 = mute ? 24'd0 : (next_right ? sample_r : sample_l);
-            subframe <= make_subframe(sample24, next_right);
-
             if (!next_right) begin
                 preamble <= (next_block_idx == 9'd0) ?
                     choose_preamble(PRE_Z_PREV0, PRE_Z_PREV1, prev_level) :
                     choose_preamble(PRE_X_PREV0, PRE_X_PREV1, prev_level);
             end else begin
+                subframe <= make_subframe(right_sample_q, next_block_idx);
                 preamble <= choose_preamble(PRE_Y_PREV0, PRE_Y_PREV1, prev_level);
             end
         end
@@ -80,6 +78,7 @@ module audio_spdif_pcm_tx (
     always_ff @(posedge clk or negedge resetn) begin
         if (!resetn) begin
             hb_acc <= 33'd0;
+            right_sample_q <= 24'd0;
             subframe <= 32'd0;
             block_idx <= 9'd0;
             channel_right <= 1'b0;
@@ -106,6 +105,10 @@ module audio_spdif_pcm_tx (
                 spdif_out <= 1'b0;
             end else if (half_bit_tick) begin
                 if (in_preamble) begin
+                    if (!channel_right && pre_idx == 0) begin
+                        subframe <= make_subframe(mute ? 24'd0 : sample_l, block_idx);
+                        right_sample_q <= mute ? 24'd0 : sample_r;
+                    end
                     bmc_level <= preamble[7 - pre_idx];
                     spdif_out <= preamble[7 - pre_idx];
                     if (pre_idx == 3'd7) begin

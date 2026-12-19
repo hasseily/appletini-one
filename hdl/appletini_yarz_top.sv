@@ -307,7 +307,7 @@ module appletini_yarz_top (
     logic unused_mock_i2s_bclk;
     logic unused_chime_i2s_bclk;
     wire [32:0] audio_sample_acc_next =
-        {1'b0, audio_sample_acc_q} + 33'd1546188;
+        {1'b0, audio_sample_acc_q} + {1'b0, globals::AUDIO_SAMPLE_STEP};
 
     function automatic logic signed [15:0] sat_add16(
         input logic signed [15:0] a,

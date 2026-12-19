@@ -2,6 +2,10 @@
 #define ONLINE_UPDATE_BUNDLE_H
 
 #include "online_update_core.h"
+#include "../lib/multiboot.h"
+
+/* Run at startup on the local SD volume before allowing new updates. */
+int update_bundle_recover(const mb_flash_t *flash, int require_b1);
 
 /* The caller owns the authenticated ZIP until completion or abort. */
 int update_bundle_begin(const uint8_t *zip, uint32_t size, uint8_t require_b1,

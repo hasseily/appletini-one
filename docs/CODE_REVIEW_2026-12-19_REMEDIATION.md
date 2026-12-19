@@ -154,6 +154,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C5-10, C5-11 | Kept full first use and mixed 64 later samples plus time into personalization. Required a good sample for one record and verified rotation before use. Kept both protocols available with two good records on sampling failure. ARM checks and seven HTTP host suites passed, including read errors, interrupted creation and rotation. The test clock measured 8,191 us for 64 samples. Board time remains open. |
 | C1-3 | Golden's shared installer now verifies recorded v2 metadata and the live slot before skipping flash writes. The rename still runs. Modeled two repeat B1 boots with the same pending file and no writes, then changed one live byte and verified repair. Boot policy and manifest tests passed. |
 | C3-8 | Updated the exFAT check for the single remaining Disk II file-size conversion. WOZ replay compares full FatFs sizes directly. The test passed. |
+| C1-2 | Reserved members, parts and backups before writing. Renamed one checked MTU1 record at publication, final firmware and completion. The frontend reconciles names and validates pending firmware or the consumed file and live slot. Online update tests passed five restart points, including stale .OK, pending .BIN and a modeled Golden install. Ambiguous states retain backups and report over UART. |
 
 ## Recovery rules
 

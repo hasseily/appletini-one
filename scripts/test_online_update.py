@@ -115,7 +115,8 @@ def multitini_cases(service, out, env, real_zip=None, real_json=None):
         print(result.stdout+result.stderr,end='',flush=True)
         result.check_returncode()
     for case in ['success','first','current','newer','missing','app-failed','digest',
-                 'part','conflict','short','read','cancel','rollback','b1']:
+                 'part','pending','conflict','short','read','cancel','rollback','b1',
+                 'cut-stage','cut-member','cut-final','cut-ready','cut-golden']:
         run(case)
     for name,path in [('traversal','sd/multitini/../BOOT.BIN'),('outside','sd/BOOT.BIN'),
                       ('alias','sd/multitini/cores/amiga/CORE.CFG'),
@@ -398,7 +399,7 @@ def main():
                        'scripts/fixtures/http_service_host/ff.h','scripts/fixtures/http_attachment_service_host.c'])
         (out/'validation.json').write_text(json.dumps(dict(core_cases=len(results),
             service_cases=len(service_results),diagnostic_cases=len(diagnostics),actual_http_owner_pass=True,
-            no_flash_adapter=True,board_test=False,
+            modeled_flash_for_recovery=True,board_test=False,
             executables={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (core,service,owner_exe)},
             source_hashes={s:hashlib.sha256((ROOT/s).read_bytes()).hexdigest() for s in sorted(tested)}),indent=2)+'\n')
 

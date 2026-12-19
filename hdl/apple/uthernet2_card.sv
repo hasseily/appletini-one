@@ -44,6 +44,7 @@ module uthernet2_card #(
     input  logic                    eth_int_n,
 
     input  logic                    host_req,
+    input  logic                    host_release,
     input  logic                    host_write,
     input  logic [15:0]             host_addr,
     input  logic [7:0]              host_wdata,
@@ -160,6 +161,8 @@ module uthernet2_card #(
     logic [7:0] mode_q;
     logic [15:0] data_addr_q;
     logic [15:0] phys_addr_q;
+    logic [1:0]  phys_unknown_q;
+    logic restore_pending_q, restoring_q;
     logic addr_synced_q;
 
     logic [15:0] access_addr_q;
@@ -238,7 +241,8 @@ module uthernet2_card #(
         (data_phys_next_addr == w5100_physical_addr(data_shadow_next_addr));
 
     assign ab_write = ab_write_q;
-    assign host_ready = host_can_start;
+    // Queue the next host command even during an idle-time address write.
+    assign host_ready = host_can_start || (restoring_q && !host_pending_q);
     assign host_done = host_done_q;
     assign host_error = host_error_q;
     assign host_rdata = host_rdata_q;
@@ -405,7 +409,7 @@ module uthernet2_card #(
             end else begin
                 access_addr_q <= data_phys_addr;
                 read_valid_q <= 1'b0;
-                if (addr_synced_q && (phys_addr_q == data_phys_addr)) begin
+                if (addr_synced_q && !phys_unknown_q && (phys_addr_q == data_phys_addr)) begin
                     start_data_read();
                 end else begin
                     start_addr_reload(data_phys_addr, ETH_ADDR_LO_THEN_READ);
@@ -465,6 +469,9 @@ module uthernet2_card #(
             mode_q <= 8'h00;
             data_addr_q <= 16'h0000;
             phys_addr_q <= 16'h0000;
+            phys_unknown_q <= 2'b11;
+            restore_pending_q <= 1'b0;
+            restoring_q <= 1'b0;
             addr_synced_q <= 1'b1;
             access_addr_q <= 16'h0000;
             access_data_q <= 8'h00;
@@ -496,6 +503,13 @@ module uthernet2_card #(
             ab_write_q <= ab_write_d;
             host_done_q <= 1'b0;
             host_error_q <= 1'b0;
+
+            if (host_release)
+                restore_pending_q <= 1'b1;
+            else if (host_req)
+                restore_pending_q <= 1'b0;
+            else if (apple_io_start && apple_io_reg == U2_REG_DATA)
+                restore_pending_q <= 1'b1;
 
             if (apple_io_write_addr_start) begin
                 apple_write_reserved_q <= 1'b1;
@@ -633,7 +647,7 @@ module uthernet2_card #(
                                 end else begin
                                     access_addr_q <= data_phys_addr;
                                     payload_data_q <= ab_read.data;
-                                    if (addr_synced_q && (phys_addr_q == data_phys_addr)) begin
+                                    if (addr_synced_q && !phys_unknown_q && (phys_addr_q == data_phys_addr)) begin
                                         start_data_write(ab_read.data);
                                     end else begin
                                         start_addr_reload(data_phys_addr, ETH_ADDR_LO_THEN_WRITE);
@@ -644,10 +658,11 @@ module uthernet2_card #(
                             default: begin
                             end
                         endcase
-                    end else if (reset_done_q && host_pending_q &&
+                    end else if (reset_done_q && host_pending_q && !apple_serve_now &&
                                  !apple_write_reserved_q &&
                                  !apple_io_write_addr_start) begin
                         host_pending_q <= 1'b0;
+                        restore_pending_q <= host_release;
                         host_active_q <= 1'b1;
                         access_addr_q <= host_pending_addr_q;
                         payload_data_q <= host_pending_wdata_q;
@@ -684,6 +699,24 @@ module uthernet2_card #(
                                 host_write ? ETH_HOST_ADDR_RELOAD_WRITE :
                                              ETH_HOST_ADDR_RELOAD_READ
                             );
+                        end
+                    end else if (reset_done_q && restore_pending_q && !apple_waiting) begin
+                        // Fix one byte, then arbitrate again. No reloads in
+                        // the gaps between sequential host bytes.
+                        access_addr_q <= data_phys_addr;
+                        if (phys_unknown_q[1] || phys_addr_q[15:8] != data_phys_addr[15:8]) begin
+                            restoring_q <= 1'b1;
+                            host_stream_valid_q <= 1'b0;
+                            begin_bus_op(U2_REG_ARH, 1'b1, data_phys_addr[15:8],
+                                         BUS_KIND_ADDR_HI, ETH_IDLE);
+                        end else if (phys_unknown_q[0] || phys_addr_q[7:0] != data_phys_addr[7:0]) begin
+                            restoring_q <= 1'b1;
+                            host_stream_valid_q <= 1'b0;
+                            begin_bus_op(U2_REG_ARL, 1'b1, data_phys_addr[7:0],
+                                         BUS_KIND_ADDR_LO, ETH_IDLE);
+                        end else begin
+                            addr_synced_q <= 1'b1;
+                            restore_pending_q <= 1'b0;
                         end
                     end
                 end
@@ -772,12 +805,14 @@ module uthernet2_card #(
 
                         case (bus_kind_q)
                             BUS_KIND_ADDR_HI: begin
+                                phys_unknown_q[1] <= 1'b0;
                                 phys_addr_q <= {access_addr_q[15:8], phys_addr_q[7:0]};
                                 addr_synced_q <=
                                     ({access_addr_q[15:8], phys_addr_q[7:0]} == access_addr_q);
                             end
 
                             BUS_KIND_ADDR_LO: begin
+                                phys_unknown_q[0] <= 1'b0;
                                 phys_addr_q <= {phys_addr_q[15:8], access_addr_q[7:0]};
                                 addr_synced_q <=
                                     ({phys_addr_q[15:8], access_addr_q[7:0]} == access_addr_q);
@@ -787,8 +822,11 @@ module uthernet2_card #(
                                 if (read_response_active_q && !apple_cycle_ended) begin
                                     read_data_q <= eth_d_i;
                                     read_valid_q <= 1'b1;
+                                    mark_physical_data_access();
+                                end else begin
+                                    phys_addr_q <= data_phys_next_addr;
+                                    addr_synced_q <= 1'b0;
                                 end
-                                mark_physical_data_access();
                             end
 
                             BUS_KIND_DATA_WRITE: begin
@@ -796,6 +834,10 @@ module uthernet2_card #(
                             end
 
                             BUS_KIND_MODE_WRITE: begin
+                                if (access_data_q[7])
+                                    phys_unknown_q <= 2'b11;
+                                if (!host_active_q)
+                                    restore_pending_q <= 1'b1;
                                 addr_synced_q <= 1'b0;
                             end
 
@@ -842,6 +884,7 @@ module uthernet2_card #(
                     eth_wr_n <= 1'b1;
                     eth_cs_n <= 1'b1;
                     if (op_cycle_q == RECOVER_HOLD_COUNT) begin
+                        restoring_q <= 1'b0;
                         op_cycle_q <= '0;
                         if (host_active_q && apple_waiting &&
                             (next_state_q != ETH_IDLE)) begin

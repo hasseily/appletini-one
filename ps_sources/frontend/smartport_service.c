@@ -2164,6 +2164,13 @@ static int image_parse_layout(sp_device_t *dev,
     return 0;
 }
 
+const FIL *smartport_open_image(unsigned index, const char **path)
+{
+    const sp_device_t *dev = &g_devices[index];
+    *path = dev->image_path;
+    return dev->image_open && !dev->is_ram ? &dev->image_file : NULL;
+}
+
 static int load_device(sp_device_t *dev)
 {
     FRESULT fr;
@@ -2215,6 +2222,10 @@ static int load_device(sp_device_t *dev)
         return -(int)fr;
     }
 
+    if (sd_image_busy(SD_SP_FIRST + device_index, &dev->image_file)) {
+        (void)f_close(&dev->image_file);
+        return SMARTPORT_SERVICE_ERR_DUPLICATE_PATH;
+    }
     size = f_size(&dev->image_file);
     layout_rc = image_parse_layout(dev, size, &data_offset, &data_bytes, &image_locked);
     if (layout_rc != 0) {

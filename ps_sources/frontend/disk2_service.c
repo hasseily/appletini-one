@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "ff.h"
+#include "sd_volume.h"
 #include "xil_cache.h"
 
 #include "../lib/common.h"
@@ -1050,6 +1051,11 @@ static int probe_woz(FIL *file, disk2_image_info_t *info)
 
 static int woz_prepare_mount(uint8_t drive, const char *path, uint32_t cluster);
 
+const char *disk2_open_path(unsigned drive)
+{
+    return g_disk2_info[drive].present ? g_disk2_paths[drive] : NULL;
+}
+
 static int probe_file(uint8_t drive)
 {
     FIL file;
@@ -1080,6 +1086,10 @@ static int probe_file(uint8_t drive)
         return -(int)fr;
     }
 
+    if (sd_image_busy(drive, &file)) {
+        (void)f_close(&file);
+        return -3;
+    }
     memset(&info, 0, sizeof(info));
     g_snapshot[drive].cluster = file.obj.sclust;
     if (!appletini_sd_card_id(g_snapshot[drive].cid)) {

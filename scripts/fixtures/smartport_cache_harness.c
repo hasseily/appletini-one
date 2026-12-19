@@ -88,6 +88,8 @@ static void sp_crclog_add2(uint8_t dev, uint32_t block, const uint8_t *buf, uint
 
 static uint8_t *cache_ptr_from_addr(uint32_t);
 #define TEST_RAM32
+#define SD_SP_FIRST 2U
+#define sd_image_busy(pos,file) 0
 static uintptr_t cleaned, clean_size;
 static int ordered;
 #define Xil_DCacheFlushRange(base, count) (cleaned = (base), clean_size = (count))

@@ -372,6 +372,7 @@ static uint8_t s_gs_crt_valid;
 static uint32_t s_gs_crt_lines, s_gs_crt_position;
 static int s_gs_crt_shift;
 static uint8_t s_gs_flash_frames;
+static uint8_t s_legacy_flash_frames;
 static uint8_t s_gs_phase_locked;
 static uint8_t s_gs_line_scb;
 static uint32_t s_gs_line_palette[16];
@@ -640,7 +641,6 @@ static render_mode_t pick_mode(uint32_t sw, int vert) {
     if (effective_text) return col80 ? MODE_TEXT80 : MODE_TEXT40;
     if (hires)          return (col80 && dhires) ? MODE_DHGR : MODE_HGR;
     if (col80 && dhires) return MODE_DLORES;
-    if (col80)           return MODE_DLORES;
     return MODE_LORES;
 }
 
@@ -1424,7 +1424,7 @@ static void step_hgr(uint32_t sw) {
             }
             uint8_t  m    = g_main_bank[addr & 0xFFFFu];
             uint16_t bits = g_aPixelDoubleMaskHGR[m & 0x7F];
-            if (m & 0x80) {
+            if ((m & 0x80) && !(sw_dhires(sw) && !sw_80col(sw))) {
                 bits = (uint16_t)((bits << 1) | g_nLastColumnPixelNTSC);
             }
             if (s_render_mono_enable == 0u &&
@@ -2958,6 +2958,7 @@ void apple_cycle_renderer_reset_local_video_state(void)
     s_legacy_cache_border_color = APPLE_VIDEO_IIGS_BORDER_DEFAULT;
     s_legacy_flip_q       = 0u;
     s_prev_legacy_flip_q  = 0u;
+    s_legacy_flash_frames = 0u;
 
     s_frame_display_mode = APPLE_FB_DISPLAY_MODE_LEGACY;
     s_previous_frame_display_mode = APPLE_FB_DISPLAY_MODE_LEGACY;
@@ -3666,7 +3667,8 @@ static void on_frame_start_work(void) {
     s_records_in_frame = 0u;
 
     /* Flash counter: AppleWin uses 16-frame period. */
-    if (!s_gs_active && (g_acr_frames_complete % 16u) == 0u) {
+    if (!s_gs_active && ++s_legacy_flash_frames == 16u) {
+        s_legacy_flash_frames = 0u;
         g_nTextFlashMask = (uint16_t)(g_nTextFlashMask ^ 0xFFFFu);
     }
 

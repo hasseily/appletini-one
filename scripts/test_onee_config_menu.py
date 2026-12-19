@@ -245,7 +245,7 @@ def test_disk2_boot_choice_requires_slot6() -> None:
     help_source = read(CONFIG_HELP_C)
     apply = function_slice(source,
                            "static void config_menu_apply_boot_runtime_internal",
-                           "static void config_menu_apply_smartport_paths")
+                           "static int config_menu_apply_disk2_paths")
     load = function_slice(source,
                           "static void config_menu_load_settings",
                           "static void config_menu_restore_onee_intent")

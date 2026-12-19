@@ -1130,25 +1130,6 @@ static uint8_t config_menu_disk2_path_in_use(const config_menu_t *menu,
         1U : 0U;
 }
 
-static uint8_t config_menu_smartport_path_used_before(const config_menu_t *menu,
-                                                      uint8_t device,
-                                                      const char *path)
-{
-    uint8_t i;
-    const uint8_t index = (uint8_t)(device - 1U);
-
-    if (menu == NULL || path == NULL || path[0] == '\0') {
-        return 0U;
-    }
-    for (i = 0U; i < index; ++i) {
-        if (menu->smartport_slots[i] != 0U &&
-            config_menu_path_ieq(path, menu->smartport_disk_paths[i]) != 0U) {
-            return 1U;
-        }
-    }
-    return 0U;
-}
-
 const char *config_menu_basename(const char *path)
 {
     const char *name = path;
@@ -3119,52 +3100,92 @@ static void config_menu_apply_boot_runtime_internal(config_menu_t *menu,
     }
 }
 
-static void config_menu_apply_smartport_paths(config_menu_t *menu)
-{
-    if (menu == NULL || menu->platform.set_smartport_image_path == NULL) {
-        return;
-    }
-    /* Release only changed paths first, so two images can trade slots. */
-    if (menu->platform.get_smartport_image_path != NULL) {
-        for (uint8_t device = 1U; device <= SMARTPORT_DEVICE_COUNT; ++device) {
-            const uint8_t i = device - 1U;
-            const char *old = menu->platform.get_smartport_image_path(device);
-            if (old && old[0] && (!menu->smartport_slots[i] ||
-                strcmp(old, menu->smartport_disk_paths[i]) != 0)) {
-                (void)menu->platform.set_smartport_image_path(menu->platform.ctx, device, "");
-            }
-        }
-    }
-    for (uint8_t device = 1U; device <= SMARTPORT_DEVICE_COUNT; ++device) {
-        const uint8_t index = (uint8_t)(device - 1U);
-        const char *path;
-        if (menu->smartport_slots[index] != 0U &&
-            config_menu_smartport_path_used_before(
-                menu,
-                device,
-                menu->smartport_disk_paths[index]) != 0U) {
-            menu->smartport_slots[index] = 0U;
-            menu->smartport_disk_paths[index][0] = '\0';
-        }
-        path = (menu->smartport_slots[index] != 0U) ?
-            menu->smartport_disk_paths[index] : "";
-        const char *current = menu->platform.get_smartport_image_path ?
-            menu->platform.get_smartport_image_path(device) : NULL;
-        if (current && !strcmp(current, path)) continue;
-        (void)menu->platform.set_smartport_image_path(menu->platform.ctx,
-                                                      device,
-                                                      path);
-    }
-}
-
 static int config_menu_apply_disk2_paths(config_menu_t *menu)
 {
-    if (!menu->platform.set_disk2_images) return 0;
-    int rc = menu->platform.set_disk2_images(menu->disk2_disk_paths[0],
-                                             menu->disk2_disk_paths[1]);
-    if (rc) config_menu_set_status(menu, 1U, rc == -5 ?
-        "DISK II RESTORE FAILED. DRIVES OFFLINE" : "DISK II CHANGE FAILED");
+    if (!menu->media_live || !menu->platform.set_disk2_images) return 0;
+    return menu->platform.set_disk2_images(menu->disk2_disk_paths[0],
+                                            menu->disk2_disk_paths[1]);
+}
+
+static int config_menu_set_sp_path(config_menu_t *menu, uint8_t device, const char *path)
+{
+    int rc = menu->platform.set_smartport_image_path(menu->platform.ctx, device, path);
+    if (!rc && menu->media_live && menu->platform.reset_smartport_media)
+        rc = menu->platform.reset_smartport_media(menu->platform.ctx, device);
     return rc;
+}
+
+static int config_menu_apply_media(config_menu_t *menu)
+{
+    /* Release changed SmartPort units first so images can trade slots.
+     * Before service init only set the configured names. */
+    if (!menu->platform.set_smartport_image_path || !menu->platform.get_smartport_image_path)
+        return config_menu_apply_disk2_paths(menu);
+    for (uint8_t device = 1U; device <= SMARTPORT_DEVICE_COUNT; ++device) {
+        const uint8_t i = device - 1U;
+        const char *old = menu->platform.get_smartport_image_path(device);
+        if (old && old[0] && (!menu->smartport_slots[i] ||
+            strcmp(old, menu->smartport_disk_paths[i]) != 0)) {
+            if (config_menu_set_sp_path(menu, device, "")) return -1;
+        }
+    }
+    int rc = config_menu_apply_disk2_paths(menu);
+    if (rc) return rc;
+    for (uint8_t device = 1U; device <= SMARTPORT_DEVICE_COUNT; ++device) {
+        const uint8_t i = device - 1U;
+        const char *path = menu->smartport_slots[i] ? menu->smartport_disk_paths[i] : "";
+        const char *current = menu->platform.get_smartport_image_path(device);
+        if (current && !strcmp(current, path)) continue;
+        if (config_menu_set_sp_path(menu, device, path)) return -1;
+    }
+    return 0;
+}
+
+static int config_menu_check_images(config_menu_t *menu, const config_menu_t *next,
+                                    unsigned replace, const char *path)
+{
+    const char *paths[SD_IMAGE_COUNT] = {next->disk2_disk_paths[0], next->disk2_disk_paths[1]};
+    for (unsigned i = 0; i < SMARTPORT_DEVICE_COUNT; ++i)
+        if (next->smartport_slots[i]) paths[i + SD_SP_FIRST] = next->smartport_disk_paths[i];
+    if (replace < SD_IMAGE_COUNT) paths[replace] = path;
+    unsigned first = 0, second = 0;
+    int rc = sd_check_images(paths, &first, &second);
+    if (!rc) return 1;
+    static const char *const unit[] = {"D1","D2","SP1","SP2","SP3","SP4","SP5","SP6","SP7","SP8"};
+    char text[CONFIG_MENU_STATUS_LEN];
+    if (rc > 0)
+        snprintf(text, sizeof(text), "IMAGE CONFLICT BETWEEN %s AND %s", unit[first], unit[second]);
+    else
+        snprintf(text, sizeof(text), "CANNOT CHECK %s IMAGE", unit[second]);
+    config_menu_set_status(menu, 1U, text);
+    return 0;
+}
+
+static config_menu_t *config_menu_stage_settings(const config_menu_t *menu)
+{
+    /* The menu includes browser and profile state. Keep it off the ARM stack. */
+    static config_menu_t staged;
+    staged = *menu;
+    return &staged;
+}
+
+static int config_menu_accept_settings(config_menu_t *menu, config_menu_t *next)
+{
+    if (!config_menu_check_images(menu, next, SD_IMAGE_COUNT, NULL)) return 0;
+    if (menu->media_live) {
+        int rc = config_menu_apply_media(next);
+        if (rc) {
+            int failed = config_menu_apply_media(menu);
+            config_menu_set_status(menu, 1U, failed || rc == -5 ?
+                "MEDIA RESTORE FAILED. CHECK DRIVES" : "IMAGE CHANGE FAILED");
+            return 0;
+        }
+    }
+    if (menu->ethernet_dhcp_pending && !next->ethernet_dhcp_pending &&
+        menu->platform.ethernet_dhcp_cancel)
+        menu->platform.ethernet_dhcp_cancel(menu->platform.ctx);
+    *menu = *next;
+    return 1;
 }
 
 static void config_menu_apply_disk2_sound(config_menu_t *menu)
@@ -3684,8 +3705,7 @@ static void config_menu_apply_runtime_internal(config_menu_t *menu,
     }
     config_menu_phasor_apply(menu);
     config_menu_apply_disk2_sound(menu);
-    config_menu_apply_smartport_paths(menu);
-    config_menu_apply_disk2_paths(menu);
+    if (config_menu_apply_media(menu)) config_menu_set_status(menu, 1U, "IMAGE LOAD FAILED");
 }
 
 void config_menu_apply_boot_runtime(config_menu_t *menu)
@@ -4820,6 +4840,8 @@ static void config_menu_load_settings(config_menu_t *menu)
         return;
     }
 
+    config_menu_t *live = menu;
+    menu = config_menu_stage_settings(live);
     menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
     menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
@@ -4873,6 +4895,8 @@ static void config_menu_load_settings(config_menu_t *menu)
     config_menu_usb_bindings_coerce(menu);
     menu->settings_loaded = 1U;
     menu->session_only = 0U;
+    if (!config_menu_accept_settings(live, menu)) return;
+    menu = live;
     if (cfg_version < APPLETINI_CFG_VERSION) {
         config_menu_save_settings(menu);
         if (menu->session_only == 0U) {
@@ -5068,11 +5092,6 @@ static void config_menu_reset_settings_only(config_menu_t *menu)
 
     if (menu == NULL) {
         return;
-    }
-
-    if (menu->ethernet_dhcp_pending != 0U &&
-        menu->platform.ethernet_dhcp_cancel != NULL) {
-        menu->platform.ethernet_dhcp_cancel(menu->platform.ctx);
     }
 
     menu->boot_timeout_mode = CONFIG_DEFAULT_BOOT_TIMEOUT_MODE;
@@ -5311,9 +5330,12 @@ uint8_t config_menu_load_profile_settings(config_menu_t *menu,
         config_menu_set_sd_error(menu, "PROFILE OPEN FAILED", fr);
         return 0U;
     }
-    if (config_menu_read_settings_from_path(menu, cfg_path, 1U, NULL) == 0U) {
+    config_menu_t *next = config_menu_stage_settings(menu);
+    if (!config_menu_read_settings_from_path(next, cfg_path, 1U, NULL)) {
+        config_menu_set_status(menu, 1U, next->status);
         return 0U;
     }
+    if (!config_menu_accept_settings(menu, next)) return 0U;
 
     config_menu_copy_text(menu->profile_source_dir,
                           sizeof(menu->profile_source_dir),
@@ -7110,80 +7132,55 @@ static void config_menu_clear_smartport_device(config_menu_t *menu, uint8_t devi
         return;
     }
 
+    if (menu->platform.set_smartport_image_path)
+        rc = config_menu_set_sp_path(menu, device, "");
+    if (rc) {
+        (void)config_menu_set_sp_path(menu, device, menu->smartport_disk_paths[index]);
+        config_menu_set_status(menu, 1U, "SMARTPORT EJECT FAILED");
+        return;
+    }
     menu->smartport_disk_paths[index][0] = '\0';
     menu->smartport_slots[index] = 0U;
-    if (menu->platform.set_smartport_image_path != NULL) {
-        rc = menu->platform.set_smartport_image_path(menu->platform.ctx, device, "");
-    }
-    if (rc == 0 && menu->platform.reset_smartport_media != NULL) {
-        rc = menu->platform.reset_smartport_media(menu->platform.ctx, device);
-    }
     config_menu_save_settings(menu);
     (void)snprintf(text,
                    sizeof(text),
-                   (rc == 0) ? "SMARTPORT SP%u EMPTIED" : "SMARTPORT SP%u EMPTY FAILED",
+                   "SMARTPORT SP%u EMPTIED",
                    (unsigned)device);
-    config_menu_set_status(menu, (rc == 0) ? 0U : 1U, text);
+    config_menu_set_status(menu, 0U, text);
 }
 
-static void config_menu_reload_disk2_drive(config_menu_t *menu, uint8_t drive)
+static int config_menu_load_disk2_drive(config_menu_t *menu, uint8_t drive, const char *path)
 {
-    int rc = 0;
     char text[CONFIG_MENU_STATUS_LEN];
-
-    if (menu == NULL || drive >= 2U) {
-        return;
+    if (!menu->platform.set_disk2_image_path ||
+        menu->platform.set_disk2_image_path(menu->platform.ctx, drive, path)) {
+        config_menu_set_status(menu, 1U, "DISK II LOAD FAILED. CHECK DRIVE");
+        return 0;
     }
-
-    if (menu->platform.set_disk2_image_path != NULL) {
-        rc = menu->platform.set_disk2_image_path(menu->platform.ctx,
-                                                drive,
-                                                menu->disk2_disk_paths[drive]);
-    }
-    if (rc == 0 && menu->platform.reset_disk2_media != NULL) {
-        rc = menu->platform.reset_disk2_media(menu->platform.ctx, drive);
-    }
-
-    if (rc == 0) {
-        if (menu->platform.play_disk2_sound_event != NULL) {
-            menu->platform.play_disk2_sound_event(
-                menu->platform.ctx,
-                CONFIG_DISK2_SOUND_EVENT_DOOR_CLOSE);
-        }
-        (void)snprintf(text,
-                       sizeof(text),
-                       "DISK II D%u: %.76s",
-                       (unsigned)drive + 1U,
-                       config_menu_basename(menu->disk2_disk_paths[drive]));
-        config_menu_set_status(menu, 0U, text);
-    } else {
-        (void)snprintf(text,
-                       sizeof(text),
-                       "DISK II LOAD FAILED D%u RC=%d",
-                       (unsigned)drive + 1U,
-                       rc);
-        config_menu_set_status(menu, 1U, text);
-    }
+    if (menu->platform.play_disk2_sound_event)
+        menu->platform.play_disk2_sound_event(menu->platform.ctx, CONFIG_DISK2_SOUND_EVENT_DOOR_CLOSE);
+    snprintf(text, sizeof(text), "DISK II D%u: %.76s", (unsigned)drive + 1U,
+             config_menu_basename(path));
+    config_menu_set_status(menu, 0U, text);
+    return 1;
 }
 
 static void config_menu_clear_disk2_drive(config_menu_t *menu, uint8_t drive)
 {
-    int rc = 0;
     char text[CONFIG_MENU_STATUS_LEN];
 
     if (menu == NULL || drive >= 2U) {
         return;
     }
 
+    if (!menu->platform.set_disk2_image_path ||
+        menu->platform.set_disk2_image_path(menu->platform.ctx, drive, "")) {
+        config_menu_set_status(menu, 1U, "DISK II EJECT FAILED");
+        return;
+    }
     menu->disk2_disk_paths[drive][0] = '\0';
     menu->disk2_slots[drive][0] = 0U;
-    if (menu->platform.set_disk2_image_path != NULL) {
-        rc = menu->platform.set_disk2_image_path(menu->platform.ctx, drive, "");
-    }
-    if (rc == 0 && menu->platform.reset_disk2_media != NULL) {
-        rc = menu->platform.reset_disk2_media(menu->platform.ctx, drive);
-    }
-    if (rc == 0 && menu->platform.play_disk2_sound_event != NULL) {
+    if (menu->platform.play_disk2_sound_event != NULL) {
         menu->platform.play_disk2_sound_event(
             menu->platform.ctx,
             CONFIG_DISK2_SOUND_EVENT_DOOR_OPEN);
@@ -7191,9 +7188,9 @@ static void config_menu_clear_disk2_drive(config_menu_t *menu, uint8_t drive)
     config_menu_save_settings(menu);
     (void)snprintf(text,
                    sizeof(text),
-                   (rc == 0) ? "DISK II D%u EMPTIED" : "DISK II D%u EMPTY FAILED",
+                   "DISK II D%u EMPTIED",
                    (unsigned)drive + 1U);
-    config_menu_set_status(menu, (rc == 0) ? 0U : 1U, text);
+    config_menu_set_status(menu, 0U, text);
 }
 
 static uint8_t config_menu_browser_is_disk2_target(uint8_t target)
@@ -7925,6 +7922,7 @@ static uint8_t config_menu_browser_apply_file(config_menu_t *menu, const char *p
         int rc;
 
         device = config_menu_browser_target_smartport_device(menu->browser_target);
+        if (!config_menu_check_images(menu, menu, SD_SP_FIRST + device - 1U, path)) return 0U;
         if (config_menu_smartport_path_in_use(menu, device, path) != 0U) {
             (void)snprintf(text,
                            sizeof(text),
@@ -7967,6 +7965,7 @@ static uint8_t config_menu_browser_apply_file(config_menu_t *menu, const char *p
         char text[CONFIG_MENU_STATUS_LEN];
 
         drive = config_menu_browser_target_drive(menu->browser_target);
+        if (!config_menu_check_images(menu, menu, drive, path)) return 0U;
         if (config_menu_disk2_path_in_use(menu, drive, path) != 0U) {
             (void)snprintf(text,
                            sizeof(text),
@@ -7975,12 +7974,12 @@ static uint8_t config_menu_browser_apply_file(config_menu_t *menu, const char *p
             config_menu_set_status(menu, 1U, text);
             return 0U;
         }
+        if (!config_menu_load_disk2_drive(menu, drive, path)) return 0U;
         config_menu_copy_text(menu->disk2_disk_paths[drive],
                               sizeof(menu->disk2_disk_paths[drive]),
                               path);
         menu->disk2_slots[drive][0] = 1U;
         config_menu_save_settings(menu);
-        config_menu_reload_disk2_drive(menu, drive);
     } else if (config_menu_browser_is_bezel_target(menu->browser_target) != 0U) {
         config_menu_copy_text(menu->bezel_path,
                               sizeof(menu->bezel_path),
@@ -8804,7 +8803,7 @@ void config_menu_bind_platform(config_menu_t *menu, const config_menu_platform_t
         (void)config_menu_apply_ethernet_config(menu, 0U);
     }
     config_menu_apply_disk2_sound(menu);
-    config_menu_apply_smartport_paths(menu);
+    if (config_menu_apply_media(menu)) config_menu_set_status(menu, 1U, "IMAGE SETUP FAILED");
 }
 
 void config_menu_poll_onee_mode(config_menu_t *menu)

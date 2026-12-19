@@ -25,6 +25,7 @@ CORE = (
     'config_menu_save_settings_to_path', 'config_menu_save_profile_settings',
     'config_menu_load_profile_settings', 'config_menu_read_settings_from_path',
     'config_menu_reset_settings_only', 'config_menu_parse_key_value',
+    'config_menu_stage_settings', 'config_menu_accept_settings', 'config_menu_check_images',
     'config_menu_apply_video_item', 'config_menu_apply_runtime', 'config_menu_apply_runtime_internal',
     'config_menu_apply_boot_runtime_internal', 'config_menu_onee_video_standard_text',
 )

@@ -140,6 +140,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C7-5 (file replacement), C7-12 | Used one synced temporary file and backup procedure for global and profile writes. Preserved pending global saves during profile replacement. Checked profile paths before create and rename and removed empty failed creations. Host tests passed for final rename failure, interrupted publish, 109/110-byte directories, profiles and ONE//e. ARM syntax passed. |
 | C3-10 (mounts) | Checked real FAT and exFAT entries before publishing a mount, including reloads. Used live SmartPort handles and opened Disk II paths for lookup. Kept the existing single-mount policy even for aliases. ARM syntax and xilffs RAM-disk tests passed, including a long PO name and its short alias in both directions. |
 | C7-6 (drive pair) | Validated both Disk II paths before releasing either drive. Flushed changed drives, refused swaps with pending redo and restored both old paths on a failed mount. A failed restore takes affected drives offline. Tested an invalid second NIB, a real swap and a pending redo on xilffs, plus Disk II, WOZ, profile and ARM checks. |
+| C3-10, C7-6, C7-9 | Staged startup and profile settings and checked all final image entries before applying or saving. Named both conflicting drives. Applied live profile media before adopting settings or cancelling DHCP. Browser mounts and ejects update saved paths only after success. Profile conflict, boot, video, slot 2, SmartPort, Disk II and ARM checks passed. |
 
 ## Recovery rules
 

@@ -151,7 +151,7 @@ def test_boot_menu_uses_finite_default_until_config_is_published() -> None:
             apply_body.index("menu->platform.set_boot_handoff") <
             apply_body.index("menu->platform.set_boot_timeout_ticks"),
             "runtime apply must enable Disk II before publishing the boot handoff")
-    require("config_menu_apply_smartport_paths(menu);" in config_menu,
+    require("config_menu_apply_media(menu)" in config_menu,
             "config bind must publish SmartPort image paths before SmartPort service init")
     bind_start = config_menu.find("void config_menu_bind_platform")
     bind_end = config_menu.find("\nuint8_t config_menu_is_active", bind_start)
@@ -159,7 +159,7 @@ def test_boot_menu_uses_finite_default_until_config_is_published() -> None:
             "config menu bind function must be present")
     bind_body = config_menu[bind_start:bind_end]
     require(bind_body.index("config_menu_apply_boot_runtime_internal(menu, 1U);") <
-            bind_body.index("config_menu_apply_smartport_paths(menu);"),
+            bind_body.index("config_menu_apply_media(menu)"),
             "config bind must publish boot handoff before preloading SmartPort paths")
 
 

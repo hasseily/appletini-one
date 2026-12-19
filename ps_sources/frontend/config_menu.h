@@ -349,6 +349,7 @@ typedef struct {
     uint8_t ramworks_16mb;          /* 255 banks in place of 127 */
     uint8_t sp_ramdisk_enabled;
     uint8_t settings_loaded;
+    uint8_t media_live;
     uint8_t session_only;
     uint8_t usb_save_failed;
     uint8_t usb_handover_waiting;

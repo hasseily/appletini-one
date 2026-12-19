@@ -251,6 +251,8 @@ typedef struct { int unused; } FIL;
 #define config_menu_slot2_reset(menu) ((void)(menu))
 static const char *cfg_contents;
 #define f_size(file) strlen(cfg_contents)
+#define config_menu_stage_settings(menu) (menu)
+#define config_menu_accept_settings(live,next) 1
 static int cfg_read_result;
 static unsigned cfg_saves, cfg_saved_multiplier;
 static FRESULT config_menu_open_cfg(FIL *file, unsigned flags)

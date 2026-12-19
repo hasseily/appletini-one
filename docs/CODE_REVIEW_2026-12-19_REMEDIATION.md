@@ -90,6 +90,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C2-4, C3-4 | Service the mailbox and vTW while sharing. A split write to SD across handoff returns offline after consuming its payload. RAM32 retains its prefix. The media harness checked both preflight states. Boot reset, service, FTP and native syntax checks passed. Full guest exchanges remain to verify. |
 | C3-14, C7-4 | Pinned the shared driver CID and volume mapping per share. Deferred global saves and suppressed local arrival refresh. The host rejected a clone, a serial change and a moved partition. Handover, FTP, profiles, download, screenshot and SDD tests passed. ARM syntax checked both generated driver patches on copies. Real removal and DHCP during a share still need a board check. |
 | S1 (write queue) | Kept early completion. A failed head blocks admission and survives class reset. Poll retries are bounded and recovery requires sync or explicit discard. The USB host fixture retained two slots across reset and a clone, rewrote them in order on the original, and discarded a later fault without writing. ARM syntax passed. |
+| S1, C7-19 (USB), C7-4 | Detached and masked USB before drain. Failure keeps SD shared and offers Retry and confirmed Discard. Prevented printer, screenshot and SDD takeover. USB host tests covered cancel, discard, one deferred save and no save on mismatch. Handover failed without remount, then retried. USB HID, SDD, screenshot and FTP passed. Physical disconnect remains untested. |
 
 ## Recovery rules
 

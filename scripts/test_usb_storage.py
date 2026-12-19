@@ -18,6 +18,10 @@ def main():
                 "WritePipeHasFreeSlot", "WritePipeAllocSlot", "WritePipeCommitActive")
     (out / "write.inc").write_text(slot + state + "static usb_write_pipe_slot_t WritePipe[2];\n"
                                    + "\n".join(function(bot, name) for name in handlers))
+    menu = (front / "config_menu.c").read_text()
+    (out / "recovery.inc").write_text("\n".join(function(menu, name) for name in (
+        "config_menu_finish_sd_save", "config_menu_close_usb0_sd_remote",
+        "config_menu_stop_usb0_sd_remote", "config_menu_usb_recovery_key")))
     exe = out / "storage.exe"
     subprocess.run([str(cc), "-std=c11", "-Werror", "-Wall", "-I", str(out), "-I", str(front),
                     str(ROOT / "scripts/fixtures/usb_storage_host.c"), "-o", str(exe)], check=True)

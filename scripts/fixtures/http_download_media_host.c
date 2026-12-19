@@ -85,7 +85,10 @@ static int load_device(sp_device_t *dev)
     return 0;
 }
 static void usb_storage_service_connect(void) { assert(!fs_mounted); connects++; }
-static int usb_storage_service_disconnect(void) { disconnects++; return 0; }
+#define CONFIG_USB_SD_DISCARD 2
+static int drain_failure;
+static int usb_storage_service_discard(void) { return -1; }
+static int usb_storage_service_disconnect(void) { disconnects++; return drain_failure; }
 static void uart_puts(uint32_t uart, const char *message) { (void)uart; (void)message; }
 static int ftp_sd_service_active(void) { return ftp_running; }
 static int ftp_sd_service_start(char *detail, size_t size)
@@ -118,9 +121,13 @@ int main(void)
     assert(cached_bytes[0] == -1 && cached_bytes[1] == -1 && !g_devices[0].image_open);
     sd_bytes[0] = 2;
     sd_bytes[1] = 7;
+    drain_failure = -1;
+    assert(control_set_usb0_sd_remote_mount(NULL,0) < 0);
+    assert(busy && !fs_mounted && !probes[0] && g_shared_sd_active);
+    drain_failure = 0;
     control_set_usb0_sd_remote_mount(NULL,0);
     assert(menu.sd_share_verified);
-    assert(!busy && disconnects==1 && cached_bytes[0]==2 && probes[0]==1 && probes[1]==1 && g_card_slot_enable_mask==0xff);
+    assert(!busy && disconnects==2 && cached_bytes[0]==2 && probes[0]==1 && probes[1]==1 && g_card_slot_enable_mask==0xff);
 
     assert(g_devices[0].cached == 7 && g_devices[1].cached == 55);
     active=1; cleanup_failure=1;

@@ -109,7 +109,9 @@ typedef struct {
 
 int usb_storage_service_init(void);
 void usb_storage_service_connect(void);
-uint8_t usb_storage_service_disconnect(void);
+/* Returns -1 while acknowledged writes still need recovery. */
+int usb_storage_service_disconnect(void);
+int usb_storage_service_discard(void);
 void usb_storage_service_poll(void);
 int usb_storage_service_needs_attention(void);
 uint8_t usb_storage_service_consume_host_eject_request(void);

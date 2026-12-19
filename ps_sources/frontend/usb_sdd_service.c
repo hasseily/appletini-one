@@ -28,6 +28,7 @@
 #include "uart_control.h"
 #include "usb0_personality.h"
 #include "usb_storage_service.h"
+#include "sd_volume.h"
 #include "no_slot_clock_control.h"
 #include "../lib/rtc_pcf8563.h"
 
@@ -673,8 +674,7 @@ int usb_sdd_service_start(void)
         return 0;
     }
 
-    /* Detach the storage personality from the bus first. */
-    (void)usb_storage_service_disconnect();
+    if (!sd_volume_local()) return -1;
     usb0_personality_set(USB0_PERSONALITY_SDD);
 
     SddTxSubmitted = 0U;

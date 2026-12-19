@@ -19,7 +19,6 @@
 #include "compositor_layout.h"
 #include "display_modes.h"
 #include "scanlines.h"
-#include "usb_storage_service.h"
 
 #define SCREENSHOT_DIR "0:/screenshots"
 #define SCREENSHOT_OVERLAY_TICKS ((XTime)(3ULL * (uint64_t)(COUNTS_PER_SECOND)))
@@ -59,7 +58,7 @@ static struct {
     uint32_t width, height, next_row;
     FSIZE_t offset;
     FIL file;
-    uint8_t file_open, owns_part, storage_session, usb_was_connected;
+    uint8_t file_open, owns_part, storage_session;
     uint8_t result_pending;
     uint32_t attempts;
     char timestamp[32], suffix[16];
@@ -664,9 +663,6 @@ static void shot_complete(int rc, const char *message)
     fat_timestamp_override_end();
     if (g_shot.storage_session != 0U) {
         screenshot_service_note_local_sd_write_complete();
-        if (g_shot.usb_was_connected != 0U) {
-            usb_storage_service_connect();
-        }
     }
     free(g_shot.pixels);
     g_shot.pixels = NULL;
@@ -705,7 +701,10 @@ static void shot_poll(void)
     XTime_GetTime(&started);
     fat_timestamp_override_begin(&g_shot.rtc);
     if (g_shot.state == SHOT_OPEN) {
-        g_shot.usb_was_connected = usb_storage_service_disconnect();
+        if (!sd_volume_local()) {
+            shot_complete(-1, "STOP SD SHARING FIRST");
+            return;
+        }
         g_shot.storage_session = 1U;
         fr = ensure_screenshot_dir();
         if (fr != FR_OK) {

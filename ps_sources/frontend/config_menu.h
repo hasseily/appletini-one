@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define CONFIG_USB_SD_DISCARD 2U
+
 #include "../lib/rtc_pcf8563.h"
 #include "uart_control.h"
 #include "uthernet2_control.h"
@@ -138,7 +140,7 @@ typedef struct {
     void (*set_supersprite_enabled)(void *ctx, uint8_t enable);
     void (*set_ssc_enabled)(void *ctx, uint8_t enable);
     void (*set_sdd_stream_enabled)(void *ctx, uint8_t enable);
-    void (*set_usb0_sd_remote_mount)(void *ctx, uint8_t enable);
+    int (*set_usb0_sd_remote_mount)(void *ctx, uint8_t enable);
     int (*set_ethernet_ftp_sd_remote)(void *ctx,
                                       uint8_t enable,
                                       char *detail,
@@ -342,6 +344,9 @@ typedef struct {
     uint8_t sp_ramdisk_enabled;
     uint8_t settings_loaded;
     uint8_t session_only;
+    uint8_t usb_save_failed;
+    uint8_t usb_discard_confirm;
+    uint8_t usb_discard_selected;
     uint8_t sd_save_deferred;
     uint8_t sd_share_verified;
     uint8_t multiboot_ready;

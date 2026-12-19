@@ -28,7 +28,7 @@ static int fail_open, fail_seek, fail_directory, not_mounted;
 static int create_collisions, rename_collisions;
 static unsigned bytes_this_poll, max_bytes_per_poll, max_write_bytes;
 static XTime mock_ticks = 123456000U, write_delay_ticks;
-static int usb_connected, disconnects, reconnects, invalidations;
+static int invalidations;
 static uint16_t frame[1920 * 1080];
 static uint8_t frame_slot, output_mode, apple_slot;
 static const uint32_t *apple_override;
@@ -147,12 +147,6 @@ FRESULT f_unlink(const char *name)
 }
 int disk_initialize(int drive) { assert(drive == 0); return 0; }
 void XTime_GetTime(XTime *now) { *now = mock_ticks; }
-uint8_t usb_storage_service_disconnect(void)
-{
-    uint8_t prior = (uint8_t)usb_connected;
-    usb_connected = 0; ++disconnects; return prior;
-}
-void usb_storage_service_connect(void) { assert(!usb_connected); usb_connected = 1; ++reconnects; }
 static void invalidate(void *ctx) { assert(ctx == &tests); ++invalidations; }
 void compositor_request_full_refresh(void) {}
 const uint16_t *compositor_latched_framebuffer(uint8_t *slot)
@@ -248,7 +242,7 @@ static void reset_case(void)
     bytes_this_poll = max_bytes_per_poll = 0;
     max_write_bytes = 0;
     mock_ticks = 123456000U; write_delay_ticks = 0;
-    usb_connected = 1; disconnects = reconnects = invalidations = 0;
+    invalidations = 0;
     frame_slot = 1; output_mode = DISPLAY_MODE_DEFAULT;
     capture_calls = 0;
     memset(&frame_mask, 0, sizeof(frame_mask));
@@ -266,11 +260,11 @@ static const rtc_pcf8563_time_t rtc = {
 };
 static void queue(screenshot_service_kind_t kind)
 {
-    const int disconnects_before = disconnects;
+    const int before = invalidations;
     screenshot_service_result_t result;
     assert(screenshot_service_request(kind, &rtc, &result) == 0);
     assert(result.rc == 0 && screenshot_service_busy());
-    assert(open_handles == 0 && disconnects == disconnects_before);
+    assert(open_handles == 0 && invalidations == before);
     assert(g_fattime_override_active == 0);
 }
 static void step(void)
@@ -299,8 +293,6 @@ static screenshot_service_result_t finish(int success)
     assert(screenshot_service_take_result(NULL) == 0);
     assert((result.rc == 0) == success);
     assert(g_shot.pixels == NULL);
-    assert(disconnects == invalidations);
-    assert(reconnects <= disconnects);
     if (!success) { assert(file_count(".png") == 0); }
     return result;
 }
@@ -345,7 +337,7 @@ int main(int argc, char **argv)
             result = finish(1);
             assert(strstr(result.path, "20261003-123456-a2-") != NULL);
             assert(file_count(".part") == 0 && mount_calls == 0);
-            assert(disconnects == 1 && reconnects == 1 && invalidations == 1);
+            assert(invalidations == 1);
             char name[40];
             snprintf(name, sizeof(name), "raw-%u-scan-%u", layout, scanlines);
             export_png(argv[1], name, &result);
@@ -426,7 +418,7 @@ int main(int argc, char **argv)
             if (short_mode) { short_write = write_calls + (int)block; }
             else { fail_write = write_calls + (int)block; }
             result = finish(0);
-            assert(file_count(".part") == 0 && usb_connected);
+            assert(file_count(".part") == 0);
         }
     }
 
@@ -477,13 +469,13 @@ int main(int argc, char **argv)
     reset_case(); not_mounted = 1; queue(SCREENSHOT_SERVICE_KIND_1080P);
     result = finish(1); assert(mount_calls == 1);
 
-    reset_case(); usb_connected = 0; queue(SCREENSHOT_SERVICE_KIND_1080P);
-    result = finish(1); assert(disconnects == 1 && reconnects == 0);
+    reset_case(); queue(SCREENSHOT_SERVICE_KIND_1080P);
+    result = finish(1); assert(invalidations == 1);
 
     reset_case(); queue(SCREENSHOT_SERVICE_KIND_1080P);
     assert(screenshot_service_request(SCREENSHOT_SERVICE_KIND_1080P, &rtc, &result) != 0);
     assert(screenshot_service_cancel() == 0); result = finish(0);
-    assert(disconnects == 0);
+    assert(invalidations == 0);
 
     reset_case(); queue(SCREENSHOT_SERVICE_KIND_1080P);
     while (screenshot_service_busy()) { step(); }
@@ -506,7 +498,7 @@ int main(int argc, char **argv)
         for (int i = 0; i <= phase; ++i) { step(); }
         assert(screenshot_service_busy());
         assert(screenshot_service_cancel() == 0); result = finish(0);
-        assert(file_count(".part") == 0 && invalidations == 1 && usb_connected);
+        assert(file_count(".part") == 0 && invalidations == 1);
     }
 
     reset_case(); queue(SCREENSHOT_SERVICE_KIND_1080P); result = finish(1);
@@ -515,12 +507,12 @@ int main(int argc, char **argv)
         for (int call = 1; call <= total_writes; ++call) {
             reset_case(); queue(SCREENSHOT_SERVICE_KIND_1080P);
             if (short_mode) { short_write = call; } else { fail_write = call; }
-            result = finish(0); assert(file_count(".part") == 0 && usb_connected);
+            result = finish(0); assert(file_count(".part") == 0);
         }
     }
     for (int call = 1; call <= total_closes; ++call) {
         reset_case(); queue(SCREENSHOT_SERVICE_KIND_1080P); fail_close = call;
-        result = finish(0); assert(file_count(".part") == 0 && usb_connected);
+        result = finish(0); assert(file_count(".part") == 0);
     }
     reset_case(); queue(SCREENSHOT_SERVICE_KIND_1080P); fail_close = -1;
     result = finish(0); assert(file_count(".part") == 1 && open_handles == 1);
@@ -538,7 +530,7 @@ int main(int argc, char **argv)
         if (failure == 3) { step(); fail_seek = 1; }
         if (failure == 4) { create_collisions = 64; }
         if (failure == 5) { rename_collisions = 64; }
-        result = finish(0); assert(file_count(".part") == 0 && usb_connected);
+        result = finish(0); assert(file_count(".part") == 0);
     }
 
     reset_case(); create_collisions = 3; rename_collisions = 3;
@@ -576,14 +568,14 @@ int main(int argc, char **argv)
         if (bad == 3) { allocation_fails = 1; }
         assert(screenshot_service_request(bad == 4 ? (screenshot_service_kind_t)88 :
                                          SCREENSHOT_SERVICE_KIND_1080P, &rtc, &result) != 0);
-        assert(!screenshot_service_busy() && disconnects == 0 && g_shot.pixels == NULL);
+        assert(!screenshot_service_busy() && invalidations == 0 && g_shot.pixels == NULL);
     }
     for (int bad = 0; bad < 2; ++bad) {
         reset_case(); set_apple_frame(APPLE_FB_DISPLAY_MODE_LEGACY);
         if (bad == 0) { apple_slot = APPLE_FB_NO_SLOT; }
         else { allocation_fails = 1; }
         assert(screenshot_service_request(SCREENSHOT_SERVICE_KIND_A2, &rtc, &result) != 0);
-        assert(!screenshot_service_busy() && disconnects == 0 && g_shot.pixels == NULL);
+        assert(!screenshot_service_busy() && invalidations == 0 && g_shot.pixels == NULL);
     }
     reset_case();
     assert(screenshot_service_save(SCREENSHOT_SERVICE_KIND_1080P, NULL, &result) == 0);

@@ -48,8 +48,8 @@ def check_integration() -> None:
     for token in ('"../../../ps_sources/frontend/screenshot_service.c"',
                   "enable_fatfs_timestamp_hook", "appletini_fatfs_get_fattime", "get_fattime()"):
         assert token in generator, ("Vitis screenshot wiring", token)
-    for token in ("uint8_t usb_storage_service_disconnect(void)",
-                  "XUsbPs_StorageFlushPending();", "UsbSoftDisconnect(&UsbInstance);",
+    for token in ("int usb_storage_service_disconnect(void)",
+                  "XUsbPs_StorageFlushPending()", "UsbSoftDisconnect(&UsbInstance);",
                   "UsbConnected = 0;"):
         assert token in usb, ("USB storage disconnect", token)
     print("PASS frontend, overlay, SD invalidation, USB draining, timestamp and build wiring")

@@ -946,10 +946,10 @@ def test_usb0_storage_enumeration_diagnostics() -> None:
     set_configuration_body = function_body(storage_c, "usb_storage_debug_note_set_configuration")
     class_reset_body = function_body(class_storage, "ResetStorageState")
     require("XUsbPs_Stop" not in disconnect_body and
-            "XUsbPs_IntrDisable" not in disconnect_body and
+            disconnect_body.index("XUsbPs_IntrDisable") < disconnect_body.index("XUsbPs_StorageFlushPending") and
             "UsbSoftDisconnect(&UsbInstance);" in disconnect_body and
             "usleep(250000);" in disconnect_body,
-            "local USB0 detach must drop the pullup without tearing down controller/IRQ setup")
+            "mask USB receive before draining accepted writes on detach")
     require("UsbConfigureStorageDevice(&UsbInstance, 250000U);" in connect_body and
             "NeedEndpointReset = 0;" in connect_body and
             "XUsbPs_IntrEnable(&UsbInstance, USB_STORAGE_IRQ_MASK);" in connect_body and
@@ -1048,10 +1048,9 @@ def test_usb0_storage_enumeration_diagnostics() -> None:
             "XUSBPS_EP_DIRECTION_IN" in storage_c and
             "case XUSBPS_EP_EVENT_DATA_TX:" in storage_c,
             "USB0 EP1 must register and handle bulk IN TX completion events")
-    require("if (writePipeQueued == 0U)" in class_reset_body and
-            "asyncWriteFailed = 0U;" in class_reset_body and
+    require("asyncWriteFailed =" not in class_reset_body and
             "SENSE_CLEAR();" in class_reset_body,
-            "USB0 MSC reset must clear stale clean-eject/write-failure state once writes are drained")
+            "USB0 MSC reset must clear command sense without hiding pending write faults")
     require("case USB_RBC_TEST_UNIT_READY:\n\t\t\tcase USB_RBC_VERIFY:" in class_storage and
             "case USB_RBC_MEDIUM_REMOVAL:" in class_storage and
             "PREVENT/ALLOW MEDIUM REMOVAL" in class_storage,

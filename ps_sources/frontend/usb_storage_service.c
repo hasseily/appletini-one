@@ -190,6 +190,7 @@ static volatile u32 StorageReqHead = 0;
 static volatile u32 StorageReqTail = 0;
 static int UsbStorageStarted = 0;
 static int UsbConnected = 0;
+static int UsbDrainFailed;
 static uint8_t UsbLocallyDetached = 0U;
 static XTime LastReinitTick = 0;
 static uint8_t HostEjectPendingDetach = 0U;
@@ -431,7 +432,7 @@ void usb_storage_service_connect(void)
 {
 	int Status;
 
-	if ((UsbStorageStarted == 0) || (UsbConnected != 0)) {
+	if ((UsbStorageStarted == 0) || (UsbConnected != 0) || UsbDrainFailed) {
 		return;
 	}
 
@@ -467,23 +468,28 @@ void usb_storage_service_connect(void)
 	xil_printf("USB0 mass-storage device attached\r\n");
 }
 
-uint8_t usb_storage_service_disconnect(void)
+int usb_storage_service_discard(void)
 {
-	u32 budget;
+	if (!UsbDrainFailed || UsbConnected ||
+	    XUsbPs_StorageRecover(1) != XST_SUCCESS) return -1;
+	UsbDrainFailed = 0;
+	return 0;
+}
 
-	if ((UsbStorageStarted == 0) || (UsbConnected == 0)) {
-		return 0U;
+int usb_storage_service_disconnect(void)
+{
+	if (UsbDrainFailed) {
+		if (usb_storage_try_reinit() != XST_SUCCESS ||
+		    XUsbPs_StorageRecover(0) != XST_SUCCESS) return -1;
+		UsbDrainFailed = 0;
+		return 0;
 	}
+	if (!UsbStorageStarted || !UsbConnected) return 0;
 
-	budget = USB_STORAGE_REQ_QUEUE_DEPTH;
-	while ((budget != 0U) && UsbProcessQueuedStorageReq(&UsbInstance)) {
-		XUsbPs_StoragePoll();
-		budget--;
-	}
-	(void)XUsbPs_StorageFlushPending();
-	XUsbPs_StoragePoll();
-
+	/* No OUT packet can start another command while we drain the
+	 * complete writes. The host has no status for any partial one. */
 	UsbLocallyDetached = 1U;
+	XUsbPs_IntrDisable(&UsbInstance, XUSBPS_IXR_ALL);
 	UsbSoftDisconnect(&UsbInstance);
 	usleep(250000);
 	UsbConfiguredOnce = 0U;
@@ -496,6 +502,11 @@ uint8_t usb_storage_service_disconnect(void)
 	HostEjectRequestTick = 0;
 	XUsbPs_StorageClearHostEjectRequested();
 	UsbConnected = 0;
+	UsbResetLocalStorageState();
+	if (XUsbPs_StorageFlushPending() != XST_SUCCESS) {
+		UsbDrainFailed = 1;
+		return -1;
+	}
 	xil_printf("USB0 mass-storage device detached\r\n");
 	return 1U;
 }
@@ -504,7 +515,7 @@ void usb_storage_service_poll(void)
 {
 	u32 budget;
 
-	if (UsbStorageStarted == 0) {
+	if (UsbStorageStarted == 0 || UsbDrainFailed) {
 		return;
 	}
 

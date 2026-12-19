@@ -174,7 +174,9 @@ def test_global_persistent_action_is_not_profiled() -> None:
 
     require('"onee.standalone.persisted"' in source and
             "menu->onee_persisted_enabled = config_menu_bool_text(value);" in source and
-            'if (strcmp(path, APPLETINI_CFG_PATH) == 0)' in source,
+            'strcmp(path, APPLETINI_CFG_PATH) == 0' in source and
+            'config_menu_build_settings(menu, global_cfg, buffer)' in source and
+            'if (global_cfg) { APPEND_CFG("onee.standalone.persisted=' in " ".join(source.split()),
             "ONE//e must serialize its latch only in the global config")
     require('if (strcmp(key, "onee.standalone.persisted") != 0) {' in source and
             'strcmp(key, "onee.video.standard") != 0' not in source,

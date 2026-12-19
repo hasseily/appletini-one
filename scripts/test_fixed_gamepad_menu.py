@@ -51,6 +51,7 @@ def main() -> int:
     code += r'''
 typedef struct {
     usb_hid_menu_source_t usb_menu_bindings[CONFIG_MENU_USB_BIND_ACTION_COUNT];
+    uint8_t disk_fault, discard_selected, discard_confirm, usb_save_failed;
     uint8_t active, browser_active, browser_target, golden_boot_update_pending;
     uint8_t usb0_sd_remote_active, ethernet_ftp_sd_remote_active, usb_binding_capture, onee_fixed_mode;
     uint8_t joystick_page_active, profile_carousel_active, profile_name_editor_active;

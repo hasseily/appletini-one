@@ -19,6 +19,7 @@
 #define COUNTS_PER_SECOND 1000U
 #define USB_HID_SLOT_COUNT ONEE_INPUT_DEVICE_SLOT_COUNT
 #define HID_REPORT_BYTES 64U
+#define HID_REPORT_BUFFER_BYTES HID_REPORT_BYTES
 #define HID_SOURCE_TRACK_COUNT 72U
 #define HID_KEY_TRACK_COUNT 64U
 #define CONFIG_USB_HID_MAX_REPORT_ITEMS 48U
@@ -2157,5 +2158,37 @@ int main(void)
     CHECK(test_fixed_onee_keyboard_menu(0U) == 0, "running ONEe keyboard menu routing");
     CHECK(test_fixed_onee_keyboard_menu(1U) == 0, "OFF ONEe keyboard menu routing");
     CHECK(test_onee_standby_transition() == 0, "ONEe standby routing transition");
+    hid_slots_reset_all();
+    CHECK(onee_usb_axis_direction(INT32_MIN, INT32_MIN, INT32_MAX) == -1 &&
+          onee_usb_axis_direction(INT32_MAX, INT32_MIN, INT32_MAX) == 1 &&
+          !onee_usb_axis_direction(0, INT32_MIN, INT32_MAX) &&
+          !onee_usb_axis_direction(1, 1, 0), "full axis span");
+    {
+        struct usb_endpoint_descriptor ep = {.wMaxPacketSize=8};
+        struct usbh_hid hid = {.intin=&ep};
+        usb_hid_slot_t s = {.active=1, .hid=&hid, .report_info_valid=1, .fixed_hat=8};
+        g_menu_capture = 1;
+        hid_menu_push_hat(&s, 0); hid_menu_push_hat(&s, 1);
+        hid_menu_push_hat(&s, 2); hid_menu_push_hat(&s, 8);
+        CHECK(take_event(USB_HID_MENU_ACTION_ITEM_UP) && take_event(USB_HID_MENU_ACTION_RIGHT) &&
+              !g_menu_event_count, "hat sends only new directions");
+        g_menu_capture = 0;
+        s.report_info.using_report_id = 1;
+        s.descriptor_meta.input_bits[1] = 64;
+        s.descriptor_meta.input_bits[2] = 56;
+        g_reports[0][0] = 1;
+        hid_report_complete(&s, 8);
+        g_reports[0][0] = 42;
+        hid_report_complete(&s, 1);
+        CHECK(s.report_count == 1 && s.partial[8] == 42, "8+1 report");
+        for (int err=0; err>=-1; err--) {
+            g_reports[0][0] = 1;
+            hid_report_complete(&s, 8);
+            hid_report_complete(&s, err);
+            g_reports[0][0] = 2;
+            hid_report_complete(&s, 8);
+            CHECK(s.report_count == (uint32_t)(2-err) && !s.partial_len, "partial report cancelled");
+        }
+    }
     return 0;
 }

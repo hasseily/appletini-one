@@ -707,24 +707,26 @@ module applicard_card (
             // processors and must release any in-flight bus ownership.
             if (as_client.awvalid && as_common.awaddr == AXI_REG_MODE &&
                 as_common.wstrb[0]) begin
+                logic [1:0] mode;
                 case (as_common.wdata[1:0])
-                    MODE_AD8088: mode_q <= MODE_AD8088;
-                    MODE_PCT:    mode_q <= MODE_PCT;
-                    default:     mode_q <= MODE_Z80;
+                    MODE_AD8088: mode = MODE_AD8088;
+                    MODE_PCT:    mode = MODE_PCT;
+                    default:     mode = MODE_Z80;
                 endcase
-                pct_mode_q <= as_common.wdata[1:0] == MODE_PCT;
+                mode_q     <= mode;
+                pct_mode_q <= mode == MODE_PCT;
                 toz80_q          <= 8'h00;
                 to6502_q         <= 8'h00;
                 f_z80_q          <= 1'b0;
                 f_6502_q         <= 1'b0;
-                reset_req_q      <= (as_common.wdata[0] == MODE_Z80);
+                reset_req_q      <= (mode == MODE_Z80);
                 nmi_req_q        <= 1'b0;
                 toz80_seq_q      <= toz80_seq_q + 8'd1;
                 ad_cmd_pending_q <= 1'b0;
                 ad_flag_q        <= 1'b1;
                 ad_running_q     <= 1'b0;
                 ad_abort_req_q   <= 1'b0;
-                ad_reset_req_q   <= (as_common.wdata[0] == MODE_AD8088);
+                ad_reset_req_q   <= (mode == MODE_AD8088);
                 ad_seq_q         <= ad_seq_q + 8'd1;
                 bus_state_q      <= BUS_IDLE;
                 bus_pending_q    <= 1'b0;

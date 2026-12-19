@@ -106,11 +106,12 @@ module tb_applicard_card;
         ab_read.data_en = 1'b0;
     endtask
 
-    task automatic axi_write(input logic [7:0] idx, input logic [31:0] value);
+    task automatic axi_write(input logic [7:0] idx, input logic [31:0] value,
+                             input logic [3:0] strobe = 4'hf);
         @(negedge clk);
         as_common.awaddr = idx;
         as_common.wdata = value;
-        as_common.wstrb = 4'hF;
+        as_common.wstrb = strobe;
         axi.awvalid = 1'b1;
         @(negedge clk);
         axi.awvalid = 1'b0;
@@ -260,6 +261,14 @@ module tb_applicard_card;
 
         // Select AD8088. Mode switching is a hard reset boundary and the
         // clean-room monitor starts ready (Apple port 0 bit 7 set).
+        axi_write(REG_MODE, 2);
+        axi_write(REG_MODE, 3, 4'he);
+        if (dut.mode_q !== 2 || dut.ad_reset_req_q || dut.reset_req_q)
+            $fatal(1, "PCT or masked mode write requested a reset");
+        axi_write(REG_MODE, 3);
+        if (dut.mode_q !== 0 || dut.ad_reset_req_q || !dut.reset_req_q)
+            $fatal(1, "reserved mode must request only Z80 reset");
+
         axi_write(REG_MODE, 32'h0000_0001);
         axi_read(REG_MODE, status);
         if (status[0] !== 1'b1) $fatal(1, "AD8088 mode did not latch");

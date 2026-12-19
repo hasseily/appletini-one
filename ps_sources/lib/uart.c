@@ -88,12 +88,12 @@ static void uart_pick_baud_dividers(uint32_t in_clk_hz,
 
 void uart_putc_one(uint32_t base, char c)
 {
-    uint32_t to = UART_TX_TIMEOUT;
-    while ((REG_READ(base + XUARTPS_SR_OFFSET) & XUARTPS_SR_TXFULL) && to--)
-        ;
-    if (to == 0U)
-        return;
-    REG_WRITE(base + XUARTPS_FIFO_OFFSET, (uint32_t)c);
+    for (uint32_t left = UART_TX_TIMEOUT; left != 0U; --left) {
+        if ((REG_READ(base + XUARTPS_SR_OFFSET) & XUARTPS_SR_TXFULL) == 0U) {
+            REG_WRITE(base + XUARTPS_FIFO_OFFSET, (uint32_t)c);
+            return;
+        }
+    }
 }
 
 void uart_putc(uint32_t base, char c)

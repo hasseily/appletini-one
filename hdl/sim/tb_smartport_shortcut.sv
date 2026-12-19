@@ -291,6 +291,24 @@ module tb_smartport_shortcut;
               "overlay-only writes cannot change SmartPort state");
         apple_bus_visible <= 1'b1;
 
+        // A reset between private accept and response abandons this read.
+        @(negedge clk);
+        board_model = 8'h10;
+        vtw_target = T_SLOT_ROM;
+        vtw_addr = 11'h0B8;
+        vtw_rw = 1;
+        vtw_valid = 1;
+        @(negedge clk);
+        check(!vtw_ready, "accepted private read stalls a second request");
+        vtw_valid = 0;
+        rstn = 0;
+        @(negedge clk);
+        check(!vtw_resp_valid, "discard accepted read on reset");
+        rstn = 1;
+        board_model = 8'h11;
+        vtw_access(T_SLOT_ROM, 1'b1, 11'h0B8, 8'h00, rd);
+        check(rd == 8'h11, "new private owner sees only its own byte");
+
         // ---- 1. ROM reads are stable and side-effect-free ----
         for (int model = 0; model < 3; model++) begin
             board_model = model == 0 ? 8'h00 : model == 1 ? 8'h10 : 8'h11;

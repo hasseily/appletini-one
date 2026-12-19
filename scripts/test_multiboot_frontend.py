@@ -33,7 +33,7 @@ def main():
     assert "config_menu_switch_firmware(menu);" in activate
     assert "config_menu_reboot_golden_updater(menu);" in activate
     assert "config_menu_cycle_startup_firmware(menu);" in function(menu, "config_menu_adjust_focused_value")
-    assert "startup_firmware" not in function(menu, "config_menu_save_settings_to_path")
+    assert "startup_firmware" not in function(menu, "config_menu_build_settings")
     boot_draw = function(tabs, "config_menu_draw_boot_settings")
     assert '"Startup firmware"' in boot_draw and '"Switch to Multitini"' in boot_draw
     assert "hgr_draw_value_item_dimmed" in boot_draw and '"Not installed"' in boot_draw

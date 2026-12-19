@@ -21,7 +21,7 @@ def main() -> None:
     # Older configuration files start with defaults before their keys load.
     assert "config_menu_phasor_set_defaults(menu);" in function(menu, "config_menu_init")
     assert "config_menu_phasor_set_defaults(menu);" in function(menu, "config_menu_reset_settings_only")
-    assert "config_menu_phasor_append_settings(menu" in function(menu, "config_menu_save_settings_to_path")
+    assert "config_menu_phasor_append_settings(menu" in function(menu, "config_menu_build_settings")
     assert "config_menu_phasor_parse_setting(menu, key, value)" in menu
     assert "config_menu_phasor_item_count()" in menu
 

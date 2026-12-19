@@ -95,6 +95,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C3-6, C3-12, C3-13, C3-16 | Validated endpoint address and direction. Bounded EP0 failure cleanup and removed vendor OUT handling. The host rejected bad endpoints and vendor requests, simulated a full EP0 ring and read the next WinUSB set. BOS and the 162-byte set agreed, including the double NUL. ARM syntax, USB HID and SDD passed. Real enumeration and WinUSB binding remain open. |
 | C4-1, C4-8 | Checked the descriptor before publishing a port count. Disconnected both nine-port variants without accessing children. The eight-port host case requested two bytes, cleared the second byte on a short map and released all eight children. ARM syntax and USB HID passed. |
 | H3-5 (PL) | Split read and write acceptance and responses. The request holds its data through B. A failed B protects the track and blocks reuse until explicit discard. XSim passed the shared Transporter bridge and a delayed failed B with another WOZ byte queued. Standard and WOZ host checks passed. PS recovery follows with C3-7. |
+| H3-4, C3-7 (generation) | Added a 32-bit write generation independent of the diagnostic counter. Matched drive, quarter track and generation across DDR copy and ACK. Rechecked pending writes after stopping the track. Seven XSim benches passed, including stale, same-clock and fresh ACKs. ARM syntax and both disk host checks passed. |
 
 ## Recovery rules
 

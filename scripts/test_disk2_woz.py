@@ -1814,7 +1814,7 @@ def test_pl_woz_track_commit_preserves_write_started() -> None:
     """
     source = DISK2_CARD_SV.read_text(encoding="utf-8")
     match = re.search(
-        r"D2_REG_TRACK_INFO: if \(!write_busy && !write_fault_q && !write_dirty_q\) begin(.*?)endcase",
+        r"D2_REG_TRACK_INFO: if \(!write_busy && !write_fault_q && !write_dirty_q && !new_write_v\) begin(.*?)endcase",
         source, re.S)
     require(match is not None, "TRACK_INFO register block not found")
     block = match.group(1)
@@ -1926,7 +1926,7 @@ def test_pl_clears_write_dirty_on_track_info_clear() -> None:
     """
     source = DISK2_CARD_SV.read_text(encoding="utf-8")
     match = re.search(
-        r"D2_REG_TRACK_INFO: if \(!write_busy && !write_fault_q && !write_dirty_q\) begin\s*\n\s*if \(as_common\.wstrb\[0\] && "
+        r"D2_REG_TRACK_INFO: if \(!write_busy && !write_fault_q && !write_dirty_q && !new_write_v\) begin\s*\n\s*if \(as_common\.wstrb\[0\] && "
         r"as_common\.wdata\[0\] == 1'b0\) begin(.*?)end else if",
         source, re.S)
     require(match is not None,
@@ -2068,11 +2068,7 @@ def test_media_change_flushes_dirty_track_before_clearing_state() -> None:
             "media reprobe must flush before clearing current state")
 
 
-def test_wozwrite_on_clears_disabled_stale_dirty_state() -> None:
-    """After a safety reject or manual off, the user must be able to turn WOZ
-    writes back on. If the PL still has an idle dirty bit for that disabled
-    drive, the enable path should acknowledge it instead of returning -4.
-    """
+def test_wozwrite_on_preserves_dirty_state() -> None:
     source = DISK2_SERVICE_C.read_text(encoding="utf-8")
     setter_match = re.search(
         r"int disk2_service_set_woz_write_enable\(.*?\n}\n\nuint8_t disk2_service_get_woz_write_enable",
@@ -2088,17 +2084,8 @@ def test_wozwrite_on_clears_disabled_stale_dirty_state() -> None:
             "shared WRITE_INFO helpers")
     require("g_woz_image_write_protected[drive] != 0U" in setter,
             "WOZ write enable must still refuse media write-protected images")
-    require("g_woz_write_enable[drive] == 0U" in setter and
-            "g_disk2_info[drive].read_only != 0U" in setter,
-            "WOZ write enable must identify stale dirty state from a disabled "
-            "software write path")
-    require("(write_info & DISK2_WRITE_INFO_BUSY_BIT) == 0U" in setter,
-            "WOZ write enable must not acknowledge a dirty latch while PL is "
-            "actively writing it")
-    require("ack_dirty_track(dirty_drive, dirty_qtrack);" in setter and
-            "write_info = 0U;" in setter,
-            "WOZ write enable must clear disabled stale dirty state before "
-            "the generic dirty check")
+    require("ack_dirty_track" not in setter[setter.index("if (g_woz_image_write_protected"):],
+            "write enable must never acknowledge an unsaved track")
     require("if ((write_info & DISK2_WRITE_INFO_DIRTY_BIT) != 0U) {\n"
             "        return -4;\n"
             "    }" in setter,
@@ -2355,7 +2342,7 @@ def test_prepare_woz_track_stream_does_not_read_pl_track_state() -> None:
 
 
 def test_flush_dirty_track_aborts_on_ddr_read_race() -> None:
-    """flush_dirty_track must snapshot stream_write_count before the DDR
+    """flush_dirty_track must snapshot the generation before the DDR
     read and re-check (busy + write_count) afterward. If either changed, a
     new PL write raced the read and we must abort so the next poll cycle
     retries with the current staging contents.
@@ -2368,19 +2355,19 @@ def test_flush_dirty_track_aborts_on_ddr_read_race() -> None:
         re.S)
     require(match is not None, "flush_dirty_track not found")
     body = match.group(0)
-    snap_pos = body.find("DISK2_REG_WRITE_COUNT")
+    snap_pos = body.find("DISK2_REG_WRITE_SNAPSHOT")
     staging_pos = body.find("read_loaded_track_ddr")
     require(snap_pos != -1 and staging_pos != -1,
-            "flush must reference DISK2_REG_WRITE_COUNT and "
+            "flush must reference DISK2_REG_WRITE_SNAPSHOT and "
             "read_loaded_track_ddr")
     require(snap_pos < staging_pos,
-            "flush must snapshot DISK2_REG_WRITE_COUNT before reading DDR staging")
+            "flush must snapshot DISK2_REG_WRITE_SNAPSHOT before reading DDR staging")
     after_staging = body[staging_pos:]
     require("DISK2_WRITE_INFO_BUSY_BIT" in after_staging,
             "flush must re-read DISK2_WRITE_INFO and check busy after the "
             "staging read")
-    require(after_staging.count("DISK2_REG_WRITE_COUNT") >= 1,
-            "flush must re-read DISK2_REG_WRITE_COUNT after the staging read "
+    require(after_staging.count("DISK2_REG_WRITE_SNAPSHOT") >= 1,
+            "flush must re-read DISK2_REG_WRITE_SNAPSHOT after the staging read "
             "and compare it to the snapshot")
 
 
@@ -2569,7 +2556,7 @@ TESTS = [
     test_woz_mount_enables_writeback_when_image_and_file_allow,
     test_woz_writeback_runtime_toggle_preserves_media_write_protect,
     test_media_change_flushes_dirty_track_before_clearing_state,
-    test_wozwrite_on_clears_disabled_stale_dirty_state,
+    test_wozwrite_on_preserves_dirty_state,
     test_uart_has_wozwrite_debug_command,
     test_woz_flush_logging_captures_dirty_metadata,
     test_woz_flush_refuses_structural_prologue_regressions,

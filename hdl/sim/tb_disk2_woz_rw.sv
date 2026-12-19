@@ -508,7 +508,17 @@ module tb_disk2_woz_rw;
 
         for (int bit_count = 2; bit_count <= 8; ++bit_count) begin
             // Q7 always selects physical Disk II ticks, even in vTW mode.
-            source_ticks(4, 1'b0);
+            if (bit_count == 2) begin
+                axi_write(8'h21, 1);
+                source_ticks(3, 1'b0);
+                fork
+                    physical_tick();
+                    axi_write(8'h0C, 1);
+                join
+                check(dut.write_dirty_q, "ACK won the clock of a new cell");
+            end else begin
+                source_ticks(4, 1'b0);
+            end
             wait_for_writes(bit_count);
             expected_prefix = 8'hA5 & (8'hFF << (8 - bit_count));
             check(model_line0[7:0] == expected_prefix,
@@ -522,6 +532,13 @@ module tb_disk2_woz_rw;
               "eight WOZ cells did not store A5");
         check(dut.stream_write_count_q == 32'd8 && dut.write_dirty_q,
               "WOZ writes did not set the exact write count and dirty flag");
+        axi_write(8'h0D, 0);
+        axi_write(8'h0C, 1);
+        check(dut.write_dirty_q && dut.write_generation_q == 8,
+              "stale ACK or diagnostic clear lost a write");
+        axi_write(8'h21, 8);
+        axi_write(8'h0C, 1);
+        check(!dut.write_dirty_q, "fresh ACK did not release dirty track");
         check(model_last_write_line == TRACK_BASE_LINE &&
               model_last_write_strobe == 8'h01,
               "WOZ write did not retain its line and byte strobe");

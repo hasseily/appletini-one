@@ -76,10 +76,9 @@ def test_autosave_remains_working_config() -> None:
 
     require('#define APPLETINI_CFG_PATH "0:/appletini_cfg.txt"' in source,
             "working autosave config must remain at 0:/appletini_cfg.txt")
-    require("void config_menu_save_settings(config_menu_t *menu)\n{\n"
-            "    (void)config_menu_save_settings_to_path(menu,\n"
-            "                                            APPLETINI_CFG_PATH," in source,
-            "normal autosave wrapper must write APPLETINI_CFG_PATH")
+    require("uint8_t config_menu_save_settings(config_menu_t *menu)" in source and
+            "if (config_menu_save_settings_to_path(menu, APPLETINI_CFG_PATH," in source,
+            "normal autosave wrapper must report the global save result")
     require("config_menu_save_settings_to_path(menu, cfg_path, NULL)" in source,
             "profile save must use the same serializer with an explicit profile path")
     require("config_menu_save_settings_to_path(menu, APPLETINI_CFG_PATH, NULL)" in source,

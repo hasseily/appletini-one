@@ -35,6 +35,7 @@ typedef struct {
 } platform_t;
 typedef struct {
     platform_t platform;
+    uint8_t usb_save_failed, disk_fault, discard_selected, discard_confirm;
     uint8_t active, settings_loaded, ethernet_dhcp_pending, ethernet_dhcp_acquired, ethernet_dhcp_report;
     uint8_t ethernet_slot1_enabled, ethernet_config_enabled, ethernet_address_mode;
     uint8_t session_only, onee_mode_state, onee_persisted_enabled;
@@ -79,8 +80,8 @@ static void config_menu_ethernet_set_status_ip(config_menu_t *m, const char *tex
 { (void)m; (void)text; (void)error; (void)ip; }
 static uint8_t config_menu_save_settings_to_path(config_menu_t *m, const char *p, const char *s)
 { (void)m; (void)p; (void)s; assert(!busy); ++saves; return (uint8_t)save_ok; }
-static void config_menu_save_settings(config_menu_t *m)
-{ (void)config_menu_save_settings_to_path(m, APPLETINI_CFG_PATH, NULL); }
+static uint8_t config_menu_save_settings(config_menu_t *m)
+{ return config_menu_save_settings_to_path(m, APPLETINI_CFG_PATH, NULL); }
 static void config_menu_load_settings(config_menu_t *m)
 { assert(!busy); ++probes; m->settings_loaded = 1; }
 static void config_menu_restore_onee_intent(config_menu_t *m) { (void)m; assert(!busy); }

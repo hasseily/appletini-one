@@ -154,8 +154,8 @@ static uint8_t usb_hid_service_mouse_devices(void) { return mice; }
 static void apply_mouse(void *ctx, const usb_controller_identity_t *source)
 { (void)ctx; applied_mouse = *source; }
 static void config_menu_refresh_vtw_slowdown(config_menu_t *menu);
-static void config_menu_save_settings(config_menu_t *menu)
-{ ++saves; menu->session_only=0; }
+static uint8_t config_menu_save_settings(config_menu_t *menu)
+{ ++saves; menu->session_only=0; return 1; }
 static void apply_devices(void *ctx,const uint8_t devices[4])
 { (void)ctx; ++device_applies; memcpy(applied_devices,devices,4); events=events*10+1; }
 static void apply_card(void *ctx,uint8_t card)

@@ -95,7 +95,7 @@ static unsigned save_count, apply_count;
 static onee_input_joystick_config_t applied;
 static uint8_t snapshot_connected = 1, snapshot_active = 1;
 static uint8_t snapshot_slots = 0x81;
-static void config_menu_save_settings(config_menu_t *m) { (void)m; ++save_count; }
+static uint8_t config_menu_save_settings(config_menu_t *m) { (void)m; ++save_count; return 1; }
 void onee_input_service_set_joystick_config(const onee_input_joystick_config_t *c)
 { applied = *c; ++apply_count; }
 void onee_input_service_get_joystick_snapshot(onee_input_joystick_snapshot_t *s)

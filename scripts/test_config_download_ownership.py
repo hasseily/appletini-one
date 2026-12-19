@@ -37,7 +37,8 @@ def main():
         'void config_menu_set_active(',
     )
     (out / 'config_sd_helpers.inc').write_text(
-        (ROOT / 'ps_sources/frontend/sd_volume.c').read_text().split('#include "sd_volume.h"')[1] +
+        "static FATFS volume;" + (ROOT / 'ps_sources/frontend/sd_volume.c').read_text()
+        .split('static FATFS volume;')[1].split('static int image_key(')[0] +
         function((ROOT / 'ps_sources/frontend/profile_manager.c').read_text(),
                  'FRESULT profile_manager_mount(') +
         '\n\n'.join(function(source, sig) for sig in signatures) + '\n')

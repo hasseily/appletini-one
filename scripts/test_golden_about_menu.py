@@ -57,7 +57,8 @@ def main() -> None:
 #include "config_menu_help.h"
 #include "../image_versions.h"
 static const uint8_t k_vtw_key_defaults[VTW_KEY_COUNT] = VTW_KEY_DEFAULTS;
-static void config_menu_save_settings(config_menu_t *m) { (void)m; assert(!"unexpected settings write"); }
+static void config_menu_recovery_key(config_menu_t *m, int key) { (void)m; (void)key; assert(0); }
+static uint8_t config_menu_save_settings(config_menu_t *m) { (void)m; assert(!"unexpected settings write"); return 1; }
 static unsigned version_reads, file_checks, allowed_checks, update_requests, reject_request;
 static uint8_t file_present, update_allowed=1;
 static online_update_snapshot_t online;

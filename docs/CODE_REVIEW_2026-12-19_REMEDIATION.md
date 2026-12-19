@@ -174,6 +174,9 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H5-5 | Numbered accepted frame commands. Only a real SHOW emits a numbered I/O record. Both CPUs echo it. Reuse waits for CPU0 and a drained capture queue. XSim passed ignored SHOW, stale ACK after RES#, simultaneous HIDE and ACK, capture and egress. ARM compile and IIgs raster tests passed. |
 | G3 | Both BSPs zero the shared counter on first sleep. Primed it on CPU0 before the board probe. CPU1 renderer and CGA paths only read the timer. The dev45 ELF had sleep calls in unused DAC and I2C routines. Timer, CGA and AMP host checks and ARM compile passed. Board expiry check remains. |
 | G8 | All 40000 local WDC vectors passed including cycles ($28, $58, $78, $5C in that order, concatenated SHA-256 9599264a3247d1aab6ae9facbd6427f583c565d9deb2075a8b04914b50c4341d, unpacked archive without Git metadata). $5C used four cycles. Passed 462 directed checks and Klaus CMOS interrupt 966b1a35049f. Probed the next fetch in XSim. Low NMI on reset release and held IRQ after CLI or PLP clearing I took the interrupt. SEI masked it. Pin timing remains unverified. No separate p65c816 vectors found. |
+| H4-4, G7 | Kept Phasor overlap and SSI-263 unchanged per owner decision. All 13 existing Phasor checks passed. No AppleWin comparison. |
+| G9 | Reviewed skidbuffer (registered 37-bit W payload, eight copied bits), sfifo, addrdecode and axidouble assumptions. Stalled input must hold valid and data. Formal output stability covers the primary bus. The local copied bits and full wrapper lack a standalone proof here (faxi_slave absent). XSim wrapper tests passed stalls, reply counts, reset cancellation and Disk II addressing. No counterexample or upstream edit. |
+| H5-7 | Documented both C8 selects. XSim checked $CF30 goes quiet after $C600 and responds after $C500. Transporter A3/B1 and shared DDR tests passed. |
 
 ## Recovery rules
 

@@ -213,6 +213,8 @@ module pc_transporter_card #(
     // A reply belongs to the bus that requested it. The two buses can be
     // in different phases when ONE//e enters or leaves service.
     wire bus_cycle_active = active && (virtual_bus == virtual_bus_q);
+    // A3 and ONE//e can retain several io_select bits. Only c8_select
+    // names the responder. Check both here and at the registered drive gate.
     wire c8_selected = bus_cycle_active && !sss.sw_intcxrom &&
                        !sss.c8_internal_rom &&
                        (sss.c8_select == slot_assign) &&

@@ -136,6 +136,8 @@ static void render_graphics2(const uint8_t r[8], uint8_t backdrop)
     uint32_t name_base = (uint32_t)(r[2] & 0x0F) << 10;
     uint32_t patt_base = (r[4] & 0x04) ? 0x2000u : 0x0000u;
     uint32_t color_base = (r[3] & 0x80) ? 0x2000u : 0x0000u;
+    const uint32_t patt_mask = ((r[4] & 3u) << 11) | 0x7ffu;
+    const uint32_t color_mask = ((r[3] & 0x7fu) << 6) | 0x3fu;
 
     ss_vram_read(s_name, name_base, 768);
     ss_vram_read(s_pattern, patt_base, 0x1800); /* 3 x 2 KB banks */
@@ -147,8 +149,8 @@ static void render_graphics2(const uint8_t r[8], uint8_t backdrop)
             uint8_t name = s_name[row * 32 + col];
             uint32_t idx = ((uint32_t)third * 256u + name) * 8u;
             for (int py = 0; py < 8; ++py) {
-                uint8_t bits = s_pattern[idx + py];
-                uint8_t clr = s_color[idx + py];
+                uint8_t bits = s_pattern[(idx + py) & patt_mask];
+                uint8_t clr = s_color[(idx + py) & color_mask];
                 uint8_t fg = clr >> 4, bg = clr & 0x0F;
                 for (int px = 0; px < 8; ++px) {
                     uint8_t on = (bits & (0x80 >> px)) != 0;
@@ -175,7 +177,7 @@ static void render_text(const uint8_t r[8], uint8_t backdrop)
                 uint8_t bits = s_pattern[name * 8 + py];
                 for (int px = 0; px < 6; ++px) { /* 6 px wide glyphs */
                     uint8_t on = (bits & (0x80 >> px)) != 0;
-                    put_px(col * 6 + px, row * 8 + py, on ? fg : bg, backdrop);
+                    put_px(6 + col * 6 + px, row * 8 + py, on ? fg : bg, backdrop);
                 }
             }
         }

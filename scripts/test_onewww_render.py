@@ -52,6 +52,19 @@ int main(int argc, char **argv)
         assert(!memcmp(frame, expected, sizeof(expected)));
     }
     if (!strcmp(argv[1], "-")) {
+        char bad[65536];
+        for (unsigned i = 0; i < sizeof(bad); i += 8) memcpy(bad+i, "<x a='> ", 8);
+        for (unsigned n = sizeof(bad)/2; n <= sizeof(bad); n *= 2) {
+            calls = 0; stop_after = 50; onewww_pause = stop_soon;
+            onewww_dom_t *d = onewww_dom_parse((uint8_t *)bad, n, NULL);
+            assert(d && calls >= (int)(n/4096)-1 && calls <= (int)(n/1024));
+            onewww_dom_free(d);
+        }
+        onewww_pause = NULL; calls = 0;
+        const char *quoted = "<div id='x>y'>";
+        onewww_dom_t *q = onewww_dom_parse((const uint8_t *)quoted, strlen(quoted), NULL);
+        assert(!strcmp(onewww_dom_root(q)->first->first->id, "x>y"));
+        onewww_dom_free(q);
         char nested[94*5+1] = {0};
         const char *miss = "p div div div div div div div {color:red}";
         for (int i = 0; i < 94; i++) strcat(nested, "<div>");

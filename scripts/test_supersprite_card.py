@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Source-level regression tests for the SuperSprite (TMS9918 VDP) card.
 
-Runs without Vivado or hardware -- it greps the RTL, the PS renderer, and the
+Uses a host C compiler for pixel checks and inspects RTL, the PS renderer, and the
 integration points to confirm the SuperSprite pieces are wired together:
 
     python scripts/test_supersprite_card.py
@@ -16,6 +16,8 @@ overlays it. See docs / memory `supersprite-card`.
 from __future__ import annotations
 
 import sys
+import subprocess
+from test_onee_input_service import find_native_c_compiler
 from pathlib import Path
 
 
@@ -188,6 +190,39 @@ def test_ps_header_and_build() -> None:
         require(name in regs, f"card_control_regs.h must define {name}")
 
 
+def test_pixels() -> None:
+    c = read(VDP_C)
+    out = REPO_ROOT / "build/supersprite_pixels"
+    out.mkdir(parents=True, exist_ok=True)
+    code = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+#define SS_VDP_WIDTH 256
+#define SS_VDP_HEIGHT 192
+static uint8_t vram[16384], s_opaque[256*192];
+static uint32_t s_pixels[256*192], k_tms_palette[16];
+#define ss_vram_read(out,base,len) memcpy(out, vram+(base), len)
+""" + c[c.index("static uint8_t s_name"):c.index("static void render_multicolor")] + r"""
+int main(void) {
+    for (int i=0; i<16; ++i) k_tms_palette[i]=i;
+    uint8_t r[8]={0,0,6,0xc0,1,0,0,0xf1};
+    vram[0]=0x80; vram[0x800]=0x40;
+    vram[0x2000]=0x21; vram[0x3000]=0x31;
+    render_graphics2(r,1);
+    assert(s_pixels[0]==2 && s_pixels[64*256+1]==2 && s_pixels[128*256]==3);
+    fill_backdrop(1);
+    r[4]=0; vram[0]=0x84;
+    render_text(r,1);
+    assert(s_pixels[5]==1 && s_pixels[6]==15 && s_pixels[245]==15 && s_pixels[246]==1);
+}
+"""
+    src, exe = out / "pixels.c", out / "pixels.exe"
+    src.write_text(code)
+    subprocess.run([find_native_c_compiler(), src, "-o", exe], check=True)
+    subprocess.run([exe], check=True)
+
+
 def test_ps_renderer() -> None:
     h = read(VDP_H)
     require("#define SS_VDP_WIDTH   256" in h and "#define SS_VDP_HEIGHT  192" in h,
@@ -255,6 +290,7 @@ def main() -> int:
         test_apple_top_integration,
         test_ps_header_and_build,
         test_ps_renderer,
+        test_pixels,
         test_compositor_overlay,
         test_config_menu_smartport_tab,
     ]

@@ -12,7 +12,7 @@
 #include "../lib/common.h"
 #include "../lib/uart.h"
 #include "sd_volume.h"
-#include "xiltimer.h"
+#include "timer_us.h"
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/memory_buffer_alloc.h"
@@ -131,10 +131,8 @@ static void trace(const char *text)
 static uint64_t microseconds(void)
 {
     XTime ticks;
-    const uint64_t frequency = (uint64_t)(COUNTS_PER_SECOND);
     XTime_GetTime(&ticks);
-    return ((uint64_t)ticks / frequency) * 1000000ULL +
-           (((uint64_t)ticks % frequency) * 1000000ULL) / frequency;
+    return timer_ticks_us(ticks);
 }
 static void maximum(uint32_t *out, uint64_t value)
 { if (value > *out) *out = value > UINT32_MAX ? UINT32_MAX : (uint32_t)value; }

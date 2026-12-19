@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef NET_SERVICE_HOST
-#include "xiltimer.h"
+#include "timer_us.h"
 #endif
 static uint32_t json_max_us;
 static uint64_t json_clock(void)
@@ -17,7 +17,7 @@ static uint64_t json_clock(void)
     return 0;
 #else
     XTime ticks;XTime_GetTime(&ticks);
-    return (uint64_t)ticks*1000000ULL/(uint64_t)COUNTS_PER_SECOND;
+    return timer_ticks_us(ticks);
 #endif
 }
 static void json_measure(uint64_t before)

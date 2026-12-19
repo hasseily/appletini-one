@@ -14,15 +14,25 @@ OUT=ROOT/'build/starfall-irq-checkpoint/host'
 def main():
     OUT.mkdir(parents=True,exist_ok=True)
     (OUT/'xiltimer.h').write_text('#include <stdint.h>\ntypedef uint64_t XTime;\n'
-        '#define COUNTS_PER_SECOND 333333343U\n'
+        '#define COUNTS_PER_SECOND 666666686U / 2U\n'
         'static inline void XTime_GetTime(XTime *v) {*v=UINT64_C(0x0123456789ABCDEF);}\n')
     cc=find_native_c_compiler();assert cc
     if os.name=='nt':dll_path=os.add_dll_directory(str(cc.parent))
     dll=OUT/('stamp.dll' if os.name=='nt' else 'stamp.so')
+    (OUT/'convert.c').write_text('#include "timer_us.h"\nuint64_t convert(uint64_t t){return timer_ticks_us(t);}\n')
     subprocess.run([str(cc),'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared',
                     '-DAPPLETINI_NET_TRANSPORT_TEST=1','-DAPPLETINI_TIMER_CALIBRATION=1',
-                    '-I'+str(OUT),str(ROOT/'ps_sources/frontend/net_transport_test.c'),'-o',str(dll)],check=True)
+                    '-I'+str(OUT),'-I'+str(ROOT/'ps_sources/frontend'),str(OUT/'convert.c'),
+                    str(ROOT/'ps_sources/frontend/net_transport_test.c'),'-o',str(dll)],check=True)
     module=ctypes.CDLL(str(dll))
+    convert=module.convert
+    convert.argtypes=[ctypes.c_uint64]
+    convert.restype=ctypes.c_uint64
+    hz=333333343
+    assert convert(hz)==1000000
+    start=(2**64-1)//1000000-hz//1000
+    end=((convert(start)+3000)*hz+999999)//1000000
+    assert convert(end-1)-convert(start)==2999 and convert(end)-convert(start)==3000
     module.net_transport_test_status.argtypes=[ctypes.c_uint8,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_size_t]
     module.net_transport_test_status.restype=ctypes.c_uint16
     params=bytes([3,0,0,0,0x82,0xA7,0xCA,32,0]);reply=(ctypes.c_ubyte*34)(*([0xCC]*34))

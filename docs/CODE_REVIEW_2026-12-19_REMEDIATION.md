@@ -105,6 +105,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C5-8, C3-10 (file identity) | Compared FAT window offsets or exFAT directory offsets with the volume. FTP reserves file and parent names through close. The FatFs test matched a long name and short alias across two mounts, blocked alias and parent changes and allowed an unrelated file. Local mount checks follow. |
 | A2, C5-8 | Ordinary STOR now stages in .ATPART, backs up to .ATBAK and returns 226 only after close and replacement. Ambiguous rename failures leave side files for manual recovery. Real FatFs confirmed the original survived CLOSED, timeout, failed publication and REST past EOF. The test also caught a short-name lookup that required reading the parent directory. FTP and ARM checks passed. |
 | C5-12 | Removed all NET client headers on origin change. Sheet requests now use the initial URL and sticky page crossing flag and reject HTTPS downgrades. Host redirect and NET tests kept both custom and Authorization headers on same-origin requests only. HTTP download passed. |
+| X-1, A4 | Shared the split seconds and ticks conversion. Kept all seven time limits. Timer calibration passed one second and 3 ms across the old wrap. ARM syntax and SmartPort, browser, NET, HTTP, entropy, probe and compositor host tests passed. Compare vTW fallback counts on the board. |
 
 ## Recovery rules
 

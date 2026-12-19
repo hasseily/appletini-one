@@ -27,7 +27,7 @@
 #include "usb_hid_service.h"
 #include "usb_xbox_360.h"
 #include "uthernet2_control.h"
-#include "xiltimer.h"
+#include "timer_us.h"
 
 #define PROBE_SOCKET 0U
 #define PROBE_IO_CHUNK 512U
@@ -98,9 +98,7 @@ static uint64_t probe_us(void)
 {
     XTime now;
     XTime_GetTime(&now);
-    /* The BSP macro expands to CPU_CLOCK/2 without outer parentheses. */
-    const uint64_t frequency = (uint64_t)(COUNTS_PER_SECOND);
-    return (uint64_t)now * 1000000ULL / frequency;
+    return timer_ticks_us(now);
 }
 
 static uint32_t bounded_u32(uint64_t value)

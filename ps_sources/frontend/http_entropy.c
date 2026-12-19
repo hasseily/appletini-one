@@ -25,7 +25,7 @@ static uint8_t attempted;
 #else
 #include "xadcps.h"
 #include "xparameters.h"
-#include "xiltimer.h"
+#include "timer_us.h"
 
 /* UG585, PS-XADC interface: EOC/EOS are PL signals, not PS status bits.
  * PS reads therefore use conservative conversion spacing, verified clock
@@ -55,7 +55,7 @@ static uint64_t now_us(void)
 {
     XTime ticks;
     XTime_GetTime(&ticks);
-    return (uint64_t)ticks * 1000000ULL / (uint64_t)(COUNTS_PER_SECOND);
+    return timer_ticks_us(ticks);
 }
 static uint32_t reg_read(uint32_t offset)
 { return XAdcPs_ReadReg(hardware.adc.Config.BaseAddress, offset); }

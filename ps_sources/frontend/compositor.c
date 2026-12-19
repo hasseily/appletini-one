@@ -33,7 +33,7 @@
 
 #include "xil_cache.h"
 #include "xil_mmu.h"
-#include "xiltimer.h"
+#include "timer_us.h"
 
 #include "../lib/common.h"
 #include "../lib/fb16.h"
@@ -145,15 +145,7 @@ static volatile uint8_t      s_uncapped = 0u;
 
 static uint32_t ticks_to_us(XTime ticks)
 {
-    uint64_t us;
-
-    /* The BSP can define COUNTS_PER_SECOND as cpu_clock / 2. */
-    const uint64_t frequency = (uint64_t)(COUNTS_PER_SECOND);
-    if (ticks == 0U || frequency == 0U) {
-        return 0U;
-    }
-
-    us = ((uint64_t)ticks * 1000000ULL) / frequency;
+    uint64_t us = timer_ticks_us(ticks);
     return (us > UINT32_MAX) ? UINT32_MAX : (uint32_t)us;
 }
 

@@ -102,6 +102,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C3-8, S2 | Added D2D1.RDO and D2D2.RDO. The FatFs test counted three syncs per overwrite, preserved partial-byte bit counts, replayed a torn CRC and a failed WOZ1 TMAP update, and restored every original WOZ2 byte after short appends on both write and replay. Disk II host tests and ARM syntax passed. Board power cuts remain open. |
 | C5-9, A3 | Rechecked the RX count after FIN. The HTTP host fixture received the late 128 bytes, then EOF, and rejected CLOSED. Network, core, mobile and setup suites passed. Left TLS EOF policy intact. |
 | C5-4, A1 | Sampled FTP status before the RX count and bounded unstable counter retries by socket and direction. Raw DHCP now retries changing counts. Real FatFs with modeled W5100S accepted the final 128 bytes after a transient count and aborted persistent instability. FTP, layout and Uthernet II simulation passed. |
+| C5-8, C3-10 (file identity) | Compared FAT window offsets or exFAT directory offsets with the volume. FTP reserves file and parent names through close. The FatFs test matched a long name and short alias across two mounts, blocked alias and parent changes and allowed an unrelated file. Local mount checks follow. |
 
 ## Recovery rules
 

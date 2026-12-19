@@ -89,11 +89,11 @@ static u8 SddStreamStarted;           /* PL ring initialized at least once */
 
 static u32 SddConsumerPtr;            /* byte offset within the ring     */
 
-/* host->card message reassembly (messages can split across USB packets).
- * Appended by the EP2-OUT event handler in IRQ context; parsed/compacted
- * by the poll under an IRQ mask. */
-static u8 SddRxBuf[1024];
+/* Only the ISR appends. The poll takes one complete message at a time. */
+static u8 SddRxBuf[4096];
 static volatile u32 SddRxLen;
+static volatile u8 SddRxHalted;
+static volatile u32 SddNscLow;
 
 /* stats */
 static u32 SddEventsSent;
@@ -137,7 +137,7 @@ static void sdd_pl_stream_start(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* TX path (card -> host, EP2 IN)                                       */
+/* TX path (card -> host, EP1 IN)                                       */
 /* ------------------------------------------------------------------ */
 
 /* The XUsbPs dTD rings are manipulated by BOTH the poll context (sends,
@@ -322,7 +322,7 @@ static void sdd_drain_ring(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* RX path (host -> card, EP2 OUT register messages)                    */
+/* RX path (host -> card, EP1 OUT register messages)                    */
 /* ------------------------------------------------------------------ */
 
 static void sdd_apply_nsc_time(u32 w0, u32 w1)
@@ -335,8 +335,6 @@ static void sdd_apply_nsc_time(u32 w0, u32 w1)
 
 static void sdd_handle_reg_write(u32 addr, u32 value)
 {
-    static u32 nsc_w0;
-
     switch (addr) {
         case SDD_ADDR_STATUS:
             if ((value & SDD_STATUS_ENABLE_BIT) != 0U) {
@@ -350,10 +348,10 @@ static void sdd_handle_reg_write(u32 addr, u32 value)
             }
             break;
         case SDD_ADDR_NSC_TIME_0:
-            nsc_w0 = value;
+            SddNscLow = value;
             break;
         case SDD_ADDR_NSC_TIME_1:
-            sdd_apply_nsc_time(nsc_w0, value);
+            sdd_apply_nsc_time(SddNscLow, value);
             break;
         case SDD_ADDR_WATCHDOG:
             SddWatchdogWrites++;
@@ -364,66 +362,50 @@ static void sdd_handle_reg_write(u32 addr, u32 value)
     }
 }
 
-/* Consume complete [hdr][addr][data...] messages from SddRxBuf. */
-static void sdd_parse_rx_buffer(void)
+/* A byte stream has no delimiter. Restart on clear-halt or reset. */
+void usb_sdd_service_reset_rx(void)
 {
-    u32 off = 0U;
-
-    for (;;) {
-        u32 avail = SddRxLen - off;
-        u32 hdr, addr, count, incr, need, i;
-
-        if (avail < 8U) {
-            break;
-        }
-        memcpy(&hdr,  &SddRxBuf[off], 4U);
-        memcpy(&addr, &SddRxBuf[off + 4U], 4U);
-        count = hdr & 0xFFU;
-        incr  = (hdr >> 31) & 1U;
-        need  = 8U + count * 4U;
-        if (avail < need) {
-            break;
-        }
-        if (count && addr <= SDD_ADDR_RAM_END &&
-            (addr >= SDD_ADDR_RAM_BASE ||
-             (incr && addr + (count - 1U) * 4U >= SDD_ADDR_RAM_BASE))) {
-            SddRamBlocked++;
-            off += need;
-            continue;
-        }
-        for (i = 0U; i < count; i++) {
-            u32 value;
-            memcpy(&value, &SddRxBuf[off + 8U + i * 4U], 4U);
-            sdd_handle_reg_write(addr, value);
-            if (incr) {
-                addr += 4U;
-            }
-        }
-        off += need;
-    }
-
-    if (off != 0U) {
-        if (off < SddRxLen) {
-            memmove(SddRxBuf, &SddRxBuf[off], SddRxLen - off);
-        }
-        SddRxLen -= off;
-    }
+    SddRxLen = 0U;
+    SddRxHalted = 0U;
+    SddNscLow = 0U;
 }
 
 static void sdd_pump_rx(void)
 {
-    u32 cpsr;
+    static u32 data[255];
+    u32 budget = SddRxLen;
+    while (budget >= 8U) {
+        u32 hdr, addr;
+        u32 cpsr = sdd_irq_save();
+        if (SddRxHalted || SddRxLen < budget) {
+            sdd_irq_restore(cpsr);
+            break;
+        }
+        memcpy(&hdr, SddRxBuf, 4U);
+        memcpy(&addr, SddRxBuf + 4U, 4U);
+        u32 count = hdr & 0xFFU;
+        u32 incr = hdr >> 31;
+        u32 need = 8U + count * 4U;
+        if (need > budget) {
+            sdd_irq_restore(cpsr);
+            break;
+        }
+        memcpy(data, SddRxBuf + 8U, count * 4U);
+        SddRxLen -= need;
+        memmove(SddRxBuf, SddRxBuf + need, SddRxLen);
+        sdd_irq_restore(cpsr);
+        budget -= need;
 
-    /* All OUT-endpoint consumption happens in the event handlers (see
-     * SddEpDataEventHandler); the poll only parses what they appended.
-     * The single-word peek is safe unmasked; the parse + compaction runs
-     * masked so it cannot race the ISR's append. */
-    if (SddRxLen == 0U) {
-        return;
+        u32 last = addr + (incr && count ? (count - 1U) * 4U : 0U);
+        if (last < addr || (addr <= SDD_ADDR_RAM_END && last >= SDD_ADDR_RAM_BASE)) {
+            SddRamBlocked++;
+            continue;
+        }
+        for (u32 i = 0; i < count; ++i) {
+            sdd_handle_reg_write(addr, data[i]);
+            if (incr) addr += 4U;
+        }
     }
-    cpsr = sdd_irq_save();
-    sdd_parse_rx_buffer();
-    sdd_irq_restore(cpsr);
 }
 
 /* ------------------------------------------------------------------ */
@@ -484,13 +466,14 @@ static void SddEpDataEventHandler(void *CallBackRef, u8 EpNum,
     }
     while (XUsbPs_EpBufferReceive(InstancePtr, EpNum, &BufferPtr,
                                   &BufferLen, &Handle) == XST_SUCCESS) {
-        if (BufferLen > 0U &&
-            (SddRxLen + BufferLen) <= sizeof(SddRxBuf)) {
-            memcpy(&SddRxBuf[SddRxLen], BufferPtr, BufferLen);
-            SddRxLen += BufferLen;
-        } else if (BufferLen > 0U) {
-            /* Host flooded us with garbage: resync the parser. */
-            SddRxLen = 0U;
+        if (!SddRxHalted && BufferLen > 0U) {
+            if (BufferLen <= sizeof(SddRxBuf) - SddRxLen) {
+                memcpy(&SddRxBuf[SddRxLen], BufferPtr, BufferLen);
+                SddRxLen += BufferLen;
+            } else {
+                SddRxHalted = 1U;
+                XUsbPs_EpStall(InstancePtr, EpNum, XUSBPS_EP_DIRECTION_OUT);
+            }
         }
         XUsbPs_EpBufferRelease(Handle);
     }
@@ -502,6 +485,7 @@ static void SddIntrHandler(void *CallBackRef, u32 Mask)
 
     if (Mask & XUSBPS_IXR_UR_MASK) {
         /* USB bus reset: host restarted enumeration. */
+        usb_sdd_service_reset_rx();
         SddHostConfigured = 0U;
         SddForwarding = 0U;
         SddTxCompleted = SddTxSubmitted;
@@ -639,7 +623,7 @@ int usb_sdd_service_start(void)
     SddOverflowLatched = 0U;
     SddStatusPending = 0U;
     SddStreamStarted = 0U;
-    SddRxLen = 0U;
+    usb_sdd_service_reset_rx();
     SddConsumerPtr = 0U;
     sdd_pl_stream_stop();
 

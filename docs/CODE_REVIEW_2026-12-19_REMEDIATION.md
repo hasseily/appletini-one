@@ -124,6 +124,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C1-9 | Both Apple and SDD now use one checked BCD decoder. The weekday helper guards month. Host MMIO tests rejected month zero, invalid digits, a non-leap day and hour zero in 12-hour mode without a write. Leap day, clock RTL and ARM syntax passed. |
 | A5 | Check SCSI allocation, direction and BOT length before dispatch. Six zero-length mismatches now return phase error without data or a write slot. Zero-block READ and WRITE pass. USB host fixtures and ARM syntax passed. |
 | C2-3, C2-8 | Removed absent DMA debug commands, paste mode and the reset write. Kept PSRAM dump and GS commands. SDD rejects a RAM block once. ARM syntax, UART help, IIgs policy, ONE//e, SDD and VidHD checks passed. No live console test. |
+| C3-15, C2-3 | SDD accepts split 255-word messages in 4 KiB, releases each USB handle and runs register commands with IRQs restored. Overflow stalls OUT until clear-halt or reset. USB host tests passed the split, following command, blocked RAM block, overflow tail and clean restart. ARM checks passed. |
 
 ## Recovery rules
 

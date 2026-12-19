@@ -37,6 +37,8 @@
 #include "xusbps_ch9.h"
 #include "usb0_personality.h"
 #include "usb_storage_service.h"
+#include "usb_sdd_service.h"
+#include "usb_sdd_vendor.h"
 #include "xil_printf.h"
 #include "xil_cache.h"
 #include "xil_exception.h"
@@ -629,6 +631,8 @@ static void XUsbPs_StdDevReq(XUsbPs *InstancePtr,
 								       XUSBPS_EPCRn_OFFSET(EpNum & 0xF),
 								       XUSBPS_EPCR_TXR_MASK);
 						} else { /* Out ep */
+							if (EpNum == SDDV_EP_DATA && usb0_personality_get() == USB0_PERSONALITY_SDD)
+								usb_sdd_service_reset_rx();
 							XUsbPs_ClrBits(InstancePtr,
 								       XUSBPS_EPCRn_OFFSET(EpNum),
 								       XUSBPS_EPCR_RXS_MASK);

@@ -550,6 +550,13 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         read_byte('hC70A, 'h4C); read_byte('hC70B, 'h23); read_byte('hC70C, 'hC7);
         read_byte('hC70D, 'h4C); read_byte('hC70E, 'h26); read_byte('hC70F, 'hC7);
         read_byte('hC7FF, 'h0A);
+        // cycle() returns after 65 fabric clocks (487.5 ns).
+        #2.5;
+        if (!dir_d || data !== 8'h0A) $fatal(1, "reply lost by 490 ns GS=%b", gs);
+        #139;
+        if (!dir_d || data !== 8'h0A) $fatal(1, "reply lost before 630 ns GS=%b", gs);
+        #1 phi0 = 0;
+        #1 if (dir_d) $fatal(1, "reply held past PHI0 fall GS=%b", gs);
         foreign_dma = 0;
         incoming_grant = 1;
         if (b1 && slot == 7) begin

@@ -895,7 +895,7 @@ module apple_top(
     always_ff @(posedge clk) begin
         if (!(rstn[2] && iigs_ownership_active) || !physical_ab_read.res ||
             physical_sample_early_en || physical_ab_read.addr_en ||
-            physical_ab_read.data_en)
+            !physical_ab_read.phi0)
             iigs_reply_select_q <= 1'b0;
         else if (physical_ab_read.serve_en)
             iigs_reply_select_q <= physical_ab_read.rw &&

@@ -126,6 +126,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C2-3, C2-8 | Removed absent DMA debug commands, paste mode and the reset write. Kept PSRAM dump and GS commands. SDD rejects a RAM block once. ARM syntax, UART help, IIgs policy, ONE//e, SDD and VidHD checks passed. No live console test. |
 | C3-15, C2-3 | SDD accepts split 255-word messages in 4 KiB, releases each USB handle and runs register commands with IRQs restored. Overflow stalls OUT until clear-halt or reset. USB host tests passed the split, following command, blocked RAM block, overflow tail and clean restart. ARM checks passed. |
 | C4-2, C4-5 | ONE//e waits for digital releases even with a displaced stick. Boot mouse reports retain native buttons across menu and binding changes. USB HID and gamepad tests passed the held mouse, fresh click and displaced stick with key release. |
+| C4-3 | Rearmed empty and transient hub completions, bounded retries, and deferred endpoint halt clear until EP0 is free. The host fixture checked NOMEM, standard CLEAR_FEATURE for 0x81, DATA0, a later event and unplug. ARM syntax passed. |
 
 ## Recovery rules
 

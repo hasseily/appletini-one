@@ -81,6 +81,7 @@ void usb_sdd_service_poll(void);
 /* Called from the FT60x personality when the host completes
  * SET_CONFIGURATION (enumeration finished). */
 void usb_sdd_service_note_configured(void);
+void usb_sdd_service_reset_rx(void);
 
 /* One-line status for the uart control 'sdd' command. */
 void usb_sdd_service_print_status(uint32_t uart_base);

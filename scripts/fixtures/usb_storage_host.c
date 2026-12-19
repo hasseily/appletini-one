@@ -222,9 +222,63 @@ static void control_test(void)
     assert(!memcmp(reply_bytes + 158, (u8[4]){0}, 4));
 }
 
+static u32 SddTxCompleted, SddRamBlocked, rx_words, releases, packet_len;
+static u8 *packet;
+enum { XUSBPS_EP_EVENT_DATA_RX, XUSBPS_EP_EVENT_DATA_TX };
+static int XUsbPs_EpBufferReceive(XUsbPs *dev, u8 ep, u8 **data, u32 *size, u32 *handle)
+{
+    if (!packet_len) return XST_FAILURE;
+    *data = packet; *size = packet_len; *handle = 1;
+    packet_len = 0;
+    return 0;
+}
+static void XUsbPs_EpBufferRelease(u32 handle) { ++releases; }
+static unsigned masked;
+static u32 sdd_irq_save(void) { return masked = 1; }
+static void sdd_irq_restore(u32 flags) { masked = 0; }
+static void sdd_handle_reg_write(u32 addr, u32 data)
+{
+    assert(!masked && addr == 8 && data == ++rx_words);
+}
+#include "sdd_rx.inc"
+static void deliver(void *p, u32 len)
+{
+    u32 old = releases;
+    packet = p; packet_len = len;
+    SddEpDataEventHandler(&UsbInstance, 1, XUSBPS_EP_EVENT_DATA_RX, NULL);
+    assert(releases == old + 1);
+}
+static void sdd_test(void)
+{
+    u32 msg[260] = {255,8};
+    for (int i = 0; i < 255; ++i) msg[i+2] = i+1;
+    msg[257] = 1; msg[258] = 8; msg[259] = 256;
+    deliver(msg, 512); deliver(msg+128, 512);
+    sdd_pump_rx();
+    assert(!rx_words);
+    deliver(msg+256, 16);
+    sdd_pump_rx();
+    assert(rx_words == 256 && !SddRxLen);
+    msg[1] = SDD_ADDR_RAM_BASE;
+    deliver(msg, 1028);
+    sdd_pump_rx();
+    assert(SddRamBlocked == 1 && rx_words == 256);
+    int prior = stalls;
+    for (int i = 0; i < 9; ++i) deliver(msg, 512);
+    msg[259] = 257;
+    deliver(msg+257, 12);
+    sdd_pump_rx();
+    assert(stalls == prior + 1 && rx_words == 256);
+    usb_sdd_service_reset_rx();
+    deliver(msg+257, 12);
+    sdd_pump_rx();
+    assert(rx_words == 257);
+}
+
 int main(void)
 {
     reset_test();
+    sdd_test();
     control_test();
     u8 data[512] = {0};
     assert(usb_storage_begin_share() == 0 && starts == 1);

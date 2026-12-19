@@ -40,6 +40,12 @@ def main():
         + "\n" + function(ch9, "XUsbPs_HandleVendorReq") + "\n"
         + vendor[vendor.index("#define SDDV_PROPERTY "):vendor.index("void XUsbPs_SetConfiguration_")]
         + function(vendor, "usb_sdd_vendor_req"))
+    sdd = (front / "usb_sdd_service.c").read_text()
+    (out / "sdd_rx.inc").write_text(
+        "\n".join(line for line in sdd.splitlines() if line.startswith("#define SDD_ADDR_RAM_"))
+        + "\n" + sdd[sdd.index("static u8 SddRxBuf"):sdd.index("/* stats */")]
+        + "\n".join(function(sdd, name) for name in
+                    ("usb_sdd_service_reset_rx", "sdd_pump_rx", "SddEpDataEventHandler")))
     menu = (front / "config_menu.c").read_text()
     (out / "recovery.inc").write_text("\n".join(function(menu, name) for name in (
         "config_menu_finish_sd_save", "config_menu_close_usb0_sd_remote",

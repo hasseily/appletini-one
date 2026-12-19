@@ -28,6 +28,7 @@ static uint8_t bin_to_bcd(uint8_t v)
 uint8_t rtc_pcf8563_weekday_from_ymd(uint16_t y, uint8_t m, uint8_t d)
 {
     static const uint8_t t[] = {0U, 3U, 2U, 5U, 0U, 3U, 5U, 1U, 4U, 6U, 2U, 4U};
+    if (m < 1U || m > 12U) return 0U;
     if (m < 3U) y--;
     return (uint8_t)((y + y / 4U - y / 100U + y / 400U + t[m - 1U] + d) % 7U);
 }

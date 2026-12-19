@@ -24,6 +24,7 @@ static uint8_t bcd8(uint8_t value)
 
 static uint8_t from_bcd8(uint8_t value)
 {
+    if ((value & 0x0FU) > 9U || value > 0x99U) return UINT8_MAX;
     return (uint8_t)((value & 0x0FU) + (((value >> 4) & 0x0FU) * 10U));
 }
 
@@ -41,7 +42,7 @@ static uint64_t pack_nsc_time(const rtc_pcf8563_time_t *time)
            ((uint64_t)bcd8(time->sec) << 8);
 }
 
-static int unpack_nsc_time(uint64_t packed, rtc_pcf8563_time_t *time)
+int no_slot_clock_decode(uint64_t packed, rtc_pcf8563_time_t *time)
 {
     uint8_t raw_hour;
     uint8_t raw_wday;
@@ -52,9 +53,13 @@ static int unpack_nsc_time(uint64_t packed, rtc_pcf8563_time_t *time)
         return -1;
     }
 
+    time->valid = 0U;
+    time->status = RTC_PCF8563_STATUS_BAD_FIELD;
+    if (from_bcd8((uint8_t)packed) > 99U) return -1;
     raw_hour = (uint8_t)((packed >> 24) & 0xFFU);
     if ((raw_hour & 0x80U) != 0U) {
         hour = from_bcd8((uint8_t)(raw_hour & 0x1FU));
+        if (hour < 1U || hour > 12U) return -1;
         if (hour == 12U) {
             hour = 0U;
         }
@@ -74,19 +79,18 @@ static int unpack_nsc_time(uint64_t packed, rtc_pcf8563_time_t *time)
     time->hour = hour;
     time->min = from_bcd8((uint8_t)((packed >> 16) & 0x7FU));
     time->sec = from_bcd8((uint8_t)((packed >> 8) & 0x7FU));
-    time->wday = (raw_wday >= 1U && raw_wday <= 7U)
-                     ? (uint8_t)(raw_wday - 1U)
-                     : rtc_pcf8563_weekday_from_ymd(year, time->month, time->day);
-    time->status = 0U;
-    time->valid = 0U;
-
-    if (time->month < 1U || time->month > 12U ||
-        time->day < 1U || time->day > 31U ||
-        time->hour > 23U || time->min > 59U || time->sec > 59U) {
-        time->status = RTC_PCF8563_STATUS_BAD_FIELD;
+    static const uint8_t month_days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    if (year > 2099U || time->month < 1U || time->month > 12U ||
+        hour > 23U || time->min > 59U || time->sec > 59U)
         return -1;
-    }
 
+    unsigned days = month_days[time->month - 1U];
+    if (time->month == 2U && year % 4U == 0U) ++days; /* 2000 through 2099 */
+    if (!time->day || time->day > days) return -1;
+
+    time->wday = raw_wday ? (uint8_t)(raw_wday - 1U)
+                          : rtc_pcf8563_weekday_from_ymd(year, time->month, time->day);
+    time->status = 0U;
     time->valid = 1U;
     return 0;
 }
@@ -170,7 +174,7 @@ int no_slot_clock_control_poll_apple_write(XIicPs *i2c, rtc_pcf8563_time_t *rtc)
 
     g_seen_write_seq = seq;
     packed = ((uint64_t)hi << 32) | lo;
-    if (unpack_nsc_time(packed, &written) != 0) {
+    if (no_slot_clock_decode(packed, &written) != 0) {
         return -1;
     }
 

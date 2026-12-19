@@ -137,6 +137,8 @@ def main() -> int:
         typedef struct {
             uint8_t browser_active, browser_target;
             uint16_t browser_selected, browser_top, browser_count;
+    uint32_t browser_more;
+    uint8_t browser_long_path;
             char browser_dir[CONFIG_MENU_PATH_LEN];
             char browser_last_dir[CONFIG_BROWSER_CAT_COUNT][CONFIG_MENU_PATH_LEN];
             char smartport_disk_paths[8][CONFIG_MENU_PATH_LEN];
@@ -378,7 +380,7 @@ def main() -> int:
                 snprintf(name, sizeof(name), "image%03u.po", i); add_file(name, 1U, 0U);
             }
             add_file("late.bin", 1U, 0U); config_menu_browser_set_dir(&menu, "0:/");
-            CHECK(menu.browser_count == CONFIG_BROWSER_MAX_ENTRIES && find_entry(&menu, "late.bin") == UINT16_MAX,
+            CHECK(menu.browser_more == 1U && menu.browser_count == CONFIG_BROWSER_MAX_ENTRIES && find_entry(&menu, "late.bin") == UINT16_MAX,
                   "filtered arrivals never displace accepted rows");
             for (uint16_t i = 0U; i < menu.browser_count; ++i)
                 CHECK(g_browser_entries[i].type != CONFIG_BROWSER_ENTRY_FILTERED, "all accepted rows retained");

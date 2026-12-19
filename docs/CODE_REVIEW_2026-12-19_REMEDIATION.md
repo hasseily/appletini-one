@@ -182,6 +182,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C7-8 | Returned saved, deferred or failed and kept the path helper Boolean. Protected edit warnings and flagged unsaved settings in the footer. Native slot edit test counted one failed write, verified the warning through retry and deferred an edit during sharing. Updated the menu fixtures. Twelve related checks passed. |
 | C7-10 | Validated the saved profile and replaced only the selected bezel setting through the existing safe file writer. Preserved unknown lines and unrelated settings. Native reload, config and Turbo checks passed. Nested edit and read frames total 19632 bytes before callees. |
 | C7-11 | Persisted slot2.displaced in the new v126 schema. Kept the slot 4 choice while Phasor uses slot 2 and hid bezel/debug only while flood is active. Native slot and profile reload tests, resolution checks, both Phasor suites and ARM compile passed. |
+| C7-7, C7-13 | Reserved two control rows alongside 96 browser entries, counted omitted entries and flagged long paths. The carousel detects a 65th folder during the same scan and exits on empty or failed refresh. Native browser, layout, profile, USB editor and wrap checks passed. ARM syntax passed. |
 
 ## Recovery rules
 

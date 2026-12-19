@@ -32,6 +32,7 @@ def main():
     fixture=(ROOT/'scripts/fixtures/profile_usb_text_harness.c').read_text(encoding='utf-8')
     menu=sources['config_menu.c'];profiles=sources['config_menu_profiles.c'];front=sources['main.c']
     definitions='\n'.join(line for line in profiles.splitlines() if line.startswith('#define CONFIG_PROFILE_'))
+    definitions+='\n'+profiles[profiles.index('typedef enum {'):profiles.index('typedef struct {\n    uint8_t loaded;')]
     definitions+='\n'+menu[menu.index('#define CONFIG_USB_KEY_USAGE_A '):menu.index('#define CONFIG_DISK2_STANDARD_TRACK_BYTES')]
     definitions+=array(menu,'k_vtw_key_names')+array(menu,'k_usb_binding_config_keys')
     tables='\n'.join(array(menu,n) for n in ('k_usb_binding_keys','k_usb_binding_source_order','k_usb_binding_button_source_order'))
@@ -41,7 +42,7 @@ def main():
                 'config_menu_is_active','config_menu_onee_fixed_bindings_active','config_menu_set_usb_owned','config_menu_set_usb_bindings_editable',
                 'config_menu_usb_binding_capture_action','config_menu_usb_binding_source_valid','config_menu_translate_usb_fixed_action',
                 'config_menu_translate_usb_binding_explicit','config_menu_translate_usb_binding','config_menu_set_status','config_menu_basename')
-    profile_names=('profiles_copy_text','profile_name_trim_copy','profile_name_char_allowed','profile_name_editor_start','profile_name_editor_cancel',
+    profile_names=('profiles_copy_text','profile_add_entry','profile_refresh_carousel','config_menu_profiles_open_carousel','profile_move','profile_name_trim_copy','profile_name_char_allowed','profile_name_editor_start','profile_name_editor_cancel',
                    'profile_name_editor_delete','profile_name_editor_append','profile_name_editor_status_fresult','profile_name_editor_commit',
                    'profile_vk_move','profile_vk_select','profile_name_editor_handle_input','config_menu_profiles_handle_input','config_menu_profiles_save_as')
     main_names=('ui_make_input','ui_config_menu_has_close_consumer','ui_input_requests_menu_close','ui_handle_input_with_config',

@@ -233,7 +233,7 @@ typedef struct {
     unsigned h;
 } config_browser_preview_cache_t;
 
-#define CONFIG_BROWSER_MAX_ENTRIES 96U
+#define CONFIG_BROWSER_MAX_ENTRIES 98U /* 96 entries plus navigation and eject */
 #define CONFIG_BROWSER_HEADER_H 108
 #define CONFIG_BROWSER_BOTTOM_PAD 8
 #define CONFIG_BROWSER_PROFILE_PREVIEW_W 118
@@ -7536,6 +7536,7 @@ static void config_menu_browser_add_entry(config_menu_t *menu,
         entry = &g_browser_entries[menu->browser_count++];
     } else {
         uint16_t index = CONFIG_BROWSER_MAX_ENTRIES;
+        ++menu->browser_more;
 
         /* Keep images and directories ahead of text documents, and text
          * documents ahead of unsupported files when the list is full. */
@@ -7661,6 +7662,8 @@ static FRESULT config_menu_browser_refresh(config_menu_t *menu)
     }
 
     menu->browser_count = 0U;
+    menu->browser_more = 0U;
+    menu->browser_long_path = 0U;
     if (menu->browser_target == CONFIG_BROWSER_TARGET_PRINTOUT &&
         !config_menu_printout_path(menu->browser_dir, 0U)) return FR_INVALID_OBJECT;
     /* The printout browser is jailed to its directory: its root shows
@@ -7727,6 +7730,8 @@ static FRESULT config_menu_browser_refresh(config_menu_t *menu)
                       type == CONFIG_BROWSER_ENTRY_FILTERED) &&
                      (info.fattrib & AM_RDO) != 0U) ? 1U : 0U;
                 config_menu_browser_add_entry(menu, type, info.fname, path, read_only);
+            } else {
+                menu->browser_long_path = 1U;
             }
         }
     }
@@ -10692,6 +10697,16 @@ static void config_menu_draw_browser(uint16_t *fb,
                    (unsigned)menu->browser_count);
     cmui_text_clipped(fb, x + w - 280, y + 24, 270, line,
                       CMUI_COLOR_TEXT, CMUI_COLOR_PANEL, CMUI_SMALL_SCALE);
+
+    if (menu->browser_more && menu->browser_long_path) {
+        cmui_text(fb, x + w - 510, y + 24, "PATH TOO LONG",
+                  CMUI_COLOR_WARN, CMUI_COLOR_PANEL, CMUI_SMALL_SCALE);
+    }
+    if (menu->browser_more || menu->browser_long_path) {
+        (void)snprintf(line, sizeof(line), "+%lu MORE", (unsigned long)menu->browser_more);
+        cmui_text(fb, x + w - 280, y + 58, menu->browser_more ? line : "PATH TOO LONG",
+                  CMUI_COLOR_WARN, CMUI_COLOR_PANEL, CMUI_SMALL_SCALE);
+    }
 
     for (uint16_t row = 0U; row < visible_rows; ++row) {
         const uint16_t index = (uint16_t)(first_row + row);

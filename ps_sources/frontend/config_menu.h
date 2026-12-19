@@ -391,6 +391,8 @@ typedef struct {
     uint16_t browser_selected;
     uint16_t browser_top;
     uint16_t browser_count;
+    uint32_t browser_more;
+    uint8_t browser_long_path;
     char browser_dir[CONFIG_MENU_PATH_LEN];
     /* Last-visited browse directory per feature category (see
      * CONFIG_BROWSER_CAT_*). The file manager reopens here next time, or
@@ -399,6 +401,8 @@ typedef struct {
     uint8_t profile_carousel_active;
     uint16_t profile_selected;
     uint16_t profile_count;
+    uint8_t profile_more;
+    uint8_t profile_long_path;
     char profile_dir[CONFIG_MENU_PATH_LEN];
     char profile_source_dir[CONFIG_MENU_PATH_LEN];
     uint8_t profile_name_editor_active;

@@ -84,6 +84,8 @@ typedef int FRESULT;
 typedef struct {
     uint8_t browser_active, browser_target;
     uint16_t browser_selected, browser_top, browser_count;
+    uint32_t browser_more;
+    uint8_t browser_long_path;
     char browser_dir[CONFIG_MENU_PATH_LEN];
 } config_menu_t;
 static config_browser_entry_t g_browser_entries[CONFIG_BROWSER_MAX_ENTRIES];

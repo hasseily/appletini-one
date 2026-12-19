@@ -30,7 +30,7 @@ typedef struct {
     unsigned length;
     unsigned writes;
 } memory_file_t;
-static memory_file_t files[8];
+static memory_file_t files[16];
 static unsigned file_count;
 static uint8_t fail_read;
 static unsigned desired_calls, mode_calls, restore_calls;
@@ -43,7 +43,13 @@ static memory_file_t *file_for(const char *path, int create)
         if (strcmp(files[index].path, path) == 0) return &files[index];
     }
     if (!create) return NULL;
-    CHECK(file_count < 8, "file adapter capacity");
+    for (index = 0; index < file_count; ++index) {
+        if (!files[index].path[0]) {
+            snprintf(files[index].path, sizeof(files[index].path), "%s", path);
+            return &files[index];
+        }
+    }
+    CHECK(file_count < 16, "file adapter capacity");
     snprintf(files[file_count].path, sizeof(files[file_count].path), "%s", path);
     return &files[file_count++];
 }
@@ -80,15 +86,26 @@ static FRESULT f_write(FIL *file, const void *buffer, UINT length, UINT *written
 }
 static FRESULT f_close(FIL *file) { (void)file; return FR_OK; }
 static FRESULT f_sync(FIL *file) { (void)file; return FR_OK; }
-static FRESULT f_unlink(const char *path) { (void)path; return FR_OK; }
-static FRESULT config_menu_commit_global_cfg(void)
+static int fail_publish;
+static FRESULT f_stat(const char *path, FILINFO *info)
 {
-    memory_file_t *temp = file_for(APPLETINI_CFG_TMP_PATH, 0);
-    memory_file_t *global = file_for(APPLETINI_CFG_PATH, 1);
-    CHECK(temp != NULL, "global commit has synced temp data");
-    memcpy(global->bytes, temp->bytes, temp->length + 1);
-    global->length = temp->length;
-    ++global->writes;
+    (void)info;
+    return file_for(path, 0) ? FR_OK : FR_NO_FILE;
+}
+static FRESULT f_unlink(const char *path)
+{
+    memory_file_t *file = file_for(path, 0);
+    if (!file) return FR_NO_FILE;
+    memset(file, 0, sizeof(*file));
+    return FR_OK;
+}
+static FRESULT f_rename(const char *from, const char *to)
+{
+    memory_file_t *file = file_for(from, 0);
+    if (!file) return FR_NO_FILE;
+    if (file_for(to, 0)) return FR_EXIST;
+    if (fail_publish && strstr(from, ".tmp")) return FR_DISK_ERR;
+    snprintf(file->path, sizeof(file->path), "%s", to);
     return FR_OK;
 }
 void config_menu_set_status(config_menu_t *menu, uint8_t error, const char *message)
@@ -98,11 +115,6 @@ void config_menu_set_status(config_menu_t *menu, uint8_t error, const char *mess
 static void config_menu_set_sd_error(config_menu_t *menu, const char *message, FRESULT error)
 {
     (void)menu; (void)message; (void)error;
-}
-uint8_t profile_manager_cfg_path(const char *dir, char *out, size_t capacity)
-{
-    int length = snprintf(out, capacity, "%s/appletini_cfg.txt", dir);
-    return length >= 0 && (size_t)length < capacity;
 }
 void uthernet2_default_config(uthernet2_network_config_t *config)
 {
@@ -178,6 +190,12 @@ int main(void)
     unsigned saved_pal_writes, saved_ntsc_writes, before;
     char saved_pal[APPLETINI_CFG_MAX];
     memset(&menu, 0, sizeof(menu));
+    char dir[111];
+    memset(dir, 'A', sizeof(dir));
+    dir[109] = 0;
+    CHECK(profile_paths_fit(dir, 128), "109 byte directory fits");
+    dir[109] = 'A'; dir[110] = 0;
+    CHECK(!profile_paths_fit(dir, 128), "110 byte directory cannot hold config");
     menu.platform.set_scanlines = count_apply;
     menu.platform.set_slot5_processor = count_apply;
     menu.item_focus = CONFIG_VIDEO_ITEM_SCANLINES;
@@ -208,6 +226,13 @@ int main(void)
           strstr(ntsc->bytes, "vtw.cpu=65816\n"), "save both CPU selections");
     saved_pal_writes = pal->writes;
     saved_ntsc_writes = ntsc->writes;
+    fail_publish = 1;
+    menu.session_only = 1;
+    CHECK(!config_menu_save_profile_settings(&menu, "0:/profiles/PAL"), "fail final rename");
+    CHECK(menu.session_only && file_for("0:/profiles/PAL/appletini_cfg.txt", 0) == pal &&
+          !strcmp(pal->bytes, saved_pal), "restore old profile and retain pending global save");
+    fail_publish = 0;
+    CHECK(!f_rename(pal->path,"0:/profiles/PAL/appletini_cfg.bak"), "cut before publish");
     puts("PASS PAL/NTSC profile serialization excludes global enable");
 
     menu.onee_persisted_enabled = 0;

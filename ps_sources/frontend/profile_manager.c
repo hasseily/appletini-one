@@ -173,9 +173,12 @@ uint8_t profile_manager_is_profile_dir(const char *dir)
         return 0U;
     }
 
-    if (f_stat(cfg_path, &info) != FR_OK) {
-        return 0U;
-    }
+    FRESULT fr = f_stat(cfg_path, &info);
+    /* Keep a profile selectable after a cut between the two renames. */
+    if (fr == FR_NO_FILE && profile_manager_join_path(dir, PROFILE_MANAGER_BAK_NAME,
+                                                      cfg_path, sizeof(cfg_path)))
+        fr = f_stat(cfg_path, &info);
+    if (fr != FR_OK) return 0U;
     return ((info.fattrib & AM_DIR) == 0U) ? 1U : 0U;
 }
 
@@ -346,6 +349,16 @@ uint8_t profile_manager_profile_name_valid(const char *name)
     return 1U;
 }
 
+static int profile_paths_fit(const char *dir, size_t capacity)
+{
+    char path[PROFILE_MANAGER_PATH_LEN];
+    return strlen(dir) < capacity &&
+           profile_manager_cfg_path(dir, path, sizeof(path)) &&
+           profile_manager_thumb_path(dir, path, sizeof(path)) &&
+           profile_manager_join_path(dir, PROFILE_MANAGER_TMP_NAME, path, sizeof(path)) &&
+           profile_manager_join_path(dir, PROFILE_MANAGER_BAK_NAME, path, sizeof(path));
+}
+
 FRESULT profile_manager_create_profile(const char *parent_dir,
                                        const char *name,
                                        char *out_dir,
@@ -362,7 +375,8 @@ FRESULT profile_manager_create_profile(const char *parent_dir,
         parent_dir = PROFILE_MANAGER_ROOT;
     }
     if (profile_manager_profile_name_valid(name) == 0U ||
-        profile_manager_join_path(parent_dir, name, path, sizeof(path)) == 0U) {
+        profile_manager_join_path(parent_dir, name, path, sizeof(path)) == 0U ||
+        !profile_paths_fit(path, out_dir_len)) {
         return FR_INVALID_NAME;
     }
 
@@ -404,7 +418,8 @@ FRESULT profile_manager_rename_profile(const char *profile_dir,
         return FR_INVALID_NAME;
     }
     if (profile_manager_parent_path(profile_dir, parent, sizeof(parent)) == 0U ||
-        profile_manager_join_path(parent, name, path, sizeof(path)) == 0U) {
+        profile_manager_join_path(parent, name, path, sizeof(path)) == 0U ||
+        !profile_paths_fit(path, out_dir_len)) {
         return FR_INVALID_NAME;
     }
     if (profile_path_ieq_trimmed(profile_dir, path) != 0U) {

@@ -448,6 +448,7 @@ static void profile_name_editor_commit(config_menu_t *menu)
             return;
         }
         if (config_menu_save_profile_settings(menu, new_dir) == 0U) {
+            (void)f_unlink(new_dir);
             return;
         }
         profiles_copy_text(menu->profile_source_dir,

@@ -8,6 +8,8 @@
 
 #define PROFILE_MANAGER_ROOT "0:/profiles"
 #define PROFILE_MANAGER_CFG_NAME "appletini_cfg.txt"
+#define PROFILE_MANAGER_TMP_NAME "appletini_cfg.tmp"
+#define PROFILE_MANAGER_BAK_NAME "appletini_cfg.bak"
 #define PROFILE_MANAGER_THUMB_NAME "thumb.png"
 #define PROFILE_MANAGER_THUMB_W 560U
 #define PROFILE_MANAGER_THUMB_H 384U

@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FRONT = ROOT / 'ps_sources/frontend'
 OUT = ROOT / 'build/profile_onee_video'
 CORE = (
+    'config_menu_cfg_sibling', 'config_menu_replace_cfg', 'config_menu_recover_cfg',
     'config_menu_save_settings_to_path', 'config_menu_save_profile_settings',
     'config_menu_load_profile_settings', 'config_menu_read_settings_from_path',
     'config_menu_reset_settings_only', 'config_menu_parse_key_value',
@@ -33,7 +34,7 @@ PURE = (
     'config_menu_on_off', 'config_menu_format_mac', 'config_menu_format_ipv4',
 )
 MANUAL = {
-    'config_menu_open_path', 'config_menu_commit_global_cfg',
+    'config_menu_open_path',
     'config_menu_set_sd_error', 'config_menu_set_status',
 }
 
@@ -55,6 +56,10 @@ def main():
     if compiler is None:
         raise RuntimeError('Native compiler required')
     real = dict((name, extract_function(source, name)) for name in CORE)
+    manager = (FRONT / 'profile_manager.c').read_text()
+    for name in ('profile_manager_join_path', 'profile_manager_cfg_path',
+                 'profile_manager_thumb_path', 'profile_paths_fit'):
+        real[name] = extract_function(manager, name)
     pending = list(PURE)
     # Pure text helpers retain their actual helper dependencies, too.
     while pending:
@@ -109,7 +114,7 @@ def main():
         'FR_WRITE_PROTECTED,FR_INVALID_DRIVE,FR_NOT_ENABLED,FR_NO_FILESYSTEM,'
         'FR_MKFS_ABORTED,FR_TIMEOUT,FR_LOCKED,FR_NOT_ENOUGH_CORE,'
         'FR_TOO_MANY_OPEN_FILES,FR_INVALID_PARAMETER} FRESULT;\n'
-        'typedef struct {unsigned slot; unsigned position;} FIL;\n'
+        'typedef struct {int dummy;} FILINFO; typedef struct {unsigned slot; unsigned position;} FIL;\n'
         '#define FA_READ 1U\n#define FA_WRITE 2U\n#define FA_CREATE_ALWAYS 8U\n',
         encoding='utf-8')
     (includes / 'xiicps.h').write_text('#pragma once\ntypedef struct {int unused;} XIicPs;\n', encoding='utf-8')

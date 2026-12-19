@@ -134,6 +134,9 @@ int main(void)
     assert(g_http.crypto_ready && g_http.trust_ready && !request_config());
     assert(entropy_calls==1 && creates==2 && writes==3 && syncs==3 && !handles && pem_opens==1);
     assert(g_http.status.seed_generation==2);
+    uint8_t byte;
+    for (int i = 0; i <= 10000; ++i) assert(!random_bytes(&g_http.drbg, &byte, 1));
+    assert(!request_config() && entropy_calls == 1 && !g_http.reseed_needed);
     assert(rtc_offset==0 && !memcmp(g_http.dns,"\1\1\1\1",4));
     unsigned anchors=0;for(mbedtls_x509_crt *c=&g_http.ca;c;c=c->next)if(c->raw.p)++anchors;
     assert(anchors==HTTP_BUILTIN_ROOT_COUNT);

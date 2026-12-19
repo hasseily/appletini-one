@@ -13,6 +13,7 @@
 #include "../lib/uart.h"
 #include "sd_volume.h"
 #include "timer_us.h"
+#include <limits.h>
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/memory_buffer_alloc.h"
@@ -312,6 +313,7 @@ static int crypto_init(void)
     mbedtls_ctr_drbg_set_entropy_len(&g_http.drbg, HTTP_SEED_BYTES);
     result = mbedtls_ctr_drbg_seed(&g_http.drbg, entropy, NULL,
                                 (const uint8_t *)"Appletini HTTP service v1", 24);
+    if (!result) mbedtls_ctr_drbg_set_reseed_interval(&g_http.drbg, INT_MAX);
     if (!result) result = mbedtls_ctr_drbg_random(&g_http.drbg, next, sizeof(next));
     /* No socket is opened and no random output is exposed before this commits. */
     if (!result) result = http_seed_commit(seed_read, seed_write, NULL, slot, generation + 1U, next);

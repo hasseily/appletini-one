@@ -43,7 +43,11 @@ int uthernet2_w5100_socket_ring_read(uint8_t socket, uint16_t address, uint8_t *
 { assert(socket == SOCKET_TCP && address + length <= incoming_size); memcpy(out, incoming + address, length); ++network_receives; return 0; }
 int uthernet2_w5100_socket_ring_write(uint8_t socket, uint16_t address, const uint8_t *p, uint16_t n)
 { (void)socket; (void)address; (void)p; (void)n; return 0; }
-int uthernet2_read_network_config(uthernet2_network_config_t *out) { memset(out, 0, sizeof(*out)); return 0; }
+int uthernet2_claim(uthernet2_owner_t owner) { (void)owner; return 0; }
+void uthernet2_release(uthernet2_owner_t owner) { (void)owner; }
+void uthernet2_cached_dns(uint8_t dns[4]) { memset(dns,0,4); }
+int uthernet2_test_owned(uthernet2_test_result_t *out) { return uthernet2_test(out); }
+int uthernet2_read_config_owned(uthernet2_network_config_t *out) { memset(out, 0, sizeof(*out)); return 0; }
 int uthernet2_restore_network_config(const uthernet2_network_config_t *saved) { (void)saved; assert(0); return -1; }
 int uthernet2_test(uthernet2_test_result_t *out) { memset(out, 0, sizeof(*out)); return 0; }
 

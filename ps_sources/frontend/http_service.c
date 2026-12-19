@@ -287,9 +287,7 @@ static int load_config(void)
     }
     memcpy(g_http.dns, configured_dns, 4);
     if (!(g_http.dns[0] | g_http.dns[1] | g_http.dns[2] | g_http.dns[3])) {
-        uthernet2_network_config_t network;
-        if (uthernet2_read_network_config(&network)) return HTTP_E_IO;
-        memcpy(g_http.dns, network.dns, sizeof(g_http.dns));
+        uthernet2_cached_dns(g_http.dns);
     }
     return 0;
 }
@@ -375,9 +373,7 @@ static int request_config(void)
     if (!g_http.crypto_ready || g_http.reseed_needed) return HTTP_E_SEED;
     memcpy(g_http.dns,configured_dns,4);
     if (!(g_http.dns[0] | g_http.dns[1] | g_http.dns[2] | g_http.dns[3])) {
-        uthernet2_network_config_t network;
-        if (uthernet2_read_network_config(&network)) return HTTP_E_IO;
-        memcpy(g_http.dns,network.dns,4);
+        uthernet2_cached_dns(g_http.dns);
     }
     return 0;
 }
@@ -431,6 +427,7 @@ static void release_slot(void)
     const uint32_t slot = 1U << 1;
     uint32_t mask = REG_READ(CARD_CTRL_SLOT_ENABLE_REG);
     REG_WRITE(CARD_CTRL_SLOT_ENABLE_REG, (mask & ~slot) | (g_http.saved_mask & slot));
+    uthernet2_release(ETH_HTTP);
     g_http.owns_eth = 0;
     g_http.status.ethernet_restore_pending = 0;
 }
@@ -446,10 +443,11 @@ static int normal_layout(void)
 static int claim(void)
 {
     if (ftp_sd_service_active() || usb_sdd_service_active()) return HTTP_E_STORAGE_BUSY;
+    if (uthernet2_claim(ETH_HTTP)) return HTTP_E_BUSY;
     g_http.saved_mask = REG_READ(CARD_CTRL_SLOT_ENABLE_REG);
     REG_WRITE(CARD_CTRL_SLOT_ENABLE_REG, g_http.saved_mask & ~(1UL << 1));
     g_http.owns_eth = 1;
-    if (uthernet2_read_network_config(&g_http.saved_network)) {
+    if (uthernet2_read_config_owned(&g_http.saved_network)) {
         release_slot();
         return io_failure("read network settings", -1);
     }
@@ -1161,7 +1159,8 @@ int http_service_command(int argc, char **argv, uint32_t uart)
     }
     if (argc==2 && !strcmp(argv[1],"net")) {
         uthernet2_test_result_t net;
-        if (!uthernet2_test(&net)) { (void)snprintf(line,sizeof(line),"[http-net] link=%u ip=%u.%u.%u.%u gateway=%u.%u.%u.%u\r\n",net.link_up,
+        if (uthernet2_claim(ETH_DIAG)) { uart_puts(uart, "[http-net] busy\r\n"); return 1; }
+        if (!uthernet2_test_owned(&net)) { (void)snprintf(line,sizeof(line),"[http-net] link=%u ip=%u.%u.%u.%u gateway=%u.%u.%u.%u\r\n",net.link_up,
             net.config.ip[0],net.config.ip[1],net.config.ip[2],net.config.ip[3],net.config.gateway[0],net.config.gateway[1],net.config.gateway[2],net.config.gateway[3]);uart_puts(uart,line); }
         for (unsigned group=0;group<3;++group) {
             uint8_t bytes[64];uint16_t base=group?uthernet2_w5100_socket_reg((uint8_t)(group-1),0):0;
@@ -1171,6 +1170,7 @@ int http_service_command(int argc, char **argv, uint32_t uart)
             for(size_t i=0;i<count;++i){(void)snprintf(line,sizeof(line)," %02X",bytes[i]);uart_puts(uart,line);}
             uart_puts(uart,"\r\n");
         }
+        uthernet2_release(ETH_DIAG);
         return 1;
     }
 #endif

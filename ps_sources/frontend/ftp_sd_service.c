@@ -1637,15 +1637,21 @@ int ftp_sd_service_start(char *detail, size_t detail_len)
     }
     memset(&g_ftp, 0, sizeof(g_ftp));
     g_ftp.listen_socket = FTP_NO_SOCKET;
-    if (uthernet2_read_network_config(&g_ftp.network) != 0 ||
+    if (uthernet2_claim(ETH_FTP)) {
+        set_detail(detail, detail_len, "ETHERNET BUSY");
+        return -1;
+    }
+    if (uthernet2_read_config_owned(&g_ftp.network) != 0 ||
         ip_is_nonzero(g_ftp.network.ip) == 0U ||
         ip_is_nonzero(g_ftp.network.subnet) == 0U) {
         set_detail(detail, detail_len, "SET A VALID IP AND SUBNET FIRST");
+        uthernet2_release(ETH_FTP);
         return -1;
     }
     fr = f_mount(&g_ftp.fs, "0:/", 1U);
     if (fr != FR_OK) {
         set_detail(detail, detail_len, "FTP COULD NOT MOUNT SD CARD");
+        uthernet2_release(ETH_FTP);
         return -(int)fr;
     }
     for (uint8_t socket = 0U; socket < FTP_SOCKET_COUNT; ++socket) {
@@ -1656,8 +1662,10 @@ int ftp_sd_service_start(char *detail, size_t detail_len)
     if (uthernet2_write_reg(W5100_REG_RMSR, W5100_SOCKET_MEM_4_2_1_1) != 0 ||
         uthernet2_write_reg(W5100_REG_TMSR, W5100_SOCKET_MEM_4_2_1_1) != 0 ||
         socket_listen(FTP_SOCKET_COUNT - 1U, FTP_CONTROL_PORT) != 0) {
+        socket_close(FTP_SOCKET_COUNT - 1U);
         (void)f_mount((FATFS *)0, "0:/", 0U);
         set_detail(detail, detail_len, "FTP COULD NOT OPEN TCP PORT 21");
+        uthernet2_release(ETH_FTP);
         return -1;
     }
     g_ftp.listen_socket = FTP_SOCKET_COUNT - 1U;
@@ -1689,6 +1697,7 @@ void ftp_sd_service_stop(void)
     }
     (void)f_mount((FATFS *)0, "0:/", 0U);
     memset(&g_ftp, 0, sizeof(g_ftp));
+    uthernet2_release(ETH_FTP);
 }
 
 void ftp_sd_service_poll(void)

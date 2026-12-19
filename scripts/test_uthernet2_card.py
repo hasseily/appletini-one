@@ -556,7 +556,7 @@ def main():
             "DHCP_OPTION(55U, 3U)" in eth_control and
             "packet[pos++] = 6U;" in eth_control,
             "DHCP discover options must match Contiki without extra padding")
-    require("uthernet2_read_network_config(&previous)" in eth_control[dhcp_start:] and
+    require("uthernet2_read_config_owned(&previous)" in eth_control[dhcp_start:] and
             "w5100_write_network_config(&g_dhcp.previous)" in eth_control and
             "DHCP OFFER NO RX" in eth_control and
             "DHCP OFFER INVALID RX" in eth_control,

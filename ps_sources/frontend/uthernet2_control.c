@@ -87,6 +87,28 @@ static void uthernet2_io_barrier(void)
     __asm__ volatile ("dsb sy" ::: "memory");
 }
 
+static uthernet2_owner_t eth_owner;
+
+int uthernet2_claim(uthernet2_owner_t owner)
+{
+    if (eth_owner != ETH_FREE || owner == ETH_FREE) return -1;
+    eth_owner = owner;
+    return 0;
+}
+
+void uthernet2_release(uthernet2_owner_t owner)
+{
+    if (owner == ETH_FREE || owner != eth_owner) return;
+    REG_WRITE(CARD_CTRL_ETH_CMD_REG, CARD_CTRL_ETH_CMD_RELEASE);
+    uthernet2_io_barrier();
+    eth_owner = ETH_FREE;
+}
+
+void uthernet2_cached_dns(uint8_t dns[4])
+{
+    memcpy(dns, configured_dns, sizeof(configured_dns));
+}
+
 static void set_detail(char *detail, size_t detail_len, const char *text)
 {
     if (detail != NULL && detail_len != 0U) {
@@ -328,7 +350,7 @@ failed:
     return -1;
 }
 
-int uthernet2_read_network_config(uthernet2_network_config_t *config)
+int uthernet2_read_config_owned(uthernet2_network_config_t *config)
 {
     if (config == NULL ||
         w5100_read(W5100_REG_SHAR, config->mac, sizeof(config->mac)) != 0 ||
@@ -353,21 +375,40 @@ static int w5100_write_network_config(const uthernet2_network_config_t *config)
     return 0;
 }
 
+int uthernet2_read_network_config(uthernet2_network_config_t *config)
+{
+    if (uthernet2_claim(ETH_DIAG)) return -1;
+    int rc = uthernet2_read_config_owned(config);
+    uthernet2_release(ETH_DIAG);
+    return rc;
+}
+
+int uthernet2_test(uthernet2_test_result_t *result)
+{
+    if (uthernet2_claim(ETH_DIAG)) return -1;
+    int rc = uthernet2_test_owned(result);
+    uthernet2_release(ETH_DIAG);
+    return rc;
+}
+
 int uthernet2_write_network_config(const uthernet2_network_config_t *config)
 {
-    return config != NULL && uthernet2_mac_is_valid(config->mac) != 0U ?
-        w5100_write_network_config(config) : -1;
+    if (!config || !uthernet2_mac_is_valid(config->mac) || uthernet2_claim(ETH_DIAG))
+        return -1;
+    int rc = w5100_write_network_config(config);
+    uthernet2_release(ETH_DIAG);
+    return rc;
 }
 
 int uthernet2_restore_network_config(const uthernet2_network_config_t *saved)
 {
     uthernet2_network_config_t actual;
-    if (saved == NULL || w5100_write_network_config(saved) || uthernet2_read_network_config(&actual))
+    if (saved == NULL || w5100_write_network_config(saved) || uthernet2_read_config_owned(&actual))
         return -1;
     return memcmp(saved, &actual, sizeof(actual)) == 0 ? 0 : -1;
 }
 
-int uthernet2_test(uthernet2_test_result_t *result)
+int uthernet2_test_owned(uthernet2_test_result_t *result)
 {
     if (result == NULL) {
         return -1;
@@ -375,7 +416,7 @@ int uthernet2_test(uthernet2_test_result_t *result)
     memset(result, 0, sizeof(*result));
     if (uthernet2_read_reg(W5100S_REG_VERR, &result->version) != 0 ||
         uthernet2_read_reg(W5100S_REG_PHYSR, &result->physr) != 0 ||
-        uthernet2_read_network_config(&result->config) != 0) {
+        uthernet2_read_config_owned(&result->config) != 0) {
         return -1;
     }
     result->link_up = (result->physr & W5100S_PHYSR_LINK) != 0U;
@@ -826,6 +867,7 @@ static int dhcp_async_fail(char *detail,
     }
     (void)w5100_write_network_config(&g_dhcp.previous);
     g_dhcp.state = DHCP_ASYNC_IDLE;
+    uthernet2_release(ETH_DHCP);
     set_detail(detail, detail_len, message);
     return -1;
 }
@@ -930,12 +972,13 @@ static int dhcp_async_complete(const dhcp_parse_t *ack,
     }
 
     (void)w5100_close_sockets();
-    if (uthernet2_write_network_config(&acquired) != 0) {
+    if (w5100_write_network_config(&acquired) != 0) {
         return dhcp_async_fail(detail,
                                detail_len,
                                "DHCP LEASE WRITE FAILED");
     }
     g_dhcp.state = DHCP_ASYNC_IDLE;
+    uthernet2_release(ETH_DHCP);
     if (lease != NULL) {
         *lease = acquired;
     }
@@ -944,6 +987,7 @@ static int dhcp_async_complete(const dhcp_parse_t *ack,
 }
 
 int uthernet2_dhcp_start(const uint8_t mac[UTHERNET2_MAC_LEN],
+                         const uthernet2_network_config_t *initial,
                          char *detail,
                          size_t detail_len)
 {
@@ -954,10 +998,13 @@ int uthernet2_dhcp_start(const uint8_t mac[UTHERNET2_MAC_LEN],
         set_detail(detail, detail_len, "DHCP INVALID SOURCE MAC");
         return -1;
     }
-    if (g_dhcp.state != DHCP_ASYNC_IDLE) {
-        uthernet2_dhcp_cancel();
+    if (uthernet2_claim(ETH_DHCP)) {
+        set_detail(detail, detail_len, "ETHERNET BUSY");
+        return -1;
     }
-    if (uthernet2_read_network_config(&previous) != 0) {
+    if ((initial && w5100_write_network_config(initial)) ||
+        uthernet2_read_config_owned(&previous) != 0) {
+        uthernet2_release(ETH_DHCP);
         set_detail(detail, detail_len, "DHCP CONFIG SAVE FAILED");
         return -1;
     }
@@ -1111,6 +1158,7 @@ void uthernet2_dhcp_cancel(void)
         (void)w5100_close_sockets();
         (void)w5100_write_network_config(&g_dhcp.previous);
         g_dhcp.state = DHCP_ASYNC_IDLE;
+        uthernet2_release(ETH_DHCP);
     }
 }
 
@@ -1125,7 +1173,7 @@ int uthernet2_dhcp_acquire(const uint8_t mac[UTHERNET2_MAC_LEN],
         set_detail(detail, detail_len, "INVALID DHCP ARGUMENT");
         return -1;
     }
-    if (uthernet2_dhcp_start(mac, detail, detail_len) != 0) {
+    if (uthernet2_dhcp_start(mac, NULL, detail, detail_len) != 0) {
         return -1;
     }
     do {

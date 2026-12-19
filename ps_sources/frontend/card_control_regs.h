@@ -51,6 +51,7 @@
 #define CARD_CTRL_ETH_CMD_REG              CARD_CTRL_REG_ADDR(0x48U)
 #define CARD_CTRL_ETH_STATUS_REG           CARD_CTRL_REG_ADDR(0x49U)
 #define CARD_CTRL_ETH_CMD_GO               (1UL << 0)
+#define CARD_CTRL_ETH_CMD_RELEASE          (1UL << 2)
 #define CARD_CTRL_ETH_CMD_WRITE            (1UL << 1)
 #define CARD_CTRL_ETH_STATUS_READY         (1UL << 0)
 #define CARD_CTRL_ETH_STATUS_BUSY          (1UL << 1)

@@ -22,6 +22,11 @@ def main():
         "void Xil_DCacheFlushRange(INTPTR, uint32_t);\n"
         "void Xil_DCacheFlush(void);\n"
     )
+    front = ROOT / "ps_sources/frontend"
+    init = (front / "apple_cycle_egress.c").read_text().split("int apple_cycle_egress_init(void)", 1)[1].split("\n}", 1)[0]
+    startup = (front / "main.c").read_text().split("    if (apple_cycle_egress_init()", 1)[1].split("    g_ui_state =", 1)[0]
+    code = "int apple_cycle_egress_init(void)" + init + "\n}\nstatic int start(void) {\n    if (apple_cycle_egress_init()" + startup + "    return 0;\n}\n"
+    (OUT / "start.h").write_text(code.replace('__asm__ volatile ("dsb sy" ::: "memory");', ''))
     source = OUT / "startup.c"
     source.write_text(r'''
 #include <assert.h>
@@ -81,7 +86,43 @@ void Xil_DCacheFlushRange(intptr_t address, uint32_t length) {
 }
 void Xil_DCacheFlush(void) { event('D'); }
 void amp_test_memory_barrier(void) { event('B'); }
-void amp_test_wake_core1(void) { ++wakes; event('W'); }
+#include "apple_cycle_egress.h"
+static uint64_t ring[ACE_RING_SIZE_BYTES/8] = {77};
+static uint8_t banks[2][ACE_BANK_BYTES];
+volatile uint8_t *const g_main_bank = banks[0], *const g_aux_bank = banks[1];
+static unsigned enabled = 1, producer = 8, s_consumer_ptr = 16, status, delay;
+static unsigned capture_read(unsigned addr) {
+    assert(!enabled && addr == ACE_REG_CFG_RESET_PULSE && !wakes);
+    if (delay && !--delay) status = 0x80000001U;
+    return status;
+}
+static void capture_write(unsigned addr, unsigned val) {
+    if (addr == ACE_REG_CFG_ENABLE) {
+        if (val) {
+            assert(!producer && !s_consumer_ptr && !ring[0]);
+            ring[0] = 42; producer = 8; /* First new record. */
+        }
+        enabled = val;
+    } else if (addr == ACE_REG_CFG_RESET_PULSE) {
+        assert(!enabled && status && val == 1);
+        status |= 2; delay = 5;
+    } else {
+        assert(!enabled && status == 0x80000001U);
+        if (addr == ACE_PRODUCER_PTR_ADDR) producer = val;
+    }
+}
+#define REG_READ capture_read
+#define REG_WRITE capture_write
+#define ACE_RING_SLOT(off) ring[(off)/8]
+#define Xil_SetTlbAttributes(a,b)
+#define Xil_DCacheFlushRange(a,b)
+#define uart_puts(a,b)
+#include "capture_reset.h"
+#include "start.h"
+void amp_test_wake_core1(void) {
+    if (status) assert(enabled && producer == 8 && ring[0] == 42);
+    ++wakes; event('W');
+}
 static void refused_without_activity(void) {
     const unsigned prior_events = event_count, prior_writes = writes;
     const unsigned prior_copies = copies, prior_wakes = wakes;
@@ -93,7 +134,9 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     const unsigned scenario = (unsigned)strtoul(argv[1], NULL, 10);
     if (scenario == 0U) {
-        assert(amp_release_core1() == sizeof(core1_blob_start));
+        assert(start() == -1 && !enabled && !wakes && ring[0] == 77 && producer == 8);
+        status = 0x80000000U;
+        assert(start() == 0);
         assert(strcmp(events, "RCFVDBW") == 0);
         assert(writes == 1U && addresses[0] == VECTOR);
         assert(!control_writes && control == 0x100U && copies == 1U && wakes == 1U);
@@ -135,7 +178,7 @@ int main(int argc, char **argv) {
         compiler = "C:/msys64/ucrt64/bin/gcc.exe"
     env = dict(os.environ, PATH=str(Path(compiler).parent) + os.pathsep + os.environ.get("PATH", ""))
     flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O0",
-             "-I", str(OUT), "-I", str(ROOT / "ps_sources/lib")]
+             "-I", str(OUT), "-I", str(front), "-I", str(ROOT / "ps_sources/lib")]
     obj = OUT / "amp.o"
     subprocess.run([compiler, *flags, "-DAMP_HOST_TEST", "-Dmemcpy=amp_test_memcpy",
                     "-c", str(ROOT / "ps_sources/lib/amp.c"), "-o", str(obj)], check=True, env=env)

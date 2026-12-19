@@ -4733,6 +4733,12 @@ int main(void)
     pc_transporter_cga_capture_reset();
     video_rom_service_init();
 
+    if (apple_cycle_egress_init() != 0) {
+        uart_puts(UART0_BASE, "Capture reset failed. Apple remains held.\r\n");
+        return -1;
+    }
+    __asm__ volatile ("dsb sy" ::: "memory");
+
     /* Prepare the second Cortex-A9. amp_release_core1() copies the
      * core-1 image (embedded as .rodata.core1_blob via lib/core1_
      * blob.S) into DDR at 0x20000000, dcache-flushes it, and wakes CPU1. */
@@ -4884,18 +4890,6 @@ int main(void)
     } else {
         gic_ready = 1U;
         uart_puts(UART0_BASE, "gic_init OK\r\n");
-    }
-
-    /* Egress init programs the PL apple_cycle_egress configuration
-     * registers (cfg_enable, ring base, producer-pointer addr,
-     * consumer pointer). It is write-once at boot; doing it on
-     * core 0 (here) and not on CPU1 avoids both cores fighting
-     * over the producer pointer slot at startup. CPU1 only polls
-     * the ring after this init completes. */
-    if (apple_cycle_egress_init() != 0) {
-        uart_puts(UART0_BASE, "apple_cycle_egress_init failed\r\n");
-    } else {
-        uart_puts(UART0_BASE, "apple_cycle_egress_init OK\r\n");
     }
 
     if (i2c_init(&g_i2c) == 0) {

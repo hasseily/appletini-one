@@ -17,6 +17,8 @@ module tb_apple_cycle_egress;
     logic capture_drop_sticky = 1'b0;
     logic capture_drop_ack;
     logic cfg_enable = 1'b0;
+    logic reset_request = 0;
+    wire reset_pending, reset_toggle;
     logic cfg_lossless = 1'b0;
     logic [31:0] cfg_ring_base_addr = 32'h3F00_0000;
     logic [4:0] cfg_ring_size_log2 = 5'd12;
@@ -65,7 +67,7 @@ module tb_apple_cycle_egress;
         .cycle_capture_rd_en(cycle_capture_rd_en),
         .capture_drop_sticky(capture_drop_sticky),
         .capture_drop_ack(capture_drop_ack),
-        .cfg_enable(cfg_enable),
+        .cfg_enable(cfg_enable), .reset_request, .reset_pending, .reset_toggle,
         .cfg_lossless(cfg_lossless),
         .cfg_ring_base_addr(cfg_ring_base_addr),
         .cfg_ring_size_log2(cfg_ring_size_log2),
@@ -235,6 +237,39 @@ module tb_apple_cycle_egress;
             $fatal(1, "lossless ring did not resume all sixteen records");
         release dut.producer_ptr_q;
 
+        // Request a restart with AW already visible. Stall each channel.
+        @(negedge clk);
+        cfg_consumer_ptr = 0;
+        resetn = 0;
+        repeat (2) @(negedge clk);
+        resetn = 1;
+        axi_write.awready = 0; axi_write.wready = 0; axi_write.bvalid = 0;
+        cycle_capture_empty = 0;
+        repeat (3) @(negedge clk);
+        cycle_capture_empty = 1;
+        repeat (25) @(negedge clk);
+        if (!axi_write.awvalid) $fatal(1, "missing test burst");
+        @(negedge clk);
+        cfg_enable = 0; reset_request = 1;
+        @(negedge clk);
+        reset_request = 0;
+        repeat (3) @(negedge clk);
+        if (!axi_write.awvalid || !reset_pending || reset_toggle) $fatal(1, "lost AW");
+        axi_write.awready = 1;
+        repeat (3) @(negedge clk);
+        if (!axi_write.wvalid || reset_toggle) $fatal(1, "lost W");
+        axi_write.wready = 1;
+        repeat (20) @(negedge clk);
+        if (!axi_write.bready || reset_toggle) $fatal(1, "lost B");
+        axi_write.bvalid = 1;
+        repeat (8) begin
+            @(negedge clk);
+            if (axi_write.awvalid) $fatal(1, "late producer notification");
+        end
+        if (!reset_toggle || reset_pending || stat_producer_ptr) $fatal(1, "missing reset");
+        reset_request = 1;
+        @(negedge clk);
+        if (reset_toggle) $fatal(1, "missing idle reset");
         if (failures == 0)
             $display("APPLE CYCLE EGRESS RING FLAGS PASS");
         else

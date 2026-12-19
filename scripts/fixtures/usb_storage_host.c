@@ -86,7 +86,8 @@ static int UsbLocallyDetached, stalls, sends;
 #define XUsbPs_StorageReset ResetStorageState
 #define CbwRequestedBytes(p) ((p)->dCBWDataTransferLength)
 #define StorageSetSense(...) ((void)0)
-#define SendStatusNoData(...) ((void)0)
+static u8 requestSense[18], status_code;
+#define SendStatusNoData(usb, cbw, code) (status_code = (code))
 static void ResetStorageState(void);
 static void XUsbPs_HandleStorageReq(XUsbPs *, u8, u8 *, u32);
 #include "transport.inc"
@@ -115,6 +116,23 @@ static void XUsbPs_HandleStorageReq(XUsbPs *usb, u8 ep, u8 *data, u32 len)
 static void reset_test(void)
 {
     USB_CBW cbw = {.dCBWSignature=0x43425355, .dCBWTag=1, .bCBWCBLength=6};
+    USB_CBW probe = cbw;
+    probe.bCBWCBLength = 10;
+    const u8 ops[] = {USB_RBC_READ, USB_RBC_WRITE, USB_RBC_INQUIRY,
+                      USB_RBC_READ_CAP, USB_RBC_MODE_SENSE, 0x5a};
+    for (unsigned i = 0; i < sizeof ops; ++i) {
+        probe.CBWCB[0] = ops[i];
+        probe.bmCBWFlags = ops[i] == USB_RBC_WRITE ? 0 : 0x80;
+        probe.CBWCB[4] = 8;
+        probe.CBWCB[8] = 1;
+        status_code = 0;
+        assert(!StorageValidCommand(&UsbInstance, &probe, 31) && status_code == 2);
+        assert(!LimitToRequested(&probe, 512) && !sends && !writePipeQueued);
+        if (i < 2) {
+            probe.CBWCB[8] = 0;
+            assert(StorageValidCommand(&UsbInstance, &probe, 31));
+        }
+    }
     assert(!StorageValidCommand(&UsbInstance, &cbw, 1) && stalls == 2);
     assert(!usb_storage_clear_halt_allowed(0x81));
     assert(!usb_storage_mass_reset());

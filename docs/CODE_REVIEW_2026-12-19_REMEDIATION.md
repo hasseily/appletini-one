@@ -122,6 +122,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H3-8 | Moved the clock enable to ODDR D1. Kept the CE waveforms and closed early ready windows after CMD_Q and reset. XSim counted 8, 2, 16 and 22 full pulses and checked seven clocks between selections. IDDR reset and handshake stress passed. Scope both chips on hardware. |
 | C1-1 | SSC now drops transmit ready at capacity. UART0 reports a drop before clearing overflow. The ROM, interpreter and XSim tests passed, including all bytes after a full FIFO resumes. The printer service passed ARM syntax. |
 | C1-9 | Both Apple and SDD now use one checked BCD decoder. The weekday helper guards month. Host MMIO tests rejected month zero, invalid digits, a non-leap day and hour zero in 12-hour mode without a write. Leap day, clock RTL and ARM syntax passed. |
+| A5 | Check SCSI allocation, direction and BOT length before dispatch. Six zero-length mismatches now return phase error without data or a write slot. Zero-block READ and WRITE pass. USB host fixtures and ARM syntax passed. |
 
 ## Recovery rules
 

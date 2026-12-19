@@ -773,11 +773,34 @@ static u32 LimitToRequested(const USB_CBW *CBW, u32 Available)
 {
 	u32 Requested = CbwRequestedBytes(CBW);
 
-	if ((Requested != 0U) && (Requested < Available)) {
-		return Requested;
-	}
+	return Requested < Available ? Requested : Available;
+}
 
-	return Available;
+/* SCSI allocation length limits the device response independently of BOT. */
+static u32 StorageReplyBytes(const USB_CBW *cbw)
+{
+	const u8 *cdb = cbw->CBWCB;
+	u32 size, allocation = cdb[4];
+	switch (cdb[0]) {
+	case USB_RBC_READ_CAP:
+		return sizeof(SCSI_READ_CAPACITY);
+	case USB_RBC_INQUIRY:
+		allocation |= (u32)cdb[3] << 8;
+		size = sizeof(SCSI_INQUIRY);
+		break;
+	case USB_UFI_GET_CAP_LIST:
+	case 0x5A:
+		allocation = ((u32)cdb[7] << 8) | cdb[8];
+		size = cdb[0] == 0x5A ? 8U : sizeof(SCSI_CAP_LIST);
+		break;
+	case USB_RBC_MODE_SENSE:
+		size = 4;
+		break;
+	default: /* REQUEST SENSE */
+		size = sizeof(requestSense);
+		break;
+	}
+	return allocation < size ? allocation : size;
 }
 
 static int WritePipeHasFreeSlot(void)
@@ -946,6 +969,11 @@ static int StorageValidCommand(XUsbPs *InstancePtr, const USB_CBW *cbw, u32 len)
 	int valid = !cbw->cCBWLUN && !(cbw->bmCBWFlags & 0x7fU) &&
 		    cbw->bCBWCBLength >= (op < 0x20U ? 6 : 10) &&
 		    cbw->bCBWCBLength <= 16 && bytes <= 0x7fffffffU;
+	if (!valid) {
+		StorageSetSense(0x05, 0x24, 0);
+		SendStatusNoData(InstancePtr, cbw, 1);
+		return 0;
+	}
 	switch (op) {
 	case USB_RBC_READ:
 	case USB_RBC_WRITE: {
@@ -960,7 +988,7 @@ static int StorageValidCommand(XUsbPs *InstancePtr, const USB_CBW *cbw, u32 len)
 	case USB_RBC_MODE_SENSE:
 	case 0x5A:
 	case 0x03:
-		valid &= input && bytes != 0;
+		valid &= (!bytes || input) && bytes >= StorageReplyBytes(cbw);
 		break;
 	case USB_RBC_FORMAT:
 	case USB_RBC_MODE_SEL:
@@ -971,7 +999,7 @@ static int StorageValidCommand(XUsbPs *InstancePtr, const USB_CBW *cbw, u32 len)
 	}
 	if (!valid) {
 		StorageSetSense(0x05, 0x24, 0);
-		SendStatusNoData(InstancePtr, cbw, 1);
+		SendStatusNoData(InstancePtr, cbw, 2); /* BOT phase error */
 	}
 	return valid;
 }
@@ -1138,8 +1166,7 @@ void XUsbPs_HandleStorageReq(XUsbPs *InstancePtr, u8 EpNum,
 #ifdef CLASS_STORAGE_DEBUG
 				printf("SCSI: INQUIRY\n");
 #endif
-				TransferBytes = LimitToRequested(CBW,
-								 sizeof(scsiInquiry));
+				TransferBytes = LimitToRequested(CBW, StorageReplyBytes(CBW));
 				SendDataAndStatus(InstancePtr, CBW, &scsiInquiry,
 						  TransferBytes,
 						  TransferResidue(CBW, TransferBytes));
@@ -1158,8 +1185,7 @@ void XUsbPs_HandleStorageReq(XUsbPs *InstancePtr, u8 EpNum,
 					CapList->descCode	= 3;
 					CapList->numBlocks	= htonl(usb_storage_block_count());
 					CapList->blockLength	= htons(USB_STORAGE_BLOCK_SIZE);
-					TransferBytes = LimitToRequested(CBW,
-									 sizeof(SCSI_CAP_LIST));
+					TransferBytes = LimitToRequested(CBW, StorageReplyBytes(CBW));
 					SendDataAndStatus(InstancePtr, CBW, txBuffer,
 							  TransferBytes,
 							  TransferResidue(CBW,
@@ -1189,8 +1215,7 @@ void XUsbPs_HandleStorageReq(XUsbPs *InstancePtr, u8 EpNum,
 					Cap->numBlocks = htonl(TransferBytes ?
 							       TransferBytes - 1U : 0U);
 					Cap->blockSize = htonl(USB_STORAGE_BLOCK_SIZE);
-					TransferBytes = LimitToRequested(CBW,
-									 sizeof(SCSI_READ_CAPACITY));
+					TransferBytes = LimitToRequested(CBW, StorageReplyBytes(CBW));
 					SendDataAndStatus(InstancePtr, CBW, txBuffer,
 							  TransferBytes,
 							  TransferResidue(CBW,
@@ -1272,7 +1297,7 @@ void XUsbPs_HandleStorageReq(XUsbPs *InstancePtr, u8 EpNum,
 				txBuffer[1] = 0;	/* medium type */
 				txBuffer[2] = 0;	/* dev-specific (not WP) */
 				txBuffer[3] = 0;	/* block desc length */
-				TransferBytes = LimitToRequested(CBW, 4);
+				TransferBytes = LimitToRequested(CBW, StorageReplyBytes(CBW));
 				SendDataAndStatus(InstancePtr, CBW, txBuffer,
 						  TransferBytes,
 						  TransferResidue(CBW, TransferBytes));
@@ -1287,7 +1312,7 @@ void XUsbPs_HandleStorageReq(XUsbPs *InstancePtr, u8 EpNum,
 #endif
 				memset(txBuffer, 0, 8);
 				txBuffer[1] = 6;	/* mode data length lo */
-				TransferBytes = LimitToRequested(CBW, 8);
+				TransferBytes = LimitToRequested(CBW, StorageReplyBytes(CBW));
 				SendDataAndStatus(InstancePtr, CBW, txBuffer,
 						  TransferBytes,
 						  TransferResidue(CBW, TransferBytes));
@@ -1380,9 +1405,7 @@ void XUsbPs_HandleStorageReq(XUsbPs *InstancePtr, u8 EpNum,
 				break;
 
 			case 0x03:	/* Request Sense */
-				Requested = CbwRequestedBytes(CBW);
-				TransferBytes = (Requested < sizeof(requestSense)) ?
-						Requested : sizeof(requestSense);
+				TransferBytes = LimitToRequested(CBW, StorageReplyBytes(CBW));
 				/* Send a snapshot from txBuffer so the live
 				 * sense can be cleared (sense reports once)
 				 * without mutating an in-flight DMA buffer. */

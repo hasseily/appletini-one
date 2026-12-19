@@ -102,7 +102,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     bit check_classic_fallback_write = 0;
     always_comb begin
         if (apple_addr_pin[15:12] == 4'hC)
-            mb_rdata = 8'hEE;
+            mb_rdata = apple_addr_pin == 16'hC021 ? 8'h57 : 8'hEE;
         else
             mb_rdata = mb_ram[apple_addr_pin];
     end
@@ -148,6 +148,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     logic arm_req_busy, arm_resp_valid;
     logic [7:0] arm_resp_rdata;
     integer arm_responses = 0;
+    bit handoff_test = 0;
     logic disk2_motor_active = 1'b0;
     logic [31:0] cnt_posted_writes;
     logic [31:0] cnt_post_drops;
@@ -401,9 +402,11 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
                       "private PAGE2 changed before deferred banks drained");
             if (arm_resp_valid) begin
                 arm_responses <= arm_responses + 1;
-                check(!dut.video_sync_active && dut.video_all_drained &&
+                check(!dut.video_sync_active && (handoff_test || dut.video_all_drained) &&
                       physical_io_reads == 1 && arm_resp_rdata === 8'hEE,
-                      "mirror maintenance completed or corrupted an ARM bus request");
+                      $sformatf("ARM reply %h reads=%0d sync=%b drained=%b",
+                                arm_resp_rdata, physical_io_reads, dut.video_sync_active,
+                                dut.video_all_drained));
             end
             if (video_record_valid && video_record_ready) begin
                 direct_video_writes <= direct_video_writes + 1;
@@ -478,7 +481,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
             end
             if (physical_request_pending) begin
                 physical_wait_clocks <= physical_wait_clocks + 1;
-                check(!dut.core_en && dut.core_addr == physical_request_address,
+                check(!core_run || (!dut.core_en && dut.core_addr == physical_request_address),
                       "TURBO advanced the CPU before the physical bus response");
                 if (dut.eng_resp_valid)
                     physical_request_pending <= 1'b0;
@@ -960,6 +963,26 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         sh_check(18'h00013, 8'((12 * 616) >> 8));
         check(cnt_invalid_routes == 0 && cnt_post_drops == 0,
               "zero-page benchmark produced an invalid route or dropped write");
+    endtask
+
+    task automatic arm_after_cpu_read;
+        begin_program(2'd3);
+        absolute(8'hAD, 16'hC021);
+        halt_loop();
+        start_program();
+        do @(negedge clk); while (!(dut.req_inflight_q && dut.cycle_addr_q == 16'hC021));
+        handoff_test = 1;
+        core_run = 0;
+        arm_req_valid = 1;
+        @(negedge clk);
+        arm_req_valid = 0;
+        repeat (1000) begin
+            @(negedge clk);
+            if (arm_responses) break;
+        end
+        check(arm_responses == 1 && physical_io_reads == 1 && !arm_req_busy &&
+              arm_resp_rdata == 8'hEE, "queued ARM read took the late CPU reply");
+        handoff_test = 0;
     endtask
 
     task automatic demand_fill_collision;
@@ -2562,6 +2585,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         zero_page_benchmark(zp_cold, zp_hot);
         $display("VTW TURBO SPEED zero page: TURBO cold/hot=%0d/%0d clocks",
                  zp_cold, zp_hot);
+        arm_after_cpu_read();
         demand_fill_collision();
         coherency_program();
         prefetch_across_block();

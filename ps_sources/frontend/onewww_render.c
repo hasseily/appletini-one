@@ -169,9 +169,11 @@ static void vline(surface_t *s, int x, int y0, int y1, unsigned level,
     (void)dl_rect(s, x, y0, 1, y1 - y0, mix(paper, s->ink, (int)level, 3));
 }
 
-static const onewww_glyph_t *glyph_find(const onewww_font_t *f, uint16_t code)
+static const onewww_glyph_t *glyph_find(const onewww_font_t *f, uint16_t code,
+                                         const onewww_font_t **owner)
 {
     int lo = 0, hi = (int)f->count - 1;
+    if (owner) *owner = f;
 
     while (lo <= hi) {
         const int mid = (lo + hi) / 2;
@@ -180,15 +182,15 @@ static const onewww_glyph_t *glyph_find(const onewww_font_t *f, uint16_t code)
     }
     /* The body face has the most characters. */
     if (f != &onewww_fonts[ONEWWW_FONT_BODY]) {
-        return glyph_find(&onewww_fonts[ONEWWW_FONT_BODY], code);
+        return glyph_find(&onewww_fonts[ONEWWW_FONT_BODY], code, owner);
     }
-    return code == '?' ? &f->glyphs[0] : glyph_find(f, '?');
+    return code == '?' ? &f->glyphs[0] : glyph_find(f, '?', owner);
 }
 
 static int text_width(const onewww_font_t *f, const uint16_t *cp, unsigned n)
 {
     int w = 0;
-    while (n-- != 0U) w += glyph_find(f, *cp++)->advance;
+    while (n-- != 0U) w += glyph_find(f, *cp++, NULL)->advance;
     return w;
 }
 
@@ -651,7 +653,7 @@ static void flow_word_end(flow_t *f, const text_t *tx)
         f->y = below;
         avail = f->w - left_inset(f) - right_inset(f);
     }
-    space_w = (l->space && l->items != 0U) ? glyph_find(font, ' ')->advance : 0;
+    space_w = (l->space && l->items != 0U) ? glyph_find(font, ' ', NULL)->advance : 0;
     if (l->items != 0U && l->width + space_w + w > avail) {
         flow_flush(f, 0);
         space_w = 0;
@@ -696,7 +698,7 @@ static void flow_image(flow_t *f, const text_t *tx, int image, int w, int h)
 
     flow_word_end(f, tx);
     if (w > f->max_word) f->max_word = w;
-    space_w = (l->space && l->items != 0U) ? glyph_find(font, ' ')->advance : 0;
+    space_w = (l->space && l->items != 0U) ? glyph_find(font, ' ', NULL)->advance : 0;
     if (l->items != 0U &&
         l->width + space_w + w > f->w - left_inset(f) - right_inset(f)) {
         flow_flush(f, 0);
@@ -2238,7 +2240,7 @@ static uint32_t pixel_of(uint16_t c)
 static int frame_glyph(uint32_t *frame, int rows, const onewww_font_t *f,
                        uint16_t code, int x, int top, uint32_t colour)
 {
-    const onewww_glyph_t *g = glyph_find(f, code);
+    const onewww_glyph_t *g = glyph_find(f, code, &f);
     const uint8_t *bits = f->bits + g->offset;
     const unsigned stride = ((unsigned)g->w + 3U) >> 2;
     const uint32_t cr = (colour >> 16) & 255U, cg = (colour >> 8) & 255U, cb = colour & 255U;
@@ -2297,7 +2299,7 @@ static int frame_text(uint32_t *frame, int rows, const char *text, int x,
         if (more != 0) code &= 0x3FU >> more;
         while (more-- > 0 && (*p & 0xC0) == 0x80) code = (code << 6) | (*p++ & 0x3FU);
         if (code > 0xFFFFU) code = '?';
-        advance = glyph_find(font, (uint16_t)code)->advance;
+        advance = glyph_find(font, (uint16_t)code, NULL)->advance;
         if (x + advance > limit) {
             if (draw) (void)frame_glyph(frame, rows, font, 0x2026, x, y, colour);
             break;

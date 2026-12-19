@@ -145,6 +145,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C5-13 | Rejected invalid cookie labels, numeric suffixes and seven common second-level names under two-letter domains. The ONEWWW host test passed sibling sharing, host-only scope, co.uk and IP suffix cases. |
 | C5-14, C5-16 | Escaped note text, checked the final length and suspended the layout callback during error reporting. A host test used a full URL, a failed build and an ended task. The callback returned and the close flags cleared. |
 | C5-20 | Stopped failed body assembly and limited sheet inflation separately from pages. The host used the production inflater at 1 MiB, one byte over and with a truncated stream. Only the first succeeded. ARM syntax passed. |
+| C5-7 | Returned the glyph's owning face for bitmap reads. Compared H1 fallback pixels against body output for a body-only character and a missing character. The host renderer passed on Windows and under WSL ASan and UBSan. |
 
 ## Recovery rules
 

@@ -34,6 +34,8 @@ def main():
     functions = []
     for service in ("disk2_service", "smartport_service"):
         media = (frontend / (service + ".c")).read_text()
+        if service == "smartport_service":
+            functions.append(function(media, "sp_sd_handover"))
         functions.extend(function(media, service + action) for action in ("_suspend_sd", "_resume_sd"))
     functions.extend(function(source, n) for n in callbacks)
     (out / "main_download_media.inc").write_text("\n\n".join(functions))

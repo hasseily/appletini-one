@@ -44,6 +44,7 @@ usb_hid_menu_source_t config_menu_usb_vtw_binding_source(const config_menu_t *m,
 static void profile_refresh_carousel(config_menu_t *m){(void)m;++refreshes;}
 static void profile_move(config_menu_t *m,int delta){(void)m;(void)delta;}
 static void profile_select(config_menu_t *m){(void)m;}
+FRESULT f_unlink(const char *p){(void)p;return FR_OK;}
 uint8_t profile_manager_is_root(const char *p){return strcmp(p,"0:/profiles")==0;}
 uint8_t profile_manager_parent_path(const char *p,char *out,size_t cap){(void)p;snprintf(out,cap,"0:/profiles");return 1;}
 FRESULT profile_manager_create_profile(const char *parent,const char *name,char *out,size_t cap){++created;snprintf(saved_name,sizeof(saved_name),"%s",name);snprintf(out,cap,"%s/%s",parent,name);return FR_OK;}

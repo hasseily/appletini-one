@@ -149,6 +149,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C5-1 | Capped selector visits at 4,096 per element across all rule lists and polled every 256 visits. The eight-part miss under 94 divs stopped on its first poll and completed under the bound without cancellation. The host renderer passed. |
 | C5-2 | Kept the tag scan moving forward. Dropped tags with 16 KiB or more of attributes and polled every 4 KiB during a long scan. The renderer passed malformed runs at 32 and 64 KiB and a quoted greater-than sign. |
 | C5-3, A7 | Indexed select options once before layout and freed each array with its field. Two optgroups stayed siblings. The host advanced from 65,535 to 65,536, showed German, submitted lang=de and wrapped to zero. |
+| C5-15 | Reused column results by node, measurement mode, width, table depth and overflow threshold until layout ends. The prior renderer reached the 5,000-poll cutoff on 40 nested rows. The fix completed both layouts with a width change and passed ASan and UBSan. |
 
 ## Recovery rules
 

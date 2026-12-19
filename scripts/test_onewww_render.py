@@ -79,6 +79,22 @@ int main(int argc, char **argv)
         onewww_pause = NULL;
         onewww_css_free(css);
         onewww_dom_free(dom);
+
+        char flex[4096] = "";
+        for (int i = 0; i < 40; ++i) strcat(flex, "<div style='display:flex'><div>");
+        strcat(flex, "<pre>");
+        memset(flex + strlen(flex), 'W', 800);
+        strcat(flex, "</pre>");
+        for (int i = 0; i < 40; ++i) strcat(flex, "</div><div>x</div></div>");
+        calls = 0; stop_after = 5000; onewww_pause = stop_soon;
+        assert(!onewww_page_build((const uint8_t *)flex, strlen(flex), NULL, NULL, 0));
+        assert(calls < stop_after);
+        for (unsigned i = 0; i < MEASURE_SLOTS; ++i) assert(!measurements[i]);
+        onewww_dom_root(s_work.dom)->first->first->style->width = 240;
+        calls = 0;
+        assert(!onewww_page_layout() && calls < stop_after);
+        onewww_pause = NULL;
+        onewww_page_free();
     }
     /* argv: html file or "-", base url, then pairs: top, output file */
     const unsigned char *html = (const unsigned char *)onewww_home_page;

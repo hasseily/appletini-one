@@ -1745,6 +1745,17 @@ static const onewww_node_t *row_next(const onewww_node_t *table,
     }
 }
 
+/* Nested flex fallback can visit the same subtree on both paths. Cache
+ * measured widths (including early overflow) only for this layout pass.
+ * Depth affects table layout up to the nesting limit. */
+#define MEASURE_SLOTS 1024U
+typedef struct measurement {
+    struct measurement *next;
+    const onewww_node_t *node;
+    int depth, self, width, stop_at, max_w, max_word, height;
+} measurement_t;
+static measurement_t *measurements[MEASURE_SLOTS];
+
 /* Lays a node out in a column of its own. self = 0: the children of a
  * table cell. self = 1: the node itself (a float or a flex item).
  * s = NULL measures only; such a run ends early when a line is wider than
@@ -1757,12 +1768,29 @@ static int column_run(flow_t *parent, const onewww_node_t *node, int self,
     const onewww_style_t *up = node->parent != NULL ? node->parent->style : NULL;
     flow_t f;
     text_t tx = s_plain;
-    line_t *line = malloc(sizeof(*line));
+    line_t *line;
+    measurement_t *entry = NULL;
+    const int depth = parent->depth < MAX_TABLE_DEPTH ? parent->depth + 1 : MAX_TABLE_DEPTH;
+    const unsigned slot = ((uintptr_t)node >> 4) % MEASURE_SLOTS;
     uint16_t paper = parent->paper;
 
     if (max_w != NULL) *max_w = 0;
     if (max_word != NULL) *max_word = 0;
-    if (line == NULL) return y;
+    if (s_abort) return y;
+    if (!s) {
+        for (entry = measurements[slot]; entry; entry = entry->next) {
+            if (entry->node == node && entry->depth == depth && entry->self == self &&
+                entry->width == w && entry->stop_at == stop_at) {
+                if (max_w) *max_w = entry->max_w;
+                if (max_word) *max_word = entry->max_word;
+                return y + entry->height;
+            }
+        }
+        entry = malloc(sizeof(*entry));
+        if (!entry) { s_abort = 1; return y; }
+    }
+    line = malloc(sizeof(*line));
+    if (!line) { free(entry); s_abort = 1; return y; }
     memset(&f, 0, sizeof(f));
     memset(line, 0, sizeof(*line));
     f.s = s; f.line = line; f.x0 = x0; f.w = w; f.y = y;
@@ -1783,6 +1811,11 @@ static int column_run(flow_t *parent, const onewww_node_t *node, int self,
     floats_clear(&f, OW_SIDE_LEFT | OW_SIDE_RIGHT);
     if (max_w != NULL) *max_w = f.max_w;
     if (max_word != NULL) *max_word = f.max_word;
+    if (entry) {
+        *entry = (measurement_t){ measurements[slot], node, depth, self, w, stop_at,
+                                  f.max_w, f.max_word, f.y - y };
+        measurements[slot] = entry;
+    }
     free(line);
     return f.y;
 }
@@ -2167,6 +2200,13 @@ int onewww_page_layout(void)
     floats_clear(&f, OW_SIDE_LEFT | OW_SIDE_RIGHT);
     (void)surface_need(&s_page, (uint32_t)f.y + 8U);
     free(line);
+    for (unsigned i = 0; i < MEASURE_SLOTS; ++i) {
+        while (measurements[i]) {
+            measurement_t *m = measurements[i];
+            measurements[i] = m->next;
+            free(m);
+        }
+    }
     if (s_abort) {
         s_abort = 0U;
         if (again) front_restore(); else onewww_page_free();

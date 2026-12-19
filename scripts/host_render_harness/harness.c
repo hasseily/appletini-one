@@ -1170,6 +1170,14 @@ static void t8_video7_mix_load_hold(void)
     feed(rec_write(0x00407Bu, 0xE9u));
     feed(rec_write(0x00407Cu, 0xFFu));
 
+    unsigned toggles = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        uint16_t flash = g_nTextFlashMask;
+        legacy_frame(SW_DHGR | (1u << ACE_SWB_MIXED_BIT));
+        toggles += g_nTextFlashMask != flash;
+    }
+    expect(toggles == 1 && published == s_pub_count, "T8 FLASH advances while publication is held");
+
     /* Replay A2IMGVIEW's exact DHGRi order and cross a frame edge after every
      * 1K read/copy chunk. Bank 0 first lands in MAIN $2000, then copies to
      * AUX $2000. Bank 2 stages in spare MAIN $6000 before its AUX $4000 copy,
@@ -1405,6 +1413,33 @@ static void t11_synthesized_border_metadata(void)
                "T11 SHR preserves the C034 border latch");
         verify_composited_border();
         feed(rec_io(0xC029u, 0x01u));
+    }
+}
+
+static void check_graphics_switches(void)
+{
+    const unsigned col80 = 1u << ACE_SWB_80COL_BIT;
+    const unsigned dbl = 1u << ACE_SWB_DHIRES_BIT;
+    memset(s_main_mem, 0, sizeof s_main_mem);
+    memset(s_aux_mem, 0, sizeof s_aux_mem);
+    s_settings = apple_video_settings_pack_border_full(
+        0u, APPLE_VIDEO_MONO_GREEN, APPLE_VIDEO_COLOR_RGB,
+        0u, 0u, 0, 0, 0u, APPLE_VIDEO_IIGS_BORDER_DEFAULT, 0u);
+    apple_cycle_renderer_reset_local_video_state();
+    for (unsigned i = 0; i < 4; ++i) {
+        unsigned switches = i < 2 ? SW_HGR | (i ? dbl : 0u) : col80 | (i == 3 ? dbl : 0u);
+        uint8_t *page = i < 2 ? s_main_mem + 0x2000 : s_aux_mem + 0x400;
+        memset(page, 0x15, 40);
+        for (unsigned k = 0; k < 3; ++k) legacy_full_frame(switches);
+        uint32_t first[560];
+        unsigned offset = ATN_ACTIVE_Y * ATN_SCRATCH_ROW_PIXELS +
+                          ATN_SCRATCH_LEFT_BORDER_PIXELS + ATN_ACTIVE_X;
+        memcpy(first, (uint32_t *)s_slot_mem[s_pub_slot] + offset, sizeof(first));
+        memset(page, i < 2 ? 0x95 : 0xff, 40);
+        for (unsigned k = 0; k < 3; ++k) legacy_full_frame(switches);
+        int changed = memcmp(first, (uint32_t *)s_slot_mem[s_pub_slot] + offset, sizeof(first)) != 0;
+        expect(changed == (i == 0 || i == 3), i < 2 ?
+               "HGR bit 7 shifts only with AN3 high" : "80-column lores uses AUX only with DHIRES");
     }
 }
 
@@ -1835,6 +1870,7 @@ int main(int argc, char **argv)
     t13_capture_timing_borders();
     t14_border_raster_frame_edge();
     t15_border_positive_preroll();
+    check_graphics_switches();
 
     printf("harness: %d failure(s)\n", s_failures);
     return s_failures ? 1 : 0;

@@ -159,6 +159,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C6-1 | Tracked active legacy ranges, paired SHR fields and both 3200 palette windows. Bounded settling to 333,500,000 CPU1 cycles without releasing explicit load holds. The host renderer passed unrelated main writes, continuous SHR writes and pixel checks. ARM, VidHD, IIgs and framebuffer handoff tests passed. |
 | G5, H3-7 (measurement pending) | Documented private card and guest ownership. XSim passed Disk II and SmartPort resets, IIgs boot, guest grant loss with a distinct reply, probe and Appli-Card. A 7.5 ns PHI0 pulse ended a guest copy early. Left the filter open for physical measurements. |
 | C6-8, C6-10 | Masked Graphics II pattern and color addresses independently. Shifted the 40-column text origin to x=6. The host checked distinct third masks and the active text edges at 6 and 245. All ten SuperSprite tests passed. |
+| C6-5, C6-7, A8 | Advanced FLASH on legacy frame starts even while publication stops. Disabled HGR half-dot delay with DHIRES alone and required DHIRES for double lores. The native renderer passed 16 held MIXED frames, adjacent HGR phase settings and distinct lores banks, including pixel comparisons. |
 
 ## Recovery rules
 

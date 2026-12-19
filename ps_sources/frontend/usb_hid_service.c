@@ -3050,6 +3050,7 @@ int usb_hid_service_start(void)
     if (g_started != 0U) {
         return 0;
     }
+    cherryusb_usb1_begin_power_attempt();
     if (g_power_shutdown_required != 0U) {
         rc = cherryusb_usb1_host_power_stop();
         if (rc != 0) {
@@ -3112,11 +3113,6 @@ void usb_hid_service_stop(void)
     if (g_started != 0U) {
         uart_puts(UART0_BASE, "[usb1] CherryUSB host stop\r\n");
         (void)usbh_deinitialize(CHERRYUSB_USB1_BUSID);
-        power_rc = cherryusb_usb1_power_stop_result();
-        if (power_rc != 0) {
-            power_rc = cherryusb_usb1_host_power_stop();
-        }
-        g_power_shutdown_required = (power_rc != 0) ? 1U : 0U;
         g_started = 0U;
     }
     usb_xbox_one_stop();
@@ -3131,11 +3127,16 @@ void usb_hid_service_stop(void)
     }
 }
 
-/* Only restart after the host poll returns. A second fault leaves the
- * Apple and its menu usable until an explicit USB refresh. */
+uint8_t usb_hid_service_shutdown_failed(void)
+{
+    return !g_started && g_power_shutdown_required;
+}
+
+/* A second fault leaves the host stopped until an explicit refresh. */
 static void hid_host_fault(void)
 {
     usb_hid_service_stop();
+    if (usb_hid_service_shutdown_failed()) return;
     if (!g_host_restart_used) {
         uart_puts(UART0_BASE, "[usb1] restarting halted host\r\n");
         (void)usb_hid_service_start();

@@ -1879,7 +1879,10 @@ static void control_refresh_usb1(void *ctx)
      * re-enumerate as the main loop continues to pump usb_hid_service_poll().
      */
     uart_puts(UART0_BASE, "usb1: config-triggered re-enumeration\r\n");
-    usb_hid_service_stop();
+    if (!usb_hid_service_shutdown_failed()) {
+        usb_hid_service_stop();
+        if (usb_hid_service_shutdown_failed()) return;
+    }
     usb_hid_service_start();
 }
 

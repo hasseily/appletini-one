@@ -2527,7 +2527,8 @@ static uart_control_event_t process_command(
         }
         if (str_ieq(argv[1], "stop")) {
             usb_hid_service_stop();
-            uart_puts(control->control_uart_base, "usb1 stop: ok\r\n");
+            uart_puts(control->control_uart_base, usb_hid_service_shutdown_failed() ?
+                      "usb1 stop failed. Check VBUS.\r\n" : "usb1 stop: ok\r\n");
             return event;
         }
         uart_puts(control->control_uart_base, "usage: usb1 [status|start|stop]\r\n");

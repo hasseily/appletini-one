@@ -42,6 +42,12 @@ static uint8_t g_usb1_hc_running;
 static uint8_t g_usb1_irq_polling;
 static uint8_t g_usb1_hc_initialized;
 static cherryusb_usb1_phy_status_t g_usb1_phy;
+static uint8_t g_usb1_stop_done;
+
+void cherryusb_usb1_begin_power_attempt(void)
+{
+    g_usb1_stop_done = 0U;
+}
 
 static int usbps_ulpi_wait_clear(uintptr_t base, uint32_t mask, int error)
 {
@@ -297,8 +303,7 @@ static int usb3300_host_power_enable(uintptr_t base)
     }
 
 power_fail:
-    cleanup_result = usb3300_host_power_disable(base);
-    g_usb1_phy.disable_result = cleanup_result;
+    cleanup_result = cherryusb_usb1_host_power_stop();
     if (cleanup_result != 0) {
         return cleanup_result;
     }
@@ -355,6 +360,7 @@ void usb_hc_low_level_init(struct usbh_bus *bus)
 
     g_usb1_hc_running = 0U;
     g_usb1_phy.power_result = 0;
+    cherryusb_usb1_begin_power_attempt();
     g_usb1_phy.disable_result = 0;
     g_usb1_phy.identity_valid = 0U;
     g_usb1_phy.vbus_drive_known = 0U;
@@ -482,6 +488,7 @@ int cherryusb_usb1_host_power_start(void)
         return g_usb1_phy.power_result;
     }
 
+    cherryusb_usb1_begin_power_attempt();
     g_usb1_phy.power_result =
         usb3300_host_power_enable(CHERRYUSB_USB1_BASE);
     if (g_usb1_phy.power_result == 0) {
@@ -512,8 +519,10 @@ int cherryusb_usb1_host_power_stop(void)
     if (g_usb1_hc_initialized == 0U) {
         return 0;
     }
+    if (g_usb1_stop_done) return g_usb1_phy.disable_result;
     result = usb3300_host_power_disable(CHERRYUSB_USB1_BASE);
     g_usb1_phy.disable_result = result;
+    g_usb1_stop_done = 1U;
     if (result != 0) {
         cherryusb_printf("[usb1] ULPI VBUS disable failed: %d viewport=%08x\r\n",
                    result, (unsigned int)g_usb1_phy.viewport);

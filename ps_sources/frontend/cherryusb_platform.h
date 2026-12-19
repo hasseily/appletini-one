@@ -126,6 +126,7 @@ uint32_t cherryusb_usb1_portsc(void);
 void cherryusb_usb1_phy_status(cherryusb_usb1_phy_status_t *status);
 int cherryusb_usb1_power_result(void);
 int cherryusb_usb1_host_power_start(void);
+void cherryusb_usb1_begin_power_attempt(void);
 int cherryusb_usb1_host_power_stop(void);
 int cherryusb_usb1_power_stop_result(void);
 int cherryusb_printf(const char *fmt, ...);

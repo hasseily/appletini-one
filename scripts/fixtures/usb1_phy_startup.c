@@ -403,7 +403,12 @@ static void test_public_shutdown_retry(void)
     reset_hid_model();
     CHECK(usb_hid_service_start() == 0);
     stuck_vbus = 1U;
-    usb_hid_service_stop();
+    unsigned initial = elapsed_us;
+    unsigned stops = drive_disable_writes;
+    hid_host_fault();
+    CHECK(usb_hid_service_shutdown_failed() && init_calls == 1U);
+    CHECK(elapsed_us - initial >= 100000U && elapsed_us - initial < 110000U);
+    CHECK(drive_disable_writes == stops + 1U);
     CHECK(g_started == 0U && g_power_shutdown_required == 1U);
     CHECK(usb_hid_service_start() == -1008 && init_calls == 1U);
     stuck_vbus = 0U;

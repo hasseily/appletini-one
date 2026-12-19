@@ -90,6 +90,7 @@ const char *usb_hid_menu_source_text(usb_hid_menu_source_t source);
 int usb_hid_service_init(void);
 int usb_hid_service_start(void);
 void usb_hid_service_stop(void);
+uint8_t usb_hid_service_shutdown_failed(void);
 void usb_hid_service_poll(void);
 uint32_t usb_hid_service_activity_count(void);
 void usb_hid_service_set_sensitivity(uint8_t sensitivity);

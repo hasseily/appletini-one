@@ -17,6 +17,9 @@
 #include "video_pixel_mask.h"
 
 /* CONSTANTS */
+static int sd_volume_local(void) { return 1; }
+static void boot_menu_service_set_gs_ram(uint8_t mode, uint8_t mirror)
+{ (void)mode; (void)mirror; }
 
 #define CHECK(condition, message) do { if (!(condition)) { \
     fprintf(stderr, "FAIL line %u: %s\n", __LINE__, message); exit(1); } } while (0)
@@ -159,6 +162,13 @@ static void verify_load(config_menu_t *menu, const char *dir, uint8_t expected)
           "working autosave records loaded standard");
 }
 
+static void count_apply(void *ctx, uint8_t value)
+{
+    (void)ctx;
+    (void)value;
+    ++desired_calls;
+}
+
 int main(void)
 {
     config_menu_t menu;
@@ -166,6 +176,14 @@ int main(void)
     unsigned saved_pal_writes, saved_ntsc_writes, before;
     char saved_pal[APPLETINI_CFG_MAX];
     memset(&menu, 0, sizeof(menu));
+    menu.platform.set_scanlines = count_apply;
+    menu.platform.set_slot5_processor = count_apply;
+    menu.item_focus = CONFIG_VIDEO_ITEM_SCANLINES;
+    config_menu_apply_video_item(&menu);
+    CHECK(desired_calls == 1, "scanlines must not reapply slot 5");
+    desired_calls = 0;
+    menu.platform.set_scanlines = NULL;
+    menu.platform.set_slot5_processor = NULL;
     menu.platform.set_onee_video_50hz = set_desired;
     menu.platform.get_onee_video_active_50hz = get_active;
     menu.platform.set_onee_mode = set_mode;

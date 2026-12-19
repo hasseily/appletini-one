@@ -293,6 +293,7 @@ void config_menu_printing_draw_overlays(uint16_t *fb,
                                         int x,
                                         int y,
                                         int w);
+uint8_t config_menu_printout_path(const char *path, uint8_t file);
 void config_menu_printing_start_actions(config_menu_t *menu,
                                         const char *name,
                                         const char *path);

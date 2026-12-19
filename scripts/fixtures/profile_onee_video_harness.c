@@ -57,11 +57,13 @@ static FRESULT config_menu_open_path(FIL *file, const char *path, BYTE mode)
     file->position = 0;
     return FR_OK;
 }
+#define f_size(file) files[(file)->slot].length
 static FRESULT f_read(FIL *file, void *buffer, UINT length, UINT *read)
 {
     memory_file_t *data = &files[file->slot];
-    if (fail_read) return FR_DISK_ERR;
+    if (fail_read == 1) return FR_DISK_ERR;
     *read = data->length < length ? data->length : length;
+    if (fail_read == 2 && *read) --*read;
     memcpy(buffer, data->bytes, *read);
     return FR_OK;
 }
@@ -250,7 +252,12 @@ int main(void)
     CHECK(!config_menu_load_profile_settings(&menu, "0:/profiles/NTSC"), "failed read reports failure");
     CHECK(menu.onee_video_50hz == 1 && desired_calls == before && mode_calls == 0 && restore_calls == 0,
           "failed read preserves standard without platform side effects");
+    fail_read = 2;
+    CHECK(!config_menu_load_profile_settings(&menu, "0:/profiles/NTSC"), "reject short read");
     fail_read = 0;
+    ntsc->length = APPLETINI_CFG_MAX;
+    CHECK(!config_menu_load_profile_settings(&menu, "0:/profiles/NTSC"), "reject full buffer");
+    CHECK(menu.onee_video_50hz == 1 && desired_calls == before, "no partial apply");
     puts("PASS failed profile open/read preserve standard and avoid platform writes");
 
     CHECK(config_menu_save_settings_to_path(&menu, APPLETINI_CFG_PATH, NULL), "global config save succeeds");

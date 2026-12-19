@@ -90,7 +90,7 @@ def main() -> int:
         types.append(match.group(0))
     names = (
         "config_menu_ascii_lower", "config_menu_str_ieq", "config_menu_path_eq_char",
-        "config_menu_path_ieq", "config_menu_smartport_path_in_use",
+        "config_menu_path_ieq", "config_menu_printout_path", "config_menu_smartport_path_in_use",
         "config_menu_disk2_path_in_use", "config_menu_has_smartport_ext",
         "config_menu_has_disk2_ext", "config_menu_has_png_ext", "config_menu_has_txt_ext",
         "config_menu_is_video_rom_file", "config_menu_copy_text",
@@ -129,7 +129,7 @@ def main() -> int:
         #define AM_DIR 0x10U
         #define AM_RDO 0x01U
         #define SMARTPORT_DEVICE_COUNT 8U
-        #define PRINTER_SERVICE_DIR "0:/PRINT"
+        #define PRINTER_SERVICE_DIR "0:/printouts"
         #define CHECK(value, message) do { if (!(value)) { \
             fprintf(stderr, "FAIL line %d: %s\n", __LINE__, message); exit(1); \
         } } while (0)
@@ -172,6 +172,8 @@ def main() -> int:
         static void config_menu_browser_preview_clear(void) { }
         static void config_menu_browser_preview_prepare(config_menu_t *menu)
         { (void)menu; ++previewed; }
+        static void config_menu_set_status(config_menu_t *menu, uint8_t warning, const char *text)
+        { (void)menu; (void)text; errors += warning; }
         static void config_menu_set_sd_error(config_menu_t *menu, const char *text, FRESULT fr)
         { (void)menu; (void)text; (void)fr; ++errors; }
         static uint8_t config_menu_browser_apply_file(config_menu_t *menu, const char *path)
@@ -515,12 +517,18 @@ def main() -> int:
                     CHECK(menu.browser_count == 2U && selected(&menu)->type == CONFIG_BROWSER_ENTRY_CLOSE,
                           "printout root retains close, no empty row");
                     config_menu_browser_parent(&menu);
+                    CHECK(!config_menu_printout_path("0:/printouts2/file.png", 1), "reject sibling");
+                    CHECK(!config_menu_printout_path("0:/printouts/../file.png", 1), "reject parent");
+                    CHECK(config_menu_printout_path("0:/printouts/old/file.png", 1), "allow child");
                     CHECK(strcmp(menu.browser_dir, PRINTER_SERVICE_DIR) == 0, "printout parent remains jailed");
                 }
                 menu.browser_selected = find_entry(&menu, "preview.png");
                 CHECK(config_menu_browser_selected_file(&menu, NULL, 0U, NULL, 0U), "accepted non-disk file actions retained");
                 CHECK(previewed != 0U, "browser operations still refresh preview");
             }
+            reset_fixture(&menu, CONFIG_BROWSER_TARGET_PRINTOUT); open_result = FR_NO_FILE;
+            config_menu_open_browser(&menu, CONFIG_BROWSER_TARGET_PRINTOUT);
+            CHECK(!menu.browser_active && errors == 1U, "missing printouts cannot open root");
             reset_fixture(&menu, CONFIG_BROWSER_TARGET_DISK2_D1); open_result = FR_NO_FILE;
             config_menu_open_browser(&menu, CONFIG_BROWSER_TARGET_DISK2_D1);
             CHECK(!menu.browser_active && errors == 1U, "failed open retains close/error behavior");

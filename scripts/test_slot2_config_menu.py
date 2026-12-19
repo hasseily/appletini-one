@@ -205,6 +205,7 @@ typedef struct { int unused; } FIL;
 #define CONFIG_DEFAULT_VIDEO_DOT_BLEED APPLETINI_VIDEO_DOT_BLEED_LIGHT
 #define CONFIG_DEFAULT_VIDEO_PIXEL_MASK APPLETINI_VIDEO_PIXEL_MASK_OFF
 static const char *cfg_contents;
+#define f_size(file) strlen(cfg_contents)
 static int cfg_read_result;
 static FRESULT config_menu_open_cfg(FIL *file,unsigned flags)
 { (void)file; (void)flags; return FR_OK; }

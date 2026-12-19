@@ -40,6 +40,15 @@ void usbh_hubport_release(struct usbh_hubport *child)
 
 int main(void)
 {
+    struct root_probe *probe = &root_probe[0];
+    for (unsigned n = 1; n <= 5; n++) {
+        root_probe_done(probe, n * 10000, true);
+        assert(!root_probe_due(probe, n * 10000 + 999));
+        assert(root_probe_due(probe, n * 10000 + (500U << n)) == (n < 5));
+    }
+    assert(!root_probe_due(probe, 600000));
+    root_probe_done(probe, 600000, false);
+    assert(root_probe_due(probe, 601000));
     static struct usbh_bus bus;
     static struct usbh_hubport parent = {.bus=&bus};
     parent.config.intf[0].altsetting[0].ep[0].ep_desc.bEndpointAddress = 0x81;

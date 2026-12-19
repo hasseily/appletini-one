@@ -27,7 +27,8 @@ MAIN = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "onewww_render.h"
+#include "onewww_render.c"
+#include <assert.h>
 #include "net_image.h"
 #include "onewww_cookie.h"
 static uint32_t frame[ONEWWW_FRAME_PIXELS];
@@ -36,6 +37,20 @@ static int calls, stop_after;
 static int stop_soon(void) { return ++calls >= stop_after; }
 int main(int argc, char **argv)
 {
+    const onewww_font_t *body = &onewww_fonts[ONEWWW_FONT_BODY];
+    const onewww_font_t *heading = &onewww_fonts[ONEWWW_FONT_H1], *owner;
+    static uint32_t expected[32 * PAGE_WIDTH];
+    unsigned i = 0;
+    do {
+        assert(i < body->count);
+        glyph_find(heading, body->glyphs[i++].code, &owner);
+    } while (owner != body);
+    for (int missing = 0; missing < 2; ++missing) {
+        uint16_t code = missing ? 0xffff : body->glyphs[i - 1].code;
+        frame_glyph(frame, 32, heading, code, 8, 0, 0xffffffff);
+        frame_glyph(expected, 32, body, missing ? '?' : code, 8, 0, 0xffffffff);
+        assert(!memcmp(frame, expected, sizeof(expected)));
+    }
     /* argv: html file or "-", base url, then pairs: top, output file */
     const unsigned char *html = (const unsigned char *)onewww_home_page;
     size_t length = strlen(onewww_home_page);
@@ -217,7 +232,7 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "main.c").write_text(MAIN)
     exe = OUT / "onewww_host.exe"
-    sources = ["onewww_render.c", "onewww_dom.c", "onewww_entities.c",
+    sources = ["onewww_dom.c", "onewww_entities.c",
                "onewww_css.c", "onewww_css_colors.c",
                "onewww_font_data.c", "onewww_home_page.c", "http_core.c",
                "net_image.c", "../lib/lodepng.c", "onewww_cookie.c"]

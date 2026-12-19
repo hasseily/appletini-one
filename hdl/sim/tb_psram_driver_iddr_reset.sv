@@ -178,6 +178,31 @@ module tb_psram_driver_iddr_reset;
         end
     endtask
 
+    integer sck_edges = 0;
+    realtime sck_rise, ce_release;
+    always @(posedge prod_ce_n) ce_release = $realtime;
+    always @(negedge prod_ce_n)
+        if (resetn && $realtime - ce_release < 70.0)
+            fail("CE high for less than seven clocks");
+    always @(posedge prod_clk) begin
+        if (resetn && prod_ce_n) fail("SCK rose with CE high");
+        sck_rise = $realtime;
+        sck_edges++;
+    end
+    always @(negedge prod_clk)
+        if (resetn && $realtime - sck_rise < 4.99)
+            fail("short SCK high pulse");
+
+    task automatic check_clock(input logic [7:0] command, input integer expected);
+        integer first;
+        first = sck_edges;
+        start_command(command);
+        wait_all_ready();
+        $display("SCK %h pulses %0d CE_N %b", command, sck_edges - first, prod_ce_n);
+        if (sck_edges - first != expected || prod_clk || !prod_ce_n)
+            fail("wrong SCK pulse count or missing chip release");
+    endtask
+
     task automatic finish_read(
         input logic edge_select,
         input logic [3:0] expected_a,
@@ -359,6 +384,10 @@ module tb_psram_driver_iddr_reset;
         @(negedge clk);
         resetn = 1'b1;
 
+        check_clock(8'h35, 8);
+        check_clock(8'h66, 2);
+        check_clock(8'h02, 16);
+        check_clock(8'heb, 22);
         check_delay_tap(5'd0);
         check_delay_tap(5'd15);
         check_delay_tap(5'd31);

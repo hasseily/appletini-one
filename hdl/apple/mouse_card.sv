@@ -44,6 +44,7 @@ module mouse_card (
     localparam logic [3:0] IO_CLAMP_MAX_LO = 4'hA;
     localparam logic [3:0] IO_CLAMP_MAX_HI = 4'hB;
     localparam logic [3:0] IO_COMMAND      = 4'hC;
+    localparam logic [3:0] IO_READ_STATUS  = 4'hD;
     localparam logic [3:0] IO_MODE         = 4'hE;
     localparam logic [3:0] IO_ACK          = 4'hF;
 
@@ -180,14 +181,30 @@ module mouse_card (
         prev_buttons_q[1]
     };
 
+    // X-low samples all five READMOUSE bytes together. Keep later
+    // causes separately so a second event of the same kind survives.
+    logic [15:0] sample_x_q, sample_y_q;
+    logic [7:0] sample_status_q;
+    logic       sample_valid_q;
+    logic [3:0] later_q;
+    wire sample_now = ab_io_read && io_idx == IO_X_LO;
+    wire consume = ab_io_read && io_idx == IO_READ_STATUS && sample_valid_q;
+    wire ps_report = as_client.awvalid && as_common.awaddr == AXI_REG_COMMIT &&
+                     as_common.wstrb[0] && ps_connected_shadow_q && mouse_enabled;
+    wire moved = ps_report && ps_position_changed;
+    wire [3:0] causes = {moved, vblank_start_pulse && mode_q[MODE_VBL_IRQ_BIT],
+                         ps_report && ps_buttons_shadow_q != buttons_q && mode_q[MODE_BUTTON_IRQ_BIT],
+                         moved && mode_q[MODE_MOVE_IRQ_BIT]};
+
     logic [7:0] io_read_byte;
     always_comb begin
         case (io_idx)
             IO_STATUS:  io_read_byte = mouse_status_byte;
+            IO_READ_STATUS: io_read_byte = sample_valid_q ? sample_status_q : mouse_status_byte;
             IO_X_LO:    io_read_byte = mouse_x_q[7:0];
-            IO_X_HI:    io_read_byte = mouse_x_q[15:8];
-            IO_Y_LO:    io_read_byte = mouse_y_q[7:0];
-            IO_Y_HI:    io_read_byte = mouse_y_q[15:8];
+            IO_X_HI:    io_read_byte = sample_x_q[15:8];
+            IO_Y_LO:    io_read_byte = sample_y_q[7:0];
+            IO_Y_HI:    io_read_byte = sample_y_q[15:8];
             IO_BUTTONS: io_read_byte = buttons_q;
             IO_SEQ:     io_read_byte = seq_q;
             IO_CLAMP_AXIS:   io_read_byte = {7'b0, clamp_axis_q};
@@ -211,7 +228,7 @@ module mouse_card (
         /* VBL interrupts are legal with the mouse itself disabled (mode
          * $08), so the enable bit gates only the pointer-driven sources. */
         /* IRQ output is a separate latch from the status byte. SERVEMOUSE
-         * (ACK bit 1) releases only this latch; READMOUSE (ACK bit 0)
+         * (ACK bit 1) releases only this latch. READMOUSE ($D)
          * consumes the status causes and movement/button state. Keeping
          * those operations independent preserves a new IRQ which arrives
          * between the two calls, matching the original AppleMouse. */
@@ -243,6 +260,11 @@ module mouse_card (
     logic [7:0] axi_read_addr_q;
     always_ff @(posedge clk) begin
         if (!rstn) begin
+            sample_valid_q <= 1'b0;
+            sample_x_q <= 0;
+            sample_y_q <= 0;
+            sample_status_q <= 0;
+            later_q <= 0;
             mouse_x_q <= 16'd0;
             mouse_y_q <= 16'd0;
             buttons_q <= 8'd0;
@@ -309,22 +331,6 @@ module mouse_card (
                         if (as_common.wstrb[0]) begin
                             connected_q <= ps_connected_shadow_q;
                             if (ps_connected_shadow_q && mouse_enabled) begin
-                                if (ps_position_changed) begin
-                                    movement_since_read_q <= 1'b1;
-                                    if (mode_q[MODE_MOVE_IRQ_BIT]) begin
-                                        movement_irq_pending_q <= 1'b1;
-                                        irq_pending_q <= 1'b1;
-                                    end
-                                end
-                                /* Bit 2 is an interrupt CAUSE bit: it
-                                 * latches only when button interrupts are
-                                 * armed, like the other cause bits. Button
-                                 * STATE lives in bits 7/6/4/0. */
-                                if (ps_buttons_shadow_q != buttons_q &&
-                                    mode_q[MODE_BUTTON_IRQ_BIT]) begin
-                                    button_pending_q <= 1'b1;
-                                    irq_pending_q <= 1'b1;
-                                end
                                 mouse_x_q <= clamp16(ps_x_shadow_q, clamp_x_min_q, clamp_x_max_q);
                                 mouse_y_q <= clamp16(ps_y_shadow_q, clamp_y_min_q, clamp_y_max_q);
                                 buttons_q <= ps_buttons_shadow_q;
@@ -429,6 +435,7 @@ module mouse_card (
                          * IRQ remains asserted; the next SERVE releases it
                          * and correctly reports a reasonless interrupt. */
                         if (ab_read.data[0]) begin
+                            sample_valid_q <= 1'b0;
                             movement_since_read_q <= 1'b0;
                             movement_irq_pending_q <= 1'b0;
                             button_pending_q <= 1'b0;
@@ -446,12 +453,28 @@ module mouse_card (
 
             /* VBL interrupts do not require the mouse enable bit: the real
              * AppleMouse supports mode $08 (VBL only, mouse off). */
-            if (vblank_start_pulse && mode_q[MODE_VBL_IRQ_BIT]) begin
-                vbl_pending_q <= 1'b1;
-                irq_pending_q <= 1'b1;
+            later_q <= (sample_now ? 4'd0 : later_q) | causes;
+            if (sample_now) begin
+                sample_valid_q <= 1'b1;
+                sample_x_q <= mouse_x_q;
+                sample_y_q <= mouse_y_q;
+                sample_status_q <= mouse_status_byte;
             end
+            if (consume) begin
+                sample_valid_q <= 1'b0;
+                prev_buttons_q <= {6'd0, sample_status_q[4], sample_status_q[7]};
+                {movement_since_read_q, vbl_pending_q, button_pending_q,
+                 movement_irq_pending_q} <= later_q | causes;
+            end else begin
+                if (causes[3]) movement_since_read_q <= 1'b1;
+                if (causes[2]) vbl_pending_q <= 1'b1;
+                if (causes[1]) button_pending_q <= 1'b1;
+                if (causes[0]) movement_irq_pending_q <= 1'b1;
+            end
+            if (|causes[2:0]) irq_pending_q <= 1'b1;
 
             if (!ab_read.res || !enabled) begin
+                sample_valid_q <= 1'b0;
                 movement_since_read_q <= 1'b0;
                 movement_irq_pending_q <= 1'b0;
                 button_pending_q <= 1'b0;

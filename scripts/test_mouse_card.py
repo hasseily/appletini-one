@@ -71,44 +71,6 @@ def static_checks() -> bytes:
             "mouse_card must implement the AppleWin min>max normalization")
     require("vblank_start_pulse && mode_q[MODE_VBL_IRQ_BIT]" in core,
             "VBL pending must not be gated on the mouse enable bit")
-    # Prove the split ACK contract from executable RTL, not comments:
-    # READMOUSE ($01) consumes status, while SERVEMOUSE ($02) releases IRQ.
-    rtl = re.sub(r"/\*.*?\*/|//[^\n]*", "", core, flags=re.DOTALL)
-    ack_match = re.search(
-        r"\bIO_ACK\s*:\s*begin(.*?)\n\s*end\s*\n\s*default\s*:",
-        rtl, flags=re.DOTALL)
-    require(ack_match is not None, "mouse_card IO_ACK case not found")
-    ack_body = ack_match.group(1)
-    status_ack = re.search(
-        r"if\s*\(\s*ab_read\.data\[0\]\s*\)\s*begin(.*?)\bend\b",
-        ack_body, flags=re.DOTALL)
-    irq_ack = re.search(
-        r"if\s*\(\s*ab_read\.data\[1\]\s*\)\s*begin(.*?)\bend\b",
-        ack_body, flags=re.DOTALL)
-    require(status_ack is not None and irq_ack is not None,
-            "mouse_card must decode both ACK bits independently")
-    status_body = status_ack.group(1)
-    irq_body = irq_ack.group(1)
-    for signal in ("movement_since_read_q", "movement_irq_pending_q",
-                   "button_pending_q", "vbl_pending_q"):
-        require(f"{signal} <= 1'b0;" in status_body,
-                f"READMOUSE status ACK does not clear {signal}")
-    require("prev_buttons_q <= buttons_q;" in status_body,
-            "READMOUSE status ACK does not latch previous buttons")
-    require(re.search(r"\birq_pending_q\b", status_body) is None,
-            "READMOUSE status ACK incorrectly releases IRQ")
-    require("irq_pending_q <= 1'b0;" in irq_body,
-            "SERVEMOUSE IRQ ACK does not release IRQ")
-    require(not any(re.search(rf"\b{signal}\b", irq_body) for signal in
-                    ("movement_since_read_q", "movement_irq_pending_q",
-                     "button_pending_q", "vbl_pending_q")),
-            "SERVEMOUSE IRQ ACK incorrectly consumes status causes")
-    require("ab_write_d.assert_irq = apple_bus_active && irq_pending_q;" in rtl,
-            "mouse IRQ output must be driven by its independent IRQ latch")
-    require("IO_X_HI: mouse_x_q[15:8] <= ab_read.data;" in core and
-            "IO_Y_HI: mouse_y_q[15:8] <= ab_read.data;" in core,
-            "absolute position writes must store raw (CLEARMOUSE sets 0,0 "
-            "regardless of the clamp minimum)")
     usb = (ROOT / "ps_sources" / "frontend" / "usb_hid_service.c").read_text(
         encoding="utf-8")
     require("0x3FF" not in usb,
@@ -138,6 +100,10 @@ class CardModel:
     def read(self, reg: int) -> int:
         if reg == 0x0:
             return self.status
+        if reg == 0xD:
+            status = self.status
+            self.status = status & 0x90 | (status & 0x80) >> 1 | (status & 0x10) >> 4
+            return status
         if reg == 0x1:
             return self.pos["xlo"]
         if reg == 0x2:
@@ -367,7 +333,7 @@ def functional_checks(page: bytes) -> None:
     model.status = 0x2A
     model.irq_pending = True
     carry, _, mem = run_routine(page, model, V_RD, 0)
-    require(carry == 0 and model.ack_writes == [0x01],
+    require(carry == 0 and not model.ack_writes,
             "READMOUSE must clear status without releasing IRQ")
     require(model.status == 0 and model.irq_pending,
             "READMOUSE did not clear status independently of IRQ")

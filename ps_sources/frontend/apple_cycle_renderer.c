@@ -65,7 +65,9 @@ volatile uint32_t g_acr_pixel_cpu_cycles  = 0u;
  * gives zero. */
 static inline uint32_t acr_cpu_cycles(void)
 {
-#if defined(__arm__)
+#if defined(ACR_TEST_CLOCK)
+    return ACR_TEST_CLOCK;
+#elif defined(__arm__)
     uint32_t v;
     __asm__ volatile ("mrc p15, 0, %0, c9, c13, 0" : "=r"(v));
     return v;
@@ -388,12 +390,11 @@ static uint32_t s_frame_display_mode = APPLE_FB_DISPLAY_MODE_LEGACY;
 static uint32_t s_previous_frame_display_mode = APPLE_FB_DISPLAY_MODE_LEGACY;
 static uint32_t s_frame_format_detail = APPLE_FB_FORMAT_UNKNOWN;
 
-/* Full-shadow rendering. Captured high-video writes advance the SHR
- * generation; the legacy generation also covers text/lores pages. Progressive
- * SHR publishes the latest shadow at the next frame marker. Costly
- * RGGB/SHR-3200 and paired modes must remain stable for one frame before a
- * rebuild so they cannot keep the capture consumer busy with stale decodes.
- * Legacy paged modes use the same rule. */
+/* Allow one quiet frame for costly modes, up to half a second at
+ * 667 MHz. Explicit loader holds are independent of this deadline. */
+#define SETTLE_CYCLES 333500000u
+static uint32_t s_legacy_wait_start, s_shr_wait_start;
+ace_video_ranges_t g_video_ranges = {{0x20000u, 0x20000u}, 0, 0, 0, 0};
 static uint8_t  s_shr_cache_valid = 0u;
 static uint8_t  s_shr_cache_invalidate = 1u;
 static uint32_t s_shr_cache_generation = 0u;
@@ -1704,6 +1705,13 @@ static uint8_t shr4_field_uses_selector(const volatile uint8_t *bank,
     return 0u;
 }
 
+static uint32_t shr_palette_range(const volatile uint8_t *bank)
+{
+    if (!shr3200_magic_present(bank)) return 0x20000u;
+    return (bank[SHR_CTRL_ADDR + 1u] == 1u ? 0x10000u : 0u) +
+           bank[SHR_CTRL_ADDR + 2u] + (bank[SHR_CTRL_ADDR + 3u] << 8);
+}
+
 static uint8_t shr_shadow_needs_settle(void)
 {
     if (shr3200_magic_present(g_aux_bank)) {
@@ -2583,6 +2591,9 @@ static uint8_t legacy_shadow_is_settled(void)
 {
     const uint32_t generation = g_legacy_video_shadow_generation;
 
+    const uint32_t now = acr_cpu_cycles();
+    if (!s_legacy_settle_armed) s_legacy_wait_start = now;
+    if (now - s_legacy_wait_start >= SETTLE_CYCLES) return 1u;
     if (s_legacy_settle_armed == 0u ||
         generation != s_legacy_settle_generation ||
         s_frame_format_detail != s_legacy_settle_detail ||
@@ -3613,6 +3624,17 @@ static void on_frame_start_work(void) {
         }
     }
 
+    g_video_ranges.hires = sw_hires(s_current_sw) != 0;
+    g_video_ranges.mixed = sw_mixed(s_current_sw) != 0;
+    g_video_ranges.double_width = sw_80col(s_current_sw) && sw_dhires(s_current_sw);
+    if (s_frame_display_mode == APPLE_FB_DISPLAY_MODE_SHR) {
+        uint8_t page = g_aux_bank[SHR_CTRL_ADDR];
+        g_video_ranges.paired = (page == 1u || page == 2u) &&
+            (shr4_magic_present(g_aux_bank) || shr3200_magic_present(g_aux_bank));
+        g_video_ranges.palette[0] = shr_palette_range(g_aux_bank);
+        g_video_ranges.palette[1] = g_video_ranges.paired ? shr_palette_range(g_main_bank) : 0x20000u;
+    }
+
     /* Resync zero: when a gap kicked us out of arming and we are
      * picking back up, the writer slot may hold a partial paint from
      * the previous (interrupted) attempt -- zero it so any unpainted
@@ -3680,7 +3702,10 @@ static void on_frame_start_work(void) {
         if (rebuild != 0u) {
             uint8_t render_now = 1u;
 
+            uint32_t now = acr_cpu_cycles();
+            if (!s_shr_settle_armed) s_shr_wait_start = now;
             if (shr_shadow_needs_settle() != 0u &&
+                now - s_shr_wait_start < SETTLE_CYCLES &&
                 (s_shr_settle_armed == 0u ||
                  generation != s_shr_settle_generation)) {
                 /* Keep the last complete costly or paired frame while its

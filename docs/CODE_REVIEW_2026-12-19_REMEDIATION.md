@@ -156,6 +156,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C3-8 | Updated the exFAT check for the single remaining Disk II file-size conversion. WOZ replay compares full FatFs sizes directly. The test passed. |
 | C1-2 | Reserved members, parts and backups before writing. Renamed one checked MTU1 record at publication, final firmware and completion. The frontend reconciles names and validates pending firmware or the consumed file and live slot. Online update tests passed five restart points, including stale .OK, pending .BIN and a modeled Golden install. Ambiguous states retain backups and report over UART. |
 | C6-6 | Reset deferred PAL work before clearing the writer for weave or flip. The native renderer and pixel checks passed with a pending-line flag on weave entry. Real PAL timing remains a board check. |
+| C6-1 | Tracked active legacy ranges, paired SHR fields and both 3200 palette windows. Bounded settling to 333,500,000 CPU1 cycles without releasing explicit load holds. The host renderer passed unrelated main writes, continuous SHR writes and pixel checks. ARM, VidHD, IIgs and framebuffer handoff tests passed. |
 
 ## Recovery rules
 

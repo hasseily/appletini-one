@@ -57,6 +57,7 @@ volatile uint8_t *const g_aux_bank = aux_memory, *const g_main_bank = main_memor
 static const volatile uint8_t *s_shr_color_bank;
 static volatile uint32_t g_acr_cycles_rendered;
 volatile uint32_t g_gap_markers_seen, g_resync_pending, g_bus_writes_seen, g_frame_records_seen;
+ace_video_ranges_t g_video_ranges;
 volatile uint32_t g_video_shadow_generation, g_legacy_video_shadow_generation;
 const uint32_t comp_apple_slot_addr[COMP_APPLE_SLOT_COUNT] = {0};
 static unsigned publishes;

@@ -12,6 +12,8 @@
 
 #define __attribute__(x)
 
+extern uint32_t test_cycles;
+#define ACR_TEST_CLOCK test_cycles
 extern unsigned char g_fake_card_regs[8192];
 #define APPLE_DEBUG_BASE ((uint32_t)(uintptr_t)g_fake_card_regs)
 

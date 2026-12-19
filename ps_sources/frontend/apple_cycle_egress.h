@@ -262,18 +262,32 @@ extern volatile uint8_t  *const g_main_bank;       /* 64 KB at 0x3F100000 */
 extern volatile uint8_t  *const g_aux_bank;        /* 64 KB at 0x3F110000 */
 extern volatile uint32_t g_resync_pending;
 
-/* Advances after each captured write to $2000-$9FFF in either shadow bank.
- * This range covers SHR pixels, SCBs, palettes, control bytes, and mode magic
- * used by current image formats. The renderer records the generation after a
- * full decode and can then skip unchanged SHR frames. Egress and rendering run
- * on CPU1, so this counter needs no cross-core lock. */
+/* CPU1 sets the active ranges at a frame boundary. A paired SHR frame
+ * can use two independent 3200 palette ranges in either shadow bank. */
+typedef struct {
+    uint32_t palette[2];
+    uint8_t paired, hires, mixed, double_width;
+} ace_video_ranges_t;
+extern ace_video_ranges_t g_video_ranges;
 extern volatile uint32_t g_video_shadow_generation;
-
-/* Advances after each captured write that can affect a full-shadow legacy
- * frame. In addition to HGR/DHGR at $2000-$9FFF, this includes both text/
- * lores pages at $0400-$0BFF. It stays separate from the SHR generation so
- * ordinary text traffic cannot force an unrelated SHR cache rebuild. */
 extern volatile uint32_t g_legacy_video_shadow_generation;
+
+static inline void ace_shadow_write(uint32_t a)
+{
+    a &= 0x1FFFFU;
+    uint16_t video_addr = (uint16_t)a;
+    int aux = (a & 0x10000U) != 0;
+    int graphics = video_addr >= 0x2000U && video_addr <= 0x9FFFU;
+    if ((graphics && (aux || g_video_ranges.paired)) ||
+        a - g_video_ranges.palette[0] < 6400U || a - g_video_ranges.palette[1] < 6400U)
+        g_video_shadow_generation++;
+    if ((g_video_ranges.hires && graphics && video_addr < 0x6000U &&
+         (!aux || g_video_ranges.double_width)) ||
+        ((!g_video_ranges.hires || g_video_ranges.mixed) &&
+         video_addr >= 0x0400U && video_addr <= 0x0BFFU &&
+         (!aux || g_video_ranges.double_width || g_video_ranges.mixed)))
+        g_legacy_video_shadow_generation++;
+}
 
 /* --- Diagnostic counters ----------------------------------------------- */
 extern volatile uint32_t g_records_processed;

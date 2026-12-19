@@ -241,6 +241,7 @@ static uint32_t g_write_sync_count;
 static uint32_t g_write_data_sync_count;
 static uint32_t g_write_error_count;
 static uint32_t g_post_credit_read_count = 0U;
+static uint8_t g_ramdisk_formatted;
 static uint8_t g_ramdisk_state = 0U;   /* 0 unknown, 1 mounted, 2 off */
 
 static volatile uint32_t g_irq_count = 0U;
@@ -2176,6 +2177,9 @@ static int load_device(sp_device_t *dev)
         return -1;
     }
 
+    if (dev->is_ram) {
+        return 0;
+    }
     device_index = device_index_from_ptr(dev);
     close_device(dev);
     sp_cache_invalidate_device(device_index);
@@ -2446,12 +2450,24 @@ int smartport_service_set_image_path(uint8_t device, const char *path)
         return SMARTPORT_SERVICE_ERR_DUPLICATE_PATH;
     }
 
-    /* RAM32 borrows an otherwise unused device entry. Remove it before
-     * storing a real path: close_device() clears a RAM device, so copying the
-     * path first would erase the new selection before load_device() opens it. */
-    if (g_devices[index].is_ram != 0U) {
-        close_device(&g_devices[index]);
-        g_ramdisk_state = 0U;
+    if (g_devices[index].is_ram) {
+        if (len == 0U) {
+            return 0;
+        }
+        /* A failed file still owns its slot. Move only the RAM descriptor,
+         * whose data lives at a fixed address and has no open FatFs file. */
+        uint8_t other;
+        for (other = 0U; other < SP_MAX_DEVICES; ++other) {
+            if (!g_devices[other].image_open && !g_devices[other].image_path[0]) {
+                break;
+            }
+        }
+        if (other == SP_MAX_DEVICES) {
+            return SMARTPORT_SERVICE_ERR_NO_UNIT;
+        }
+        sp_cache_invalidate_device(other);
+        g_devices[other] = g_devices[index];
+        memset(&g_devices[index], 0, sizeof(g_devices[index]));
     }
 
     memcpy(g_devices[index].image_path, path, len + 1U);
@@ -2739,9 +2755,10 @@ int smartport_service_reset_media(uint8_t device)
     if (device == SMARTPORT_SERVICE_ALL_DEVICES) {
         uint8_t i;
         for (i = 0U; i < SP_MAX_DEVICES; ++i) {
-            close_device(&g_devices[i]);
+            if (!g_devices[i].is_ram) {
+                close_device(&g_devices[i]);
+            }
         }
-        g_ramdisk_state = 0U;
         sp_cache_invalidate_device(SMARTPORT_SERVICE_ALL_DEVICES);
         if (g_fs_mounted) {
             (void)f_mount((FATFS *)0, "0:/", 0U);
@@ -2841,7 +2858,7 @@ static void sp_ramdisk_bitmap_mark_used(uint8_t *bitmap, uint32_t block)
  * unavailable. */
 static void sp_ramdisk_format(void)
 {
-    uint8_t *base = (uint8_t *)(uintptr_t)SP_RAMDISK_BASE;
+    uint8_t *base = cache_ptr_from_addr(SP_RAMDISK_BASE);
     uint8_t *bitmap;
     uint8_t *blk;
     uint32_t i;
@@ -2907,7 +2924,10 @@ static void sp_ramdisk_refresh(uint32_t uart_base)
                 (void)snprintf(g_devices[i].image_path,
                                sizeof(g_devices[i].image_path),
                                "RAM32 (volatile)");
-                sp_ramdisk_format();
+                if (!g_ramdisk_formatted) {
+                    sp_ramdisk_format();
+                    g_ramdisk_formatted = 1U;
+                }
                 g_ramdisk_state = 1U;
                 uart_puts(uart_base,
                           "smartport: RAM32 32MB ram disk mounted\r\n");
@@ -2925,7 +2945,7 @@ static void sp_ramdisk_refresh(uint32_t uart_base)
         }
         g_ramdisk_state = 2U;
         uart_puts(uart_base,
-                  "smartport: ram disk unmounted (contents dropped)\r\n");
+                  "smartport: ram disk offline (contents retained)\r\n");
     } else if (want == 0U) {
         g_ramdisk_state = 2U;
     }

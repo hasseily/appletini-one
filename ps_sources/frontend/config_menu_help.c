@@ -417,7 +417,7 @@ HELP(smartport_supersprite,
 HELP(smartport_ram32,
     "RAM32 is a volatile 32MB SmartPort block device backed by Appletini RAM.",
     "It appears as an additional SmartPort disk and is useful as a fast scratch disk.",
-    "Its contents are not saved to SD and are lost when power is removed or the feature is disabled.",
+    "Turning it off keeps its contents in RAM. A reboot or power loss clears them.",
     "It is independent of RamWorks-style Apple II memory in the RAM tab.");
 
 static const help_override_t smartport_overrides[] = {

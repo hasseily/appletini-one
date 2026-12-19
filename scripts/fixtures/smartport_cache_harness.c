@@ -87,13 +87,27 @@ static void sp_crclog_add2(uint8_t dev, uint32_t block, const uint8_t *buf, uint
 }
 
 static uint8_t *cache_ptr_from_addr(uint32_t);
+#define TEST_RAM32
+#define FR_DENIED 7
+#define FR_WRITE_PROTECTED 10
+#define FA_READ 1
+#define FA_WRITE 2
+static uint8_t g_ramdisk_state, g_ramdisk_formatted, want_ram, g_fs_mounted;
+static uint32_t g_uart_base;
+static uint8_t appletini_config_sp_ramdisk(void) { return want_ram; }
+static void smartport_devices_ensure_defaults(void) {}
+static void uart_puts(uint32_t port, const char *text) { (void)port; (void)text; }
+static int ensure_sd_mounted(void) { return -1; }
+#define f_open(...) FR_DISK_ERR
+#define f_close(...) FR_OK
+#define f_mount(...) FR_OK
 #include "smartport_cache_under_test.h"
 
 #define BLOCKS 1024U
 #define IMAGE_BLOCKS 2048U
 static uint8_t disk[2][IMAGE_BLOCKS * SP_BLOCK_SIZE + 64];
 static uint8_t cache[SP_CACHE_BLOCK_COUNT * SP_BLOCK_SIZE];
-static uint8_t ram[4 * SP_BLOCK_SIZE];
+static uint8_t ram[(SP_RAMDISK_USED_BLOCKS + 1) * SP_BLOCK_SIZE];
 static uint8_t payload[SP_BLOCK_SIZE];
 
 static uint8_t *cache_ptr_from_addr(uint32_t addr)
@@ -137,6 +151,43 @@ static uint32_t check_read(sp_device_t *dev, unsigned block, unsigned vtw)
     assert(!memcmp(cache_ptr_from_addr(addr), dev->image_file.bytes +
                    dev->image_data_offset + block * SP_BLOCK_SIZE, SP_BLOCK_SIZE));
     return next;
+}
+
+static void test_ram32(void)
+{
+    const unsigned block = SP_RAMDISK_USED_BLOCKS;
+    uint8_t *dir = ram + 2 * SP_BLOCK_SIZE + 4;
+    uint8_t *bitmap = ram + SP_RAMDISK_BITMAP_BLOCK * SP_BLOCK_SIZE;
+    uint32_t address;
+    want_ram = 1;
+    assert(!smartport_service_reset_media(SMARTPORT_SERVICE_ALL_DEVICES));
+    assert(g_devices[0].is_ram && dir[0] == 0xf5);
+    dir[0x21] = 1;
+    dir[0x27] = 0x11;
+    dir[0x28] = 'A';
+    dir[0x27 + 0x11] = block;
+    sp_ramdisk_bitmap_mark_used(bitmap, block);
+    memset(payload, 0x5a, sizeof(payload));
+    assert(!sp_write_block_to_image(&g_devices[0], block, payload));
+    assert(!smartport_service_set_image_path(1, ""));
+    assert(!smartport_service_reset_media(1));
+    assert(!smartport_service_reset_media(SMARTPORT_SERVICE_ALL_DEVICES));
+    assert(g_devices[0].is_ram && g_devices[0].image_open);
+    assert(!smartport_service_set_image_path(1, "0:/one.po"));
+    assert(!g_devices[0].is_ram && g_devices[1].is_ram);
+    for (unsigned i = 2; i < SP_MAX_DEVICES; ++i)
+        strcpy(g_devices[i].image_path, "missing");
+    assert(smartport_service_set_image_path(2, "0:/two.po") == SMARTPORT_SERVICE_ERR_NO_UNIT);
+    assert(smartport_service_reset_media(SMARTPORT_SERVICE_ALL_DEVICES) != 0);
+    assert(g_devices[1].is_ram);
+    want_ram = 0;
+    sp_ramdisk_refresh(0);
+    assert(!g_devices[1].image_open);
+    want_ram = 1;
+    sp_ramdisk_refresh(0);
+    assert(dir[0x21] == 1 && dir[0x28] == 'A' && !(bitmap[block / 8] & (0x80 >> (block % 8))));
+    assert(!sp_cache_get_block(&g_devices[1], dir[0x27 + 0x11], 0, 0, &address));
+    assert(!memcmp(cache_ptr_from_addr(address), payload, sizeof(payload)));
 }
 
 static void test_2mg_layout(void)
@@ -396,6 +447,7 @@ static void test_failures(void)
 
 int main(void)
 {
+    test_ram32();
     test_2mg_layout();
     test_reads();
     test_prefetch();

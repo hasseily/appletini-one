@@ -96,7 +96,7 @@ static uint32_t reset_status;
 static psdma_owner_t dma_owner;
 static unsigned dma_busy,dma_claims,dma_releases,dma_granted;
 static unsigned reset_cleanups,late_pending;
-static unsigned cpu1_hold_error, restart_calls;
+static unsigned cpu1_hold_error;
 static unsigned park_error;
 static unsigned online_busy, update_allowed, online_failures, last_request_product;
 static unsigned online_prepare_calls;
@@ -136,7 +136,9 @@ static uint8_t config_menu_usb0_sd_remote_active(const config_menu_t *menu) { (v
 static uint8_t config_menu_ethernet_ftp_sd_remote_active(const config_menu_t *menu) { (void)menu; return (uint8_t)ftp_remote; }
 static uint8_t control_onee_isolated(void) { return (uint8_t)isolated; }
 static uint8_t boot_menu_service_host_bus_master_allowed(void) { return (uint8_t)host_allowed; }
-static uint8_t vtw_service_onee_set_paused(uint8_t paused) { assert(paused==1); event('J'); return (uint8_t)pause_ok; }
+static uint8_t vtw_service_onee_running(void) { return 1; }
+static uint8_t vtw_service_onee_paused(void) { return 0; }
+static uint8_t vtw_service_onee_set_paused(uint8_t paused) { if (!paused) { event('j'); return 1; } event('J'); return (uint8_t)pause_ok; }
 static unsigned reg_read(unsigned address) {
     if(address==0xF800702CU) return hw_multiboot;
     if (address==CARD_CTRL_SSC_STATUS_REG) return printer_queued;
@@ -211,7 +213,7 @@ static unsigned g_write_error_count, invalidated;
 static void sp_cache_invalidate_device(uint8_t index) { assert(index==0); ++invalidated; }
 static void smartport_devices_ensure_defaults(void) {}
 static FRESULT f_sync(unsigned *file) { assert(*file==7); ++sync_calls; event('F'); return (int)sync_error; }
-static void compositor_set_paused(uint8_t paused) { assert(paused==1); }
+static void compositor_set_paused(uint8_t paused) { if (!paused) event('V'); }
 static void vtw_service_onee_stop(void) { ++stop_calls; }
 static void vtw_service_set_enabled(uint8_t enabled) { assert(!enabled); hw_vtw=0; ++stop_calls; }
 static void usb_hid_service_stop(void) { ++stop_calls; }
@@ -229,7 +231,7 @@ void psdma_release(psdma_owner_t owner) {
     dma_owner=PSDMA_OWNER_NONE; ++dma_releases;
 }
 static int amp_hold_core1(void) { ++worker_calls; event('W'); return (int)cpu1_hold_error; }
-static uint32_t amp_release_core1(void) { ++restart_calls; return 0U; } /* Hold attempts require reboot. */
+
 static void compositor_request_full_refresh(void) {}
 static void Xil_DCacheFlush(void) {}
 static void uart_puts(uint32_t uart, const char *text) { (void)uart; (void)text; }
@@ -260,6 +262,7 @@ static void control_reboot_preselected_golden(void) {
     code += function(smartport, "smartport_service_sync_sd") + "\n"
     code += function(runtime, "control_hold_quiet_connector") + "\n"
     code += function(runtime, "control_hold_apple_reset") + "\n"
+    code += runtime[runtime.index("typedef struct handoff_state"):runtime.index("static void control_service_firmware_switch(")]
     code += function(runtime, "control_service_firmware_switch") + "\n"
     code += r'''
 static int menu_request(void *ctx, uint32_t product) { (void)ctx; assert(product==MB_PRODUCT_MULTITINI); ++menu_request_calls; return (int)menu_request_rc; }
@@ -283,7 +286,7 @@ static config_menu_t prepare(void) {
     reset_ack_delay=1; reset_status=CARD_CTRL_APPLE_RESET_RES_BIT|0x55U;
     dma_owner=PSDMA_OWNER_NONE; dma_busy=dma_claims=dma_releases=dma_granted=0;
     reset_cleanups=late_pending=0;
-    cpu1_hold_error=restart_calls=0;
+    cpu1_hold_error=0;
     park_error=0;
     online_busy=online_failures=last_request_product=0; update_allowed=1;
     online_prepare_calls=0; online_prepare_result=0;
@@ -412,37 +415,44 @@ int main(void) {
     control_service_firmware_switch(&menu); cancelled(&menu); assert(requests==1 && clears==1);
     menu=prepare(); request_rc=clear_rc=1;
     control_service_firmware_switch(&menu); cancelled(&menu);
-    assert(requests==1 && clears==1 && strstr(menu.status,"CLEAR FAILED"));
+    assert(requests==1 && clears==1 && strstr(menu.status,"FLASH WRITE FAILED"));
     menu=prepare(); multiboot_fail=1;
     control_service_firmware_switch(&menu); cancelled(&menu);
     assert(requests==1 && clears==1 && !worker_calls && multiboot_writes==2);
     menu=prepare(); cpu1_hold_error=1;
     control_service_firmware_switch(&menu);
-    assert(!resets && worker_calls==1 && restart_calls==1 && !stop_calls && clears==1);
+    assert(!resets && worker_calls==1 && strchr(events,'V') && !stop_calls && clears==1);
     assert(g_firmware_switch_active && g_firmware_switch_fault && menu.status_warning);
     assert(dma_owner==PSDMA_OWNER_FIRMWARE_UPDATE&&!dma_releases);
     assert(!reset_cleanups);
     assert(g_card_slot_enable_mask==0xB0 && hw_features==7 && !hw_dma);
     menu=prepare(); isolated=0; cpu1_hold_error=1;
     control_service_firmware_switch(&menu);
-    assert(!resets && restart_calls==1 && !stop_calls && clears==1);
+    assert(!resets && strchr(events,'V') && !stop_calls && clears==1);
     assert(g_firmware_switch_active && g_firmware_switch_fault && (hw_vtw&CARD_CTRL_VTW_CTRL_APPLE_RES_BIT));
     assert(dma_owner==PSDMA_OWNER_FIRMWARE_UPDATE&&!dma_releases);
     assert(!reset_cleanups);
     assert(g_card_slot_enable_mask==0xB0 && hw_features==7 && menu.status_warning);
     menu=prepare(); isolated=0; cpu1_hold_error=multiboot_restore_fail=1;
     control_service_firmware_switch(&menu);
-    assert(!resets && restart_calls==1 && !stop_calls && clears==1);
+    assert(!resets && strchr(events,'V') && !stop_calls && clears==1);
     assert(g_firmware_switch_active && g_firmware_switch_fault && (hw_vtw&CARD_CTRL_VTW_CTRL_APPLE_RES_BIT));
     assert(dma_owner==PSDMA_OWNER_FIRMWARE_UPDATE&&!dma_releases);
     assert(!reset_cleanups);
-    assert(hw_multiboot==32 && strstr(menu.status,"RECOVERY FAILED"));
+    assert(hw_multiboot==32 && strstr(menu.status,"CPU1 HOLD FAILED"));
     menu=prepare(); park_error=1;
     control_service_firmware_switch(&menu);
     assert(strchr(events,'P') && !strchr(events,'B'));
     assert(!resets && hw_multiboot==64 && clears==1);
     assert(g_firmware_switch_active && g_firmware_switch_fault && menu.status_warning);
     assert(dma_owner==PSDMA_OWNER_FIRMWARE_UPDATE && !dma_releases);
+    menu=prepare(); pending_count=80; menu.online_update_install_pending=1;
+    control_service_firmware_switch(&menu); cancelled(&menu);
+    assert(online_failures==1 && !menu.online_update_install_pending);
+    pending_count=0;
+    assert(!menu_platform_request_firmware_switch(NULL, MB_PRODUCT_MULTITINI));
+    control_service_firmware_switch(&menu);
+    assert(resets==1 && online_failures==1);
     menu=prepare(); pending_count=3;
     control_service_firmware_switch(&menu);
     assert(resets==1 && worker_calls==1 && requests==1 && !pending_count);
@@ -514,7 +524,7 @@ int main(void) {
             assert(strchr(events,'D') < strchr(events,'C') && strchr(events,'C') < strchr(events,'F'));
             assert(strchr(events,'F') < strchr(events,'R') && strchr(events,'R') < strchr(events,'W') && strchr(events,'W') < strchr(events,'B'));
         } else if(fault==9) {
-            assert(!resets && worker_calls==1 && restart_calls==1 && g_firmware_switch_fault);
+            assert(!resets && worker_calls==1 && strchr(events,'V') && g_firmware_switch_fault);
             assert(dma_owner==PSDMA_OWNER_FIRMWARE_UPDATE && !dma_releases && !stop_calls);
         } else {
             cancelled(&menu); assert(online_failures==1 && !menu.online_update_install_pending);

@@ -2433,21 +2433,70 @@ static int control_hold_apple_reset(uint32_t *saved_ctrl, uint8_t *requested)
     return -1;
 }
 
+typedef struct handoff_state {
+    uint32_t saved_vtw_ctrl;
+    uint32_t saved_onee_request;
+    uint32_t saved_multiboot;
+    uint8_t apple_reset_requested;
+    uint8_t dma_reserved;
+    uint8_t temporary_isolation;
+    uint8_t resume_onee;
+    uint8_t boot_register_attempted;
+    uint8_t cpu1_hold_attempted;
+} handoff_state_t;
+
+static void control_handoff_failed(config_menu_t *menu, const handoff_state_t *state,
+                                   const char *error)
+{
+    uint8_t halted = state->cpu1_hold_attempted;
+
+    uart_puts(UART0_BASE, error);
+    uart_puts(UART0_BASE, "\r\n");
+    if (state->boot_register_attempted &&
+        control_write_multiboot_checked(state->saved_multiboot) != 0) {
+        uart_puts(UART0_BASE, "Cannot restore boot register\r\n");
+        halted = 1U;
+    }
+#ifdef APPLETINI_HTTP_SERVICE
+    if (menu->online_update_install_pending)
+        config_menu_online_update_finished(menu, error);
+#endif
+    if (!halted && state->resume_onee && !vtw_service_onee_set_paused(0U)) {
+        uart_puts(UART0_BASE, "Cannot resume ONE//e\r\n");
+        halted = 1U;
+    }
+    if (halted) {
+        /* CPU1 can only start cold. Keep reset/isolation and the DMA claim.
+         * CPU0 can still draw a full-screen error without a new Apple frame. */
+        g_firmware_switch_fault = 1U;
+        uart_puts(UART0_BASE, "Power cycle required\r\n");
+        compositor_set_paused(0U);
+    } else {
+        g_firmware_switch_active = 0U;
+        if (state->dma_reserved)
+            psdma_release(PSDMA_OWNER_FIRMWARE_UPDATE);
+        if (state->apple_reset_requested) {
+            if (!(REG_READ(CARD_CTRL_APPLE_RESET_STATUS_REG) & CARD_CTRL_APPLE_RESET_RES_BIT)) {
+                smartport_service_apple_reset();
+                card_control_sync_apple_reset_seq();
+            }
+            REG_WRITE(CARD_CTRL_VTW_CTRL_REG, state->saved_vtw_ctrl);
+        }
+        if (state->temporary_isolation)
+            REG_WRITE(CARD_CTRL_ONEE_MODE_REG, state->saved_onee_request);
+    }
+    menu->status_warning = 1U;
+    (void)snprintf(menu->status, sizeof(menu->status), "%s", error);
+    compositor_request_full_refresh();
+}
+
 static void control_service_firmware_switch(config_menu_t *menu)
 {
     const uint32_t product = g_firmware_switch_request;
     const uint8_t golden_updater = product == CONFIG_MENU_FIRMWARE_TARGET_GOLDEN_UPDATER;
     uint32_t golden_offset = MB_GOLDEN_OFFSET;
-    uint32_t saved_vtw_ctrl = 0U;
-    uint32_t saved_onee_request = 0U;
-    uint8_t apple_reset_requested = 0U;
-    uint8_t dma_reserved = 0U;
-    uint8_t temporary_isolation = 0U;
-    uint8_t cpu1_hold_attempted = 0U;
+    handoff_state_t state = {0};
     uint8_t request_attempted = 0U;
-    uint8_t boot_register_attempted = 0U;
-    uint32_t saved_multiboot = 0U;
-    uint8_t recovery_failed = 0U;
     const char *error = NULL;
 
     if (product == MB_PRODUCT_NONE) {
@@ -2505,24 +2554,27 @@ static void control_service_firmware_switch(config_menu_t *menu)
         error = "PS DMA BUSY; SWITCH CANCELLED";
         goto failed;
     }
-    dma_reserved = 1U;
+    state.dma_reserved = 1U;
     if (control_onee_isolated() == 0U) {
         if (boot_menu_service_host_bus_master_allowed() == 0U) {
-            if (control_hold_quiet_connector(&saved_onee_request,
-                                               &temporary_isolation) != 0) {
+            if (control_hold_quiet_connector(&state.saved_onee_request,
+                                               &state.temporary_isolation) != 0) {
                 error = "APPLE BUS CANNOT BE ISOLATED FOR THIS SWITCH";
                 goto failed;
             }
         } else {
-            if (control_hold_apple_reset(&saved_vtw_ctrl,
-                                         &apple_reset_requested) != 0) {
+            if (control_hold_apple_reset(&state.saved_vtw_ctrl,
+                                         &state.apple_reset_requested) != 0) {
                 error = "APPLE RESET HOLD TIMED OUT; SWITCH CANCELLED";
                 goto failed;
             }
         }
-    } else if (vtw_service_onee_set_paused(1U) == 0U) {
-        error = "ONE//e PAUSE FAILED; SWITCH CANCELLED";
-        goto failed;
+    } else if (vtw_service_onee_running() && !vtw_service_onee_paused()) {
+        if (!vtw_service_onee_set_paused(1U)) {
+            error = "ONE//e PAUSE FAILED; SWITCH CANCELLED";
+            goto failed;
+        }
+        state.resume_onee = 1U;
     }
 
     /* Reject a late command rather than service transport cleared by RESET.
@@ -2571,14 +2623,14 @@ static void control_service_firmware_switch(config_menu_t *menu)
             goto failed;
         }
     }
-    boot_register_attempted = 1U;
-    if (control_prepare_golden_boot(golden_offset, &saved_multiboot) != 0) {
+    state.boot_register_attempted = 1U;
+    if (control_prepare_golden_boot(golden_offset, &state.saved_multiboot) != 0) {
         error = "GOLDEN BOOT REGISTER CHECK FAILED; SWITCH CANCELLED";
         goto failed;
     }
-    cpu1_hold_attempted = 1U;
+    state.cpu1_hold_attempted = 1U;
     if (amp_hold_core1() != 0) {
-        error = "CPU1 HOLD FAILED; SWITCH CANCELLED";
+        error = "CPU1 HOLD FAILED";
         goto failed;
     }
 
@@ -2586,7 +2638,7 @@ static void control_service_firmware_switch(config_menu_t *menu)
     REG_WRITE(CARD_CTRL_FEATURE_ENABLE_REG, 0U);
     control_apply_slot5_service(0U);
     compositor_set_paused(1U);
-    if (apple_reset_requested != 0U) {
+    if (state.apple_reset_requested != 0U) {
         /* Clear acceleration without briefly releasing the host RESET. */
         REG_WRITE(CARD_CTRL_VTW_CTRL_REG, CARD_CTRL_VTW_CTRL_APPLE_RES_BIT);
     } else {
@@ -2602,74 +2654,22 @@ static void control_service_firmware_switch(config_menu_t *menu)
         "multiboot: saved media; rebooting through golden\r\n");
     if (board_revision_park_bus() != 0) {
         error = "APPLE BUS PARK TIMED OUT; POWER CYCLE REQUIRED";
-        g_firmware_switch_fault = 1U;
         goto failed;
     }
     control_reboot_preselected_golden();
     return;
 
 failed:
-    if (request_attempted != 0U && mb_platform_clear_request() != MB_OK) {
-        error = "BOOT REQUEST CLEAR FAILED; NO REBOOT PERFORMED";
-    }
-    if (boot_register_attempted != 0U &&
-        control_write_multiboot_checked(saved_multiboot) != 0) {
-        recovery_failed = 1U;
-    }
-    if (cpu1_hold_attempted != 0U && amp_release_core1() == 0U) {
-        recovery_failed = 1U;
-    }
-    if (recovery_failed != 0U) {
-        /* Keep the machine held if a partial worker reset cannot be repaired.
-         * The main loop then draws the error without restarting services. */
-        g_firmware_switch_fault = 1U;
-        menu->status_warning = 1U;
-        (void)snprintf(menu->status, sizeof(menu->status),
-                       "HANDOFF RECOVERY FAILED; REBOOT THE CARD");
-        uart_puts(UART0_BASE, menu->status);
-        uart_puts(UART0_BASE, "\r\n");
-        compositor_request_full_refresh();
-        return;
-    }
-    g_firmware_switch_active = 0U;
-#ifdef APPLETINI_HTTP_SERVICE
-    if (product == MB_PRODUCT_APPLETINI)
-        config_menu_online_update_finished(menu, error);
-#endif
-    if (dma_reserved != 0U) {
-        psdma_release(PSDMA_OWNER_FIRMWARE_UPDATE);
-    }
-    if (apple_reset_requested != 0U) {
-        if ((REG_READ(CARD_CTRL_APPLE_RESET_STATUS_REG) &
-             CARD_CTRL_APPLE_RESET_RES_BIT) == 0U) {
-            /* RESET cleared the PL transport; discard saved preflight data
-             * too before the host resumes through its reset handler. */
-            smartport_service_apple_reset();
-            card_control_sync_apple_reset_seq();
-        }
-        REG_WRITE(CARD_CTRL_VTW_CTRL_REG, saved_vtw_ctrl);
-    }
-    if (temporary_isolation != 0U) {
-        REG_WRITE(CARD_CTRL_ONEE_MODE_REG, saved_onee_request);
-    }
+    if (request_attempted && mb_platform_clear_request() != MB_OK)
+        uart_puts(UART0_BASE, "Boot request clear failed\r\n");
     config_menu_refresh_multiboot(menu);
-    menu->status_warning = 1U;
-    (void)snprintf(menu->status, sizeof(menu->status), "%s", error);
-    uart_puts(UART0_BASE, error);
-    uart_puts(UART0_BASE, "\r\n");
+    control_handoff_failed(menu, &state, error);
 }
 
 static void control_service_golden_boot_update(config_menu_t *menu)
 {
     golden_self_update_result_t result;
-    uint32_t saved_vtw_ctrl = 0U;
-    uint32_t saved_onee_request = 0U;
-    uint32_t saved_multiboot = 0U;
-    uint8_t apple_reset_requested = 0U;
-    uint8_t dma_reserved = 0U;
-    uint8_t temporary_isolation = 0U;
-    uint8_t boot_register_attempted = 0U;
-    uint8_t cpu1_hold_attempted = 0U;
+    handoff_state_t state = {0};
     const char *error = NULL;
 
     if (g_golden_boot_update_request == 0U) {
@@ -2712,11 +2712,11 @@ static void control_service_golden_boot_update(config_menu_t *menu)
         error = "PS DMA is busy; update cancelled";
         goto failed;
     }
-    dma_reserved = 1U;
+    state.dma_reserved = 1U;
     if (control_onee_isolated() == 0U) {
         if (boot_menu_service_host_bus_master_allowed() == 0U) {
-            if (control_hold_quiet_connector(&saved_onee_request,
-                                             &temporary_isolation) != 0) {
+            if (control_hold_quiet_connector(&state.saved_onee_request,
+                                             &state.temporary_isolation) != 0) {
                 error = "Apple bus cannot be held safely for the update";
                 goto failed;
             }
@@ -2726,15 +2726,18 @@ static void control_service_golden_boot_update(config_menu_t *menu)
                 error = "Update Golden Boot from the initial boot menu";
                 goto failed;
             }
-            if (control_hold_apple_reset(&saved_vtw_ctrl,
-                                         &apple_reset_requested) != 0) {
+            if (control_hold_apple_reset(&state.saved_vtw_ctrl,
+                                         &state.apple_reset_requested) != 0) {
                 error = "Apple reset hold timed out; update cancelled";
                 goto failed;
             }
         }
-    } else if (vtw_service_onee_set_paused(1U) == 0U) {
-        error = "ONE//e pause failed; update cancelled";
-        goto failed;
+    } else if (vtw_service_onee_running() && !vtw_service_onee_paused()) {
+        if (!vtw_service_onee_set_paused(1U)) {
+            error = "ONE//e pause failed; update cancelled";
+            goto failed;
+        }
+        state.resume_onee = 1U;
     }
     /* A request racing the RESET edge cannot be serviced from cleared data. */
     if (smartport_service_has_pending() != 0U) {
@@ -2769,12 +2772,12 @@ static void control_service_golden_boot_update(config_menu_t *menu)
             "Golden trial was not verified; update cancelled";
         goto failed;
     }
-    boot_register_attempted = 1U;
-    if (control_prepare_golden_boot(result.boot_offset, &saved_multiboot) != 0) {
+    state.boot_register_attempted = 1U;
+    if (control_prepare_golden_boot(result.boot_offset, &state.saved_multiboot) != 0) {
         error = "Boot register check failed; verified trial retained";
         goto failed;
     }
-    cpu1_hold_attempted = 1U;
+    state.cpu1_hold_attempted = 1U;
     if (amp_hold_core1() != 0) {
         error = "CPU1 hold failed; reboot the card";
         goto failed;
@@ -2783,7 +2786,7 @@ static void control_service_golden_boot_update(config_menu_t *menu)
     REG_WRITE(CARD_CTRL_FEATURE_ENABLE_REG, 0U);
     control_apply_slot5_service(0U);
     compositor_set_paused(1U);
-    if (apple_reset_requested != 0U) {
+    if (state.apple_reset_requested != 0U) {
         REG_WRITE(CARD_CTRL_VTW_CTRL_REG, CARD_CTRL_VTW_CTRL_APPLE_RES_BIT);
     } else {
         vtw_service_onee_stop();
@@ -2802,39 +2805,8 @@ static void control_service_golden_boot_update(config_menu_t *menu)
     return;
 
 failed:
-    if (boot_register_attempted != 0U &&
-        control_write_multiboot_checked(saved_multiboot) != 0) {
-        cpu1_hold_attempted = 1U;
-        error = "Boot register recovery failed; reboot the card";
-    }
     config_menu_golden_boot_update_finished(menu, error);
-#ifdef APPLETINI_HTTP_SERVICE
-    if (menu->online_update_install_pending != 0U)
-        config_menu_online_update_finished(menu, error);
-#endif
-    if (cpu1_hold_attempted != 0U) {
-        /* Cold SEV cannot safely restart a processor that was reset. */
-        g_firmware_switch_fault = 1U;
-    } else {
-        g_firmware_switch_active = 0U;
-        if (dma_reserved != 0U) {
-            psdma_release(PSDMA_OWNER_FIRMWARE_UPDATE);
-        }
-        if (apple_reset_requested != 0U) {
-            if ((REG_READ(CARD_CTRL_APPLE_RESET_STATUS_REG) &
-                 CARD_CTRL_APPLE_RESET_RES_BIT) == 0U) {
-                smartport_service_apple_reset();
-                card_control_sync_apple_reset_seq();
-            }
-            REG_WRITE(CARD_CTRL_VTW_CTRL_REG, saved_vtw_ctrl);
-        }
-        if (temporary_isolation != 0U) {
-            REG_WRITE(CARD_CTRL_ONEE_MODE_REG, saved_onee_request);
-        }
-    }
-    uart_puts(UART0_BASE, error);
-    uart_puts(UART0_BASE, "\r\n");
-    compositor_request_full_refresh();
+    control_handoff_failed(menu, &state, error);
 }
 
 static int control_self_update_boot(void *ctx,
@@ -3909,6 +3881,14 @@ static int ui_compose_frame(uint16_t *fb,
          config_menu_storage_activity_page_visible(menu) != 0U) ? 1U : 0U;
     const int menu_active = (int)config_menu_is_active(menu);
 
+    if (g_firmware_switch_fault) {
+        if (phase == COMPOSITOR_UI_PHASE_BASE) {
+            fb16_clear(fb, FB16_COLOR_BLACK);
+            fb16_string_scaled(fb, 32, 64, menu->status, FB16_COLOR_WHITE, FB16_COLOR_BLACK, 1);
+            fb16_string_scaled(fb, 32, 96, "POWER CYCLE THE CARD", FB16_COLOR_WHITE, FB16_COLOR_BLACK, 2);
+        }
+        return 1;
+    }
     if (g_onee_standby_available != 0U && !menu_active) {
         return ui_compose_onee_standby(fb, phase);
     }
@@ -5080,7 +5060,6 @@ int main(void)
 
     while (1) {
         if (g_firmware_switch_fault != 0U) {
-            ui_sync_onee_standby(&config_menu);
             (void)compositor_tick();
             continue;
         }

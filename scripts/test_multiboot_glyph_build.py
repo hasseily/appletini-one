@@ -125,7 +125,7 @@ class GlyphBuildTests(unittest.TestCase):
         for text in ("MEMORY {}", original + original):
             with self.subTest(text=text):
                 linker.write_text(text)
-                with self.assertRaisesRegex(RuntimeError, "expected one CPU1 DDR"):
+                with self.assertRaisesRegex(RuntimeError, "expected one PS DDR"):
                     builder.configure_core1(config, linker, plan)
 
     def test_cpu1_platform_requires_amp_bsp(self):

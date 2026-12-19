@@ -682,11 +682,10 @@ def patch_fatfs_no_card_hang(domain_bsp: Path):
     print(f"  Patched {path}", flush=True)
 
 
-def relocate_lscript_to_upper_ddr(component_name: str,
+def configure_lscript_ddr(component_name: str,
                                    origin: str = "0x20000000",
                                    length: str = "0x10000000"):
-    """Edit the Vitis-generated lscript.ld so the component lives in
-    upper PS DDR. Used for the AMP core-1 firmware: core 0 owns
+    """Edit the Vitis-generated lscript.ld to select the allowed DDR range. Used for the AMP core-1 firmware: core 0 owns
     0x100000-0x1FFFFFFF (lower 511 MB minus FSBL/OCM); core 1 lives
     at 0x20000000-0x2FFFFFFF (upper 256 MB) so the two images do not
     overlap. The RAM32 SmartPort RAM disk reserves
@@ -1104,7 +1103,7 @@ def create_and_build_app(name, src_subdir, domain="standalone_ps7_cortexa9_0"):
         # overlap the much larger core-0 frontend image.
         run_step(
             "Relocate frontend_core1 lscript to upper DDR",
-            lambda: relocate_lscript_to_upper_ddr("frontend_core1"),
+            lambda: configure_lscript_ddr("frontend_core1"),
         )
         # Pull in the renderer / egress / NTSC core source files
         # from ps_sources/frontend that core 1 needs. import_files
@@ -1264,6 +1263,10 @@ run_step(
             "../../../third_party/CherryUSB/port/ehci",
         ],
     ),
+)
+run_step(
+    "Limit frontend to CPU0 DDR",
+    lambda: configure_lscript_ddr("frontend", "0x00100000", "0x1FF00000"),
 )
 run_step(
     "Patch frontend linker script for CherryUSB classes",

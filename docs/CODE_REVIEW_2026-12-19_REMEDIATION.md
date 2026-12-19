@@ -164,6 +164,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C5-17, C5-18 | HTTP and 1WWW tests passed for a colon in a relative query, unsupported schemes and a nested mixed-case color property. |
 | V2 | Capped PNG input at 16 MiB and checked IHDR before decode (1920x1080 bezel, 2048x2048 profile). Kept live pixels on a failed custom load. Native LodePNG accepted 1920x1080 and rejected truncated input and width 1921. Menu and exFAT checks passed. |
 | C7-18 | Moved carousel entries off CPU0 stack. GCC ARM -O2 frames fell from 32872 to 168 bytes. Settings read, save and serializer used 10944, 9416 and 960 bytes. Kept their buffers separate. Config and USB profile checks passed after updating the fixture for cleanup. |
+| C2-10 | Limited both frontend linkers and checked SHF_ALLOC sections plus the last mode stack. Boundary and one-byte overrun tests passed in the packaging gate. ARM memory and CPU1 builder tests passed. Also checked the dev45 ELF. |
 
 ## Recovery rules
 

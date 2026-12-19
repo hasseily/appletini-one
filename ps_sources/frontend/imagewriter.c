@@ -337,8 +337,8 @@ static void iw_exec_params(imagewriter_t *iw)
         iw->graphics_remaining = iw_param_digits(iw, 4U);
         break;
     case 'C':
-        /* LQ hi-res graphics: consume the data so it cannot print. */
-        iw->graphics_remaining = 0U;
+        /* Four decimal digits give at most 29997 bytes. */
+        iw->graphics_remaining = 3U * iw_param_digits(iw, 4U);
         break;
     case 'g':
         iw->graphics_remaining = iw_param_digits(iw, 3U) * 8U;
@@ -418,12 +418,19 @@ static void iw_feed_byte(imagewriter_t *iw, uint8_t ch)
 {
     if (iw->graphics_remaining > 0U) {
         iw->graphics_remaining--;
-        iw_draw_graphics_column(iw, ch);
+        if (iw->esc_cmd != 'C') iw_draw_graphics_column(iw, ch);
         return;
     }
 
     switch (iw->esc_state) {
+    case IW_ESC_DOWNLOAD:
+        if (ch == 0x04U) iw->esc_state = IW_ESC_NONE;
+        return;
     case IW_ESC_CMD:
+        if (ch == 'I') {
+            iw->esc_state = IW_ESC_DOWNLOAD;
+            return;
+        }
         if (ch == '(' || ch == ')') {
             iw->esc_state = IW_ESC_TABLIST;
             return;

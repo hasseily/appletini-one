@@ -64,6 +64,12 @@ int main(void)
 
     REQUIRE(imagewriter_init(&iw, g_canvas, page_done, NULL) == 0, "init");
 
+    feed_str(&iw, "\033C0002A\f");
+    feed_str(&iw, "\033!XY\033Iabc");
+    feed_str(&iw, "\f\033!\004");
+    REQUIRE(!g_pages && !iw.bold && !ink_in_rect(g_canvas, 0, 0, IW_PAGE_WIDTH, IW_PAGE_HEIGHT),
+            "LQ and download payloads cannot print or change modes");
+
     /* Draft text lands in the first character cell and nowhere below. */
     feed_str(&iw, "A");
     REQUIRE(ink_in_rect(g_canvas, 0, 0, 20, 20) > 0, "glyph ink present");

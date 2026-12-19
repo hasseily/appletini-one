@@ -40,6 +40,7 @@ typedef enum {
     IW_ESC_NONE = 0,   /* plain character stream */
     IW_ESC_CMD,        /* saw ESC, waiting for the command byte */
     IW_ESC_PARAMS,     /* collecting fixed-length parameters */
+    IW_ESC_DOWNLOAD,   /* skip downloaded characters through Ctrl-D */
     IW_ESC_TABLIST     /* ESC ( / ESC ) list, runs to the '.' terminator */
 } iw_esc_state_t;
 

@@ -1,7 +1,7 @@
 #ifdef APPLETINI_HTTP_SERVICE
 #include "http_download.h"
 #include "download_filename.h"
-#include "ff.h"
+#include "sd_volume.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -24,7 +24,6 @@ static staged_download_t cogs_download;
 /* Only one HTTP request can feed a staged download at a time. */
 static uint8_t buffer[COPY_BYTES] __attribute__((aligned(32)));
 static http_status_t source_status;
-static FATFS download_fs;
 
 static uint8_t stream_owner(const staged_download_t *download)
 {
@@ -102,9 +101,10 @@ const char *http_download_path(void)
 static int ensure_directory(const char *path)
 {
     FILINFO info;
+    if (!sd_volume_local()) return HTTP_DL_E_STORAGE;
     FRESULT result = f_stat(path, &info);
     if (result == FR_NOT_ENABLED) {
-        if (f_mount(&download_fs, "0:/", 1) != FR_OK) return HTTP_DL_E_STORAGE;
+        if (sd_volume_mount() != FR_OK) return HTTP_DL_E_STORAGE;
         result = f_stat(path, &info);
     }
     if (result == FR_NO_FILE) {

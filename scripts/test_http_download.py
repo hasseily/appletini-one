@@ -18,6 +18,7 @@ def main():
              '-I'+str(ROOT/'scripts/fixtures/http_service_host'),'-I'+str(ROOT/'ps_sources/frontend')]
     command += [str(ROOT/name) for name in ('scripts/fixtures/http_download_host.c',
         'ps_sources/frontend/net_service.c','ps_sources/frontend/net_json.c',
+        'ps_sources/frontend/net_image.c','ps_sources/frontend/net_page.c','ps_sources/lib/lodepng.c',
         'ps_sources/frontend/http_download.c','ps_sources/frontend/download_filename.c')]
     command += ['-o',str(exe)]
     with (out/'BUILD.log').open('w') as log:subprocess.run(command,env=env,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True)

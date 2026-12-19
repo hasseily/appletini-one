@@ -1297,6 +1297,7 @@ run_step(
             "../../../ps_sources/frontend/printer_service.c",
             "../../../ps_sources/frontend/profile_manager.c",
             "../../../ps_sources/frontend/screenshot_service.c",
+            "../../../ps_sources/frontend/sd_volume.c",
             "../../../ps_sources/frontend/smartport_service.c",
             "../../../ps_sources/frontend/ftp_sd_service.c",
             "../../../ps_sources/frontend/uthernet2_control.c",

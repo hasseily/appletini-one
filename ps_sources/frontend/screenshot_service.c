@@ -8,7 +8,7 @@
 #include <string.h>
 
 #include "diskio.h"
-#include "ff.h"
+#include "sd_volume.h"
 #include "xiltimer.h"
 
 #include "../lib/crc32.h"
@@ -43,7 +43,6 @@ typedef struct {
     video_tone_lut_t tone_lut;
 } screenshot_surface_t;
 
-static FATFS g_screenshot_fs;
 /* Keep this off the ARM stack. Encode complete deflate rows together so
  * FatFS sees one large write instead of a tiny header and data per row. */
 static uint8_t g_png_batch[SCREENSHOT_PNG_BATCH_BYTES];
@@ -500,26 +499,13 @@ static int png_end(FIL *file, screenshot_png_t *png)
     return 0;
 }
 
-static FRESULT mount_sd(void)
-{
-    FRESULT fr;
-
-    fr = f_mount(&g_screenshot_fs, "0:/", 1U);
-    if (fr != FR_OK) {
-        (void)disk_initialize(0);
-        (void)f_mount((FATFS *)0, "0:/", 0U);
-        fr = f_mount(&g_screenshot_fs, "0:/", 1U);
-    }
-
-    return fr;
-}
-
 static FRESULT ensure_screenshot_dir(void)
 {
+    if (!sd_volume_local()) return FR_NOT_READY;
     /* Reuse the volume: remounting invalidates other services' open files. */
     FRESULT fr = f_mkdir(SCREENSHOT_DIR);
     if (fr == FR_NOT_ENABLED) {
-        fr = mount_sd();
+        fr = sd_volume_mount();
         if (fr == FR_OK) {
             fr = f_mkdir(SCREENSHOT_DIR);
         }

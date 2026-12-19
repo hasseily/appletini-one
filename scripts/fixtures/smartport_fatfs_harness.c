@@ -50,6 +50,7 @@ DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *p)
 
 static uint8_t *cache_ptr_from_addr(uint32_t);
 #define sp_crclog_add2(...) ((void)0)
+#include "../../ps_sources/frontend/sd_volume.c"
 #include "smartport_cache_under_test.h"
 
 static uint8_t *cache_ptr_from_addr(uint32_t addr)
@@ -73,12 +74,22 @@ static void test_remount(BYTE format, unsigned base)
     sp_cache_invalidate_device(SMARTPORT_SERVICE_ALL_DEVICES);
     *dev = (sp_device_t){ .image_open = 1, .image_blocks = 130, .image_data_offset = base };
     assert(f_mkfs("0:", &opts, work, sizeof(work)) == FR_OK);
-    assert(f_mount(&fs, "0:", 1) == FR_OK);
+    sd_volume_resume();
+    assert(sd_volume_mount() == FR_OK);
     assert(f_open(file, name, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK);
     memset(expected, 0x6C, size);
     assert(f_write(file, expected, size, &n) == FR_OK && n == size);
     assert(f_close(file) == FR_OK);
     assert(f_open(file, name, FA_READ | FA_WRITE) == FR_OK);
+    /* Keep a download and an image open across a missing thumbnail.
+     * Either write below fails if another service re-registers the volume. */
+    FIL download, thumb;
+    assert(f_open(&download, "0:/DL.PART", FA_WRITE | FA_CREATE_ALWAYS) == FR_OK);
+    assert(sd_volume_mount() == FR_OK);
+    assert(f_open(&thumb, "0:/THUMB.PNG", FA_READ) == FR_NO_FILE);
+    assert(sd_volume_mount() == FR_OK);
+    assert(f_write(&download, work, 1, &n) == FR_OK && n == 1);
+    assert(f_close(&download) == FR_OK);
     /* Reference sequence for a dev24 cold overwrite, one block per call. */
     syncs = written = read_sectors = 0;
     for (unsigned i = 0; i < 130; ++i) {
@@ -113,7 +124,8 @@ static void test_remount(BYTE format, unsigned base)
            old_writes, written, old_reads, read_sectors, syncs);
 
     /* Lose FIL and all caches with no f_sync or f_close from the caller. */
-    assert(f_mount(NULL, "0:", 0) == FR_OK);
+    sd_volume_suspend();
+    assert(sd_volume_mount() == FR_LOCKED);
     memset(&fs, 0, sizeof(fs));
     memset(file, 0, sizeof(*file));
     sp_cache_invalidate_device(0);

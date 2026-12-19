@@ -11,7 +11,7 @@
 #include "usb_sdd_service.h"
 #include "../lib/common.h"
 #include "../lib/uart.h"
-#include "ff.h"
+#include "sd_volume.h"
 #include "xiltimer.h"
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/ecp.h"
@@ -124,7 +124,6 @@ static void stack_prepare(void){}
 static uint32_t stack_used_upper(void){return 0;}
 #endif
 static uint8_t trace_enabled;
-static FATFS http_fs;
 static struct { uint8_t active; uint32_t uart; mbedtls_sha256_context hash; } console;
 static void trace(const char *text)
 { if (trace_enabled && console.active) { uart_puts(console.uart,"[http-stage] ");uart_puts(console.uart,text);uart_puts(console.uart,"\r\n"); } }
@@ -172,10 +171,11 @@ void http_service_clock(unsigned year, unsigned month, unsigned day,
 static int ensure_fs(void)
 {
     FILINFO info;
+    if (!sd_volume_local()) return -1;
     FRESULT result = f_stat("0:/ATNET.CFG", &info);
     /* Mount only when no FATFS is registered. Remounting an active filesystem
      * would invalidate SmartPort's long-lived FIL objects. */
-    if (result == FR_NOT_ENABLED) return f_mount(&http_fs,"0:/",1) == FR_OK ? 0 : -1;
+    if (result == FR_NOT_ENABLED) return sd_volume_mount() == FR_OK ? 0 : -1;
     return result == FR_OK || result == FR_NO_FILE ? 0 : -1;
 }
 static int file_read(const char *path, uint8_t *out, size_t length)

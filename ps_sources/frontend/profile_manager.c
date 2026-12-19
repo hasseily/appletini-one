@@ -7,7 +7,7 @@
 #include <string.h>
 
 #include "diskio.h"
-#include "ff.h"
+#include "sd_volume.h"
 
 #include "../lib/crc32.h"
 #include "../lib/lodepng.h"
@@ -15,7 +15,6 @@
 #define PROFILE_PNG_ADLER_MOD 65521U
 #define PROFILE_PNG_ADLER_NMAX 5552U
 
-static FATFS g_profile_fs;
 static uint8_t g_profile_png_row[1U + (PROFILE_MANAGER_THUMB_W * 4U)];
 
 static void profile_set_error(char *errbuf, size_t errbuf_size, const char *fmt, ...)
@@ -34,15 +33,7 @@ static void profile_set_error(char *errbuf, size_t errbuf_size, const char *fmt,
 
 FRESULT profile_manager_mount(void)
 {
-    FRESULT fr = f_mount(&g_profile_fs, "0:/", 1U);
-
-    if (fr == FR_OK) {
-        return fr;
-    }
-
-    (void)disk_initialize(0);
-    (void)f_mount((FATFS *)0, "0:/", 0U);
-    return f_mount(&g_profile_fs, "0:/", 1U);
+    return sd_volume_mount();
 }
 
 FRESULT profile_manager_ensure_root(void)

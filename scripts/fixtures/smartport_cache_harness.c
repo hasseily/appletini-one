@@ -92,7 +92,9 @@ static uint8_t *cache_ptr_from_addr(uint32_t);
 #define FR_WRITE_PROTECTED 10
 #define FA_READ 1
 #define FA_WRITE 2
-static uint8_t g_ramdisk_state, g_ramdisk_formatted, want_ram, g_fs_mounted;
+static uint8_t g_ramdisk_state, g_ramdisk_formatted, want_ram;
+#define FR_LOCKED 16
+static int sd_volume_local(void) { return 1; }
 static uint32_t g_uart_base;
 static uint8_t appletini_config_sp_ramdisk(void) { return want_ram; }
 static void smartport_devices_ensure_defaults(void) {}

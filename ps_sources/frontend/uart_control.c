@@ -10,7 +10,7 @@
 #include "../lib/psdma.h"
 #include "../lib/uart.h"
 #include "xil_cache.h"
-#include "ff.h"
+#include "sd_volume.h"
 #include "psram_bench.h"
 #include "https_probe.h"
 #include "http_service.h"
@@ -2709,7 +2709,7 @@ static uart_control_event_t process_command(
         const uint32_t producer =
             *(volatile uint32_t *)(uintptr_t)0x3F030000U;
         char line[64];
-        if (f_open(&sf, "0:/bustail.bin",
+        if (sd_volume_mount() != FR_OK || f_open(&sf, "0:/bustail.bin",
                    FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) {
             uart_puts(control->control_uart_base,
                       "bustail save: open failed\r\n");

@@ -30,7 +30,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     source = (ROOT / 'ps_sources/frontend/printer_service.c').read_text()
     helpers = '\n\n'.join(function(source, name) for name in
-                          ('printer_mount_sd', 'printer_ensure_dir', 'printer_open_output'))
+                          ('printer_ensure_dir', 'printer_open_output'))
     (out / 'printer_sd_helpers.inc').write_text(helpers + '\n')
     assert 'fr = printer_open_output(&file, path);' in source
     env = {k: v for k, v in os.environ.items() if k.lower() != 'path'}

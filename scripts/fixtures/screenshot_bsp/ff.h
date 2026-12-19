@@ -24,4 +24,10 @@ FRESULT f_lseek(FIL *, FSIZE_t);
 FRESULT f_close(FIL *);
 FRESULT f_rename(const char *, const char *);
 FRESULT f_unlink(const char *);
+static inline int sd_volume_local(void) { return 1; }
+static inline FRESULT sd_volume_mount(void)
+{
+    static FATFS fs;
+    return f_mount(&fs, "0:/", 1);
+}
 #endif

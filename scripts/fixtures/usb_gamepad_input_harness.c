@@ -1664,6 +1664,24 @@ static int test_input_kind_state_boundaries(void)
     mouse_menu_process_buttons(slot, 0U, 0);
     CHECK(take_event(USB_HID_MENU_ACTION_SELECT), "preserved mouse hold releases once");
 
+    uint8_t boot[] = {MOUSE_BUTTON_MIDDLE, 0, 0};
+    slot->onee_joystick = 1U;
+    usb_hid_service_set_menu_capture(0);
+    hid_process_boot_mouse_report(slot, boot, sizeof boot);
+    usb_hid_service_set_menu_capture(1);
+    usb_hid_service_set_binding_capture(1);
+    usb_hid_service_set_binding_capture(0);
+    hid_process_boot_mouse_report(slot, boot, sizeof boot);
+    boot[0] = 0;
+    hid_process_boot_mouse_report(slot, boot, sizeof boot);
+    CHECK(!g_menu_event_count, "held boot mouse through capture cannot select");
+    boot[0] = MOUSE_BUTTON_MIDDLE;
+    hid_process_boot_mouse_report(slot, boot, sizeof boot);
+    boot[0] = 0;
+    hid_process_boot_mouse_report(slot, boot, sizeof boot);
+    CHECK(take_event(USB_HID_MENU_ACTION_SELECT) && !g_menu_event_count, "new boot press selects once");
+    slot->onee_joystick = 0U;
+
     g_menu_ok_source = g_menu_open_close_source =
         usb_hid_menu_source_from_keyboard_usage(HID_KBD_USAGE_A);
     hid_process_keyboard_usages(slot, 0U, held_key, sizeof(held_key));
@@ -2015,7 +2033,10 @@ int main(void)
     CHECK(mock_slot2_hats[0] == 0U, "vendor D-pad reaches slot-2 independently of axes");
     report.axis[ONEE_INPUT_AXIS_RX] = 32767;
     usb_gamepad_input_report(0U, &report, 8U, 0U);
-    CHECK(!usb_hid_service_all_input_released(), "right stick holds release guard");
+    g_hid_slots[0].keyboard_keys_down = 1;
+    CHECK(!usb_hid_service_all_input_released(), "held key blocks resume");
+    g_hid_slots[0].keyboard_keys_down = 0;
+    CHECK(usb_hid_service_all_input_released(), "key release resumes with displaced stick");
     report.axis[ONEE_INPUT_AXIS_RX] = 0;
     usb_gamepad_input_report(0U, &report, 8U, 0U);
     CHECK(usb_hid_service_all_input_released(), "all physical releases clear guard");

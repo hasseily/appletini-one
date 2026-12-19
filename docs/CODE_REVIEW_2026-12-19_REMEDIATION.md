@@ -137,6 +137,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C2-9 | Routed UART reset, reboot and selfupdate through the deferred menu services, including B1 Golden selection. Blocked SD reset and dump during sharing, pending commands and media faults. ARM syntax, SmartPort, Golden and multiboot tests passed with a refused reboot and retry after recovery. |
 | C7-3 | Scoped video and boot edits to their own controls. Skipped unchanged paths and stopped cycling slot 5 on the same mode. Profile roundtrip, scanline callback, slot 2, AD8088, video, SmartPort, boot menu and ARM syntax checks passed. |
 | C7-16 | Rejected truncated, oversized and embedded-NUL settings before parsing. Checked printout paths on navigation, selection, rename and delete. Missing directories now close the browser. Profile, browser, video and slot 2 tests and ARM syntax passed. |
+| C7-5 (file replacement), C7-12 | Used one synced temporary file and backup procedure for global and profile writes. Preserved pending global saves during profile replacement. Checked profile paths before create and rename and removed empty failed creations. Host tests passed for final rename failure, interrupted publish, 109/110-byte directories, profiles and ONE//e. ARM syntax passed. |
 
 ## Recovery rules
 

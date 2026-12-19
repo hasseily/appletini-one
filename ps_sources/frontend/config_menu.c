@@ -39,8 +39,6 @@
 #include "video_pixel_mask.h"
 
 #define APPLETINI_CFG_PATH "0:/appletini_cfg.txt"
-#define APPLETINI_CFG_TMP_PATH "0:/appletini_cfg.tmp"
-#define APPLETINI_CFG_BAK_PATH "0:/appletini_cfg.bak"
 #define APPLETINI_CFG_MAX 8192U
 #define APPLETINI_CFG_VERSION 125U
 #define ONEE_PERSIST_RETRY_POLL_LIMIT 4096U
@@ -1418,52 +1416,70 @@ static FRESULT config_menu_open_path(FIL *file, const char *path, BYTE mode)
     return f_open(file, path, mode);
 }
 
-/* FatFs does not replace an existing name with f_rename(). Keep the prior
- * synced global file as a backup while installing the new synced file. At
- * every interruption point either the main name or the backup still holds
- * the last committed settings. */
-static FRESULT config_menu_commit_global_cfg(void)
+/* Global and profile settings share the same leaf name. Changing the
+ * extension keeps the temporary and backup paths within the same limit. */
+static int config_menu_cfg_sibling(const char *path, char *out, const char *ext)
+{
+    size_t len = strlen(path);
+    if (len < 4 || len >= CONFIG_MENU_PATH_LEN || strcmp(path + len - 4, ".txt"))
+        return 0;
+    memcpy(out, path, len - 3);
+    memcpy(out + len - 3, ext, 4);
+    return 1;
+}
+
+static FRESULT config_menu_recover_cfg(const char *path)
 {
     FILINFO info;
-    FRESULT fr;
-    uint8_t moved_current = 0U;
+    char backup[CONFIG_MENU_PATH_LEN];
+    if (!sd_volume_local()) return FR_LOCKED;
+    FRESULT fr = f_stat(path, &info);
+    if (fr != FR_NO_FILE) return fr;
+    if (!config_menu_cfg_sibling(path, backup, "bak")) return FR_INVALID_NAME;
+    return f_rename(backup, path);
+}
 
-    fr = f_stat(APPLETINI_CFG_PATH, &info);
-    if (fr == FR_OK) {
-        fr = f_unlink(APPLETINI_CFG_BAK_PATH);
-        if (fr != FR_OK && fr != FR_NO_FILE) {
-            return fr;
-        }
-        fr = f_rename(APPLETINI_CFG_PATH, APPLETINI_CFG_BAK_PATH);
-        if (fr != FR_OK) {
-            return fr;
-        }
-        moved_current = 1U;
+static FRESULT config_menu_replace_cfg(const char *path, const char *buffer, UINT len)
+{
+    char temp[CONFIG_MENU_PATH_LEN], backup[CONFIG_MENU_PATH_LEN];
+    FIL file;
+    FILINFO info;
+    UINT written = 0;
+    if (!config_menu_cfg_sibling(path, temp, "tmp") ||
+        !config_menu_cfg_sibling(path, backup, "bak")) return FR_INVALID_NAME;
+    FRESULT fr = config_menu_open_path(&file, temp, FA_WRITE | FA_CREATE_ALWAYS);
+    if (fr != FR_OK) return fr;
+    fr = f_write(&file, buffer, len, &written);
+    if (fr == FR_OK && written != len) fr = FR_DISK_ERR;
+    if (fr == FR_OK) fr = f_sync(&file);
+    FRESULT close_fr = f_close(&file);
+    if (fr == FR_OK) fr = close_fr;
+    if (fr != FR_OK) goto failed;
+
+    fr = f_stat(path, &info);
+    int moved = fr == FR_OK;
+    if (moved) {
+        fr = f_unlink(backup);
+        if (fr != FR_OK && fr != FR_NO_FILE) goto failed;
+        fr = f_rename(path, backup);
+        if (fr != FR_OK) goto failed;
     } else if (fr != FR_NO_FILE) {
-        return fr;
+        goto failed;
     }
-
-    fr = f_rename(APPLETINI_CFG_TMP_PATH, APPLETINI_CFG_PATH);
-    if (fr != FR_OK && moved_current != 0U) {
-        /* Best effort only. If this restore is interrupted too, boot-time
-         * recovery below still promotes the retained backup. */
-        (void)f_rename(APPLETINI_CFG_BAK_PATH, APPLETINI_CFG_PATH);
-    }
+    fr = f_rename(temp, path);
+    if (fr == FR_OK) return FR_OK;
+    if (moved) (void)f_rename(backup, path);
+failed:
+    (void)f_unlink(temp);
     return fr;
 }
 
 static FRESULT config_menu_open_cfg(FIL *file, BYTE mode)
 {
     FRESULT fr = config_menu_open_path(file, APPLETINI_CFG_PATH, mode);
-
-    if (fr == FR_NO_FILE && (mode & FA_READ) != 0U) {
-        /* A power cut can land between main->backup and temp->main. The temp
-         * was never committed, so restore the prior main file, not the temp. */
-        fr = f_rename(APPLETINI_CFG_BAK_PATH, APPLETINI_CFG_PATH);
-        if (fr == FR_OK) {
-            (void)f_unlink(APPLETINI_CFG_TMP_PATH);
-            return config_menu_open_path(file, APPLETINI_CFG_PATH, mode);
-        }
+    if (fr == FR_NO_FILE && (mode & FA_READ)) {
+        fr = config_menu_recover_cfg(APPLETINI_CFG_PATH);
+        if (fr == FR_OK) return config_menu_open_path(file, APPLETINI_CFG_PATH, mode);
     }
     return fr;
 }
@@ -4061,10 +4077,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                                            const char *path,
                                            const char *success_status)
 {
-    FIL file;
     FRESULT fr;
-    FRESULT close_fr;
-    UINT written = 0U;
     char buffer[APPLETINI_CFG_MAX];
     int len = 0;
     uint8_t ok = 1U;
@@ -4078,8 +4091,6 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
     char path_val[CONFIG_MENU_PATH_LEN + 3U];
     const uint8_t global_cfg =
         (path != NULL && strcmp(path, APPLETINI_CFG_PATH) == 0) ? 1U : 0U;
-    const char *write_path =
-        (global_cfg != 0U) ? APPLETINI_CFG_TMP_PATH : path;
 
     if (menu == NULL || path == NULL || path[0] == '\0') {
         return 0U;
@@ -4351,42 +4362,16 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
         return 0U;
     }
 
-    fr = config_menu_open_path(&file, write_path, FA_WRITE | FA_CREATE_ALWAYS);
+    fr = config_menu_replace_cfg(path, buffer, (UINT)len);
     if (fr != FR_OK) {
-        menu->session_only = 1U;
-        config_menu_set_sd_error(menu, "CONFIG WRITE OPEN FAILED", fr);
-        return 0U;
-    }
-
-    fr = f_write(&file, buffer, (UINT)len, &written);
-    if (fr == FR_OK && written == (UINT)len) {
-        fr = f_sync(&file);
-    }
-    close_fr = f_close(&file);
-    if (fr == FR_OK && close_fr != FR_OK) {
-        fr = close_fr;
-    }
-    if (fr != FR_OK || written != (UINT)len) {
-        if (global_cfg != 0U) {
-            (void)f_unlink(APPLETINI_CFG_TMP_PATH);
-        }
-        menu->session_only = 1U;
+        if (global_cfg) menu->session_only = 1U;
         config_menu_set_sd_error(menu, "CONFIG WRITE FAILED", fr);
         return 0U;
     }
-
-    if (global_cfg != 0U) {
-        fr = config_menu_commit_global_cfg();
-        if (fr != FR_OK) {
-            (void)f_unlink(APPLETINI_CFG_TMP_PATH);
-            menu->session_only = 1U;
-            config_menu_set_sd_error(menu, "CONFIG COMMIT FAILED", fr);
-            return 0U;
-        }
+    if (global_cfg) {
+        menu->settings_loaded = 1U;
+        menu->session_only = 0U;
     }
-
-    menu->settings_loaded = 1U;
-    menu->session_only = 0U;
     if (success_status != NULL) {
         config_menu_set_status(menu, 0U, success_status);
     }
@@ -5331,6 +5316,11 @@ uint8_t config_menu_load_profile_settings(config_menu_t *menu,
         return 0U;
     }
 
+    FRESULT fr = config_menu_recover_cfg(cfg_path);
+    if (fr != FR_OK) {
+        config_menu_set_sd_error(menu, "PROFILE OPEN FAILED", fr);
+        return 0U;
+    }
     if (config_menu_read_settings_from_path(menu, cfg_path, 1U, NULL) == 0U) {
         return 0U;
     }

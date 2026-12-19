@@ -214,37 +214,18 @@ def test_global_persistent_action_is_not_profiled() -> None:
 
 def test_global_persistence_is_synced_before_onee_request() -> None:
     source = read(CONFIG_C)
-    save = function_slice(source,
-                          "uint8_t config_menu_save_settings_to_path",
-                          "void config_menu_save_settings")
-    commit = function_slice(source,
-                            "static FRESULT config_menu_commit_global_cfg",
-                            "static FRESULT config_menu_open_cfg")
-    open_cfg = function_slice(source,
-                              "static FRESULT config_menu_open_cfg",
-                              "const char *config_menu_boot_timeout_text")
+    save = function_slice(source, "static FRESULT config_menu_replace_cfg",
+                          "static FRESULT config_menu_open_cfg")
     toggle = function_slice(source,
                             "static void config_menu_toggle_onee_mode",
                             "static uint8_t config_menu_adjust_focused_value")
 
-    require('#define APPLETINI_CFG_TMP_PATH "0:/appletini_cfg.tmp"' in source and
-            '#define APPLETINI_CFG_BAK_PATH "0:/appletini_cfg.bak"' in source,
-            "the global config must have fixed same-directory temp and backup names")
-    write_pos = save.find("f_write(&file")
-    sync_pos = save.find("f_sync(&file)")
-    close_pos = save.find("f_close(&file)")
-    commit_pos = save.find("config_menu_commit_global_cfg()")
-    require(0 <= write_pos < sync_pos < close_pos < commit_pos and
-            "close_fr != FR_OK" in save,
-            "global settings must be fully written, synced, and closed before commit")
-    require("f_unlink(APPLETINI_CFG_BAK_PATH)" in commit and
-            "f_rename(APPLETINI_CFG_PATH, APPLETINI_CFG_BAK_PATH)" in commit and
-            "f_rename(APPLETINI_CFG_TMP_PATH, APPLETINI_CFG_PATH)" in commit and
-            "f_rename(APPLETINI_CFG_BAK_PATH, APPLETINI_CFG_PATH)" in commit,
-            "global commit must retain and restore the prior synced config")
-    require("fr == FR_NO_FILE" in open_cfg and
-            "f_rename(APPLETINI_CFG_BAK_PATH, APPLETINI_CFG_PATH)" in open_cfg,
-            "boot must recover the backup if power failed during replacement")
+    require(save.index("f_write(&file") < save.index("f_sync(&file)") <
+            save.index("f_close(&file)") < save.index("f_rename(path, backup)") <
+            save.index("f_rename(temp, path)") < save.index("f_rename(backup, path)"),
+            "only publish a synced file and restore the original on failure")
+    require("config_menu_recover_cfg(APPLETINI_CFG_PATH)" in source,
+            "boot must recover the backup after an interrupted replacement")
 
     save_on_pos = toggle.find("config_menu_save_settings_to_path(")
     request_on_pos = toggle.find(

@@ -114,6 +114,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H2-3 | Tagged the accepted engine request and drained abandoned replies. With the CPU stopped after a physical $C021 request, the ARM received $EE from its own $C020 cycle instead of $57. Both TURBO CPU benches and vTW system XSim passed. |
 | H1-3, C2-6 | Both capture writers finish through B and toggle completion. CPU0 now starts the ring before waking CPU1. XSim passed stalled AW/W/B and idle reset. Host startup passed a legacy rejection and delayed reset with stale indices. SDD and USB storage tests and ARM syntax passed. |
 | H3-5 regression | Updated the AXI wrapper bench to check cache invalidation when idle and preservation of a queued write on a busy BASE command. Both wrapper simulations passed. |
+| H4-2 | SDD now captures through repeated IRQs and parks. Arm IRQ/jam traps with bits 1/2 of word 0x50. Bits 8/9 and UART report the cause. Host status-enable resets and restarts without traps. Both FIFO benches, the SDD service checks and ARM syntax passed. |
 
 ## Recovery rules
 

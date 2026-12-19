@@ -17,12 +17,17 @@ module tb_sdd_bus_tap;
     logic              capture_drop_sticky;
     logic              capture_drop_ack = 1'b0;
 
+    logic parked = 0;
+    logic [1:0] traps = 0, reason;
     int failures = 0;
 
     sdd_bus_tap dut (
         .clk(clk),
         .resetn(resetn),
         .enable(enable),
+        .virtual_bus(parked),
+        .trap_enable(traps),
+        .freeze_reason(reason),
         .ab_read(ab_read),
         .route_info(route_info),
         .cycle_capture_data(cycle_capture_data),
@@ -74,6 +79,7 @@ module tb_sdd_bus_tap;
             enable = 1'b1;
             @(posedge clk);
             #1;
+            check(reason == 0, "disable clears the cause");
             check(cycle_capture_empty, "enable starts with an empty FIFO");
             check(!capture_drop_sticky, "enable starts with drop clear");
         end
@@ -224,6 +230,24 @@ module tb_sdd_bus_tap;
         end
     endtask
 
+    task automatic test_normal_capture;
+        begin
+            clear_and_enable();
+            ab_read.rw = 1;
+            ab_read.addr = 16'hFFFF;
+            repeat (65) push_event();
+            ab_read.addr = 16'hFFFE;
+            repeat (4) push_event();
+            check(reason == 0 && !cycle_capture_empty, "normal capture ignores both traps");
+            traps = 2;
+            parked = 1;
+            ab_read.addr = 16'hFFFF;
+            repeat (65) push_event();
+            check(reason == 0, "vTW parking cannot trip the jam detector");
+            parked = 0;
+        end
+    endtask
+
     task automatic test_storm_last_event;
         logic [63:0] got;
         logic [63:0] want;
@@ -241,7 +265,7 @@ module tb_sdd_bus_tap;
                 ab_read.data = 8'h10 + i[7:0];
                 push_event();
             end
-            check(dut.storm_frozen_q,
+            check(reason == 1,
                   "four clustered vector fetches freeze SDD capture");
 
             // This event follows the freeze and must not enter the FIFO.
@@ -280,13 +304,9 @@ module tb_sdd_bus_tap;
                 push_event();
                 jam_events++;
             end
-            check(dut.storm_frozen_q, "repeated address freezes SDD capture");
-            check((jam_events == 64) || (jam_events == 65),
-                  "jam threshold stays at the documented boundary");
-            if (jam_events == 65)
-                $display("KNOWN GAP: nonzero jam address freezes after 65 events; the RTL comment says 64");
+            check(reason == 2, "repeated address freezes SDD capture");
+            check(jam_events == 65, "jam after 64 repeats of the initial address");
 
-            // The next event must be blocked, while the trigger event remains.
             ab_read.addr = 16'hCAFE;
             ab_read.data = 8'hEE;
             push_event();
@@ -380,8 +400,12 @@ module tb_sdd_bus_tap;
 
         test_exact_event_bits();
         test_back_to_back_order();
+        test_normal_capture();
+        traps = 1;
         test_storm_last_event();
+        traps = 2;
         test_jam_last_event();
+        traps = 0;
         test_full_drop_ack();
 
         if (failures == 0)

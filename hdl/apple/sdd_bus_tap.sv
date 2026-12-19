@@ -36,8 +36,9 @@ module sdd_bus_tap (
     input  logic                                    resetn,
 
     input  logic                                    enable,
-    // ONE//e: the bus is private and its idle cycles all read $FFFF.
-    input  logic                                    virtual_bus = 1'b0,
+    input  logic                                    virtual_bus,
+    input  logic [1:0]                              trap_enable,
+    output logic [1:0]                              freeze_reason,
     input  globals::AppleBus_read                   ab_read,
     /* {route_cache, bank_nonzero, route_rom} sampled from the live
      * soft-switch translator -- lets the PS audit routing decisions
@@ -67,21 +68,11 @@ module sdd_bus_tap (
     wire [FIFO_WIDTH-1:0] assembled_record =
         {SDD_RECORD_KIND, {(FIFO_WIDTH - 3 - 32){1'b0}}, event_word};
 
-    /* Hardware storm trap: a BRK/IRQ storm fetches $FFFE every few
-     * events; four such fetches with <256-event gaps freezes the tap
-     * IN THE SAME CYCLE, preserving the pre-storm ring (the software
-     * trap's poll latency let the storm overwrite all history).
-     * Normal interrupts (one $FFFE per ~17k events at 60 Hz) never
-     * cluster; the quiet counter resets the streak. Re-arm by
-     * toggling enable. */
+    // Diagnostic bits 0 and 1 select clustered vectors and address jams.
+    // Capture the triggering event, then freeze until the next disable.
     logic [2:0] vec_streak_q;
     logic [7:0] vec_quiet_q;
-    logic       storm_frozen_q;
-    /* Jam detector: a KIL-parked 6502 repeats one address forever
-     * (bench: R FFFF for the whole ring, onset lost). 64 identical
-     * consecutive addresses never occur in real execution on a physical
-     * bus. The ONE//e bus repeats $FFFF while its CPU works without a bus
-     * cycle, so the detector is off there. */
+    wire storm_frozen_q = |freeze_reason;
     logic [15:0] jam_addr_q;
     logic [5:0]  jam_count_q;
     wire vec_fetch = ab_read.data_en && ab_read.rw &&
@@ -90,15 +81,15 @@ module sdd_bus_tap (
         if (!resetn || !enable) begin
             vec_streak_q   <= 3'd0;
             vec_quiet_q    <= 8'd0;
-            storm_frozen_q <= 1'b0;
+            freeze_reason  <= 2'b00;
             jam_addr_q     <= 16'h0000;
             jam_count_q    <= 6'd0;
         end else if (!storm_frozen_q && ab_read.data_en) begin
-            if (virtual_bus) begin
+            if (!trap_enable[1] || virtual_bus) begin
                 jam_count_q <= 6'd0;
             end else if (ab_read.addr == jam_addr_q) begin
                 if (jam_count_q == 6'd63) begin
-                    storm_frozen_q <= 1'b1;
+                    freeze_reason[1] <= 1'b1;
                 end else begin
                     jam_count_q <= jam_count_q + 6'd1;
                 end
@@ -106,10 +97,13 @@ module sdd_bus_tap (
                 jam_addr_q  <= ab_read.addr;
                 jam_count_q <= 6'd0;
             end
-            if (vec_fetch) begin
+            if (!trap_enable[0]) begin
+                vec_streak_q <= 3'd0;
+                vec_quiet_q <= 8'd0;
+            end else if (vec_fetch) begin
                 vec_quiet_q <= 8'd0;
                 if (vec_streak_q == 3'd3) begin
-                    storm_frozen_q <= 1'b1;
+                    freeze_reason[0] <= 1'b1;
                 end else begin
                     vec_streak_q <= vec_streak_q + 3'd1;
                 end

@@ -95,7 +95,6 @@ typedef struct {
     int future_time;
 } pal_delay_t;
 
-static uint32_t pal_pack_bgra(uint8_t r, uint8_t g, uint8_t b);
 static uint32_t pal_pack_atn_bgra(atn_bgra_t c);
 static uint32_t pal_apply_mono_color(uint8_t mono_color,
                                      uint8_t r,
@@ -944,11 +943,6 @@ static void pal_render_composite_line(const pal_line_buffer_t *line,
         line_double_res ? PAL_OUTPUT_LATENCY_DOUBLE : PAL_OUTPUT_LATENCY_SAMPLES);
 }
 
-static uint32_t pal_pack_bgra(uint8_t r, uint8_t g, uint8_t b)
-{
-    return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
-}
-
 static uint32_t pal_pack_atn_bgra(atn_bgra_t c)
 {
     return ((uint32_t)c.b) |
@@ -965,19 +959,7 @@ static uint32_t pal_apply_mono_color(uint8_t mono_color,
     uint8_t y = (uint8_t)(((uint32_t)r * 30u + (uint32_t)g * 59u +
                            (uint32_t)b * 11u) / 100u);
 
-    switch (apple_video_mono_color_clamp(mono_color)) {
-    case APPLE_VIDEO_MONO_GREEN:
-        return pal_pack_bgra((uint8_t)(y / 16u),
-                             (uint8_t)((uint32_t)y * 72u / 100u),
-                             (uint8_t)((uint32_t)y * 32u / 100u));
-    case APPLE_VIDEO_MONO_AMBER:
-        return pal_pack_bgra(y, (uint8_t)((uint32_t)y * 70u / 100u), (uint8_t)(y / 8u));
-    case APPLE_VIDEO_MONO_BLACK:
-        return pal_pack_bgra(0u, 0u, 0u);
-    case APPLE_VIDEO_MONO_WHITE:
-    default:
-        return pal_pack_bgra(y, y, y);
-    }
+    return apple_video_mono_bgra(mono_color, y);
 }
 
 static void pal_init_packed_tables(void)

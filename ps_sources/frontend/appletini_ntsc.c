@@ -41,7 +41,6 @@ atn_bgra_t g_aBnWMonitor[ATN_NUM_SEQUENCES];
 atn_bgra_t g_aBnwColorTV[ATN_NUM_SEQUENCES];
 
 static uint8_t s_video_mono_enable = 0U;
-static uint8_t s_video_mono_color = APPLE_VIDEO_MONO_WHITE;
 static uint8_t s_video_color_mode = APPLE_VIDEO_COLOR_COMPOSITE_MONITOR;
 /* Monochrome pixels with the tint applied, for the selected mono colour. */
 static uint32_t s_mono_tint_table[ATN_NUM_SEQUENCES];
@@ -49,7 +48,6 @@ static uint8_t s_mono_tint_valid = 0U;
 static uint8_t s_mono_tint_color = 0U;   /* the colour the table is for */
 
 static inline uint32_t atn_pack_bgra(atn_bgra_t v);
-static inline atn_bgra_t atn_tint_mono(atn_bgra_t v);
 
 #define ATN_BGR(r, g, b) { (uint8_t)(b), (uint8_t)(g), (uint8_t)(r), 255U }
 
@@ -308,13 +306,11 @@ void appletini_ntsc_set_video_output(uint8_t mono_enable,
     /* The tint of a monochrome pixel depends only on the 12 signal bits.
      * Calculate it here, once for each change of the colour, and not for
      * each dot on the capture thread. */
-    /* atn_tint_mono reads s_video_mono_color: set it before the build. */
-    s_video_mono_color = color;
     if (s_video_mono_enable != 0U &&
         (s_mono_tint_valid == 0U || color != s_mono_tint_color)) {
         for (unsigned s = 0U; s < ATN_NUM_SEQUENCES; ++s) {
             s_mono_tint_table[s] =
-                atn_pack_bgra(atn_tint_mono(g_aBnWMonitor[s]));
+                apple_video_mono_bgra(color, g_aBnWMonitor[s].r);
         }
         s_mono_tint_color = color;
         s_mono_tint_valid = 1U;
@@ -338,38 +334,6 @@ static inline uint32_t atn_pack_bgra(atn_bgra_t v) {
 static inline uint8_t atn_current_applewin_base_color_index(void) {
     return g_aAppleWinPhaseColorIndex[(uint8_t)g_nColorPhaseNTSC & 3U]
                                      [(uint8_t)g_nSignalBitsNTSC & 0x0FU];
-}
-
-static inline atn_bgra_t atn_tint_mono(atn_bgra_t v) {
-    const uint32_t y = v.r;
-    atn_bgra_t out;
-
-    out.a = 255U;
-    switch (s_video_mono_color) {
-    case APPLE_VIDEO_MONO_BLACK:
-        out.r = 0U;
-        out.g = 0U;
-        out.b = 0U;
-        break;
-    case APPLE_VIDEO_MONO_AMBER:
-        out.r = (uint8_t)y;
-        out.g = (uint8_t)((y * 0x80U) / 0xFFU);
-        out.b = (uint8_t)((y * 0x01U) / 0xFFU);
-        break;
-    case APPLE_VIDEO_MONO_GREEN:
-        out.r = (uint8_t)((y * 0x08U) / 0xFFU);
-        out.g = (uint8_t)((y * 0xB5U) / 0xFFU);
-        out.b = (uint8_t)((y * 0x52U) / 0xFFU);
-        break;
-    case APPLE_VIDEO_MONO_WHITE:
-    default:
-        out.r = (uint8_t)y;
-        out.g = (uint8_t)y;
-        out.b = (uint8_t)y;
-        break;
-    }
-
-    return out;
 }
 
 static inline uint32_t atn_color_table_lookup(uint16_t signal) {

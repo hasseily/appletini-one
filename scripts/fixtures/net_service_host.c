@@ -12,9 +12,11 @@ static http_status_t backend;
 static uint8_t body[32768];
 static size_t bytes, consumed;
 static unsigned starts, cancels;
+static const char *last_headers;
 static uint8_t owner;
 int http_service_start(const http_request_t *r)
 {
+    last_headers=r->headers;
     ++starts;memset(&backend,0,sizeof(backend));backend.state=HTTP_S_READ;
     backend.retained=r->retain;strcpy(backend.url,r->url);strcpy(backend.content_type,"application/json");
     bytes=consumed=0;return 0;
@@ -239,17 +241,22 @@ static void page_tests(void)
         assert(read_at(0x83,3,12)==12&&reply[1]==NET_MORE&&!memcmp(reply+8,clean+3,4));
     }
     /* A linked style sheet: one more request, then the image has its size. */
-    {
+    for(int crossed=0;crossed<2;++crossed) {
+        const char *headers="X-App: private\r\nAuthorization: secret\r\n";
         const char *linked="<link rel=stylesheet href=/a.css><img class=k src=i.png>";
         const char *sheet=".k{width:64px}";
         memset(packet,0,12);packet[0]=1;packet[1]=NET_START;packet[2]=NET_FLAG_PAGE;
         packet[3]=3;packet[4]=(uint8_t)strlen(url);
         memcpy(packet+12,"GET",3);memcpy(packet+15,url,strlen(url));
-        assert(!net_service_control(packet,15+strlen(url)));net_service_poll();
+        packet[6]=(uint8_t)strlen(headers);
+        memcpy(packet+15+strlen(url),headers,strlen(headers));
+        assert(!net_service_control(packet,15+strlen(url)+strlen(headers)));net_service_poll();
+        backend.crossed_origin=crossed;
         strcpy(backend.content_type,"text/html");backend.headers_ready=1;backend.status=200;
         memcpy(body,linked,strlen(linked));bytes=strlen(linked);backend.state=HTTP_S_DONE;
         unsigned before=starts;net_service_poll();net_service_poll();
         assert(starts==before+1&&!strcmp(backend.url,"https://example.test/a.css"));
+        assert(crossed ? !last_headers : !strcmp(last_headers,headers));
         assert(read_at(0x82,0,64)==64&&reply[8]==NET_ACTIVE);
         strcpy(backend.content_type,"text/css");backend.headers_ready=1;backend.status=200;
         memcpy(body,sheet,strlen(sheet));bytes=strlen(sheet);backend.state=HTTP_S_DONE;net_service_poll();

@@ -698,6 +698,7 @@ const uint8_t *http_service_retained(size_t *length)
 void http_service_status(http_status_t *out)
 {
     *out = g_http.status;
+    out->crossed_origin = g_http.strip_credentials;
     out->status = g_http.parser.status;
     out->body_bytes = g_http.parser.body_bytes;
     memcpy(out->content_type,g_http.parser.content_type,sizeof(out->content_type));
@@ -772,8 +773,10 @@ static int redirect(void)
     if (++g_http.redirects > 3U || http_url_resolve(g_http.status.url,g_http.parser.location,target,sizeof(target)) ||
         http_url_parse(target,&next) || (g_http.url.tls && !next.tls)) return HTTP_E_REDIRECT;
     if (g_http.owner == HTTP_OWNER_COGS && !cogs_origin_allowed(&next)) return HTTP_E_REDIRECT;
-    if (strcmp(next.host,g_http.url.host) || next.port != g_http.url.port || next.tls != g_http.url.tls)
+    if (strcmp(next.host,g_http.url.host) || next.port != g_http.url.port || next.tls != g_http.url.tls) {
         g_http.strip_credentials = 1;
+        if (g_http.owner == HTTP_OWNER_NET) g_http.headers[0] = 0;
+    }
     if ((status == 303 && strcmp(g_http.method,"HEAD")) || ((status == 301 || status == 302) && !strcmp(g_http.method,"POST"))) {
         strcpy(g_http.method,"GET"); g_http.body_length = 0;
     }

@@ -81,7 +81,12 @@ static void css_next(void)
     if(http_service_getowner()==HTTP_OWNER_NET)(void)http_service_cancel_owned(HTTP_OWNER_NET);
     for(;net.css_index<NET_PAGE_SHEETS;++net.css_index) {
         if(!net_page_stylesheet(net.encoded,net.encoded_length,net.status.url,net.css_index,url,sizeof(url)))break;
-        http_request_t request={url,"GET",net.headers,NULL,0,0};
+        http_url_t origin, sheet;
+        if(http_url_parse(net.url,&origin)||http_url_parse(url,&sheet))continue;
+        if(!sheet.tls&&!strncmp(net.status.url,"https://",8))continue;
+        int share=!net.status.crossed_origin&&origin.tls==sheet.tls&&
+                  origin.port==sheet.port&&!strcmp(origin.host,sheet.host);
+        http_request_t request={url,"GET",share?net.headers:NULL,NULL,0,0};
         if(http_service_start_owned(&request,HTTP_OWNER_NET))continue;
         net.css_stage=1;net.css_status=0;net.css_mark=net.css_length;net.css_started=json_clock();
         return;

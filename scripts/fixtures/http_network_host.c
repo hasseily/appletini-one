@@ -124,6 +124,24 @@ static void dns_answer(int negative)
 }
 int main(void)
 {
+    setup(HTTP_S_READ);
+    g_http.owner = HTTP_OWNER_NET;
+    strcpy(g_http.headers,"X-App: private\r\nAuthorization: secret\r\n");
+    strcpy(g_http.status.url,"http://example.test/start");
+    assert(!http_url_parse(g_http.status.url, &g_http.url));
+    delay_dns_close = 1; /* Pause before reconnecting. */
+    const char *chain[] = {"http://example.test:80/a", "http://example.test:81/b", "http://example.test/c"};
+    for (int i = 0; i < 3; ++i) {
+        g_http.parser.status = 302;
+        strcpy(g_http.parser.location, chain[i]);
+        assert(redirect() == MBEDTLS_ERR_SSL_WANT_READ);
+        assert(!strcmp(g_http.status.url, chain[i]));
+        assert(http_request_build(&g_http.url,"GET",g_http.headers,0,g_http.strip_credentials,
+                                  g_http.request,sizeof(g_http.request)) > 0);
+        assert((strstr(g_http.request,"X-App:") != NULL) == !i);
+        assert((strstr(g_http.request,"Authorization:") != NULL) == !i);
+    }
+    delay_dns_close = 0;
     /* Per-request setup must use boot-cached state. All SD stubs fail. */
     boot_prepared=0;assert(request_config()==HTTP_E_SEED);
     boot_prepared=1;prepare_error=HTTP_E_ARGUMENT;assert(request_config()==HTTP_E_ARGUMENT);

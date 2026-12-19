@@ -81,6 +81,15 @@ int main(void)
     MKFS_PARM opts = { .fmt = FM_FAT | FM_SFD, .au_size = 4096 };
     assert(f_mkfs("0:", &opts, work, sizeof(work)) == FR_OK);
     assert(f_mount(&fs, "0:", 1) == FR_OK);
+    static uint8_t track[6656], original[6656];
+    memset(track, 0x5a, sizeof(track));
+    for (unsigned pos = 0; pos + 3 <= sizeof(track); pos = pos * 2 + 1) {
+        memcpy(original, track, sizeof(track));
+        uint32_t crc = buffer_crc32(original, sizeof(original));
+        memset(track + pos, pos, 3);
+        assert(crc32_replace(crc, original + pos, track + pos, 3, sizeof(track) - pos - 3)
+               == buffer_crc32(track, sizeof(track)));
+    }
     test_snapshot();
     puts("Disk II FatFs retry and discard passed");
     return 0;

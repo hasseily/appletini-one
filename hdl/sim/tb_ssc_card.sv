@@ -168,6 +168,11 @@ module tb_ssc_card;
         end
         if (tx_count !== 12'd2048) $fatal(1, "FIFO fill count=%0d", tx_count);
         if (tx_overflow) $fatal(1, "overflow set before FIFO was full");
+        expect_read(16'hC099, 8'h00, "full stalls the ROM");
+        pop_one();
+        expect_read(16'hC09D, 8'h10, "one pop reopens TDR");
+        bus_write(16'hC098, 8'hA5);
+        if (tx_overflow) $fatal(1, "status-aware sender lost a byte");
         bus_write(16'hC098, 8'h55);
         repeat (2) @(posedge clk);
         if (!tx_overflow) $fatal(1, "overflow not sticky after drop");
@@ -179,6 +184,11 @@ module tb_ssc_card;
         @(negedge clk);
         if (tx_overflow) $fatal(1, "overflow clear failed");
         @(negedge clk);
+        for (int i = 1; i < 2048; i++) begin
+            if (tx_head !== i[7:0]) $fatal(1, "missing printer byte %0d", i);
+            pop_one();
+        end
+        if (tx_head !== 8'hA5) $fatal(1, "missing resumed printer byte");
         tx_clear = 1'b1;
         @(negedge clk);
         tx_clear = 1'b0;

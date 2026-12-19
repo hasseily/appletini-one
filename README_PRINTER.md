@@ -39,9 +39,11 @@ The firmware is the real 1981 Apple SSC ROM (a2retronet source split,
 built by `scripts/build_ssc_rom.py` with SLOT=1, SSC=1). DIP switches
 are hardwired to the classic printer setup: 9600 baud, printer (PPC)
 mode, no delays, no width formatting, LF after CR for the BASIC entry.
-Ctrl-I commands work as on a real SSC. The virtual 6551 always reports
-transmit-ready, and every transmit byte enters a 2 KB FIFO the ARM
-drains through the card-control registers ($4A-$4D).
+Ctrl-I commands work as on a real SSC. The virtual 6551 clears
+transmit ready when its 2 KB FIFO fills. The SSC ROM waits until the
+ARM drains a byte through the card-control registers ($4A-$4D). A
+sender that ignores ready can lose bytes. UART0 reports each overflow
+before the ARM clears the latch.
 
 ## Printer language coverage
 

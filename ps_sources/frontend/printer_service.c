@@ -10,6 +10,7 @@
 #include "xiltimer.h"
 
 #include "../lib/common.h"
+#include "../lib/uart.h"
 #include "../lib/lodepng.h"
 
 #include "card_control_regs.h"
@@ -266,15 +267,14 @@ void printer_service_poll(void)
     uint32_t count = status & CARD_CTRL_SSC_STATUS_COUNT_MASK;
     XTime now;
 
+    if ((status & CARD_CTRL_SSC_STATUS_OVERFLOW) != 0U) {
+        uart_puts(UART0_BASE, "SSC overflow. Printer data lost.\r\n");
+        REG_WRITE(CARD_CTRL_SSC_CTRL_REG, CARD_CTRL_SSC_CTRL_OVF_CLEAR);
+    }
+
     if ((status & CARD_CTRL_SSC_STATUS_ENABLED) == 0U && count == 0U &&
         g_job_active == 0U) {
         return;
-    }
-
-    if ((status & CARD_CTRL_SSC_STATUS_OVERFLOW) != 0U) {
-        /* Bytes were dropped while we were away; the page keeps whatever
-         * arrived. Clear the latch so the next drop is visible too. */
-        REG_WRITE(CARD_CTRL_SSC_CTRL_REG, CARD_CTRL_SSC_CTRL_OVF_CLEAR);
     }
 
     XTime_GetTime(&now);

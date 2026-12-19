@@ -208,6 +208,7 @@ typedef struct {
     const char *(*get_smartport_image_path)(uint8_t device);
     int (*set_smartport_image_path)(void *ctx, uint8_t device, const char *path);
     int (*reset_smartport_media)(void *ctx, uint8_t device);
+    int (*set_disk2_images)(const char *first, const char *second);
     int (*set_disk2_image_path)(void *ctx, uint8_t drive, const char *path);
     uint8_t (*disk2_fault)(uint8_t drive);
     int (*disk2_recover)(uint8_t drive, uint8_t expected, uint8_t discard);

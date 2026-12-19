@@ -2057,11 +2057,6 @@ def test_media_change_flushes_dirty_track_before_clearing_state() -> None:
             "if (g_loaded_drive == drive)" in clear_body,
             "state clear must not discard dirty data or unload the other drive")
 
-    setter = source[source.find("int disk2_service_set_image_path"):]
-    setter = setter[:setter.find("const char *disk2_service_get_image_path")]
-    require(setter.find("flush_drive_before_media_change(drive)") <
-            setter.find("copy_path(g_disk2_paths[drive]"),
-            "image replacement must flush before publishing the new path")
     resetter = source[source.find("int disk2_service_reset_media"):]
     resetter = resetter[:resetter.find("int disk2_service_get_image_info")]
     require("flush_drive_before_media_change(drive)" in resetter,

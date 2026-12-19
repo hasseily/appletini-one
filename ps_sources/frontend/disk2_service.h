@@ -105,6 +105,7 @@ enum {
 uint8_t disk2_service_fault(uint8_t drive);
 int disk2_service_recover(uint8_t drive, uint8_t expected, uint8_t discard);
 
+int disk2_service_set_images(const char *first, const char *second);
 int disk2_service_set_image_path(uint8_t drive, const char *path);
 const char *disk2_service_get_image_path(uint8_t drive);
 

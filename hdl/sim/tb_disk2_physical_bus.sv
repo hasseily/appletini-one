@@ -226,12 +226,14 @@ module tb_disk2_physical_bus;
             disk_ticks++;
         fabric_edge_count = fabric_edge_count + 1;
         last_fabric_edge_at = $realtime;
-        sampled_data_en = ab_write.wr_data_en;
-        sampled_data = ab_write.wr_data;
-        sampled_addr_rw_en = ab_write.wr_addr_rw_en;
-        sampled_rw = ab_write.wr_rw;
-        sampled_ownership = ab_write.assert_inh || ab_write.assert_dma ||
-                            ab_write.wr_addr_rw_en || ab_write.wr_dma_data_en;
+        if (!wrapper_i.hold_reply_q) begin
+            sampled_data_en = ab_write.wr_data_en;
+            sampled_data = ab_write.wr_data;
+            sampled_addr_rw_en = ab_write.wr_addr_rw_en;
+            sampled_rw = ab_write.wr_rw;
+            sampled_ownership = ab_write.assert_inh || ab_write.assert_dma ||
+                                ab_write.wr_addr_rw_en || ab_write.wr_dma_data_en;
+        end
         sampled_serve = ab_read.serve_en &&
                         (ab_read.addr[15:4] == 12'hC0E);
         sampled_sync_fall = wrapper_i.phi0_fall;
@@ -450,6 +452,22 @@ module tb_disk2_physical_bus;
         axi.awvalid = 1'b0;
     endtask
 
+    task automatic sync_spacing(input int delta);
+        int before_tick;
+        logic [12:0] pos;
+        load_disk_latch(8'hFF);
+        cpu_write(16'hC0EC, 0);
+        before_tick = disk_ticks;
+        pos = card_i.drive_stream_pos_q[0];
+        repeat (delta - 6) @(negedge phi0);
+        load_disk_latch(8'hD5);
+        cpu_write(16'hC0EC, 0);
+        check(disk_ticks - before_tick == delta, "wrong number of PHI0 clocks");
+        check(card_i.disk_write_offset_q == ((pos + (delta > 40)) & 7) &&
+              card_i.drive_stream_pos_q[0] == pos + 1 + (delta > 40),
+              $sformatf("wrong sync write position at %0d PHI0 clocks", delta));
+    endtask
+
     task automatic gs_remap_rotation;
         logic [12:0] start_position;
         logic [31:0] start_accesses;
@@ -526,6 +544,9 @@ module tb_disk2_physical_bus;
 
         gs_unselected_cycles();
         gs_remap_rotation();
+        sync_spacing(39);
+        sync_spacing(40);
+        sync_spacing(41);
 
         check(data_drive_count == 2,
               $sformatf("saw %0d response drive windows, expected 2",
@@ -538,7 +559,7 @@ module tb_disk2_physical_bus;
     end
 
     initial begin
-        #150us;
+        #400us;
         $fatal(1, "FAIL: tb_disk2_physical_bus timeout");
     end
 endmodule

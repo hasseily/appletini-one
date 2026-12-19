@@ -1737,7 +1737,10 @@ module disk2_card (
                     (standard_partial_read || standard_read_miss) ?
                     active_stream_pos :
                     stream_pos_next(active_stream_pos, track_length_q);
-                standard_spin_countdown_q <= STANDARD_SPIN_FIRST_IDLE;
+                // PHI0 ticks before the data strobe. A 40-clock sync
+                // byte in Q7 write mode still occupies just one byte.
+                standard_spin_countdown_q <= q7_after_access ?
+                    STANDARD_SPIN_FIRST_IDLE + 6'd1 : STANDARD_SPIN_FIRST_IDLE;
                 standard_spin_repeat_q <= 1'b0;
                 if (disk_track_write) begin
                     if (!write_fifo_full && !disk_write_pending_q) begin

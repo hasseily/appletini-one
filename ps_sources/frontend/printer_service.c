@@ -6,7 +6,7 @@
 #include <string.h>
 
 #include "diskio.h"
-#include "ff.h"
+#include "sd_volume.h"
 #include "xiltimer.h"
 
 #include "../lib/common.h"
@@ -28,7 +28,6 @@
 
 #define PRINTER_WRITE_CHUNK 16384U
 
-static FATFS g_printer_fs;
 static imagewriter_t g_iw;
 static uint8_t *g_canvas;
 static void (*g_checkpoint)(void);
@@ -66,25 +65,13 @@ uint8_t printer_service_job_active(void)
     return g_job_active;
 }
 
-static FRESULT printer_mount_sd(void)
-{
-    FRESULT fr;
-
-    fr = f_mount(&g_printer_fs, "0:/", 1U);
-    if (fr != FR_OK) {
-        (void)disk_initialize(0);
-        (void)f_mount((FATFS *)0, "0:/", 0U);
-        fr = f_mount(&g_printer_fs, "0:/", 1U);
-    }
-    return fr;
-}
-
 static FRESULT printer_ensure_dir(void)
 {
+    if (!sd_volume_local()) return FR_NOT_READY;
     /* Reuse the volume: a remount invalidates other services' open files. */
     FRESULT fr = f_mkdir(PRINTER_SERVICE_DIR);
     if (fr == FR_NOT_ENABLED) {
-        fr = printer_mount_sd();
+        fr = sd_volume_mount();
         if (fr == FR_OK) fr = f_mkdir(PRINTER_SERVICE_DIR);
     }
     return (fr == FR_EXIST) ? FR_OK : fr;
@@ -94,7 +81,7 @@ static FRESULT printer_open_output(FIL *file, const char *path)
 {
     FRESULT fr = f_open(file, path, FA_CREATE_ALWAYS | FA_WRITE);
     if (fr == FR_NOT_ENABLED) {
-        fr = printer_mount_sd();
+        fr = sd_volume_mount();
         if (fr == FR_OK) fr = f_open(file, path, FA_CREATE_ALWAYS | FA_WRITE);
     }
     return fr;

@@ -8,6 +8,7 @@ typedef unsigned UINT;
 typedef uint64_t FSIZE_t;
 typedef int FRESULT;
 #define FR_OK 0
+#define FR_LOCKED 16
 #define FR_DENIED 7
 #define FR_WRITE_PROTECTED 10
 #define FR_DISK_ERR 1

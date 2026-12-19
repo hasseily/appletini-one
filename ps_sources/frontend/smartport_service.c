@@ -28,7 +28,7 @@
 #include "xparameters.h"
 #include "xscugic.h"
 #include "xiltimer.h"
-#include "ff.h"
+#include "sd_volume.h"
 #include "diskio.h"
 
 #include "../lib/common.h"
@@ -201,8 +201,6 @@ typedef struct {
     uint32_t last_used;
 } sp_cache_entry_t;
 
-static FATFS    g_fatfs;
-static uint8_t  g_fs_mounted    = 0U;
 static uint32_t g_uart_base     = 0U;
 static uint8_t  g_smartport_slot = 0U;
 static sp_device_t g_devices[SP_MAX_DEVICES];
@@ -1202,19 +1200,7 @@ static void sp_cache_invalidate_device(uint8_t device_index)
 
 static int ensure_sd_mounted(void)
 {
-    FRESULT fr;
-
-    if (g_fs_mounted != 0U) {
-        return 0;
-    }
-
-    fr = f_mount(&g_fatfs, "0:/", 1U);
-    if (fr != FR_OK) {
-        g_fs_mounted = 0U;
-        return -(int)fr;
-    }
-    g_fs_mounted = 1U;
-    return 0;
+    return -(int)sd_volume_mount();
 }
 
 /* SmartPort payloads move exclusively through the card DATA FIFOs. */
@@ -2604,7 +2590,7 @@ void smartport_service_uart_status(uint32_t uart_base)
     snprintf(line, sizeof(line),
              "sd: init=%u fs=%u slot=%u ramdisk=%u\r\n",
              (unsigned)g_devices_initialized,
-             (unsigned)g_fs_mounted,
+             (unsigned)sd_volume_mounted(),
              (unsigned)g_smartport_slot,
              (unsigned)g_ramdisk_state);
     uart_puts(uart_base, line);
@@ -2719,14 +2705,13 @@ void smartport_service_suspend_sd(void)
             sp_cache_invalidate_device(i);
         }
     }
-    /* A menu operation may have registered its own FATFS. Release it too. */
-    (void)f_mount((FATFS *)0, "0:/", 0U);
-    g_fs_mounted = 0U;
+    sd_volume_suspend();
 }
 
 int smartport_service_resume_sd(void)
 {
     uint8_t i;
+    sd_volume_resume();
     /* Disk II also needs this volume when all SmartPort slots are empty. */
     int first_error = ensure_sd_mounted();
 
@@ -2752,6 +2737,7 @@ int smartport_service_reset_media(uint8_t device)
 
     smartport_devices_ensure_defaults();
 
+    if (!sd_volume_local()) return -(int)FR_LOCKED;
     if (device == SMARTPORT_SERVICE_ALL_DEVICES) {
         uint8_t i;
         for (i = 0U; i < SP_MAX_DEVICES; ++i) {
@@ -2760,10 +2746,6 @@ int smartport_service_reset_media(uint8_t device)
             }
         }
         sp_cache_invalidate_device(SMARTPORT_SERVICE_ALL_DEVICES);
-        if (g_fs_mounted) {
-            (void)f_mount((FATFS *)0, "0:/", 0U);
-            g_fs_mounted = 0U;
-        }
         {
             int rc = load_all_devices();
             sp_ramdisk_refresh(g_uart_base);

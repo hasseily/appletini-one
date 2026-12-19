@@ -45,4 +45,10 @@ static inline int f_unlink(const char *p) { (void)p;return -1; }
 static inline int f_mkdir(const char *p) { (void)p;return -1; }
 static inline int f_rename(const char *p,const char *n) { (void)p;(void)n;return -1; }
 #endif
+static inline int sd_volume_local(void) { return 1; }
+static inline FRESULT sd_volume_mount(void)
+{
+    static FATFS fs;
+    return f_mount(&fs, "0:/", 1);
+}
 #endif

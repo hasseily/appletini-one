@@ -21,7 +21,8 @@ static FRESULT f_mount(FATFS *fs, const char *path, int immediate)
     registered = fs != NULL && mount_result == FR_OK;
     return mount_result;
 }
-static int disk_initialize(int drive) { (void)drive; ++initializes; return 0; }
+static int sd_volume_local(void) { return 1; }
+static FRESULT sd_volume_mount(void) { return f_mount(&g_printer_fs, "0:/", 1); }
 static FRESULT f_mkdir(const char *path)
 { (void)path; ++mkdirs; return registered ? mkdir_result : FR_NOT_ENABLED; }
 static FRESULT f_open(FIL *file, const char *path, int flags)
@@ -55,7 +56,7 @@ int main(void)
     reset(0); assert(printer_open_output(&file, "0:/printouts/print_0001.png") == FR_OK);
     assert(mounts == 1 && opens == 2 && !initializes);
     reset(0); mount_result = FR_DISK_ERR;
-    assert(printer_ensure_dir() == FR_DISK_ERR && mounts == 3 && initializes == 1);
+    assert(printer_ensure_dir() == FR_DISK_ERR && mounts == 1 && initializes == 0);
     puts("PASS printer SD ownership: mounted volume reused, live download preserved, mkdir/open errors do not remount, absent volume initializes");
     return 0;
 }

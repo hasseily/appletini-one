@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "ff.h"
+#include "sd_volume.h"
 #include "diskio.h"
 
 #define LODEPNG_NO_COMPILE_CPP
@@ -13,36 +13,6 @@
 #define LODEPNG_NO_COMPILE_DISK
 
 #include "../lib/lodepng.h"
-
-static FATFS g_bezel_fs;
-static int g_bezel_fs_mounted = 0;
-
-static FRESULT mount_sd_retry(FATFS *fs, const char *path, DSTATUS *status_before, DSTATUS *status_after_init)
-{
-    FRESULT fr = f_mount(fs, path, 1U);
-
-    if (fr == FR_OK) {
-        if (status_before != NULL) {
-            *status_before = disk_status(0);
-        }
-        if (status_after_init != NULL) {
-            *status_after_init = disk_status(0);
-        }
-        return fr;
-    }
-
-    if (status_before != NULL) {
-        *status_before = disk_status(0);
-    }
-    if (status_after_init != NULL) {
-        *status_after_init = disk_initialize(0);
-    } else {
-        (void)disk_initialize(0);
-    }
-
-    (void)f_mount(0, path, 0U);
-    return f_mount(fs, path, 1U);
-}
 
 static void set_error(char *errbuf, size_t errbuf_size, const char *fmt, ...)
 {
@@ -60,27 +30,10 @@ static void set_error(char *errbuf, size_t errbuf_size, const char *fmt, ...)
 
 static int ensure_sd_mounted(char *errbuf, size_t errbuf_size)
 {
-    FRESULT fr;
-    DSTATUS status_before = 0U;
-    DSTATUS status_after_init = 0U;
-
-    if (g_bezel_fs_mounted != 0) {
-        return 0;
-    }
-
-    fr = mount_sd_retry(&g_bezel_fs, "0:/", &status_before, &status_after_init);
-    if (fr != FR_OK) {
-        set_error(errbuf,
-                  errbuf_size,
-                  "SD mount failed: FRESULT=%u status=0x%02X init=0x%02X",
-                  (unsigned)fr,
-                  (unsigned)status_before,
-                  (unsigned)status_after_init);
-        return -1;
-    }
-
-    g_bezel_fs_mounted = 1;
-    return 0;
+    FRESULT fr = sd_volume_mount();
+    if (fr == FR_OK) return 0;
+    set_error(errbuf, errbuf_size, "SD mount failed (FRESULT %u)", (unsigned)fr);
+    return -1;
 }
 
 static int read_file_from_sd(const char *path,

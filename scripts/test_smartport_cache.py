@@ -37,7 +37,7 @@ def cache_source() -> str:
         "#define REG_READ(reg) machine_mode",
         "static uint32_t sp_hw_status(void) { return status_word; }",
         source[source.index("#define SP_READAHEAD_BLOCKS"):source.index("#define SP_STATUS_DDR_BASE")],
-        source[source.index("typedef struct {\n    FIL"):source.index("static FATFS")],
+        source[source.index("typedef struct {\n    FIL"):source.index("static uint32_t g_uart_base")],
         *re.findall(r"^static (?:sp_device_t|sp_cache_entry_t|uint32_t) "
                     r"g_(?:devices\[|cache|fill_|prefetch_|write_(?:sync|data_sync|error)_count).*?;",
                     source, re.M),

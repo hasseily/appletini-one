@@ -3,7 +3,7 @@
 #include "online_update_bundle.h"
 #include "http_service.h"
 #include "../lib/multiboot.h"
-#include "ff.h"
+#include "sd_volume.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/x509.h"
 #include <stdio.h>
@@ -31,7 +31,6 @@ static struct {
     uint8_t copy[UPDATE_COPY_BYTES];
     uint8_t boot[MB_GOLDEN_SIZE];
 } update;
-static FATFS update_fs;
 static const char api_headers[] =
     "User-Agent: Appletini-Updater\r\nAccept: application/vnd.github+json\r\n"
     "X-GitHub-Api-Version: 2022-11-28\r\n";
@@ -410,9 +409,10 @@ static void available(void)
 static int stage_open(void)
 {
     FILINFO info;
+    if (!sd_volume_local()) return ONLINE_UPDATE_E_STORAGE;
     FRESULT result=f_stat(update.final,&info);
     if (result==FR_NOT_ENABLED) {
-        result=f_mount(&update_fs,"0:/",1);
+        result=sd_volume_mount();
         if (result!=FR_OK) return storage_error(result,ONLINE_UPDATE_E_STORAGE);
         result=f_stat(update.final,&info);
     }

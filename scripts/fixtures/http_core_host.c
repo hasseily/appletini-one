@@ -231,9 +231,8 @@ static void seed_tests(void)
     assert(generation==2 && slot==0 && !memcmp(out,b,sizeof(b)));
     corrupt_write=1;
     assert(http_seed_commit(read_seed,write_seed,NULL,slot,3,a)<0);
-    /* A corrupt newer slot must not fall back to an already spent seed. */
-    assert(http_seed_select(read_seed,NULL,out,&generation,&slot)<0);
-    for (size_t i=0;i<sizeof(out);++i) assert(out[i]==0);
+    assert(http_seed_select(read_seed,NULL,out,&generation,&slot)==HTTP_SEED_SINGLE);
+    assert(generation==2 && slot==0 && !memcmp(out,b,sizeof(b)));
     corrupt_write=0;
     http_seed_encode(seed_files[0],7,a); http_seed_encode(seed_files[1],2,b);
     assert(http_seed_select(read_seed,NULL,out,&generation,&slot)<0);

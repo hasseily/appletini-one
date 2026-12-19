@@ -19,6 +19,7 @@ uint8_t ftp_sd_service_active(void) { return 0; }
 int usb_sdd_service_active(void) { return 0; }
 void net_service_reset(void) {}
 uint32_t net_service_json_max_us(void) { return 0; }
+int http_entropy_sample(uint8_t out[HTTP_SEED_BYTES]) { (void)out; return -1; }
 int http_entropy_seed(uint8_t out[HTTP_SEED_BYTES]) { (void)out; return -1; }
 void http_entropy_status(http_entropy_stats_t *out) { memset(out, 0, sizeof(*out)); }
 const char *http_entropy_result_name(int value) { (void)value; return "fixture"; }

@@ -9,7 +9,7 @@
 enum { CFG, SEED_A, SEED_B, PEM, FILES };
 static struct { uint8_t data[256]; size_t length; int exists; } files[FILES];
 static unsigned entropy_calls, creates, writes, syncs, reads, pem_opens, handles;
-static unsigned tests;
+static unsigned tests, short_calls, delta;
 static int entropy_failed, readonly_sd, stat_failed, mount_failed;
 static int create_failed, sync_failed, read_failed, close_failed, short_write, corrupt_read;
 static int create_race;
@@ -87,6 +87,12 @@ int http_entropy_seed(uint8_t out[HTTP_SEED_BYTES])
     for(unsigned i=0;i<HTTP_SEED_BYTES;++i) out[i]=entropy_failed?0:(uint8_t)(i+0x31);
     return entropy_failed?-1:0;
 }
+int http_entropy_sample(uint8_t out[HTTP_SEED_BYTES])
+{
+    ++short_calls;
+    memset(out, entropy_failed ? 0 : 63 + delta, HTTP_SEED_BYTES);
+    return entropy_failed ? -1 : 0;
+}
 void http_entropy_status(http_entropy_stats_t *out)
 {
     memset(out,0,sizeof(*out));out->result=entropy_failed?HTTP_ENTROPY_UNAVAILABLE:HTTP_ENTROPY_OK;
@@ -104,6 +110,7 @@ static void service_reset(void)
 static void case_reset(void)
 {
     service_reset();memset(files,0,sizeof(files));
+    short_calls=delta=0;
     entropy_calls=creates=writes=syncs=reads=pem_opens=handles=0;
     entropy_failed=readonly_sd=stat_failed=mount_failed=create_race=0;
     seed_stat_failed=-1;
@@ -144,7 +151,7 @@ int main(void)
 
     case_reset();existing_pair();uint8_t saved[HTTP_SEED_RECORD];memcpy(saved,files[SEED_A].data,sizeof(saved));
     assert(!http_service_boot_prepare());
-    assert(!entropy_calls && !creates && writes==1 && g_http.status.seed_generation==6);
+    assert(!entropy_calls && short_calls==1 && !creates && writes==1 && g_http.status.seed_generation==6);
     assert(!memcmp(saved,files[SEED_A].data,sizeof(saved)));++tests;
 
     case_reset();existing_pair();files[CFG].exists=1;files[CFG].length=8;
@@ -157,18 +164,29 @@ int main(void)
     assert(!memcmp(saved,files[SEED_B].data,sizeof(saved)));
 
     case_reset();existing_pair();files[SEED_B].exists=0;
-    boot_failure(HTTP_E_SEED);assert(!entropy_calls&&!creates&&!writes);
-    case_reset();existing_pair();files[SEED_A].exists=0;
-    boot_failure(HTTP_E_SEED);assert(!entropy_calls&&!creates&&!writes);
+    entropy_failed=1;
+    boot_failure(HTTP_E_SEED);assert(short_calls==1&&!writes);
+    case_reset();existing_pair();files[SEED_B].length--;
+    assert(!http_service_boot_prepare() && short_calls==1 && writes==1);
+    assert(g_http.status.seed_generation==6 && files[SEED_B].length==HTTP_SEED_RECORD);
+    memcpy(saved,files[SEED_B].data,sizeof(saved));
+    case_reset();existing_pair();delta=1;
+    assert(!http_service_boot_prepare() && memcmp(saved,files[SEED_B].data,sizeof(saved)));
+    case_reset();existing_pair();entropy_failed=1;
+    assert(!http_service_boot_prepare() && !request_config() && short_calls==1);
     case_reset();existing_pair();files[SEED_A].data[20]^=1;
-    boot_failure(HTTP_E_SEED);assert(!entropy_calls&&!creates&&!writes);
+    assert(!http_service_boot_prepare() && writes==1 && g_http.status.seed_generation==6);
+    case_reset();existing_pair();read_failed=SEED_A;
+    boot_failure(HTTP_E_SEED);assert(!short_calls&&!writes);
+    case_reset();existing_pair();files[SEED_B].exists=0;corrupt_read=SEED_B;
+    boot_failure(HTTP_E_SEED);assert(writes==1);
     case_reset();readonly_sd=1;
     boot_failure(HTTP_E_SEED);assert(entropy_calls==1&&!creates&&!writes);
     case_reset();entropy_failed=1;
     boot_failure(HTTP_E_SEED);assert(entropy_calls==1&&!creates&&!writes);
     case_reset();create_failed=SEED_B;
     boot_failure(HTTP_E_SEED);assert(entropy_calls==1&&creates==1&&files[SEED_A].exists&&!files[SEED_B].exists);
-    create_failed=-1;service_reset();boot_failure(HTTP_E_SEED);assert(entropy_calls==1);
+    create_failed=-1;service_reset();assert(!http_service_boot_prepare() && short_calls==1);
     case_reset();sync_failed=SEED_A;
     boot_failure(HTTP_E_SEED);assert(creates==1&&syncs==1);
     case_reset();short_write=SEED_A;

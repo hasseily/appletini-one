@@ -199,18 +199,23 @@ static int file_write_mode(const char *path, const uint8_t *data, size_t length,
 static int file_write(const char *path, const uint8_t *data, size_t length)
 { return file_write_mode(path, data, length, FA_CREATE_ALWAYS); }
 static int seed_read(void *ctx, unsigned slot, uint8_t *out, size_t length)
-{ (void)ctx; return file_read(seed_paths[slot], out, length); }
+{
+    (void)ctx;
+    FILINFO info;
+    FRESULT fr = f_stat(seed_paths[slot], &info);
+    if (fr == FR_NO_FILE || (fr == FR_OK && info.fsize != length)) return 1;
+    if (fr != FR_OK) return -1;
+    return file_read(seed_paths[slot], out, length);
+}
 static int seed_write(void *ctx, unsigned slot, const uint8_t *data, size_t length)
 { (void)ctx; return file_write(seed_paths[slot], data, length); }
 static int seed_create(void *ctx, unsigned slot, const uint8_t *data, size_t length)
 { (void)ctx; return file_write_mode(seed_paths[slot], data, length, FA_CREATE_NEW); }
 
-static int seed_prepare(void)
+static int seed_prepare(uint64_t *generation, unsigned *slot, uint8_t *sample)
 {
     FILINFO info;
     FRESULT a, b;
-    uint64_t generation;
-    unsigned slot;
     if (ensure_fs()) return HTTP_E_SEED;
     a = f_stat(seed_paths[0], &info);
     b = f_stat(seed_paths[1], &info);
@@ -220,16 +225,19 @@ static int seed_prepare(void)
         int result = http_entropy_seed(g_http.entropy);
         if (!result) result = http_seed_commit(seed_read, seed_create, NULL, 0, 1, g_http.entropy);
         if (!result) result = http_seed_commit(seed_read, seed_create, NULL, 1, 1, g_http.entropy);
-        mbedtls_platform_zeroize(g_http.entropy, sizeof(g_http.entropy));
         if (result) return HTTP_E_SEED;
         seed_autoprovisioned = 1;
-    } else if (a != FR_OK || b != FR_OK) {
-        return HTTP_E_SEED;
+        *generation = 1;
+        *slot = 1;
+        return 0;
     }
-    /* Validate the complete pair before crypto_init advances persisted state. */
-    int result = http_seed_select(seed_read, NULL, g_http.entropy, &generation, &slot);
-    mbedtls_platform_zeroize(g_http.entropy, sizeof(g_http.entropy));
-    return result ? HTTP_E_SEED : 0;
+    if ((a != FR_OK && a != FR_NO_FILE) || (b != FR_OK && b != FR_NO_FILE))
+        return HTTP_E_SEED;
+
+    int selected = http_seed_select(seed_read, NULL, g_http.entropy, generation, slot);
+    if (selected < 0) return HTTP_E_SEED;
+    if (http_entropy_sample(sample) && selected == HTTP_SEED_SINGLE) return HTTP_E_SEED;
+    return 0;
 }
 static int entropy(void *ctx, unsigned char *out, size_t length)
 {
@@ -307,12 +315,18 @@ static int crypto_init(void)
     mbedtls_ssl_config_init(&g_http.config);
     mbedtls_x509_crt_init(&g_http.ca);
     mbedtls_ctr_drbg_init(&g_http.drbg);
-    if (seed_prepare()) return HTTP_E_SEED;
-    if (http_seed_select(seed_read, NULL, g_http.entropy, &generation, &slot)) return HTTP_E_SEED;
-    g_http.entropy_used = 0;
-    mbedtls_ctr_drbg_set_entropy_len(&g_http.drbg, HTTP_SEED_BYTES);
-    result = mbedtls_ctr_drbg_seed(&g_http.drbg, entropy, NULL,
-                                (const uint8_t *)"Appletini HTTP service v1", 24);
+    static const char label[] = "Appletini HTTP service v1";
+    uint8_t personal[sizeof(label) - 1U + HTTP_ENTROPY_BYTES + sizeof(uint64_t)] = {0};
+    memcpy(personal, label, sizeof(label) - 1U);
+    result = seed_prepare(&generation, &slot, personal + sizeof(label) - 1U);
+    if (!result) {
+        uint64_t now = microseconds();
+        memcpy(personal + sizeof(personal) - sizeof(now), &now, sizeof(now));
+        g_http.entropy_used = 0;
+        mbedtls_ctr_drbg_set_entropy_len(&g_http.drbg, HTTP_SEED_BYTES);
+        result = mbedtls_ctr_drbg_seed(&g_http.drbg, entropy, NULL, personal, sizeof(personal));
+    }
+    mbedtls_platform_zeroize(personal, sizeof(personal));
     if (!result) mbedtls_ctr_drbg_set_reseed_interval(&g_http.drbg, INT_MAX);
     if (!result) result = mbedtls_ctr_drbg_random(&g_http.drbg, next, sizeof(next));
     /* No socket is opened and no random output is exposed before this commits. */

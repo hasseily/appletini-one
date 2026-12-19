@@ -24,11 +24,12 @@ typedef struct {
     int result;
 } http_entropy_stats_t;
 
-/* Experimental first-use collector, once per boot, foreground CPU0 only.
+/* Experimental collector, once per boot, foreground CPU0 only.
  * SHA-256 conditions physical samples; these checks do not establish an
  * entropy rate or certify the XADC as a cryptographic random source.
  * The caller persists/rotates a seed before network use. Failure zeros out. */
 int http_entropy_seed(uint8_t out[HTTP_ENTROPY_BYTES]);
+int http_entropy_sample(uint8_t out[HTTP_ENTROPY_BYTES]);
 void http_entropy_status(http_entropy_stats_t *out);
 const char *http_entropy_result_name(int result);
 

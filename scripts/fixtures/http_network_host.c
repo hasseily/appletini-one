@@ -13,6 +13,7 @@ static uint32_t slot_mask;
 uint64_t host_time;
 #ifndef HTTP_HOST_FAKE_SD
 /* Network-state cases must never need first-use entropy or touch storage. */
+int http_entropy_sample(uint8_t out[HTTP_SEED_BYTES]) { (void)out; return -1; }
 int http_entropy_seed(uint8_t out[HTTP_SEED_BYTES]) { (void)out; return -1; }
 void http_entropy_status(http_entropy_stats_t *out)
 { memset(out,0,sizeof(*out));out->result=HTTP_ENTROPY_UNAVAILABLE; }

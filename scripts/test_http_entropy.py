@@ -48,7 +48,7 @@ def main():
             '-o', str(executable)]
     subprocess.run(args, cwd=ROOT, env=env, check=True)
     results = {}
-    for case in ('varied', 'varied-padding', 'different', 'two-codes', 'stuck',
+    for case in ('short', 'short-flat', 'varied', 'varied-padding', 'different', 'two-codes', 'stuck',
                  'padding', 'cycle', 'cycle16', 'biased', 'upper-only', 'timeout',
                  'wall-timeout', 'frozen-time', 'unavailable', 'restore'):
         result = subprocess.run([str(executable), case], cwd=ROOT, env=env,
@@ -57,7 +57,7 @@ def main():
         print(result.stdout.split(' seed=')[0])
     assert results['varied'] == results['varied-padding'] == expected_seed()
     assert results['varied'] != results['different']
-    print('PASS XADC conditioner: 15 cases, real SHA-256, padding ignored, once-per-boot')
+    print('PASS XADC conditioner: 17 cases, real SHA-256, padding ignored, once-per-boot')
     mmio_executable = out/'http_entropy_mmio_host.exe'
     mmio_args = [a for a in args if a != '-DHTTP_ENTROPY_TEST=1']
     mmio_args[mmio_args.index(str(ROOT/'scripts/fixtures/http_entropy_host.c'))] = str(

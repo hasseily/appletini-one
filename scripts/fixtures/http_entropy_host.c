@@ -29,7 +29,7 @@ int http_entropy_test_sample(uint16_t *raw)
     if (!strcmp(test,"stuck") || !strcmp(test,"padding")) code = 2048U;
     if (!strcmp(test,"cycle")) code = 2048U + at % 4U;
     if (!strcmp(test,"cycle16")) code = 2048U + at % 16U;
-    if (!strcmp(test,"biased")) code = 2048U + (at % 64U == 0U);
+    if (!strcmp(test,"biased") || !strcmp(test,"short-flat")) code = 2048U + (at % 64U == 0U);
     if (!strcmp(test,"upper-only")) code = 2048U + (random_state & 3U)*16U;
     *raw = (uint16_t)(code << 4);
     if (!strcmp(test,"padding") || !strcmp(test,"varied-padding")) *raw |= (uint16_t)(at & 15U);
@@ -46,10 +46,14 @@ int main(int argc, char **argv)
     assert(before.result == HTTP_ENTROPY_NOT_RUN && before.samples == 0U);
     if (!strcmp(test,"different")) random_state ^= 0x9B27AD41U;
     uint8_t out[HTTP_ENTROPY_BYTES]; memset(out,0xA5,sizeof(out));
-    int result = http_entropy_seed(out);
+    int quick = !strncmp(test, "short", 5);
+    int result = quick ? http_entropy_sample(out) : http_entropy_seed(out);
     http_entropy_status(&stats);
     assert(begins == 1U && ends == 1U && stats.result == result);
-    if (!strcmp(test,"varied") || !strcmp(test,"varied-padding") ||
+    if (quick) {
+        assert(stats.samples == 64 && stats.elapsed_us < 10000);
+        assert(result == (!strcmp(test, "short-flat") ? HTTP_ENTROPY_PROPORTION : 0));
+    } else if (!strcmp(test,"varied") || !strcmp(test,"varied-padding") ||
         !strcmp(test,"different") || !strcmp(test,"two-codes")) {
         assert(result == 0 && stats.samples == HTTP_ENTROPY_SAMPLES);
         assert(stats.changes >= HTTP_ENTROPY_SAMPLES/8U && stats.min_raw < stats.max_raw);

@@ -32,6 +32,7 @@
 #define DISK2_REG_D1_INFO    0x10U
 #define DISK2_REG_D2_INFO    0x18U
 #define DISK2_REG_WOZ_ALIAS_RANGE 0x20U
+#define DISK2_REG_WRITE_SNAPSHOT 0x21U
 
 #define DISK2_STANDARD_TRACKS 35U
 #define DISK2_STANDARD_MAX_TRACKS 40U
@@ -86,6 +87,9 @@
 #define DISK2_TRACK_INFO_LOADED_QTRACK_SHIFT 24U
 #define DISK2_WRITE_INFO_DIRTY_BIT 0x00000001U
 #define DISK2_WRITE_INFO_BUSY_BIT  0x00000002U
+#define DISK2_WRITE_INFO_DDR_ERROR 0x04U
+#define DISK2_WRITE_INFO_HANDOFF 0x08U
+#define DISK2_WRITE_INFO_DISCARD 0x10U
 #define DISK2_WRITE_INFO_QTRACK_SHIFT 8U
 #define DISK2_WRITE_INFO_DRIVE_SHIFT 16U
 
@@ -203,7 +207,7 @@ static uint8_t write_info_qtrack(uint32_t write_info)
 
 static uint8_t write_info_has_pending(uint32_t write_info)
 {
-    return ((write_info & (DISK2_WRITE_INFO_DIRTY_BIT |
+    return ((write_info & (DISK2_WRITE_INFO_DIRTY_BIT | DISK2_WRITE_INFO_DDR_ERROR |
                            DISK2_WRITE_INFO_BUSY_BIT)) != 0U) ? 1U : 0U;
 }
 
@@ -2549,6 +2553,9 @@ static int load_track(uint8_t drive, uint8_t qtrack)
             return DISK2_LOAD_STALE_REQUEST;
         }
         disk2_reg_write(DISK2_REG_TRACK_INFO, 0U);
+        if (write_info_has_pending(disk2_reg_read(DISK2_REG_WRITE_INFO))) {
+            return DISK2_LOAD_STALE_REQUEST;
+        }
         disk2_reg_write(DISK2_REG_TRACK_LENGTH, 0U);
         disk2_reg_write(DISK2_REG_TRACK_BIT_COUNT, 0U);
         commit_word = DISK2_TRACK_INFO_LOADED_BIT |
@@ -2585,6 +2592,9 @@ static int load_track(uint8_t drive, uint8_t qtrack)
        PL keeps independent rotation registers for both drives even though
        only one track image occupies DDR at a time. */
     disk2_reg_write(DISK2_REG_TRACK_INFO, 0U);
+    if (write_info_has_pending(disk2_reg_read(DISK2_REG_WRITE_INFO))) {
+        return DISK2_LOAD_STALE_REQUEST;
+    }
     if (info->format == DISK2_IMAGE_WOZ) {
         uint32_t old_bit_offset = disk2_reg_read(DISK2_REG_TRACK_BIT_OFFSET);
 
@@ -2892,9 +2902,9 @@ static int flush_dirty_track(uint8_t drive, uint8_t qtrack)
     track = qtrack_to_track(qtrack, info->track_count);
     if (info->format != DISK2_IMAGE_WOZ &&
         track == DISK2_NO_PHYSICAL_TRACK) {
-        /* There is no backing track beyond the end of a standard image. */
-        return 0;
+        return -1;
     }
+
     bit_count = disk2_reg_read(DISK2_REG_TRACK_BIT_COUNT);
 
     /* Snapshot stream_write_count before copying the DDR staging region.
@@ -2903,16 +2913,23 @@ static int flush_dirty_track(uint8_t drive, uint8_t qtrack)
        are already stale. Aborting leaves dirty=1 set so the next poll
        cycle will retry with current staging contents instead of writing
        a stale snapshot to disk. */
-    snap_write_count = disk2_reg_read(DISK2_REG_WRITE_COUNT);
+    const uint32_t before = disk2_reg_read(DISK2_REG_WRITE_INFO);
+    if ((before & (DISK2_WRITE_INFO_DDR_ERROR | DISK2_WRITE_INFO_BUSY_BIT)) ||
+        !(before & DISK2_WRITE_INFO_DIRTY_BIT) ||
+        write_info_drive(before) != drive || write_info_qtrack(before) != qtrack) return -1;
+    snap_write_count = disk2_reg_read(DISK2_REG_WRITE_SNAPSHOT);
     if (read_loaded_track_ddr(g_track_buf, length) != 0) {
         return -1;
     }
     post_write_info = disk2_reg_read(DISK2_REG_WRITE_INFO);
-    post_write_count = disk2_reg_read(DISK2_REG_WRITE_COUNT);
-    if ((post_write_info & DISK2_WRITE_INFO_BUSY_BIT) != 0U ||
+    post_write_count = disk2_reg_read(DISK2_REG_WRITE_SNAPSHOT);
+    if ((post_write_info & (DISK2_WRITE_INFO_DDR_ERROR | DISK2_WRITE_INFO_BUSY_BIT)) ||
+        !(post_write_info & DISK2_WRITE_INFO_DIRTY_BIT) ||
+        write_info_drive(post_write_info) != drive || write_info_qtrack(post_write_info) != qtrack ||
         post_write_count != snap_write_count) {
         return -1;
     }
+    disk2_reg_write(DISK2_REG_WRITE_SNAPSHOT, snap_write_count);
     if (info->format == DISK2_IMAGE_WOZ && g_woz_write_enable[drive] != 0U) {
         write_crc = buffer_crc32(g_track_buf, length);
         verify_rc = read_woz_qtrack_as_stream(drive, qtrack, g_scan_buf,
@@ -3002,6 +3019,7 @@ static int flush_drive_before_media_change(uint8_t drive)
         uint8_t dirty_qtrack;
         int rc;
 
+        if (write_info & DISK2_WRITE_INFO_DDR_ERROR) return -4;
         if ((write_info & DISK2_WRITE_INFO_BUSY_BIT) != 0U) {
             continue;
         }
@@ -3063,6 +3081,7 @@ int disk2_service_flush_dirty_now(void)
     uint8_t qtrack;
     int rc;
 
+    if (write_info & DISK2_WRITE_INFO_DDR_ERROR) return -4;
     if ((write_info & DISK2_WRITE_INFO_DIRTY_BIT) == 0U) {
         return 0;
     }
@@ -3081,7 +3100,7 @@ int disk2_service_flush_dirty_now(void)
         return rc;
     }
     ack_dirty_track(drive, qtrack);
-    return 0;
+    return write_info_has_pending(disk2_reg_read(DISK2_REG_WRITE_INFO)) ? -4 : 0;
 }
 
 void disk2_service_poll(void)
@@ -3093,6 +3112,7 @@ void disk2_service_poll(void)
     uint8_t qtrack = requested_qtrack(track_info);
     int rc;
 
+    if (write_info & DISK2_WRITE_INFO_DDR_ERROR) return;
     if ((write_info & DISK2_WRITE_INFO_DIRTY_BIT) != 0U) {
         uint8_t dirty_drive =
             (uint8_t)((write_info >> DISK2_WRITE_INFO_DRIVE_SHIFT) & 0x01U);
@@ -3131,6 +3151,7 @@ void disk2_service_poll(void)
         }
         g_flush_fail_count = 0U;
         ack_dirty_track(dirty_drive, dirty_qtrack);
+        if (write_info_has_pending(disk2_reg_read(DISK2_REG_WRITE_INFO))) return;
     }
 
     /* A pending dirty track is still flushed above when Slot 6 is disabled.
@@ -3301,6 +3322,7 @@ int disk2_service_set_woz_write_enable(uint8_t drive, uint8_t enable)
                 return -5;
             }
             ack_dirty_track(dirty_drive, dirty_qtrack);
+            if (write_info_has_pending(disk2_reg_read(DISK2_REG_WRITE_INFO))) return -4;
         }
         g_woz_write_enable[drive] = 0U;
         g_disk2_info[drive].read_only = 1U;
@@ -3310,14 +3332,6 @@ int disk2_service_set_woz_write_enable(uint8_t drive, uint8_t enable)
 
     if (g_woz_image_write_protected[drive] != 0U) {
         return -3;
-    }
-    if ((write_info & DISK2_WRITE_INFO_DIRTY_BIT) != 0U &&
-        dirty_drive == drive &&
-        g_woz_write_enable[drive] == 0U &&
-        g_disk2_info[drive].read_only != 0U &&
-        (write_info & DISK2_WRITE_INFO_BUSY_BIT) == 0U) {
-        ack_dirty_track(dirty_drive, dirty_qtrack);
-        write_info = 0U;
     }
     if ((write_info & DISK2_WRITE_INFO_DIRTY_BIT) != 0U) {
         return -4;

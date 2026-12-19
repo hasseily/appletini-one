@@ -83,6 +83,7 @@ module disk2_card (
     localparam logic [7:0] D2_REG_D2_BASE      = 8'h1B;
     localparam logic [7:0] D2_REG_D2_LENGTH    = 8'h1C;
     localparam logic [7:0] D2_REG_WOZ_ALIAS_RANGE = 8'h20;
+    localparam logic [7:0] D2_REG_WRITE_SNAPSHOT = 8'h21;
 
     localparam logic [31:0] D2_PSRAM_BASE_RESET = 32'h0070_0000;
     localparam logic [27:0] SPIN_DOWN_TICKS = 28'd133_000_000;
@@ -222,6 +223,7 @@ module disk2_card (
     logic        write_dirty_drive_q;
     logic [7:0]  write_dirty_qtrack_q;
     logic [31:0] stream_write_count_q;
+    logic [31:0] write_generation_q, write_snapshot_q;
     logic [31:0] as_client_rdata_q;
     logic [3:0]  sound_event_q;
     logic [7:0]  sound_seek_start_qtrack_q;
@@ -1037,6 +1039,8 @@ module disk2_card (
             write_dirty_q <= 1'b0;
             write_outstanding_q <= 1'b0;
             write_fault_q <= 1'b0;
+            write_generation_q <= 0;
+            write_snapshot_q <= 0;
             write_dirty_drive_q <= 1'b0;
             write_dirty_qtrack_q <= 8'h00;
             stream_write_count_q <= 32'h0000_0000;
@@ -1101,6 +1105,7 @@ module disk2_card (
             automatic logic write_fifo_pop_v;
             automatic logic write_fifo_push_v;
             automatic logic write_fifo_push_woz_v;
+            automatic logic new_write_v = 1'b0;
 
             stream_line_hit_q <= current_line_hit && current_line_addr == active_line_next;
             stream_line_pos_q <= active_stream_pos;
@@ -1627,6 +1632,7 @@ module disk2_card (
                                 byte_v = byte_v | mask_v;
                             else
                                 byte_v = byte_v & ~mask_v;
+                            new_write_v = 1'b1;
                             woz_write_pending_q <= 1'b1;
                             woz_write_line_q <= line_v;
                             woz_write_byte_q <= byte_v;
@@ -1735,6 +1741,7 @@ module disk2_card (
                 standard_spin_repeat_q <= 1'b0;
                 if (disk_track_write) begin
                     if (!write_fifo_full && !disk_write_pending_q) begin
+                        new_write_v = 1'b1;
                         disk_write_pending_q <= 1'b1;
                         disk_write_line_q <= stream_line_addr_q;
                         disk_write_byte_q <= disk_latch_q;
@@ -1767,13 +1774,17 @@ module disk2_card (
             if (disk_data_load)
                 disk_latch_q <= ab_read.data;
 
+            // Diagnostic counters can be reset independently of write ownership.
+            if (new_write_v)
+                write_generation_q <= write_generation_q + 1'b1;
+
             if (as_client.awvalid) begin
                 case (as_common.awaddr)
                     D2_REG_CONTROL: begin
                         control_q <= globals::apply_wstrb(
                             control_q, as_common.wdata, as_common.wstrb);
                     end
-                    D2_REG_PSRAM_BASE: if (!write_busy && !write_fault_q && !write_dirty_q) begin
+                    D2_REG_PSRAM_BASE: if (!write_busy && !write_fault_q && !write_dirty_q && !new_write_v) begin
                         automatic logic [31:0] base_tmp = globals::apply_wstrb(
                             psram_base_q, as_common.wdata, as_common.wstrb);
                         psram_base_q <= {base_tmp[31:3], 3'b000};
@@ -1806,7 +1817,7 @@ module disk2_card (
                         io_access_count_q <= globals::apply_wstrb(
                             io_access_count_q, as_common.wdata, as_common.wstrb);
                     end
-                    D2_REG_TRACK_INFO: if (!write_busy && !write_fault_q && !write_dirty_q) begin
+                    D2_REG_TRACK_INFO: if (!write_busy && !write_fault_q && !write_dirty_q && !new_write_v) begin
                         if (as_common.wstrb[0] && as_common.wdata[0] == 1'b0) begin
                             track_loaded_q <= 1'b0;
                             track_woz_q <= 1'b0;
@@ -1909,7 +1920,7 @@ module disk2_card (
                             woz_cached_ready_q <= 1'b0;
                         end
                     end
-                    D2_REG_TRACK_LENGTH: if (!write_busy && !write_fault_q && !write_dirty_q) begin
+                    D2_REG_TRACK_LENGTH: if (!write_busy && !write_fault_q && !write_dirty_q && !new_write_v) begin
                         automatic logic [31:0] length_tmp = globals::apply_wstrb(
                             {18'h00000, track_length_q}, as_common.wdata, as_common.wstrb);
                         automatic logic [13:0] length_next = length_tmp[13:0];
@@ -1993,7 +2004,7 @@ module disk2_card (
                     D2_REG_TRACK_DATA: begin
                         track_write_index_q <= (track_write_index_q + 13'd4) & TRACK_STREAM_LAST;
                     end
-                    D2_REG_STREAM_POS: if (!write_busy && !write_fault_q && !write_dirty_q) begin
+                    D2_REG_STREAM_POS: if (!write_busy && !write_fault_q && !write_dirty_q && !new_write_v) begin
                         automatic logic [31:0] pos_tmp = globals::apply_wstrb(
                             {19'h00000, selected_stream_pos}, as_common.wdata, as_common.wstrb);
                         automatic logic [12:0] pos_next = pos_tmp[12:0] & TRACK_STREAM_LAST;
@@ -2033,12 +2044,23 @@ module disk2_card (
                             woz_write_pending_q <= 1'b0;
                             track_loaded_q <= 1'b0;
                             prefetch_valid_q <= '0;
-                        end else if (as_common.wstrb[0] && as_common.wdata[0] &&
-                            !write_busy && !write_fault_q &&
+                        end else if (&as_common.wstrb[2:0] &&
+                            (as_common.wdata[0] ^ as_common.wdata[3]) &&
+                            write_dirty_q && !write_busy && !write_fault_q && !new_write_v &&
+                            write_snapshot_q == write_generation_q &&
                             as_common.wdata[16] == write_dirty_drive_q &&
                             as_common.wdata[15:8] == write_dirty_qtrack_q) begin
                             write_dirty_q <= 1'b0;
+                            if (as_common.wdata[3]) begin
+                                // The PS holds a complete snapshot for retry.
+                                track_loaded_q <= 1'b0;
+                                prefetch_valid_q <= '0;
+                            end
                         end
+                    end
+                    D2_REG_WRITE_SNAPSHOT: begin
+                        if (&as_common.wstrb)
+                            write_snapshot_q <= as_common.wdata;
                     end
                     D2_REG_WRITE_COUNT: begin
                         stream_write_count_q <= globals::apply_wstrb(
@@ -2164,6 +2186,7 @@ module disk2_card (
                         write_dirty_q
                     };
                 end
+                D2_REG_WRITE_SNAPSHOT: as_client_rdata_q <= write_generation_q;
                 D2_REG_WRITE_COUNT:  as_client_rdata_q <= stream_write_count_q;
                 D2_REG_D1_INFO:    as_client_rdata_q <= drive_info_q[0];
                 D2_REG_D1_SIZE:    as_client_rdata_q <= drive_size_q[0];

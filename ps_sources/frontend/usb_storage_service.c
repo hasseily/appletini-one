@@ -188,6 +188,11 @@ typedef struct {
 static UsbStorageReq StorageReqQueue[USB_STORAGE_REQ_QUEUE_DEPTH];
 static volatile u32 StorageReqHead = 0;
 static volatile u32 StorageReqTail = 0;
+static volatile u32 StorageGeneration;
+static volatile u32 ClassGeneration;
+static volatile int StorageDispatch;
+static volatile int ResetRequired;
+static volatile int OutHalted;
 static int UsbStorageStarted = 0;
 static int UsbConnected = 0;
 static int UsbDrainFailed;
@@ -568,7 +573,8 @@ void usb_storage_service_poll(void)
 
 	if (NeedEp0Prime) {
 		int Status;
-
+		u32 cpsr = mfcpsr();
+		Xil_ExceptionDisableMask(XIL_EXCEPTION_IRQ);
 		if (NeedEndpointReset != 0) {
 			UsbResetEnumerationState(&UsbInstance);
 			NeedEndpointReset = 0;
@@ -579,6 +585,7 @@ void usb_storage_service_poll(void)
 		UsbNoteEpPrime(0, XUSBPS_EP_DIRECTION_OUT, Status);
 		NeedEp0Prime = 0;
 		StorageStats.need_ep0_prime = 0U;
+		if (!(cpsr & XIL_EXCEPTION_IRQ)) Xil_ExceptionEnableMask(XIL_EXCEPTION_IRQ);
 	}
 }
 
@@ -917,22 +924,40 @@ static int UsbQueueStorageReq(const u8 *BufferPtr, u32 BufferLen)
 	return XST_SUCCESS;
 }
 
+int usb_storage_command_current(void)
+{
+	return ClassGeneration == StorageGeneration && !ResetRequired && !UsbLocallyDetached;
+}
+
 static int UsbProcessQueuedStorageReq(XUsbPs *UsbInstancePtr)
 {
-	u32 Head = StorageReqHead;
-	UsbStorageReq *Req;
-
-	if (Head == StorageReqTail) {
+	UsbStorageReq packet;
+	u32 cpsr = mfcpsr();
+	Xil_ExceptionDisableMask(XIL_EXCEPTION_IRQ);
+	if (StorageDispatch) {
+		if (!(cpsr & XIL_EXCEPTION_IRQ)) Xil_ExceptionEnableMask(XIL_EXCEPTION_IRQ);
 		return 0;
 	}
+	if (ClassGeneration != StorageGeneration) {
+		XUsbPs_StorageReset();
+		ClassGeneration = StorageGeneration;
+	}
+	int ready = !UsbStorageQueueEmpty() && !OutHalted;
+	if (ready) {
+		const UsbStorageReq *req = &StorageReqQueue[StorageReqHead];
+		packet.BufferLen = req->BufferLen;
+		memcpy(packet.Data, req->Data, packet.BufferLen);
+		StorageReqHead = (StorageReqHead + 1U) % USB_STORAGE_REQ_QUEUE_DEPTH;
+		StorageStats.last_queue_depth = UsbStorageQueueDepth(StorageReqHead, StorageReqTail);
+		StorageDispatch = 1;
+	}
+	if (!(cpsr & XIL_EXCEPTION_IRQ)) Xil_ExceptionEnableMask(XIL_EXCEPTION_IRQ);
+	if (!ready) return 0;
 
-	Req = &StorageReqQueue[Head];
-	XUsbPs_HandleStorageReq(UsbInstancePtr, 1, Req->Data, Req->BufferLen);
-	StorageReqHead = (Head + 1U) % USB_STORAGE_REQ_QUEUE_DEPTH;
+	XUsbPs_HandleStorageReq(UsbInstancePtr, 1, packet.Data, packet.BufferLen);
 	StorageStats.processed_packets++;
-	StorageStats.processed_bytes += Req->BufferLen;
-	StorageStats.last_queue_depth =
-		UsbStorageQueueDepth(StorageReqHead, StorageReqTail);
+	StorageStats.processed_bytes += packet.BufferLen;
+	StorageDispatch = 0;
 	return 1;
 }
 
@@ -945,8 +970,51 @@ static void UsbResetStorageQueue(void)
 
 static void UsbResetLocalStorageState(void)
 {
+	/* The poll loop owns partial commands until it observes this change.
+	 * Free every receive slot now, including during a blocking SD read. */
+	StorageGeneration++;
 	UsbResetStorageQueue();
-	XUsbPs_StorageReset();
+	ResetRequired = 0;
+	OutHalted = 0;
+}
+
+void usb_storage_halt_out(int invalid_wrapper)
+{
+	UsbResetStorageQueue();
+	OutHalted = 1;
+	if (invalid_wrapper) ResetRequired = 1;
+	XUsbPs_EpStall(&UsbInstance, 1, XUSBPS_EP_DIRECTION_OUT);
+	if (ResetRequired) XUsbPs_EpStall(&UsbInstance, 1, XUSBPS_EP_DIRECTION_IN);
+}
+
+int usb_storage_clear_halt_allowed(u8 address)
+{
+	if (ResetRequired) return 0;
+	if (address == 1U) OutHalted = 0;
+	return 1;
+}
+
+int usb_storage_mass_reset(void)
+{
+	const u32 both = (1U << 1) | (1U << 17);
+	u32 base = UsbInstance.Config.BaseAddress;
+	/* Discard stale completions before the driver reads EPCOMPL after
+	 * this SETUP. Rebuild the rings without touching either halt bit. */
+	XUsbPs_WriteReg(base, XUSBPS_EPFLUSH_OFFSET, both);
+	for (unsigned i = 0; i < 10000U; ++i) {
+		if (!(XUsbPs_ReadReg(base, XUSBPS_EPFLUSH_OFFSET) & both)) {
+			XUsbPs_WriteReg(base, XUSBPS_EPCOMPL_OFFSET, both);
+			if (XUsbPs_ReconfigureEp(&UsbInstance, &UsbInstance.DeviceConfig,
+						 1, XUSBPS_EP_DIRECTION_IN, 0) != XST_SUCCESS ||
+			    XUsbPs_ReconfigureEp(&UsbInstance, &UsbInstance.DeviceConfig,
+						 1, XUSBPS_EP_DIRECTION_OUT, 0) != XST_SUCCESS ||
+			    XUsbPs_EpPrime(&UsbInstance, 1, XUSBPS_EP_DIRECTION_OUT) != XST_SUCCESS) break;
+			UsbResetLocalStorageState();
+			return XST_SUCCESS;
+		}
+	}
+	usb_storage_halt_out(1);
+	return XST_FAILURE;
 }
 
 static void UsbResetEnumerationState(XUsbPs *UsbInstancePtr)
@@ -958,7 +1026,6 @@ static void UsbResetEnumerationState(XUsbPs *UsbInstancePtr)
 		return;
 	}
 
-	UsbResetLocalStorageState();
 	UsbLocalPtr = (XUsbPs_Local *)UsbInstancePtr->UserDataPtr;
 	if (UsbLocalPtr != NULL) {
 		UsbLocalPtr->CurrentConfig = 0U;
@@ -1044,6 +1111,7 @@ static void UsbHandlePortChangeIrq(void)
 		return;
 	}
 
+	XUsbPs_WriteReg(UsbInstance.Config.BaseAddress, XUSBPS_EPCOMPL_OFFSET, 0x00020002U);
 	PortSc = XUsbPs_ReadReg(UsbInstance.Config.BaseAddress,
 				XUSBPS_PORTSCR1_OFFSET);
 	CablePresent = ((PortSc & XUSBPS_PORTSCR_CCS_MASK) != 0U) ? 1U : 0U;
@@ -1165,7 +1233,14 @@ static void XUsbPs_Ep0EventHandler(void *CallBackRef, u8 EpNum,
 			StorageStats.ep0_setup_events++;
 			Status = XUsbPs_EpGetSetupData(InstancePtr, EpNum, &SetupData);
 			if (XST_SUCCESS == Status) {
-				usb_storage_debug_note_setup(&SetupData);
+				/* SETUP can precede the first poll after bus reset. Do not
+			 * undo a new address or flush its first command later. */
+			if (NeedEndpointReset) {
+				UsbResetEnumerationState(InstancePtr);
+				NeedEndpointReset = NeedEp0Prime = 0;
+				StorageStats.need_ep0_prime = 0;
+			}
+			usb_storage_debug_note_setup(&SetupData);
 				/* Handle the setup packet. */
 				(int) XUsbPs_Ch9HandleSetupPacket(InstancePtr,
 								  &SetupData);
@@ -1251,20 +1326,22 @@ static void XUsbPs_Ep1EventHandler(void *CallBackRef, u8 EpNum,
 							  InavalidateLen);
 				(void)EpNum;
 				UsbNoteStorageOut(BufferLen);
-				if (UsbStorageQueueEmpty() &&
+				if (OutHalted || UsbLocallyDetached) {
+					XUsbPs_EpBufferRelease(Handle);
+					break;
+				}
+				if (!StorageDispatch && usb_storage_command_current() &&
+				    UsbStorageQueueEmpty() &&
 				    XUsbPs_StorageTryFastRx(InstancePtr,
 							    BufferPtr,
 							    BufferLen)) {
 					StorageStats.fast_packets++;
 					StorageStats.fast_bytes += BufferLen;
 				} else {
-					(void)UsbQueueStorageReq(BufferPtr,
-								 BufferLen);
+					if (UsbQueueStorageReq(BufferPtr, BufferLen) != XST_SUCCESS) {
+						usb_storage_halt_out(1);
+					}
 				}
-				/* Release the dTD immediately. The OUT dTDs are
-				 * a circular all-active ring; holding any of
-				 * them stops HW once it wraps around to the
-				 * held one, silently stalling the endpoint. */
 				XUsbPs_EpBufferRelease(Handle);
 			} else {
 				StorageStats.ep1_rx_failures++;

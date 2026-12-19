@@ -18,6 +18,20 @@ def main():
                 "WritePipeHasFreeSlot", "WritePipeAllocSlot", "WritePipeCommitActive")
     (out / "write.inc").write_text(slot + state + "static usb_write_pipe_slot_t WritePipe[2];\n"
                                    + "\n".join(function(bot, name) for name in handlers))
+    service = (front / "usb_storage_service.c").read_text()
+    header = (front / "xusbps_class_storage.h").read_text()
+    hooks = ("UsbQueueStorageReq", "UsbResetStorageQueue", "UsbResetLocalStorageState",
+             "usb_storage_command_current", "usb_storage_halt_out", "usb_storage_mass_reset",
+             "usb_storage_clear_halt_allowed", "UsbProcessQueuedStorageReq")
+    (out / "transport.inc").write_text(
+        header[header.index("#define USB_RBC_FORMAT"):header.index("} usb_storage_class_stats_t;")]
+        + "} usb_storage_class_stats_t;\n"
+        + header[header.index("typedef struct {\n\tu32 dCBWSignature"):header.index("USB_CBW;\n#endif") + 15]
+        + "\n" + service[service.index("#define USB_STORAGE_REQ_QUEUE_DEPTH"):service.index("static int UsbStorageStarted")]
+        + service[service.index("static u32 UsbStorageQueueDepth(u32 Head, u32 Tail)\n{"):
+                  service.index("static void UsbNoteStorageOut(u32 BufferLen)\n{")]
+        + "\n".join(function(service, name) for name in hooks)
+        + "\n" + function(bot, "StorageValidCommand") + "\n" + function(bot, "StorageEp1Send"))
     menu = (front / "config_menu.c").read_text()
     (out / "recovery.inc").write_text("\n".join(function(menu, name) for name in (
         "config_menu_finish_sd_save", "config_menu_close_usb0_sd_remote",

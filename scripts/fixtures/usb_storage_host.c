@@ -56,12 +56,67 @@ static int disk_write(int d, const u8 *data, u32 block, u32 count)
 enum { USB_WRITE_PIPE_DEPTH = 2, USB_WRITE_PIPE_INVALID = 2, USB_EP_STATE_COMMAND = 0 };
 static int writeBlock, writeBlockCount, writeBlockFill, rxBytesLeft, phase, writeFailed;
 static int writeCommandTick, writeRxStartTick, cswPending, cswQueued;
-static struct { u32 write_async_failures; } ClassStats;
+static struct { u32 write_async_failures, ep1_in_sends, last_ep1_send_len,
+                    last_ep1_send_status, ep1_in_failures; } ClassStats;
 #define WritePipeIrqSave() 0
 #define WritePipeIrqRestore(x) ((void)(x))
 #define stats_update_pending_slots() ((void)0)
 #define SENSE_CLEAR() ((void)0)
+#include "usb_storage_service.h"
+typedef struct { struct { u32 BaseAddress; } Config; } XUsbPs;
+static XUsbPs UsbInstance;
+static usb_storage_service_stats_t StorageStats;
+static int UsbLocallyDetached, stalls, sends;
+#define XIL_EXCEPTION_IRQ 1
+#define Xil_ExceptionDisableMask(mask) ((void)0)
+#define Xil_ExceptionEnableMask(mask) ((void)0)
+#define XUsbPs_WriteReg(base,offset,n) ((void)(base))
+#define XUsbPs_ReadReg(base,offset) 0U
+#define XUsbPs_ReconfigureEp(...) 0
+#define XUsbPs_EpPrime(...) 0
+#define XUsbPs_EpStall(...) (++stalls)
+#define XUsbPs_EpBufferSend(...) (++sends, 0)
+#define XUsbPs_StorageReset ResetStorageState
+#define CbwRequestedBytes(p) ((p)->dCBWDataTransferLength)
+#define StorageSetSense(...) ((void)0)
+#define SendStatusNoData(...) ((void)0)
+static void ResetStorageState(void);
+static void XUsbPs_HandleStorageReq(XUsbPs *, u8, u8 *, u32);
+#include "transport.inc"
 #include "write.inc"
+
+static void XUsbPs_HandleStorageReq(XUsbPs *usb, u8 ep, u8 *data, u32 len)
+{
+    USB_CBW *cmd = (USB_CBW *)data;
+    if (cmd->dCBWTag == 1) {
+        assert(WritePipeAllocSlot(0) == 0);
+        assert(!usb_storage_mass_reset());
+        assert(usb_storage_clear_halt_allowed(0x81) && usb_storage_clear_halt_allowed(1));
+        USB_CBW next = *cmd;
+        next.dCBWTag++;
+        assert(!UsbQueueStorageReq((u8 *)&next, len));
+        assert(cmd->dCBWTag == 1);
+        WritePipeCommitActive(7, 1, 512);
+        assert(!StorageValidCommand(usb, cmd, 2));
+        assert(StorageEp1Send(usb, data, len) == XST_FAILURE);
+    } else {
+        assert(cmd->dCBWTag == 2 && StorageValidCommand(usb, cmd, len));
+        assert(!StorageEp1Send(usb, data, len));
+    }
+}
+
+static void reset_test(void)
+{
+    USB_CBW cbw = {.dCBWSignature=0x43425355, .dCBWTag=1, .bCBWCBLength=6};
+    assert(!StorageValidCommand(&UsbInstance, &cbw, 1) && stalls == 2);
+    assert(!usb_storage_clear_halt_allowed(0x81));
+    assert(!usb_storage_mass_reset());
+    assert(usb_storage_clear_halt_allowed(0x81) && usb_storage_clear_halt_allowed(1));
+    for (int i = 0; i < 527; ++i) assert(!UsbQueueStorageReq((u8 *)&cbw, sizeof cbw));
+    assert(UsbProcessQueuedStorageReq(&UsbInstance));
+    assert(!writePipeQueued && !sends && stalls == 2);
+    assert(UsbProcessQueuedStorageReq(&UsbInstance) && sends == 1 && UsbStorageQueueEmpty());
+}
 
 enum { UI_KEY_LEFT, UI_KEY_RIGHT, UI_KEY_ENTER, UI_KEY_ESC, UI_KEY_BACK, UI_KEY_MENU,
        CONFIG_USB_SD_DISCARD = 2 };
@@ -81,6 +136,7 @@ static int recover(void *ctx, int action)
 
 int main(void)
 {
+    reset_test();
     u8 data[512] = {0};
     assert(usb_storage_begin_share() == 0 && starts == 1);
     assert(usb_storage_block_count() == 64);

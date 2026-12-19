@@ -34,6 +34,7 @@
 #include "xusbps_ch9_storage.h"
 #include "xusbps_ch9.h"
 #include "xusbps_class_storage.h"
+#include "usb_storage_service.h"
 #include "xil_exception.h"
 #include "xil_printf.h"
 #include "xil_cache.h"
@@ -432,6 +433,10 @@ static int StorageEp1Send(XUsbPs *InstancePtr, const u8 *BufferPtr,
 	 * WritePipeIrqRestore only re-enables IRQ if it was enabled on entry,
 	 * so this is safe when invoked from ISR context. */
 	Cpsr = WritePipeIrqSave();
+	if (!usb_storage_command_current()) {
+		WritePipeIrqRestore(Cpsr);
+		return XST_FAILURE;
+	}
 	Status = XUsbPs_EpBufferSend(InstancePtr, 1, (u8 *)BufferPtr,
 				     BufferLen);
 	WritePipeIrqRestore(Cpsr);
@@ -533,7 +538,7 @@ void XUsbPs_StoragePrimeWatchdog(XUsbPs *InstancePtr)
 
 	Cpsr = WritePipeIrqSave();
 	Ep = &InstancePtr->DeviceConfig.Ep[1].In;
-	if (Ep->dTDTail == NULL) {
+	if (!usb_storage_command_current() || Ep->dTDTail == NULL) {
 		WedgeStreak = 0U;
 		FullStreak = 0U;
 		WritePipeIrqRestore(Cpsr);
@@ -678,14 +683,15 @@ static void SendStatus(XUsbPs *InstancePtr, const USB_CBW *CBW,
  * Safe from poll or ISR context; StorageEp1Send masks IRQ internally. */
 void XUsbPs_StorageRetryCsw(XUsbPs *InstancePtr)
 {
-	if ((cswPending == 0U) || (cswQueued != 0U)) {
-		return;
-	}
-	if (StorageEp1Send(InstancePtr, (u8 *)&pendingCSW,
-			   sizeof(pendingCSW)) == XST_SUCCESS) {
+	u32 cpsr = WritePipeIrqSave();
+	if (cswPending && !cswQueued && usb_storage_command_current() &&
+	    !(XUsbPs_ReadReg(InstancePtr->Config.BaseAddress, XUSBPS_EPCR1_OFFSET) &
+	      XUSBPS_EPCR_TXS_MASK) &&
+	    StorageEp1Send(InstancePtr, (u8 *)&pendingCSW, sizeof(pendingCSW)) == XST_SUCCESS) {
 		cswQueued = 1U;
 		ClassStats.csw_retries++;
 	}
+	WritePipeIrqRestore(cpsr);
 }
 
 /* Complete a COMMAND-phase command that moves NO data. BOT 6.7.2: when
@@ -702,6 +708,11 @@ static void SendStatusNoData(XUsbPs *InstancePtr, const USB_CBW *CBW,
 	u32 Requested = CbwRequestedBytes(CBW);
 	int SendResult;
 
+	u32 cpsr = WritePipeIrqSave();
+	if (!usb_storage_command_current()) {
+		WritePipeIrqRestore(cpsr);
+		return;
+	}
 	StatusPtr = BuildStatus(CBW, Requested, Status);
 	ClassStats.csw_sends++;
 	ClassStats.last_status_residue = Requested;
@@ -711,12 +722,12 @@ static void SendStatusNoData(XUsbPs *InstancePtr, const USB_CBW *CBW,
 	cswQueued = 0U;
 
 	if (Requested && !(CBW->bmCBWFlags & 0x80U)) {
-		XUsbPs_EpStall(InstancePtr, 1, XUSBPS_EP_DIRECTION_OUT);
+		usb_storage_halt_out(0);
 	}
 	if ((Requested != 0U) && ((CBW->bmCBWFlags & 0x80U) != 0U)) {
 		ClassStats.ep1_protocol_stalls++;
 		XUsbPs_EpStall(InstancePtr, 1, XUSBPS_EP_DIRECTION_IN);
-		/* CSW delivered after the host's clear-halt. */
+		WritePipeIrqRestore(cpsr);
 		return;
 	}
 
@@ -727,6 +738,7 @@ static void SendStatusNoData(XUsbPs *InstancePtr, const USB_CBW *CBW,
 	} else {
 		ClassStats.csw_send_failures++;
 	}
+	WritePipeIrqRestore(cpsr);
 }
 
 static void SendDataAndStatus(XUsbPs *InstancePtr, const USB_CBW *CBW,
@@ -922,13 +934,61 @@ static void WritePipeCommitActive(u32 Block, u32 Blocks, u32 Bytes)
 	Slot->Block = Block;
 	Slot->Blocks = Blocks;
 	Slot->Bytes = Bytes;
-	Slot->Pending = 1U;
 	Cpsr = WritePipeIrqSave();
+	if (!usb_storage_command_current()) {
+		WritePipeIrqRestore(Cpsr);
+		return;
+	}
+	Slot->Pending = 1U;
 	writePipeTail = (writePipeTail + 1U) % USB_WRITE_PIPE_DEPTH;
 	writePipeQueued++;
 	stats_update_pending_slots();
 	activeWriteSlot = USB_WRITE_PIPE_INVALID;
 	WritePipeIrqRestore(Cpsr);
+}
+
+static int StorageValidCommand(XUsbPs *InstancePtr, const USB_CBW *cbw, u32 len)
+{
+	if (len != 31U || cbw->dCBWSignature != 0x43425355U) {
+		u32 cpsr = WritePipeIrqSave();
+		if (usb_storage_command_current()) usb_storage_halt_out(1);
+		WritePipeIrqRestore(cpsr);
+		return 0;
+	}
+	u32 bytes = CbwRequestedBytes(cbw);
+	u8 op = cbw->CBWCB[0];
+	int input = (cbw->bmCBWFlags & 0x80U) != 0;
+	int valid = !cbw->cCBWLUN && !(cbw->bmCBWFlags & 0x7fU) &&
+		    cbw->bCBWCBLength >= (op < 0x20U ? 6 : 10) &&
+		    cbw->bCBWCBLength <= 16 && bytes <= 0x7fffffffU;
+	switch (op) {
+	case USB_RBC_READ:
+	case USB_RBC_WRITE: {
+		u32 blocks = ((u32)cbw->CBWCB[7] << 8) | cbw->CBWCB[8];
+		valid &= bytes == blocks * USB_STORAGE_BLOCK_SIZE &&
+			 (!bytes || input == (op == USB_RBC_READ));
+		break;
+	}
+	case USB_RBC_READ_CAP:
+	case USB_RBC_INQUIRY:
+	case USB_UFI_GET_CAP_LIST:
+	case USB_RBC_MODE_SENSE:
+	case 0x5A:
+	case 0x03:
+		valid &= input && bytes != 0;
+		break;
+	case USB_RBC_FORMAT:
+	case USB_RBC_MODE_SEL:
+		valid &= !bytes || !input;
+		break;
+	default:
+		valid &= !bytes;
+	}
+	if (!valid) {
+		StorageSetSense(0x05, 0x24, 0);
+		SendStatusNoData(InstancePtr, cbw, 1);
+	}
+	return valid;
 }
 
 static int StorageStartWrite(XUsbPs *InstancePtr, const USB_CBW *CBW,
@@ -971,6 +1031,10 @@ static int StorageStartWrite(XUsbPs *InstancePtr, const USB_CBW *CBW,
 		}
 	}
 
+	if (Invalid) {
+		SendStatusNoData(InstancePtr, CBW, 1);
+		return 1;
+	}
 	stats_note_write_command(Blocks, Requested);
 #ifdef CLASS_STORAGE_DEBUG
 	printf("SCSI: WRITE block %u count %u\n",
@@ -984,7 +1048,7 @@ static int StorageStartWrite(XUsbPs *InstancePtr, const USB_CBW *CBW,
 	writeBlock = Block;
 	writeBlockCount = Blocks;
 	writeBlockFill = 0;
-	writeFailed = Invalid;
+	writeFailed = 0;
 	lastCBW = *CBW;
 	rxBytesLeft = Requested;
 	phase = USB_EP_STATE_DATA;
@@ -1080,6 +1144,7 @@ void XUsbPs_HandleStorageReq(XUsbPs *InstancePtr, u8 EpNum,
 	/* COMMAND phase. */
 	if (USB_EP_STATE_COMMAND == phase) {
 		CBW = (USB_CBW *) BufferPtr;
+		if (!StorageValidCommand(InstancePtr, CBW, BufferLen)) return;
 		StorageNoteCbw(CBW, BufferLen);
 		StorageNoteScsiCommand(CBW->CBWCB[0]);
 
@@ -1306,7 +1371,9 @@ void XUsbPs_HandleStorageReq(XUsbPs *InstancePtr, u8 EpNum,
 					if (flushStatus != XST_SUCCESS) SENSE_MEDIUM_WRITE_ERROR();
 					if (flushStatus == XST_SUCCESS &&
 					    (start & 0x03U) == 0x02U) {
-						hostEjectRequested = 1U;
+						u32 cpsr = WritePipeIrqSave();
+						if (usb_storage_command_current()) hostEjectRequested = 1U;
+						WritePipeIrqRestore(cpsr);
 					}
 					SendStatus(InstancePtr, CBW, 0,
 						   (flushStatus == XST_SUCCESS) ?
@@ -1414,11 +1481,8 @@ int XUsbPs_StorageTryFastRx(XUsbPs *InstancePtr, u8 *BufferPtr, u32 BufferLen)
 	USB_CBW *CBW;
 
 	if (USB_EP_STATE_COMMAND == phase) {
-		if (BufferLen < sizeof(USB_CBW)) {
-			return 0;
-		}
 		CBW = (USB_CBW *)BufferPtr;
-
+		if (!StorageValidCommand(InstancePtr, CBW, BufferLen)) return 1;
 		if (CBW->CBWCB[0] == USB_RBC_WRITE) {
 			/* WRITE keeps its dedicated async path: start the
 			 * transfer without flushing (AllowFlush=0) so the ISR
@@ -1494,8 +1558,10 @@ void XUsbPs_ClassReq_Storage(XUsbPs *InstancePtr, XUsbPs_SetupData *SetupData)
 	switch (SetupData->bRequest) {
 
 		case XUSBPS_CLASSREQ_MASS_STORAGE_RESET:
+			if (SetupData->bmRequestType != 0x21 || SetupData->wIndex ||
+			    SetupData->wValue || SetupData->wLength ||
+			    usb_storage_mass_reset() != XST_SUCCESS) goto invalid;
 			usb_storage_debug_note_msc_reset();
-			ResetStorageState();
 			Status = StorageEp0Send(InstancePtr, NULL, 0);
 			if (Status != XST_SUCCESS) {
 				usb_storage_debug_note_ep_send_failure(0, 0, Status);
@@ -1503,6 +1569,8 @@ void XUsbPs_ClassReq_Storage(XUsbPs *InstancePtr, XUsbPs_SetupData *SetupData)
 			break;
 
 		case XUSBPS_CLASSREQ_GET_MAX_LUN:
+			if (SetupData->bmRequestType != 0xa1 || SetupData->wIndex ||
+			    SetupData->wValue || SetupData->wLength != 1) goto invalid;
 			Status = StorageEp0Send(InstancePtr, &MaxLUN, 1);
 			if (Status != XST_SUCCESS) {
 				usb_storage_debug_note_ep_send_failure(0, 1, Status);
@@ -1510,6 +1578,7 @@ void XUsbPs_ClassReq_Storage(XUsbPs *InstancePtr, XUsbPs_SetupData *SetupData)
 			break;
 
 		default:
+		invalid:
 			usb_storage_debug_note_ch9_error(SetupData);
 			usb_storage_debug_note_ep0_stall();
 			XUsbPs_EpStall(InstancePtr, 0, XUSBPS_EP_DIRECTION_IN);

@@ -1241,6 +1241,7 @@ module apple_top(
     logic [7:0]  mc_disk2_wstrb;
     logic        mc_disk2_valid;
     logic        mc_disk2_ready;
+    logic        mc_disk2_wready, mc_disk2_bvalid, mc_disk2_berror;
     logic [63:0] mc_disk2_rdata;
     logic        mc_disk2_rvalid;
 
@@ -1884,6 +1885,9 @@ module apple_top(
         .mc_wstrb(mc_disk2_wstrb),
         .mc_valid(mc_disk2_valid),
         .mc_ready(mc_disk2_ready),
+        .mc_wready(mc_disk2_wready),
+        .mc_bvalid(mc_disk2_bvalid),
+        .mc_berror(mc_disk2_berror),
         .mc_rdata(mc_disk2_rdata),
         .mc_rvalid(mc_disk2_rvalid),
         .pct_valid(pct_mem_valid),
@@ -2323,6 +2327,9 @@ module apple_top(
         .mc_wstrb(mc_disk2_wstrb),
         .mc_valid(mc_disk2_valid),
         .mc_ready(mc_disk2_ready),
+        .mc_wready(mc_disk2_wready),
+        .mc_bvalid(mc_disk2_bvalid),
+        .mc_berror(mc_disk2_berror),
         .mc_rdata(mc_disk2_rdata),
         .mc_rvalid(mc_disk2_rvalid),
         .ab_write(disk2_ab_write),

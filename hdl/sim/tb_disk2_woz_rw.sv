@@ -49,6 +49,12 @@ module tb_disk2_woz_rw;
     logic [20:0] model_last_write_line = 21'h0;
     logic [7:0] model_last_write_strobe = 8'h0;
 
+    logic model_hold_b = 0, model_berror = 0, model_bpending = 0;
+    wire model_bvalid = model_bpending && !model_hold_b;
+    always_ff @(posedge clk)
+        model_bpending <= rstn && ((mc_valid && mc_ready && !mc_rw) ||
+                                  (model_bpending && model_hold_b));
+
     disk2_card dut (
         .clk(clk), .rstn(rstn),
         .ab_read(ab_read), .rom_serve_en(1'b0),
@@ -56,7 +62,8 @@ module tb_disk2_woz_rw;
         .as_common(as_common), .as_client(axi),
         .mc_line_addr(mc_line_addr), .mc_rw(mc_rw),
         .mc_wdata(mc_wdata), .mc_wstrb(mc_wstrb),
-        .mc_valid(mc_valid), .mc_ready(mc_ready),
+        .mc_valid(mc_valid), .mc_ready(mc_ready && mc_rw),
+        .mc_wready(mc_ready && !mc_rw), .mc_bvalid(model_bvalid), .mc_berror(model_berror),
         .mc_rdata(mc_rdata), .mc_rvalid(mc_rvalid),
         .ab_write(ab_write),
         .vtw_active(vtw_active),
@@ -431,7 +438,7 @@ module tb_disk2_woz_rw;
               "WOZ bit timing did not load");
     endtask
 
-    task automatic write_and_readback(input bit accelerated);
+    task automatic write_and_readback(input bit accelerated, input bit fail_b = 0);
         logic [7:0] local_value;
         logic [7:0] expected_prefix;
 
@@ -470,8 +477,28 @@ module tb_disk2_woz_rw;
         check(!dut.q6_q && dut.q7_q,
               "Q6-low data-shift state did not latch");
 
+        model_hold_b = fail_b;
         physical_tick();
         wait_for_writes(1);
+        if (fail_b) begin
+            source_ticks(4, 1'b0);
+            repeat (5) @(negedge clk);
+            check(dut.write_busy && dut.write_outstanding_q && dut.write_fifo_count_q == 1,
+                  "FIFO advanced before B");
+            model_berror = 1;
+            model_hold_b = 0;
+            repeat (3) @(negedge clk);
+            model_berror = 0;
+            axi_write(8'h0C, 1);
+            axi_write(8'h06, 0);
+            check(dut.write_fault_q && dut.drive_read_only && dut.write_dirty_q &&
+                  dut.write_fifo_count_q == 1 && model_write_count == 1,
+                  "failed DDR write was retried, lost or acknowledged");
+            axi_write(8'h0C, 16);
+            check(!dut.write_fault_q && !dut.write_busy && !dut.write_dirty_q &&
+                  !dut.track_loaded_q && model_write_count == 1, "discard did not release staging");
+            return;
+        end
         check(dut.drive_bit_offset_q[0] == 17'd1 &&
               dut.woz_bit_accum_q == 16'd0 &&
               dut.woz_shift_q == 8'h4A,
@@ -689,6 +716,7 @@ module tb_disk2_woz_rw;
         // Run the same eight-bit A5 media write and readback through each
         // mode. The native case keeps vtw_active low for the full session and
         // reads the result through the physical slot port.
+        write_and_readback(1'b0, 1'b1);
         write_and_readback(1'b0);
         write_and_readback(1'b1);
 

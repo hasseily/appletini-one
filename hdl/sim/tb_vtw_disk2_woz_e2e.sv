@@ -151,13 +151,19 @@ module tb_vtw_disk2_woz_e2e;
     logic disk2_cache_time_ready;
     logic disk2_write_timing_active;
 
+    logic model_bvalid = 0;
+    logic model_berror = 0;
+    always_ff @(posedge clk)
+        model_bvalid <= mc_valid && mc_ready && !mc_rw;
+
     disk2_card card_i (
         .clk(clk), .rstn(rstn), .ab_read(ab_read),
         .rom_serve_en(1'b0), .sss(sss),
         .slot_assign(3'd6), .as_common(as_common), .as_client(axi),
         .mc_line_addr(mc_line_addr), .mc_rw(mc_rw),
         .mc_wdata(mc_wdata), .mc_wstrb(mc_wstrb),
-        .mc_valid(mc_valid), .mc_ready(mc_ready),
+        .mc_valid(mc_valid), .mc_ready(mc_ready && mc_rw),
+        .mc_wready(mc_ready && !mc_rw), .mc_bvalid(model_bvalid), .mc_berror(model_berror),
         .mc_rdata(mc_rdata), .mc_rvalid(mc_rvalid),
         .ab_write(disk_write), .vtw_active(1'b1),
         .vtw_req_valid(disk2_req_valid), .vtw_req_addr(disk2_req_addr),

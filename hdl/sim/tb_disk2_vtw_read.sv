@@ -39,6 +39,11 @@ module tb_disk2_vtw_read;
     logic vtw_write_timing_active;
     int disk_tick_count = 0;
 
+    logic model_bvalid = 0;
+    logic model_berror = 0;
+    always_ff @(posedge clk)
+        model_bvalid <= mc_valid && mc_ready && !mc_rw;
+
     disk2_card dut (
         .clk(clk), .rstn(rstn),
         .ab_read(ab_read), .rom_serve_en(rom_serve_en),
@@ -46,7 +51,8 @@ module tb_disk2_vtw_read;
         .as_common(as_common), .as_client(axi),
         .mc_line_addr(mc_line_addr), .mc_rw(mc_rw),
         .mc_wdata(mc_wdata), .mc_wstrb(mc_wstrb),
-        .mc_valid(mc_valid), .mc_ready(mc_ready),
+        .mc_valid(mc_valid), .mc_ready(mc_ready && mc_rw),
+        .mc_wready(mc_ready && !mc_rw), .mc_bvalid(model_bvalid), .mc_berror(model_berror),
         .mc_rdata(mc_rdata), .mc_rvalid(mc_rvalid),
         .ab_write(ab_write),
         .vtw_active(1'b1),

@@ -158,6 +158,11 @@ module tb_disk2_physical_bus;
         .ab_write(ab_write)
     );
 
+    logic model_bvalid = 0;
+    logic model_berror = 0;
+    always_ff @(posedge clk)
+        model_bvalid <= mc_valid && mc_ready && !mc_rw;
+
     disk2_card card_i (
         .clk(clk),
         .rstn(rstn),
@@ -172,7 +177,8 @@ module tb_disk2_physical_bus;
         .mc_wdata(mc_wdata),
         .mc_wstrb(mc_wstrb),
         .mc_valid(mc_valid),
-        .mc_ready(mc_ready),
+        .mc_ready(mc_ready && mc_rw),
+        .mc_wready(mc_ready && !mc_rw), .mc_bvalid(model_bvalid), .mc_berror(model_berror),
         .mc_rdata(mc_rdata),
         .mc_rvalid(mc_rvalid),
         .ab_write(disk_write),

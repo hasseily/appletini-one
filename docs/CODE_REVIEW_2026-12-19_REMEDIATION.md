@@ -110,6 +110,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H1-1 | Reproduced early release at 630 ns after a good 490 ns read. Held the selected reply through stretched PHI0 and kept the raw fall gate. XSim passed 28 slot-7 configurations plus eight with external DMA and all 11 IIgs policy and isolation benches. Scope checks remain open. |
 | C3-5 | Cleaned complete A9 cache lines and ordered the clean before HP1 reads RAM32. SmartPort host tests checked a split span and skipped the uncached window. ARM syntax passed. Physical RamWorks readback remains open. |
 | H2-1 | Reproduced a stale 65816 demand fill. Registered port B writes once and blocked the next demand fill in both caches. CPU stores that commit during hold now update hits. The 65C02 and 65816 TURBO XSim benches passed the new collision and normal speed checks. The 65C02 also committed a store during hold. |
+| H1-2, G6 (partial) | Separated pad data and T paths with two fabric clocks of delay and retained the tighter DIR and re-arm limits. Added per-pin checks including falling grant to rising T. On the pre-change v44a route D7 release took 10.325 ns from grant and 8.819 ns from PHI0. The newly constrained A3 IRQ path missed 10 ns by 1.323 ns. Recheck at final route. Verified A3 schematic sheets 33 and 34. Only B1 design notes were available. Fitted parts and scope checks remain open. |
 
 ## Recovery rules
 

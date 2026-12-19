@@ -88,7 +88,7 @@ int uthernet2_w5100_socket_ring_read(uint8_t socket,uint16_t pointer,uint8_t *ou
 }
 int uthernet2_w5100_socket_ring_write(uint8_t socket,uint16_t pointer,const uint8_t *data,uint16_t n)
 {(void)socket;(void)pointer;(void)data;(void)n;return 0;}
-#ifdef CARD_CTRL_ETH_CMD_RELEASE
+#ifndef PERF_BASELINE
 int uthernet2_claim(uthernet2_owner_t owner) { (void)owner; return 0; }
 void uthernet2_release(uthernet2_owner_t owner) { (void)owner; }
 void uthernet2_cached_dns(uint8_t dns[4]) { memset(dns,0,4); }

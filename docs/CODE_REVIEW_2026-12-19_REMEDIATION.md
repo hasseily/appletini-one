@@ -190,6 +190,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H2-2, C1-5, G11 | Rechecked physical IRQ release and documented per-slot slowdown. Kept the shared pin live, the accepted update stall and the existing HDL source lists. Left SSI-263 unchanged. |
 | C7-19, C7-11, C7-5 | Aligned menu fixtures with recovery flags, the global serializer and flood display gating. Native fixed gamepad, ONE//e and SmartPort menu suites passed. |
 | C5-19 | No W5100S and delayed-ACK peer measurements yet. Kept the HTTP SEND limit unchanged pending a measured benefit. Started the F1.4.0dev46 test build after the code pass. Golden version unchanged. |
+| C5-6, C1-2 | Used the current Ethernet owner stubs only in the current update fixture. Both benchmark variants passed four modeled transfers. All 68 scripts in the final regression batch and 13 follow-ups passed after fixture updates and XSim reruns. No NIC throughput claim. |
 
 ## Recovery rules
 

@@ -23,7 +23,7 @@ PREAMBLE = r'''
 #include "../lib/psdma.h"
 #define APPLETINI_HTTP_SERVICE 1
 typedef uint64_t XTime;
-typedef struct { unsigned pending,online_update_install_pending; char status[128]; } config_menu_t;
+typedef struct { unsigned pending,online_update_install_pending,status_warning; char status[128]; } config_menu_t;
 typedef struct { int updated,verified,reset_required; uint32_t boot_offset; char error_msg[96]; } golden_self_update_result_t;
 enum { UART0_BASE=0,UART1_BASE=1 };
 enum { FAULT_COGS_BUSY=35, FAULT_PARK_TIMEOUT };
@@ -91,7 +91,9 @@ static void card_control_sync_apple_reset_seq(void) {
     assert(!(read_reg(CARD_CTRL_APPLE_RESET_STATUS_REG)&CARD_CTRL_APPLE_RESET_RES_BIT));
     ++reset_syncs; event('a');
 }
-static unsigned vtw_service_onee_set_paused(unsigned paused) { assert(paused==1);event('p');return fault!=19; }
+static unsigned vtw_service_onee_running(void) { return 1; }
+static unsigned vtw_service_onee_paused(void) { return 0; }
+static unsigned vtw_service_onee_set_paused(unsigned paused) { if (!paused) return 1;event('p');return fault!=19; }
 static unsigned smartport_service_has_pending(void) { return pending_count!=0; }
 static void smartport_service_poll(void) {
     /* Reset clears the hardware command: draining afterwards is stale. */
@@ -141,7 +143,7 @@ static int control_write_multiboot_checked(uint32_t value) { ++restores;event('r
 static int amp_hold_core1(void) { assert(prepare==1 && gsu_calls==1);++holds;event('h');return fault==15 ? -1:0; }
 static void card_control_write_slot_mask(uint32_t mask) { assert(mask==0 && holds==1);event('m'); }
 static void control_apply_slot5_service(unsigned value) { assert(value==0); }
-static void compositor_set_paused(unsigned value) { assert(value==1); }
+static void compositor_set_paused(unsigned value) { assert(value==1 || g_firmware_switch_fault); }
 static void vtw_service_onee_stop(void) {}
 static void vtw_service_set_enabled(unsigned value) { assert(value==0); vtw_ctrl=0; event('t'); }
 static void usb_hid_service_stop(void) { ++stops;event('u'); }
@@ -279,6 +281,7 @@ def main():
     helpers = function(source, "ticks_to_us") + function(source, "control_golden_boot_update_allowed") + function(source, "control_hold_apple_reset")
     OUT.mkdir(parents=True, exist_ok=True)
     harness = OUT / "runtime.c"
+    helpers += source[source.index("typedef struct handoff_state"):source.index("static void control_service_firmware_switch(")]
     harness.write_text(PREAMBLE + helpers + service + SCENARIOS, encoding="utf-8")
     compiler = shutil.which("gcc") or "C:/msys64/ucrt64/bin/gcc.exe"
     env = dict(os.environ, PATH=str(Path(compiler).parent) + os.pathsep + os.environ.get("PATH", ""))

@@ -133,6 +133,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H5-1, C6-2 | Gated slot 7 and its frame tick while hidden. Latched the first fifth sprite and collision until read. Sent neutral samples outside sprite modes. SuperSprite checks and XSim passed, including an event on the read edge and hiding with IRQ pending. |
 | C5-6, H3-3 (PS) | Claimed the W5100S before boot config, DHCP, FTP, HTTP and diagnostics. DHCP keeps slot 1 visible. DNS uses the cache. Final release sends ETH_CMD bit 2. ARM syntax and the MMIO, update, HTTP, throughput and FTP tests passed, including zero writes on conflict and one release after a link test. |
 | H3-3 | Restored changed W5100S address bytes in idle cycles on owner release, Apple mode changes and data accesses. Kept READY for queued work. Uthernet XSim passed at production strobes with gaps, RX wrap, 51-clock replies and no skipped byte after a late reply. |
+| C2-2, C2-5 | Shared rollback between product and Golden switches. Finished pending installs on failure, restored ONE//e pause state on safe rollback and kept the host held after CPU1 hold. CPU0 draws the first error and requests a power cycle. ARM syntax and both switch harnesses passed. Display check on hardware remains. |
 
 ## Recovery rules
 

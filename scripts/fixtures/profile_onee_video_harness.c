@@ -318,6 +318,21 @@ int main(void)
           strstr(file_for(APPLETINI_CFG_PATH, 0)->bytes, "onee.video.standard=PAL\n"),
           "global config keeps enable and desired standard");
     puts("PASS global configuration retains enable plus video standard");
+    pal = file_for("0:/profiles/PAL/appletini_cfg.txt", 0);
+    const char *unknown = "future.key=\"keep #this\"\r\n";
+    size_t added = strlen(unknown);
+    memmove(pal->bytes + added, pal->bytes, pal->length + 1);
+    memcpy(pal->bytes, unknown, added);
+    pal->length += added;
+    strcpy(menu.profile_source_dir, "0:/profiles/PAL");
+    menu.vtw_cpu = VTW_CPU_65816;
+    menu.show_bezel = 1;
+    config_menu_save_active_profile_if_selected(&menu, 0);
+    pal = file_for("0:/profiles/PAL/appletini_cfg.txt", 0);
+    CHECK(strstr(pal->bytes, unknown) && strstr(pal->bytes, "vtw.cpu=65C02\n") &&
+          strstr(pal->bytes, "video.bezel.visible=ON\n"), "only bezel key changed");
+    CHECK(config_menu_load_profile_settings(&menu, menu.profile_source_dir) &&
+          menu.vtw_cpu == VTW_CPU_65C02 && menu.show_bezel, "reload edited profile");
     menu.vtw_enabled = menu.applicard_slot5_enabled = 1;
     menu.slot5_processor = CONFIG_SLOT5_PROCESSOR_Z80;
     before = attempts;

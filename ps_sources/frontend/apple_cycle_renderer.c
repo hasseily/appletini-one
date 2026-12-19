@@ -3627,6 +3627,9 @@ static void on_frame_start_work(void) {
     if (s_just_resynced ||
         s_frame_display_mode != s_previous_frame_display_mode ||
         s_legacy_flip_q != s_prev_legacy_flip_q) {
+        /* A deferred PAL line still points at the previous writer. */
+        if (s_frame_display_mode == APPLE_FB_DISPLAY_MODE_LEGACY_I || s_legacy_flip_q)
+            apple_pal_video_resync();
         memset(slot_addr, 0, COMP_APPLE_BYTES);
         s_legacy_cache_valid = 0u;
         s_just_resynced = 0;

@@ -41,6 +41,11 @@ static uint16_t scanner_addr_hgr(int line, int cycle, uint32_t sw)
 static uint32_t g_aAppleWinBaseColors[16], s_aw_base_packed[16];
 static uint32_t aw_pack_bgra(uint32_t c) { return 0xFF000000u | c; }
 static unsigned resyncs;
+static uint8_t s_shr_sync_hold, s_shr_sync_pending, s_vidhd_screen_color, s_vidhd_shadow;
+static uint32_t g_acr_shr_mode_resyncs, clock_now;
+static int drained = 1;
+static uint32_t acr_cpu_cycles(void) { return clock_now; }
+int apple_cycle_egress_drained(void) { return drained; }
 static void apply_video_settings_if_changed(void) {}
 static void gs_raster_state(uint64_t rec) { (void)rec; }
 static void shr_mode_switch_resync(void) { ++resyncs; }
@@ -54,6 +59,7 @@ static uint32_t shr_palette_color(uint16_t base, uint8_t index)
     for name in (
         "vidhd_shr_enabled", "vidhd_bw_forced", "shr_render_cell_320",
         "shr_render_cell_640", "gs_set_video_register", "handle_gs_state_record",
+        "handle_vidhd_io_record", "apple_cycle_renderer_sync_shr_mode",
         "aw_emit_duochrome_bits", "aw_bgr", "aw_palette_color", "aw_base_color", "step_dhgr_rgb",
     ):
         code += function(helpers, name)
@@ -141,6 +147,21 @@ int main(void)
     s_vidhd_newvideo = 0xE0;
     assert(vidhd_shr_enabled() && vidhd_bw_forced());
     assert(resyncs == 2);
+    for (unsigned i = 0; i < 4; ++i) {
+        clock_now += 10000;
+        apple_cycle_renderer_sync_shr_mode(0);
+    }
+    assert(vidhd_shr_enabled() && resyncs == 2);
+    handle_vidhd_io_record(0xC029ULL << ACE_BIT_IO_ADDR_LO);
+    assert(!vidhd_shr_enabled() && resyncs == 3 && !g_acr_shr_mode_resyncs);
+    apple_cycle_renderer_sync_shr_mode(1);
+    clock_now += 70000;
+    drained = 0;
+    apple_cycle_renderer_sync_shr_mode(1);
+    assert(!vidhd_shr_enabled());
+    drained = 1;
+    apple_cycle_renderer_sync_shr_mode(1);
+    assert(vidhd_shr_enabled() && resyncs == 4 && g_acr_shr_mode_resyncs == 1);
     puts("Native state, SHR selection, color fill, 640 palettes, 50/60 Hz, recovery");
     return 0;
 }

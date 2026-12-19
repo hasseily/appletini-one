@@ -39,9 +39,7 @@ void apple_cycle_renderer_reset_local_video_state(void);
  * common scanner-phase correction. */
 void apple_cycle_renderer_set_vtw_1mhz(uint8_t active);
 
-/* CPU1 passes the PL's authoritative fake-SHR capture state each
- * batch; the renderer repairs its local C029 shadow if a capture
- * drop ate the C029 record (screen-freeze self-heal). */
+/* Check for lost synthetic SHR mode changes after draining the ring. */
 void apple_cycle_renderer_sync_shr_mode(uint8_t pl_shr_active);
 
 /* Egress hook: a captured aux write to $9DF8 (SDD paged-mode ctrl)

@@ -236,6 +236,13 @@ static int egress_find_phase_lookahead(const uint64_t *records,
 }
 
 /* --- Poll ----------------------------------------------------------- */
+int apple_cycle_egress_drained(void)
+{
+    // The writer can advance before its DDR notification arrives.
+    return ACE_PRODUCER_SLOT() == s_consumer_ptr &&
+           REG_READ(ACE_REG_STAT_PRODUCER_PTR) == s_consumer_ptr;
+}
+
 void apple_cycle_egress_poll(void)
 {
     uint32_t producer;

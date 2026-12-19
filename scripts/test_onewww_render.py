@@ -120,6 +120,13 @@ int main(int argc, char **argv)
         if (onewww_cookie_load(&site, out, sizeof(out)) == 0 || strcmp(out, "sid=abc; t=1") != 0) return 6;
         if (onewww_cookie_load(&plain, out, sizeof(out)) == 0 || strcmp(out, "t=1") != 0) return 6;
         if (onewww_cookie_load(&other, out, sizeof(out)) != 0) return 6;
+        strcpy(other.host, "sub.site.test");
+        if (!onewww_cookie_load(&other, out, sizeof(out)) || strcmp(out, "sid=abc")) return 6;
+        strcpy(other.host, "bank.co.uk");
+        onewww_cookie_store(&other, "wide=1; Domain=.co.uk");
+        strcpy(other.host, "192.168.1.2");
+        onewww_cookie_store(&other, "ip=1; Domain=1.2");
+        if (onewww_cookie_count() != 3) return 6;
         onewww_cookie_store(&site, "t=2; Path=/a");
         onewww_cookie_store(&site, "sid=; Path=/; Domain=site.test; Max-Age=0");
         if (onewww_cookie_load(&site, out, sizeof(out)) == 0 || strcmp(out, "t=2") != 0) return 6;

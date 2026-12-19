@@ -67,6 +67,28 @@ static int word_is(const char *p, size_t n, const char *word)
     return word[n] == '\0';
 }
 
+/* Deliberately small suffix policy. Host-only cookies do not need this. */
+static int share_domain(const char *domain)
+{
+    static const char *const common[] = {"co", "com", "org", "net", "ac", "gov", "edu"};
+    const char *dot = strchr(domain, '.');
+    if (!dot) return 0;
+    for (const char *p = domain; ; ++p) {
+        size_t n = strspn(p, "abcdefghijklmnopqrstuvwxyz0123456789-");
+        if (!n || n > 63U || *p == '-' || p[n - 1U] == '-') return 0;
+        p += n;
+        if (!*p) break;
+        if (*p != '.') return 0;
+    }
+    const char *last = strrchr(domain, '.') + 1;
+    if (!last[strspn(last, "0123456789")]) return 0;
+    if (strlen(dot + 1) == 2U) {
+        for (size_t i = 0; i < sizeof(common) / sizeof(common[0]); ++i)
+            if (word_is(domain, (size_t)(dot - domain), common[i])) return 0;
+    }
+    return 1;
+}
+
 void onewww_cookie_store(const http_url_t *url, const char *text)
 {
     const char *p = text, *end, *eq;
@@ -101,13 +123,13 @@ void onewww_cookie_store(const http_url_t *url, const char *text)
         v = sep != NULL ? sep + 1 : stop;
         v_n = (size_t)(stop - v);
         if (word_is(a, key_n, "secure")) secure = 1;
-        else if (word_is(a, key_n, "domain") && v_n != 0U) {
+        else if (word_is(a, key_n, "domain")) {
             if (*v == '.') { v++; v_n--; }
-            if (v_n != 0U && v_n < sizeof(domain)) {
-                for (size_t i = 0; i < v_n; i++) domain[i] = (char)lower((unsigned char)v[i]);
-                domain[v_n] = '\0';
-                host_only = 0;
-            }
+            if (!host_only || !v_n || v_n >= sizeof(domain)) return;
+            for (size_t i = 0; i < v_n; i++) domain[i] = (char)lower((unsigned char)v[i]);
+            domain[v_n] = '\0';
+            if (!share_domain(domain) || !domain_match(url->host, domain)) return;
+            host_only = 0;
         } else if (word_is(a, key_n, "path") && v_n != 0U && v_n < sizeof(path) && *v == '/') {
             memcpy(path, v, v_n); path[v_n] = '\0';
         } else if (word_is(a, key_n, "max-age") && v_n != 0U && (*v == '-' || *v == '0')) {

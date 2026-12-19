@@ -122,16 +122,45 @@ static void show_home(void)
     s.url[0] = '\0'; s.top = 0U; s.selected = -1; s.mode = M_VIEW; s.dirty = 1U;
 }
 
-/* Shows a short page that the card writes itself. */
+static int note_escape(char *out, size_t size, const char *text)
+{
+    for (; *text; ++text) {
+        const char *entity = *text == '&' ? "&amp;" : *text == '<' ? "&lt;" :
+                             *text == '>' ? "&gt;" : NULL;
+        size_t n = entity ? strlen(entity) : 1U;
+        if (n >= size) return 0;
+        memcpy(out, entity ? entity : text, n);
+        out += n;
+        size -= n;
+    }
+    *out = '\0';
+    return 1;
+}
+
 static void show_note(const char *heading, const char *detail)
 {
-    static char page[HTTP_URL_MAX + 400U];
-    const int n = snprintf(page, sizeof(page),
-        "<title>%s</title><h2>%s</h2><p>%s</p><p>%s</p>"
-        "<p><small>B: back. G: go to an address. H: home page.</small></p>",
-        heading, heading, detail, s.pending);
-    (void)onewww_page_build((const uint8_t *)page, (size_t)(n > 0 ? n : 0),
-                            NULL, NULL, 0);
+    static char title[192], message[768], url[5U * HTTP_URL_MAX];
+    static char page[sizeof(title) * 2U + sizeof(message) + sizeof(url) + 160U];
+    int n = -1;
+    if (note_escape(title, sizeof(title), heading) &&
+        note_escape(message, sizeof(message), detail) &&
+        note_escape(url, sizeof(url), s.pending)) {
+        n = snprintf(page, sizeof(page),
+            "<title>%s</title><h2>%s</h2><p>%s</p><p>%s</p>"
+            "<p><small>B: back. G: go to an address. H: home page.</small></p>",
+            title, title, message, url);
+    }
+    if (n < 0 || (size_t)n >= sizeof(page)) {
+        strcpy(page, "The page did not load.");
+        n = (int)strlen(page);
+    }
+
+    /* A stopped layout must finish without yielding inside its own error page. */
+    int (*pause)(void) = onewww_pause;
+    onewww_pause = NULL;
+    int failed = onewww_page_build((const uint8_t *)page, (size_t)n, NULL, NULL, 0);
+    onewww_pause = pause;
+    if (failed) say("The page did not load.");
     s.top = 0U; s.selected = -1; s.mode = M_VIEW; s.dirty = 1U;
 }
 
@@ -983,9 +1012,10 @@ static void mouse(int32_t x, int32_t y, uint8_t buttons)
 /* Ends a layout that is in progress. With abort set it ends quickly. */
 static void task_stop(void)
 {
-    if (!onewww_task_active()) return;
-    s.abort = 1U; s.closing = 1U;
-    while (onewww_task_resume()) {}
+    if (onewww_task_active()) {
+        s.abort = 1U; s.closing = 1U;
+        while (onewww_task_resume()) {}
+    }
     s.abort = 0U; s.closing = 0U;
 }
 

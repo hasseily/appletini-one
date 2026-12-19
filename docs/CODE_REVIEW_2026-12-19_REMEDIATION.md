@@ -143,6 +143,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C3-10, C7-6, C7-9 | Staged startup and profile settings and checked all final image entries before applying or saving. Named both conflicting drives. Applied live profile media before adopting settings or cancelling DHCP. Browser mounts and ejects update saved paths only after success. Profile conflict, boot, video, slot 2, SmartPort, Disk II and ARM checks passed. |
 | C7-5 | Added a version 126 profile end marker. Compared staged choices with the writer before applying media or cancelling DHCP. Legacy files can omit keys. Native tests loaded PAL and NTSC, rejected a bad value inside the markers with DHCP pending and rejected an invalid legacy standard. ARM syntax and six menu tests passed. |
 | C5-13 | Rejected invalid cookie labels, numeric suffixes and seven common second-level names under two-letter domains. The ONEWWW host test passed sibling sharing, host-only scope, co.uk and IP suffix cases. |
+| C5-14, C5-16 | Escaped note text, checked the final length and suspended the layout callback during error reporting. A host test used a full URL, a failed build and an ended task. The callback returned and the close flags cleared. |
 
 ## Recovery rules
 

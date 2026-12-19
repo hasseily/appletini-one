@@ -346,6 +346,27 @@ timing reports cover the FPGA. The external delays, shared-line rise
 times and supervisor sequencing require bench measurements.
 [U434 data sheet](https://www.ti.com/lit/ds/symlink/sn74ahct1g08.pdf)
 
+### Apple bus pad checks
+
+A3 schematic sheets 33 and 34 show SN74LVC8T245PWR parts for data,
+address and R/W. DIR high sends FPGA A to Apple B. OE# low enables
+the main group. OE_AUX high enables the TXS0108EPWR on the shared
+active-low lines. B1 instead drives OE_EN high and needs BUS_GOOD
+before XCVR_OE# goes low. Verify the loaded parts and polarities on
+each board. Never infer a board revision from the firmware version.
+
+The 30 ns grant lead allows 15 ns from the FPGA launch to a pad,
+5.4 ns of input delay and up to 8.5 ns of translator enable delay.
+Use this as a routing budget. Keep the tighter limits on DIR, shared
+control and re-arm. The signoff log reports each IOBUF data input
+and T control separately. For raw grant loss and PHI0 fall it checks
+the rising T path that releases the driver. Compare T with DIR on a
+scope. The FPGA report cannot prove that the two drivers never overlap.
+
+The slot-7 simulation checks reads at 490 ns and just before 630 ns
+and release at the falling edge. Repeat both cycles on //e and IIgs
+and check the byte at the host sampling point.
+
 ### B1 probe points
 
 Use the connector extender for the 5 V side and low-capacitance probes

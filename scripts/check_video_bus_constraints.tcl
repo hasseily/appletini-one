@@ -196,3 +196,41 @@ foreach {fifo writer reader width ptr_bits} {request 3 1 58 5 message 1 3 46 3} 
     }
     puts "$fifo FIFO bounds passed on $width data bits and both $ptr_bits-bit Gray pointers."
 }
+
+# Check payload and release separately. Require the falling-input to
+# rising-T transition, not the opposite transition through the same pin.
+proc check_apple_pad {port pin source limit release} {
+    set buf [get_cells -of_objects [get_nets -of_objects $port]]
+    set tap [get_pins -of_objects $buf -filter "REF_PIN_NAME == $pin"]
+    if {[llength $tap] != 1} {error "Missing $port buffer pin $pin"}
+    if {$release} {
+        set path [get_timing_paths -quiet -fall_from $source -rise_through $tap -to $port]
+    } else {
+        set path [get_timing_paths -quiet -from $source -through $tap -to $port]
+    }
+    if {[llength $path] != 1} {error "Missing path from $source through $tap"}
+    set bound [get_property REQUIREMENT $path]
+    puts "APPLE_PAD $port/$pin from $source release=$release delay=[get_property DATAPATH_DELAY $path] limit=$bound slack=[get_property SLACK $path]"
+    if {![string is double -strict $bound] || $bound > $limit || [get_property SLACK $path] < 0} {
+        error "Apple pad limit $limit ns failed from $source through $tap"
+    }
+}
+set apple_payload [get_ports {a2fpga_d[*] a2fpga_a[*] a2fpga_rdwr_n}]
+if {[llength $apple_payload] != 25} {error "Missing Apple payload pads"}
+foreach port $apple_payload {
+    check_apple_pad $port I $checked_fabric_clock 15 0
+    check_apple_pad $port T $checked_fabric_clock 15 0
+    check_apple_pad $port T [get_ports a2fpga_dma_in] 15 1
+}
+foreach port [get_ports {a2fpga_d[*]}] {
+    check_apple_pad $port T [get_ports a2fpga_clk] 15 1
+}
+foreach kind {irq dma inh} {
+    check_apple_pad [get_ports a2fpga_${kind}_n] T $checked_fabric_clock 10 0
+    check_apple_pad [get_ports a2ctrl_${kind}_n] I $checked_fabric_clock 10 0
+}
+check_apple_pad [get_ports a2fpga_inh_n] T [get_ports a2fpga_dma_in] 15 1
+foreach kind {irq dma} {
+    set rearm [get_cells -hierarchical -filter "NAME =~ *apple_bus_wrapper_i/${kind}_rearm_release_q_reg"]
+    check_apple_pad [get_ports a2fpga_${kind}_n] T $rearm 8 0
+}

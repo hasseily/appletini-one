@@ -605,6 +605,22 @@ set_max_delay 10.0 -to [get_ports {a2fpga_rdy_n a2ctrl_rdy_n}]
 set_max_delay 10.0 -to [get_ports {a2fpga_oe_n a2fpga_oe_n_aux \
     a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n}]
 
+# Keep bus data and tri-state control distinct. At the 133 MHz fabric
+# rate, reserve two clocks for pad paths. With B1's 5.4 ns input and
+# 8.5 ns translator enable this fits inside four clocks (30 ns). These
+# bounds do not establish board-level DIR versus T skew or bus hold.
+set apple_io [get_ports {a2fpga_d[*] a2fpga_a[*] a2fpga_rdwr_n}]
+set apple_buf [get_cells -of_objects [get_nets -of_objects $apple_io]]
+set_max_delay -datapath_only 15.000 -from [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0] \
+    -through [get_pins -of_objects $apple_buf -filter {REF_PIN_NAME == I}] -to $apple_io
+set_max_delay -datapath_only 15.000 -from [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0] \
+    -through [get_pins -of_objects $apple_buf -filter {REF_PIN_NAME == T}] -to $apple_io
+set_max_delay -datapath_only 15.000 -from [get_ports a2fpga_dma_in] -to $apple_io
+set_max_delay -datapath_only 15.000 -from [get_ports a2fpga_clk] -to [get_ports {a2fpga_d[*]}]
+set_max_delay -datapath_only 10.000 -from [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0] \
+    -to [get_ports {a2fpga_inh_n a2fpga_irq_n a2fpga_dma_n}]
+set_max_delay -datapath_only 15.000 -from [get_ports a2fpga_dma_in] -to [get_ports a2fpga_inh_n]
+
 # Losing the incoming grant must suppress a B1 physical DMA drive without
 # waiting for the synchronized sample used by the ownership state machine.
 set_max_delay -datapath_only 10.0 -from [get_ports a2fpga_dma_in] \

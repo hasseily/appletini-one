@@ -5,6 +5,7 @@
 
 #include "../lib/rtc_pcf8563.h"
 
+int no_slot_clock_decode(uint64_t packed, rtc_pcf8563_time_t *time);
 void no_slot_clock_control_init(void);
 void no_slot_clock_control_set_enabled(uint8_t enable);
 void no_slot_clock_control_publish_rtc(const rtc_pcf8563_time_t *time);

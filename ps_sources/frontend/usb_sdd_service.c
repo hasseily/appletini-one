@@ -337,23 +337,8 @@ static void sdd_apply_nsc_time(u32 w0, u32 w1)
 {
     rtc_pcf8563_time_t t;
 
-    memset(&t, 0, sizeof(t));
-    /* w0: [7:4]=centisec hi/lo (ignored), [15:8]=sec BCD, [23:16]=min BCD,
-     * [31:24]=hour BCD. w1: [7:0]=dow BCD (1-based), [15:8]=day BCD,
-     * [23:16]=month BCD, [31:24]=year BCD (two digits). */
-    t.sec   = (uint8_t)((((w0 >> 12) & 0xFU) * 10U) + ((w0 >> 8)  & 0xFU));
-    t.min   = (uint8_t)((((w0 >> 20) & 0xFU) * 10U) + ((w0 >> 16) & 0xFU));
-    t.hour  = (uint8_t)((((w0 >> 28) & 0xFU) * 10U) + ((w0 >> 24) & 0xFU));
-    t.wday  = (uint8_t)(((((w1 >> 4) & 0xFU) * 10U) + (w1 & 0xFU)));
-    if (t.wday != 0U) {
-        t.wday--;               /* SDD sends tm_wday+1 */
-    }
-    t.day   = (uint8_t)((((w1 >> 12) & 0xFU) * 10U) + ((w1 >> 8)  & 0xFU));
-    t.month = (uint8_t)((((w1 >> 20) & 0xFU) * 10U) + ((w1 >> 16) & 0xFU));
-    t.year  = (uint16_t)(2000U + (((w1 >> 28) & 0xFU) * 10U) +
-                         ((w1 >> 24) & 0xFU));
-    t.valid = 1U;
-    no_slot_clock_control_publish_rtc(&t);
+    if (no_slot_clock_decode(((uint64_t)w1 << 32) | w0, &t) == 0)
+        no_slot_clock_control_publish_rtc(&t);
 }
 
 static void sdd_handle_reg_write(u32 addr, u32 value)

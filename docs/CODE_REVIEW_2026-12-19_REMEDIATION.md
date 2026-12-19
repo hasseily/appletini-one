@@ -117,6 +117,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H4-2 | SDD now captures through repeated IRQs and parks. Arm IRQ/jam traps with bits 1/2 of word 0x50. Bits 8/9 and UART report the cause. Host status-enable resets and restarts without traps. Both FIFO benches, the SDD service checks and ARM syntax passed. |
 | H4-5 | Capture now queues one loss marker after both older records and retries GS state. SDD and ring-full handling stay separate. The capture, egress and vTW video benches passed, including overflow and repeated exit recovery. |
 | C6-4 | CPU1 drains ordered C029 records first. Repair waits 100 us at the board clock and checks both DDR and PL producers. Delayed and missing writes passed in the renderer harness. VidHD, phase and ARM checks passed. The delay uses the configured 2048-clock flush limit. Board latency remains unmeasured. |
+| H4-6 | Stopped voices withdraw requests. The fetcher holds AR and drains R, discarding a withdrawn voice's reply across restart. XSim passed the two-voice stall and 35,200 exact stereo samples. |
 
 ## Recovery rules
 

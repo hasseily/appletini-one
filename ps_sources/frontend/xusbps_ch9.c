@@ -36,6 +36,7 @@
 
 #include "xusbps_ch9.h"
 #include "usb0_personality.h"
+#include "usb_storage_service.h"
 #include "xil_printf.h"
 #include "xil_cache.h"
 #include "xil_exception.h"
@@ -564,8 +565,11 @@ static void XUsbPs_StdDevReq(XUsbPs *InstancePtr,
 					if (SetupData->wValue == XUSBPS_ENDPOINT_HALT) {
 						int EpNum = SetupData->wIndex;
 
-						usb_storage_debug_note_clear_feature_halt(
-							(u8)EpNum);
+						if (usb0_personality_get() == USB0_PERSONALITY_STORAGE &&
+						    (EpNum & 15) == 1 && !usb_storage_clear_halt_allowed((u8)EpNum)) {
+							XUsbPs_Ep0GuardedSend(InstancePtr, NULL, 0);
+							break;
+						}
 
 						if (EpNum & 0x80) {	/* In ep */
 							XUsbPs_ClrBits(InstancePtr,
@@ -594,6 +598,8 @@ static void XUsbPs_StdDevReq(XUsbPs *InstancePtr,
 								       XUSBPS_EPCRn_OFFSET(EpNum),
 								       XUSBPS_EPCR_RXR_MASK);
 						}
+						if (usb0_personality_get() == USB0_PERSONALITY_STORAGE)
+							usb_storage_debug_note_clear_feature_halt((u8)EpNum);
 					}
 					/* Ack the host ? */
 					XUsbPs_Ep0GuardedSend(InstancePtr, NULL, 0);

@@ -107,6 +107,11 @@ typedef struct {
     u32 last_ulpi_view;
 } usb_storage_service_stats_t;
 
+/* BOT transport hooks. Call under the USB interrupt mask. */
+int usb_storage_command_current(void);
+int usb_storage_mass_reset(void);
+void usb_storage_halt_out(int invalid_wrapper);
+int usb_storage_clear_halt_allowed(u8 address);
 int usb_storage_service_init(void);
 void usb_storage_service_connect(void);
 /* Returns -1 while acknowledged writes still need recovery. */

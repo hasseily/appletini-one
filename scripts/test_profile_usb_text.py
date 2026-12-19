@@ -32,7 +32,7 @@ def main():
     fixture=(ROOT/'scripts/fixtures/profile_usb_text_harness.c').read_text(encoding='utf-8')
     menu=sources['config_menu.c'];profiles=sources['config_menu_profiles.c'];front=sources['main.c']
     definitions='\n'.join(line for line in profiles.splitlines() if line.startswith('#define CONFIG_PROFILE_'))
-    definitions+='\n'+menu[menu.index('#define CONFIG_USB_KEY_USAGE_A '):menu.index('#define CONFIG_SMARTPORT_ALL_DEVICES')]
+    definitions+='\n'+menu[menu.index('#define CONFIG_USB_KEY_USAGE_A '):menu.index('#define CONFIG_DISK2_STANDARD_TRACK_BYTES')]
     definitions+=array(menu,'k_vtw_key_names')+array(menu,'k_usb_binding_config_keys')
     tables='\n'.join(array(menu,n) for n in ('k_usb_binding_keys','k_usb_binding_source_order','k_usb_binding_button_source_order'))
     menu_names=('config_menu_ascii_lower','config_menu_ascii_upper','config_menu_str_ieq','config_menu_str_starts_ieq',

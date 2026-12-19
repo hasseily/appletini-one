@@ -124,7 +124,7 @@ static void profile_add_entry(config_menu_t *menu,
 
 static void profile_refresh_carousel(config_menu_t *menu)
 {
-    profile_manager_entry_t entries[CONFIG_PROFILE_MAX_ENTRIES];
+    static profile_manager_entry_t entries[CONFIG_PROFILE_MAX_ENTRIES];
     uint16_t child_count = 0U;
     FRESULT fr;
 

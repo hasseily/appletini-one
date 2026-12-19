@@ -3132,6 +3132,9 @@ static void config_menu_apply_smartport_paths(config_menu_t *menu)
         }
         path = (menu->smartport_slots[index] != 0U) ?
             menu->smartport_disk_paths[index] : "";
+        const char *current = menu->platform.get_smartport_image_path ?
+            menu->platform.get_smartport_image_path(device) : NULL;
+        if (current && !strcmp(current, path)) continue;
         (void)menu->platform.set_smartport_image_path(menu->platform.ctx,
                                                       device,
                                                       path);
@@ -3143,9 +3146,6 @@ static void config_menu_apply_disk2_paths(config_menu_t *menu)
     if (menu == NULL || menu->platform.set_disk2_image_path == NULL) {
         return;
     }
-    (void)menu->platform.set_disk2_image_path(menu->platform.ctx,
-                                              0U,
-                                              menu->disk2_disk_paths[0]);
     if (config_menu_path_ieq(menu->disk2_disk_paths[0],
                              menu->disk2_disk_paths[1]) != 0U) {
         /* Keep the first configured mount, matching SmartPort's duplicate
@@ -3153,9 +3153,12 @@ static void config_menu_apply_disk2_paths(config_menu_t *menu)
         menu->disk2_disk_paths[1][0] = '\0';
         menu->disk2_slots[1][0] = 0U;
     }
-    (void)menu->platform.set_disk2_image_path(menu->platform.ctx,
-                                              1U,
-                                              menu->disk2_disk_paths[1]);
+    for (uint8_t drive = 0; drive < 2; ++drive) {
+        const char *current = menu->platform.disk2_path ? menu->platform.disk2_path(drive) : NULL;
+        if (current && !strcmp(current, menu->disk2_disk_paths[drive])) continue;
+        (void)menu->platform.set_disk2_image_path(menu->platform.ctx, drive,
+                                                  menu->disk2_disk_paths[drive]);
+    }
 }
 
 static void config_menu_apply_disk2_sound(config_menu_t *menu)
@@ -6716,6 +6719,35 @@ static void config_menu_adjust_gs_ram(config_menu_t *menu, int8_t delta)
     config_menu_set_status(menu, 0U, "MEMORY SETTINGS APPLY AT NEXT IIgs BOOT");
 }
 
+/* A single video edit must not reapply the slot, CPU or media settings. */
+static void config_menu_apply_video_item(config_menu_t *menu)
+{
+    switch (menu->item_focus) {
+    case CONFIG_VIDEO_ITEM_SCANLINES:
+        if (menu->platform.set_scanlines)
+            menu->platform.set_scanlines(menu->platform.ctx, menu->scanlines_mode);
+        break;
+    case CONFIG_VIDEO_ITEM_OUTPUT:
+    case CONFIG_VIDEO_ITEM_VARIANT:
+    case CONFIG_VIDEO_ITEM_VIDEO7:
+    case CONFIG_VIDEO_ITEM_COL140M:
+        config_menu_apply_video_output(menu);
+        break;
+    case CONFIG_VIDEO_ITEM_BORDER:
+    case CONFIG_VIDEO_ITEM_BORDER_COLOR:
+    case CONFIG_VIDEO_ITEM_BORDER_FLOOD:
+        config_menu_apply_border(menu);
+        break;
+    case CONFIG_VIDEO_ITEM_PIXEL_MASK: config_menu_apply_video_pixel_mask(menu); break;
+    case CONFIG_VIDEO_ITEM_GHOSTING: config_menu_apply_video_ghosting(menu); break;
+    case CONFIG_VIDEO_ITEM_BLUR: config_menu_apply_video_blur(menu); break;
+    case CONFIG_VIDEO_ITEM_GLOW: config_menu_apply_video_glow(menu); break;
+    case CONFIG_VIDEO_ITEM_DOT_BLEED: config_menu_apply_video_dot_bleed(menu); break;
+    case CONFIG_VIDEO_ITEM_BADGE: config_menu_apply_format_badge(menu); break;
+    default: break;
+    }
+}
+
 static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delta)
 {
     uint32_t index;
@@ -6794,7 +6826,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
             menu->scanlines_mode =
                 (uint8_t)((menu->scanlines_mode + 1U) % APPLETINI_SCANLINES_COUNT);
         }
-        config_menu_apply_runtime(menu);
+        config_menu_apply_video_item(menu);
         config_menu_save_settings(menu);
         return 1U;
     }
@@ -6815,7 +6847,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
     if (menu->tab == CONFIG_TAB_VIDEO &&
         menu->item_focus == CONFIG_VIDEO_ITEM_PIXEL_MASK) {
         config_menu_cycle_video_pixel_mask(menu, delta);
-        config_menu_apply_runtime(menu);
+        config_menu_apply_video_item(menu);
         config_menu_save_settings(menu);
         return 1U;
     }
@@ -6823,7 +6855,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
     if (menu->tab == CONFIG_TAB_VIDEO &&
         menu->item_focus == CONFIG_VIDEO_ITEM_OUTPUT) {
         menu->video_output_mono = menu->video_output_mono ? 0U : 1U;
-        config_menu_apply_runtime(menu);
+        config_menu_apply_video_item(menu);
         config_menu_save_settings(menu);
         return 1U;
     }
@@ -6837,7 +6869,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
             menu->video_color_mode =
                 config_menu_next_color_mode(menu, menu->video_color_mode, delta);
         }
-        config_menu_apply_runtime(menu);
+        config_menu_apply_video_item(menu);
         config_menu_save_settings(menu);
         return 1U;
     }
@@ -6854,7 +6886,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
         }
         if (menu->video_ghosting_strength != (uint8_t)strength) {
             menu->video_ghosting_strength = (uint8_t)strength;
-            config_menu_apply_runtime(menu);
+            config_menu_apply_video_item(menu);
             config_menu_save_settings(menu);
         }
         return 1U;
@@ -6872,7 +6904,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
         }
         if (menu->video_blur_strength != (uint8_t)strength) {
             menu->video_blur_strength = (uint8_t)strength;
-            config_menu_apply_runtime(menu);
+            config_menu_apply_video_item(menu);
             config_menu_save_settings(menu);
         }
         return 1U;
@@ -6890,7 +6922,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
         }
         if (menu->video_glow_strength != (uint8_t)strength) {
             menu->video_glow_strength = (uint8_t)strength;
-            config_menu_apply_runtime(menu);
+            config_menu_apply_video_item(menu);
             config_menu_save_settings(menu);
         }
         return 1U;
@@ -6910,7 +6942,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
             }
             if (menu->video_dot_bleed != (uint8_t)level) {
                 menu->video_dot_bleed = (uint8_t)level;
-                config_menu_apply_runtime(menu);
+                config_menu_apply_video_item(menu);
                 config_menu_save_settings(menu);
             }
         }
@@ -6925,7 +6957,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
         } else {
             menu->border_color = (uint8_t)((menu->border_color + 1u) & 0x0Fu);
         }
-        config_menu_apply_runtime(menu);
+        config_menu_apply_video_item(menu);
         config_menu_save_settings(menu);
         return 1u;
     }
@@ -6934,7 +6966,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
         menu->item_focus == CONFIG_VIDEO_ITEM_BORDER_FLOOD) {
         (void)delta;
         menu->border_flood = (menu->border_flood != 0u) ? 0u : 1u;
-        config_menu_apply_runtime(menu);
+        config_menu_apply_video_item(menu);
         config_menu_save_settings(menu);
         return 1u;
     }
@@ -6957,7 +6989,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
                 (uint8_t)((menu->boot_timeout_mode + 1U) %
                           CONFIG_BOOT_TIMEOUT_COUNT);
         }
-        config_menu_apply_runtime(menu);
+        config_menu_apply_boot_runtime(menu);
         config_menu_save_settings(menu);
         return 1U;
     }
@@ -6968,7 +7000,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
         } else {
             menu->boot_device = CONFIG_BOOT_DEVICE_SMARTPORT;
         }
-        config_menu_apply_runtime(menu);
+        config_menu_apply_boot_runtime(menu);
         config_menu_save_settings(menu);
         return 1U;
     }
@@ -8131,7 +8163,7 @@ static void config_menu_activate_item(config_menu_t *menu)
             config_menu_set_status(menu, 0U, text);
             break;
         }
-        config_menu_apply_runtime(menu);
+        config_menu_apply_boot_runtime(menu);
         config_menu_save_settings(menu);
         break;
 
@@ -8194,6 +8226,8 @@ static void config_menu_activate_item(config_menu_t *menu)
         } else if (menu->item_focus >= CONFIG_VIDEO_ITEM_BRIGHTNESS &&
                    menu->item_focus <= CONFIG_VIDEO_ITEM_GAMMA) {
             config_menu_adjust_tone(menu, 0);
+            if (menu->platform.set_video_tone)
+                menu->platform.set_video_tone(menu->platform.ctx, menu->video_tone);
         } else if (menu->item_focus == CONFIG_VIDEO_ITEM_GHOSTING) {
             menu->video_ghosting_strength =
                 (uint8_t)((menu->video_ghosting_strength + 1U) %
@@ -8222,14 +8256,14 @@ static void config_menu_activate_item(config_menu_t *menu)
             menu->border_flood = (menu->border_flood != 0u) ? 0u : 1u;
         } else if (menu->item_focus == CONFIG_VIDEO_ITEM_SHOW_BEZEL) {
             menu->show_bezel = (menu->show_bezel != 0U) ? 0U : 1U;
-            config_menu_apply_runtime(menu);
+            config_menu_apply_video_item(menu);
             config_menu_save_settings(menu);
             config_menu_save_active_profile_if_selected(menu);
             break;
         } else if (menu->item_focus == CONFIG_VIDEO_ITEM_DEBUG) {
             menu->show_debugging = (menu->show_debugging != 0U) ? 0U : 1U;
         }
-        config_menu_apply_runtime(menu);
+        config_menu_apply_video_item(menu);
         config_menu_save_settings(menu);
         break;
 
@@ -8281,7 +8315,7 @@ static void config_menu_activate_item(config_menu_t *menu)
         if (menu->item_focus == 0U) {
             menu->disk2_slot6_enabled = menu->disk2_slot6_enabled ? 0U : 1U;
             config_menu_coerce_boot_device(menu);
-            config_menu_apply_runtime(menu);
+            config_menu_apply_boot_runtime(menu);
             config_menu_save_settings(menu);
         } else if (menu->item_focus == 1U) {
             menu->disk2_activity_visible =

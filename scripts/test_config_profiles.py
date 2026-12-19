@@ -183,7 +183,7 @@ def test_profile_bezel_changes_update_active_profile() -> None:
             "        config_menu_save_active_profile_if_selected(menu);" in source,
             "choosing auto bezel must update the active profile config")
     require("menu->show_bezel = (menu->show_bezel != 0U) ? 0U : 1U;\n"
-            "            config_menu_apply_runtime(menu);\n"
+            "            config_menu_apply_video_item(menu);\n"
             "            config_menu_save_settings(menu);\n"
             "            config_menu_save_active_profile_if_selected(menu);" in source,
             "enter Show bezel changes must update the active profile config")

@@ -808,8 +808,11 @@ static void control_set_slot5_processor(void *ctx, uint8_t processor)
         processor : CONFIG_SLOT5_PROCESSOR_Z80;
 
     (void)ctx;
-    if (next == CONFIG_SLOT5_PROCESSOR_TRANSPORTER &&
-        g_slot5_processor == next && REG_READ(APPLICARD_REG_MODE) == APPLICARD_MODE_TRANSPORTER) {
+    const uint32_t mode = next == CONFIG_SLOT5_PROCESSOR_TRANSPORTER ?
+        APPLICARD_MODE_TRANSPORTER : next == CONFIG_SLOT5_PROCESSOR_AD8088 ?
+        APPLICARD_MODE_AD8088 : APPLICARD_MODE_Z80;
+
+    if (g_slot5_processor == next && REG_READ(APPLICARD_REG_MODE) == mode) {
         control_apply_slot5_service(enabled);
         return;
     }
@@ -818,11 +821,7 @@ static void control_set_slot5_processor(void *ctx, uint8_t processor)
     if (g_slot5_processor == CONFIG_SLOT5_PROCESSOR_TRANSPORTER) {
         pc_transporter_service_init(UART0_BASE);
     }
-    REG_WRITE(APPLICARD_REG_MODE,
-              g_slot5_processor == CONFIG_SLOT5_PROCESSOR_TRANSPORTER ?
-                  APPLICARD_MODE_TRANSPORTER :
-              g_slot5_processor == CONFIG_SLOT5_PROCESSOR_AD8088 ?
-                  APPLICARD_MODE_AD8088 : APPLICARD_MODE_Z80);
+    REG_WRITE(APPLICARD_REG_MODE, mode);
     card_control_apply_slot_policy();
     control_apply_slot5_service(enabled);
 }

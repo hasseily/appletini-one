@@ -135,6 +135,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H3-3 | Restored changed W5100S address bytes in idle cycles on owner release, Apple mode changes and data accesses. Kept READY for queued work. Uthernet XSim passed at production strobes with gaps, RX wrap, 51-clock replies and no skipped byte after a late reply. |
 | C2-2, C2-5 | Shared rollback between product and Golden switches. Finished pending installs on failure, restored ONE//e pause state on safe rollback and kept the host held after CPU1 hold. CPU0 draws the first error and requests a power cycle. ARM syntax and both switch harnesses passed. Display check on hardware remains. |
 | C2-9 | Routed UART reset, reboot and selfupdate through the deferred menu services, including B1 Golden selection. Blocked SD reset and dump during sharing, pending commands and media faults. ARM syntax, SmartPort, Golden and multiboot tests passed with a refused reboot and retry after recovery. |
+| C7-3 | Scoped video and boot edits to their own controls. Skipped unchanged paths and stopped cycling slot 5 on the same mode. Profile roundtrip, scanline callback, slot 2, AD8088, video, SmartPort, boot menu and ARM syntax checks passed. |
 
 ## Recovery rules
 

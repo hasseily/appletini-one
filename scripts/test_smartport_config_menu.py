@@ -564,7 +564,7 @@ def test_settings_menu_controls_debug_overlay_and_bezel() -> None:
             "uint32_t compositor_fps_x100;" in debug_overlay_h and
             "uint32_t renderer_fps_x100;" in debug_overlay_h,
             "debug overlay must report separate HDMI, compositor, renderer, and Apple-blit FPS")
-    require("#include \"xiltimer.h\"" in compositor and
+    require("#include \"timer_us.h\"" in compositor and
             "extern volatile uint32_t g_compositor_last_ui_us;" in compositor_h and
             "extern volatile uint32_t g_compositor_last_apple_us;" in compositor_h and
             "extern volatile uint32_t g_compositor_last_sync_us;" in compositor_h and

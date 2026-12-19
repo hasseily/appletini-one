@@ -1,4 +1,11 @@
 #include "fatfs_ram_disk.h"
+#include "../../ps_sources/frontend/sd_volume.c"
+static const FIL *sp_file;
+const FIL *smartport_open_image(unsigned index, const char **path)
+{
+    *path = "0:/Mounted Volume.po";
+    return index == 0 ? sp_file : NULL;
+}
 #include "../../ps_sources/frontend/disk2_service.h"
 #include "../../ps_sources/lib/crc32.h"
 
@@ -49,6 +56,29 @@ static void reg_write(unsigned reg, uint32_t value)
         /* The Apple owns the request bits even while the PS unloads. */
         regs[reg] = (regs[reg] & 0x1ff00) | (value & ~0x1ff00U);
     } else regs[reg] = value;
+}
+
+static void test_alias(void)
+{
+    const char *path = "0:/Mounted Volume.po";
+    FIL file;
+    FILINFO info;
+    char alias[32];
+    assert(!f_open(&file, path, FA_CREATE_ALWAYS | FA_WRITE));
+    assert(!f_lseek(&file, 35 * 4096) && !f_close(&file));
+    assert(!f_stat(path, &info) && info.altname[0]);
+    snprintf(alias, sizeof(alias), "0:/%s", info.altname);
+    assert(!disk2_service_set_image_path(0, path));
+    const char *paths[SD_IMAGE_COUNT] = {path, NULL, alias};
+    unsigned first, second;
+    assert(sd_check_images(paths, &first, &second) == 1 && !first && second == SD_SP_FIRST);
+    assert(!f_open(&file, alias, FA_READ));
+    assert(sd_image_busy(SD_SP_FIRST, &file) && !strcmp(disk2_open_path(0), path));
+    assert(!disk2_service_set_image_path(0, "") && !sd_image_busy(SD_SP_FIRST, &file));
+    sp_file = &file;
+    assert(disk2_service_set_image_path(0, alias) && !disk2_open_path(0));
+    sp_file = NULL;
+    assert(!f_close(&file));
 }
 
 static void test_snapshot(void)
@@ -160,6 +190,7 @@ int main(void)
         assert(crc32_replace(crc, original + pos, track + pos, 3, sizeof(track) - pos - 3)
                == buffer_crc32(track, sizeof(track)));
     }
+    test_alias();
     test_snapshot();
     test_woz(1);
     test_woz(2);

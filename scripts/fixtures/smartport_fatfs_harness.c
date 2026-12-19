@@ -4,6 +4,12 @@ static uint8_t *cache_ptr_from_addr(uint32_t);
 #define sp_crclog_add2(...) ((void)0)
 #include "../../ps_sources/frontend/sd_volume.c"
 #include "smartport_cache_under_test.h"
+const char *disk2_open_path(unsigned drive) { (void)drive; return NULL; }
+const FIL *smartport_open_image(unsigned index, const char **path)
+{
+    *path = g_devices[index].image_path;
+    return g_devices[index].image_open ? &g_devices[index].image_file : NULL;
+}
 
 static uint8_t *cache_ptr_from_addr(uint32_t addr)
 {

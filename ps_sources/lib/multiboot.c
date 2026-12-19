@@ -1359,6 +1359,20 @@ int mb_update_finish(const mb_flash_t *f, const mb_image_t *source)
     if (legacy) m.request_product=MB_PRODUCT_APPLETINI;
     return metadata_commit(f,&m);
 }
+int mb_slot_current(const mb_flash_t *f, uint32_t product, uint32_t size,
+                    uint32_t crc, int require_b1)
+{
+    mb_metadata_t metadata;
+    mb_image_t live;
+    if (!product_valid(product) || mb_metadata_load(f, &metadata) != MB_OK) return 0;
+    const mb_slot_record_t *slot = &metadata.slots[product_index(product)];
+    if (slot->flags != MB_FLAG_SLOT_VALID || slot->product != product ||
+        slot->image_size != size || slot->image_crc32 != crc) return 0;
+    int rc = require_b1 ? mb_slot_verify_b1(f, product, &live) :
+                          mb_slot_verify(f, product, &live);
+    return rc == MB_OK && live.version == 2U && image_matches(slot, &live);
+}
+
 static int install(const mb_flash_t *f, const mb_reader_t *source, mb_image_t *out,
                    int require_b1)
 {
@@ -1373,6 +1387,12 @@ static int install(const mb_flash_t *f, const mb_reader_t *source, mb_image_t *o
     }
     capacity=mb_product_capacity(image.product); base=mb_product_offset(image.product);
     if (image.image_size>capacity) return MB_E_IMAGE;
+    /* A failed SD rename can present the same file on the next boot. */
+    if (image.version == 2U && mb_slot_current(f, image.product, image.image_size,
+                                               image.image_crc32, require_b1)) {
+        *out = image;
+        return MB_OK;
+    }
     rc=mb_update_begin(f,image.product); if (rc!=MB_OK) return rc;
     /* Invalidate the old header even when power fails during the following
      * erase. Metadata is already clear; withholding XLNX also protects scans. */

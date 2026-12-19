@@ -150,6 +150,9 @@ int mb_clear_request(const mb_flash_t *flash);
  * until all bytes have been read back, then verifies and records the image. */
 int mb_update_begin(const mb_flash_t *flash, uint32_t product);
 int mb_update_finish(const mb_flash_t *flash, const mb_image_t *image);
+/* A recorded v2 image whose live bytes pass the board's verifier. */
+int mb_slot_current(const mb_flash_t *flash, uint32_t product, uint32_t size,
+                    uint32_t crc, int require_b1);
 int mb_install(const mb_flash_t *flash, const mb_reader_t *source, mb_image_t *out);
 int mb_install_b1(const mb_flash_t *flash, const mb_reader_t *source, mb_image_t *out);
 

@@ -153,6 +153,12 @@ int main(int argc, char **argv)
     }
     reader.size = load(argv[6], update, sizeof update);
     assert(mb_install_b1(&nor, &reader, &installed) == MB_OK);
+    /* Same pending SD file on two further boots after a rename failure. */
+    unsigned programmed = writes;
+    assert(mb_install_b1(&nor, &reader, &installed) == MB_OK && writes == programmed);
+    assert(mb_install_b1(&nor, &reader, &installed) == MB_OK && writes == programmed);
+    flash[MB_APPLETINI_OFFSET + 0x450] ^= 1U;
+    assert(mb_install_b1(&nor, &reader, &installed) == MB_OK && writes > programmed);
     assert(mb_set_default(&nor, MB_PRODUCT_MULTITINI) == MB_OK);
     assert(mb_set_request(&nor, MB_PRODUCT_MULTITINI) == MB_OK);
     assert(mb_select(&nor, 0, &selection) == MB_OK && selection.product == MB_PRODUCT_MULTITINI);
@@ -189,6 +195,7 @@ int main(int argc, char **argv)
     before = writes;
     assert(mb_set_choice_b1(&nor, MB_PRODUCT_MULTITINI, 1, &offset) != MB_OK && writes == before);
     reader.size = load(argv[6], update, sizeof update);
+    flash[MB_APPLETINI_OFFSET + 0x450] ^= 1U;
     change_source_on_erase = update;
     assert(mb_install_b1(&nor, &reader, &installed) == MB_E_VERIFY);
     assert(!memcmp(flash + MB_APPLETINI_OFFSET + 0x24, "\xff\xff\xff\xff", 4));

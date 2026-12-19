@@ -177,6 +177,8 @@ PDFAST  LDX #$C0+SLOT
         STX MSLOT
         STA ROMSOFF
         LDX CMD
+        CPX #$01
+        BNE PDOTHER
         STX DATA
         LDA UNIT
         STA DATA
@@ -188,11 +190,9 @@ PDFAST  LDX #$C0+SLOT
         STA DATA
         LDA BLOCKH
         STA DATA
-        CPX #$01
-        BNE PDOTHER
         STX CTRL
         JMP PDWAIT
-PDOTHER JMP PDDISP
+PDOTHER JMP PRODOS
 .ENDIF
         .RES $0100-$10-<*
 

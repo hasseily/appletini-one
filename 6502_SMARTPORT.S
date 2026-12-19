@@ -169,17 +169,17 @@ SWITCH  BCC PRODOS
 ;;;;;;;;;;;;;;;;;;
 PRODOS: ; WRITE PARAMETERS
         LDX CMD
-        STX DATA
-        LDA UNIT
+        CPX #$03
+        BCC PDVALID
+        LDA #$01        ; BAD COMMAND, CARRY SET BY CPX
+        JMP QUIT
+PDVALID LDX #$00        ; CMD THROUGH BLOCKH ARE CONTIGUOUS
+PDARGS  LDA CMD,X
         STA DATA
-        LDA ADDRL
-        STA DATA
-        LDA ADDRH
-        STA DATA
-        LDA BLOCKL
-        STA DATA
-        LDA BLOCKH
-        STA DATA
+        INX
+        CPX #$06
+        BCC PDARGS
+        LDX CMD
 
 PDDISP  ; DISPATCH COMMAND
         LDA #>$C800
@@ -196,7 +196,9 @@ PDCMD   DFB <PDSTS-1, <PDRD-1, <PDWR-1
 SMARTPORT:
         ; SAVE ZEROPAGE LOCATIONS AND RESERVE STATUS SLOT
         TSX
-        LDY #$04
+        LDA #$01        ; BADCMD UNTIL GETSTS REPLACES IT
+        PHA
+        LDY #$03
 SAVE    LDA ADDRL,Y
         PHA
         DEY
@@ -215,12 +217,15 @@ SAVE    LDA ADDRL,Y
         ADC #>$0003     ; SIZE OF PARAMETERS
         STA $0100,X
 
-        ; PREPARE COMMAND DISPATCH
+        ; CHECK BEFORE PUSHING THE RETURN ADDRESS OR WRITING THE FIFO
+        LDY #$01
+        LDA (ADDRL),Y
+        CMP #$0A
+        BCC SPVALID
+        JMP RETURN
+SPVALID TAX
         LDA #>$C800
         PHA
-        LDY #$01+$00    ; PUSH OFFSET + OFFSET OF COMMAND NUMBER
-        LDA (ADDRL),Y
-        TAX
         LDA SPCMD,X
         PHA
 

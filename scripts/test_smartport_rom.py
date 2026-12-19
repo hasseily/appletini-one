@@ -328,6 +328,42 @@ class NativeGsMemory(SmartportMemory):
         return super().__getitem__(address)
 
 
+def test_command_bounds() -> None:
+    for entry, invalid in ((0xC70A, 3), (0xC70D, 10)):
+        memory = SmartportMemory(0, b"")
+        memory.data[0xC700:0xC800] = read_mem(SLOT_MEM)
+        memory.data[0xC800:0xD000] = read_mem(CONT_MEM)
+        for cmd in ([invalid, 1] if entry == 0xC70A else [invalid, 1, 3]):
+            call = bytes((0x20, entry & 255, 0xC7))
+            if entry == 0xC70D:
+                call += bytes((cmd, 0, 8))
+            memory.data[0x600:0x600+len(call)] = call
+            memory.data[0x800:0x806] = bytes((3, 1, 0, 0x40, 0, 0))
+            memory.data[0x42:0x48] = bytes((cmd, 0x70, 0, 0x40, 0, 0))
+            zp = memory.data[0x42:0x48]
+            memory.response = b"\x00" + (b"\xA3" * 512 if cmd == 1 else b"")
+            cpu = MPU(memory=memory, pc=0x600)
+            cpu.sp = 0xFF
+            for _ in range(15000):
+                cpu.step()
+                if cpu.pc == 0x600 + len(call):
+                    break
+            else:
+                raise TestFailure(f"command {cmd} hung at ${cpu.pc:04X}")
+            require(cpu.sp == 0xFF and memory.data[0x42:0x48] == zp and not memory.fifo,
+                    "stack, zero page or reply FIFO changed")
+            if cmd == invalid:
+                require(cpu.a == 1 and cpu.p & cpu.CARRY and not memory.ctrl_writes and
+                        not memory.data_writes, "bad command reached the card")
+            else:
+                require(cpu.a == 0 and not (cpu.p & cpu.CARRY) and memory.ctrl_writes,
+                        "legal command rejected")
+                if cmd == 1:
+                    require(memory.data[0x4000:0x4200] == b"\xA3" * 512,
+                            "read after error failed")
+                memory.ctrl_writes.clear()
+
+
 def test_public_block_read_write() -> None:
     for mode in ("pio", "success", "abort", "aux", "bank"):
         check_public_block(mode)
@@ -454,6 +490,7 @@ TESTS = [
     test_vtw_direct_block_rom_contract,
     test_vtw_write_preflight_rom_contract,
     test_character_read_rom_contract,
+    test_command_bounds,
     test_public_block_read_write,
     test_vivado_sources_include_active_smartport_roms,
 ]

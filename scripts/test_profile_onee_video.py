@@ -25,6 +25,7 @@ CORE = (
     'config_menu_ethernet_adjust_value', 'config_menu_ethernet_edit_target',
     'config_menu_ethernet_selected_index', 'config_menu_ethernet_field_name',
     'config_menu_wrapped_u8_delta', 'config_menu_save_settings',
+    'config_menu_save_active_profile_if_selected', 'config_menu_quote_path',
     'config_menu_build_settings', 'config_menu_valid_profile',
     'config_menu_cfg_sibling', 'config_menu_replace_cfg', 'config_menu_recover_cfg',
     'config_menu_save_settings_to_path', 'config_menu_save_profile_settings',
@@ -106,6 +107,8 @@ def main():
     boot = (FRONT / 'boot_menu_service.h').read_text()
     constants += '\n' + re.search(r'enum \{\s*GS_RAM_MOTHERBOARD[^}]*\};', boot).group()
     constants += '\n' + re.search(r'#define CONFIG_USB_KEY_SOURCE.*\n.*', source).group()
+    end = source.index("} profile_edit_t;") + len("} profile_edit_t;")
+    constants += "\n" + source[source.rindex("typedef struct {", 0, end):end]
     tables = '\n'.join(array(source, name) for name in
                        ('k_browser_lastdir_keys', 'k_usb_binding_config_keys', 'k_vtw_key_defaults', 'k_vtw_key_names'))
     fixture = (ROOT / 'scripts/fixtures/profile_onee_video_harness.c').read_text(encoding='utf-8')

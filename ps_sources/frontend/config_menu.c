@@ -2911,6 +2911,7 @@ static void config_menu_apply_bezel(config_menu_t *menu)
 
     rc = menu->platform.set_bezel_path(menu->platform.ctx, menu->bezel_path);
     if (rc == 0) {
+        if (menu->session_only) return;
         (void)snprintf(text,
                        sizeof(text),
                        "BEZEL: %.84s",
@@ -5246,10 +5247,17 @@ static int config_menu_valid_profile(config_menu_t *menu, char *raw, uint32_t ve
     return version == APPLETINI_CFG_VERSION ? ended && matched == count : !ended && matched;
 }
 
+/* Locate one key while the profile parser validates the whole file. */
+typedef struct {
+    const char *key;
+    char text[APPLETINI_CFG_MAX];
+    size_t start, end;
+} profile_edit_t;
+
 static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
                                                    const char *path,
                                                    uint8_t reset_first,
-                                                   uint32_t *out_cfg_version)
+                                                   profile_edit_t *edit)
 {
     FIL file;
     FRESULT fr;
@@ -5307,6 +5315,10 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
     menu->video_tone = VIDEO_TONE_DEFAULT;
     buffer[bytes_read] = '\0';
     memcpy(original, buffer, bytes_read + 1U);
+    if (edit) {
+        memcpy(edit->text, buffer, bytes_read + 1U);
+        edit->start = edit->end = bytes_read;
+    }
     line = strtok(buffer, "\r\n");
     while (line != NULL) {
         char *value = NULL;
@@ -5314,6 +5326,10 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
         if (key != NULL) {
             if (strcmp(key, "appletini.config.version") == 0) {
                 cfg_version = (uint32_t)strtoul(value, NULL, 10);
+            }
+            if (edit && !strcmp(edit->key, key)) {
+                edit->start = (size_t)(line - buffer);
+                edit->end = edit->start + strcspn(edit->text + edit->start, "\r\n");
             }
             /* Profiles restore video cadence without changing the
              * standalone enable latch. */
@@ -5344,9 +5360,6 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
     }
     menu->settings_loaded = 1U;
     menu->session_only = 0U;
-    if (out_cfg_version != NULL) {
-        *out_cfg_version = cfg_version;
-    }
     return 1U;
 }
 
@@ -5366,12 +5379,37 @@ uint8_t config_menu_save_profile_settings(config_menu_t *menu,
     return config_menu_save_settings_to_path(menu, cfg_path, NULL);
 }
 
-static void config_menu_save_active_profile_if_selected(config_menu_t *menu)
+static void config_menu_save_active_profile_if_selected(config_menu_t *menu, uint8_t path_changed)
 {
-    if (menu == NULL || menu->profile_source_dir[0] == '\0') {
+    char path[CONFIG_MENU_PATH_LEN], quoted[CONFIG_MENU_PATH_LEN + 3U];
+    char line[CONFIG_MENU_PATH_LEN + 40U];
+    profile_edit_t edit;
+    if (!menu->profile_source_dir[0] || menu->session_only) return;
+    edit.key = path_changed ? "video.bezel.path" : "video.bezel.visible";
+    if (!profile_manager_cfg_path(menu->profile_source_dir, path, sizeof(path)) ||
+        config_menu_recover_cfg(path) != FR_OK ||
+        !config_menu_read_settings_from_path(config_menu_stage_settings(menu), path, 1U, &edit)) {
+        config_menu_set_status(menu, 1U, "BEZEL CHANGED BUT PROFILE READ FAILED");
         return;
     }
-    (void)config_menu_save_profile_settings(menu, menu->profile_source_dir);
+
+    const char *value = config_menu_on_off(menu->show_bezel);
+    if (path_changed)
+        value = menu->bezel_path[0] ?
+                config_menu_quote_path(menu->bezel_path, quoted, sizeof(quoted)) : "FIRMWARE";
+    /* Only a legacy file can lack the key. Append it on a fresh line. */
+    int append = edit.start == edit.end;
+    int n = snprintf(line, sizeof(line), "%s%s=%s%s", append ? "\n" : "",
+                     edit.key, value, append ? "\n" : "");
+    size_t tail = strlen(edit.text + edit.end);
+    if (n < 0 || (size_t)n >= sizeof(line) || edit.start + n + tail >= sizeof(edit.text)) {
+        config_menu_set_status(menu, 1U, "PROFILE TOO LARGE FOR BEZEL CHANGE");
+        return;
+    }
+    memmove(edit.text + edit.start + n, edit.text + edit.end, tail + 1U);
+    memcpy(edit.text + edit.start, line, (size_t)n);
+    if (config_menu_replace_cfg(path, edit.text, (UINT)(edit.start + n + tail)) != FR_OK)
+        config_menu_set_status(menu, 1U, "BEZEL CHANGED BUT PROFILE WRITE FAILED");
 }
 
 uint8_t config_menu_load_profile_settings(config_menu_t *menu,
@@ -8063,7 +8101,7 @@ static uint8_t config_menu_browser_apply_file(config_menu_t *menu, const char *p
                               path);
         config_menu_save_settings(menu);
         config_menu_apply_bezel(menu);
-        config_menu_save_active_profile_if_selected(menu);
+        config_menu_save_active_profile_if_selected(menu, 1U);
     } else if (menu->browser_target == CONFIG_BROWSER_TARGET_VIDEO_ROM) {
         config_menu_copy_text(menu->video_rom_path,
                               sizeof(menu->video_rom_path),
@@ -8099,7 +8137,7 @@ static void config_menu_browser_apply_empty(config_menu_t *menu)
         menu->bezel_path[0] = '\0';
         config_menu_save_settings(menu);
         config_menu_apply_bezel(menu);
-        config_menu_save_active_profile_if_selected(menu);
+        config_menu_save_active_profile_if_selected(menu, 1U);
     } else if (menu->browser_target == CONFIG_BROWSER_TARGET_VIDEO_ROM) {
         menu->video_rom_path[0] = '\0';
         config_menu_save_settings(menu);
@@ -8350,7 +8388,7 @@ static void config_menu_activate_item(config_menu_t *menu)
             menu->show_bezel = (menu->show_bezel != 0U) ? 0U : 1U;
             config_menu_apply_video_item(menu);
             config_menu_save_settings(menu);
-            config_menu_save_active_profile_if_selected(menu);
+            config_menu_save_active_profile_if_selected(menu, 0U);
             break;
         } else if (menu->item_focus == CONFIG_VIDEO_ITEM_DEBUG) {
             menu->show_debugging = (menu->show_debugging != 0U) ? 0U : 1U;

@@ -166,26 +166,9 @@ def test_profile_load_overrides_current_without_updating_source_profile() -> Non
 def test_profile_bezel_changes_update_active_profile() -> None:
     source = read(CONFIG_MENU_C)
 
-    require("static void config_menu_save_active_profile_if_selected(config_menu_t *menu)" in source and
-            "config_menu_save_profile_settings(menu, menu->profile_source_dir)" in source,
-            "menu must have a helper to update the selected profile")
-    require("config_menu_copy_text(menu->bezel_path,\n"
-            "                              sizeof(menu->bezel_path),\n"
-            "                              path);\n"
-            "        config_menu_save_settings(menu);\n"
-            "        config_menu_apply_bezel(menu);\n"
-            "        config_menu_save_active_profile_if_selected(menu);" in source,
-            "choosing a bezel PNG must update the active profile config")
-    require("menu->bezel_path[0] = '\\0';\n"
-            "        config_menu_save_settings(menu);\n"
-            "        config_menu_apply_bezel(menu);\n"
-            "        config_menu_save_active_profile_if_selected(menu);" in source,
-            "choosing auto bezel must update the active profile config")
-    require("menu->show_bezel = (menu->show_bezel != 0U) ? 0U : 1U;\n"
-            "            config_menu_apply_video_item(menu);\n"
-            "            config_menu_save_settings(menu);\n"
-            "            config_menu_save_active_profile_if_selected(menu);" in source,
-            "enter Show bezel changes must update the active profile config")
+    require(source.count("config_menu_save_active_profile_if_selected(menu, 1U)") == 2 and
+            "config_menu_save_active_profile_if_selected(menu, 0U)" in source,
+            "update the selected profile on bezel path, auto and visibility changes")
 
 
 def test_subfolders_and_carousel_ui() -> None:

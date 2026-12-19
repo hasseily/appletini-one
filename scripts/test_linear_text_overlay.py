@@ -61,7 +61,7 @@ def static_checks() -> None:
                   "canvas_shr_active ?",
                   "capture_drop_sticky && !capture_drop_seen_q"):
         require(token in card, f"card lacks {token}")
-    require("overlay_command_write" in capture and
+    require("overlay_show_accept" in capture and
             "cap_addr_decode[16] == overlay_capture_bank_aux" in capture,
             "capture must use the ordered command marker and resolved bank")
     require("overlay_capture_drop_internal" in top and

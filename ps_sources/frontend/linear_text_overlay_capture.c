@@ -104,7 +104,7 @@ void linear_text_overlay_capture_on_write(uint32_t decoded_addr,
     shadow_slot(s_capture.slot)[apple_addr - s_capture.base] = data;
 }
 
-void linear_text_overlay_capture_on_command(uint8_t command)
+void linear_text_overlay_capture_on_command(uint8_t command, uint32_t number)
 {
     if (command != 0x02U) {
         return;
@@ -114,5 +114,5 @@ void linear_text_overlay_capture_on_command(uint8_t command)
      * capture ring. This barrier completes those shadow stores before CPU0
      * may accept SHOW at an output-frame edge. */
     __asm__ volatile ("dsb sy" ::: "memory");
-    REG_WRITE(LTO_R_CONTROL, LTO_CTL_SHOW_DRAINED);
+    REG_WRITE(LTO_R_CONTROL, LTO_CTL_SHOW_DRAINED | (number << 13));
 }

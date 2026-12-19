@@ -23,7 +23,7 @@ module tb_apple_cycle_capture;
     logic [7:0]      native_gs_c029 = 8'h00;
     logic [7:0]      native_gs_c02b = 8'h00;
     logic [3:0]      native_gs_border = 4'h0;
-    logic            overlay_devsel_enabled = 1'b0;
+    logic            overlay_show_accept = 1'b0;
     logic            overlay_capture_armed = 1'b0;
     logic            overlay_capture_bank_aux = 1'b0;
     logic [15:0]     overlay_capture_base = '0;
@@ -57,7 +57,7 @@ module tb_apple_cycle_capture;
         .native_gs_active, .native_gs_observe, .native_gs_tick,
         .native_gs_phase_locked, .native_gs_c022, .native_gs_c029,
         .native_gs_c02b, .native_gs_border,
-        .overlay_devsel_enabled(overlay_devsel_enabled),
+        .overlay_show_accept(overlay_show_accept), .overlay_show_number(19'h56789),
         .overlay_capture_armed(overlay_capture_armed),
         .overlay_capture_bank_aux(overlay_capture_bank_aux),
         .overlay_capture_base(overlay_capture_base),
@@ -94,7 +94,7 @@ module tb_apple_cycle_capture;
             ab_read = '0;
             sss = '0;
             frame_en = 1'b0;
-            overlay_devsel_enabled = 1'b0;
+            overlay_show_accept = 1'b0;
             overlay_capture_armed = 1'b0;
             overlay_capture_bank_aux = 1'b0;
             overlay_capture_base = '0;
@@ -561,14 +561,20 @@ module tb_apple_cycle_capture;
               "delayed mirror loses memory half only");
 
         // Overlay commands remain ordered and visible during suppression.
-        overlay_devsel_enabled = 1'b1;
         ab_read.addr = 16'hC0F3;
         ab_read.data = 8'h02;
         sss.addr_decode_late_en = 1'b0;
         push_cycle();
+        repeat (5) @(posedge clk);
+        check(cycle_capture_empty, "ignored SHOW was recorded");
+        overlay_show_accept = 1'b1;
+        ab_read.data_en = 1;
+        @(posedge clk); #1;
+        overlay_show_accept = 1'b0;
+        ab_read.data_en = 0;
         pop_record(got);
-        check(got.record_kind == RECORD_KIND_IO_WRITE,
-              "overlay command remains visible in direct mode");
+        check(got.record_kind == RECORD_KIND_IO_WRITE && got[18:0] == 19'h56789,
+              "accepted SHOW needs its new number");
 
         soft_reset_dut();
         accepted = 0;

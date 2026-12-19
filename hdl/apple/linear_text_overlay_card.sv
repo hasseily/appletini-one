@@ -25,6 +25,9 @@ module linear_text_overlay_card (
     output logic                     io_read_valid,
     output logic [7:0]               io_read_data,
     output logic                     devsel_enabled,
+    input  logic                     replies_drained,
+    output logic                     show_accept,
+    output logic [18:0]              show_number,
     output logic                     capture_armed,
     output logic                     capture_bank_aux,
     output logic [15:0]              capture_base,
@@ -142,6 +145,33 @@ module linear_text_overlay_card (
     assign capture_base    = armed_base_q;
     assign capture_limit   = armed_limit_q;
 
+    // Keep the sequence across Apple reset. CPU0 releases the last
+    // number only after its publish and CPU1's ordered records drain.
+    logic [18:0] frame_number_q;
+    wire wrap_wait = &frame_number_q;
+    wire command = rstn && ab_read.res && ab_io_write && io_idx == 3 &&
+                   !busy_q && !wrap_wait;
+    wire arm_command = command && ab_read.data == CMD_ARM;
+    wire control = ps_wr_en && ps_addr == REG_CONTROL;
+    wire gap = armed_q && ((capture_drop_sticky && !capture_drop_seen_q && !arm_command) ||
+                           (control && ps_wdata[4]));
+    assign show_number = frame_number_q + 1'b1;
+    assign show_accept = command && ab_read.data == CMD_SHOW &&
+                         armed_q && !stale_q && !config_error_q;
+    wire new_frame = show_accept || (command && (ab_read.data == CMD_OFF ||
+                                                ab_read.data == CMD_HIDE));
+    wire matching_ack = ps_wdata[31:13] == frame_number_q && !new_frame && !gap;
+
+    always_ff @(posedge clk) begin
+        if (!rstn)
+            frame_number_q <= 0;
+        else if (ab_read.res && (new_frame || gap) && !wrap_wait)
+            frame_number_q <= show_number;
+        else if (wrap_wait && !frame_pending_q && !gap && replies_drained &&
+                 control && ps_wdata[7])
+            frame_number_q <= 0;
+    end
+
     wire staged_static_valid =
         (staged_cols_q != 8'd0) &&
         (staged_rows_q != 8'd0) &&
@@ -157,7 +187,7 @@ module linear_text_overlay_card (
         {1'b0, staged_base_q} + {arm_mul_product_next, 1'b0};
 
     wire [7:0] status_byte = {
-        busy_q,
+        busy_q || wrap_wait,
         stale_q,
         config_error_q,
         frame_pending_q,
@@ -310,7 +340,7 @@ module linear_text_overlay_card (
                             index_q <= index_q + 8'd1;
                     end
                     4'h3: begin
-                        if (!busy_q) begin
+                        if (command) begin
                             case (ab_read.data)
                                 CMD_OFF: begin
                                     frame_pending_q <= 1'b1;
@@ -337,7 +367,7 @@ module linear_text_overlay_card (
                                     end
                                 end
                                 CMD_SHOW: begin
-                                    if (armed_q && !stale_q && !config_error_q) begin
+                                    if (show_accept) begin
                                         frame_pending_q <= 1'b1;
                                         frame_command_q <= FRAME_SHOW;
                                         show_drained_q  <= 1'b0;
@@ -398,11 +428,12 @@ module linear_text_overlay_card (
                     busy_q          <= 1'b0;
                     armed_q         <= 1'b1;
                 end
-                if (ps_wdata[2] && frame_pending_q &&
+                if (matching_ack && ps_wdata[2] && frame_pending_q &&
                     (frame_command_q == FRAME_SHOW)) begin
                     show_drained_q <= 1'b1;
                 end
-                if (ps_wdata[3] && frame_pending_q &&
+                if (matching_ack && ps_wdata[3] && frame_pending_q &&
+                    ps_wdata[6:5] == frame_command_q &&
                     ((frame_command_q != FRAME_SHOW) || show_drained_q)) begin
                     case (frame_command_q)
                         FRAME_SHOW: begin
@@ -427,18 +458,8 @@ module linear_text_overlay_card (
                     frame_command_q <= FRAME_NONE;
                     show_drained_q  <= 1'b0;
                 end
-                if (ps_wdata[4] && armed_q) begin
-                    stale_q         <= 1'b1;
-                    armed_q         <= 1'b0;
-                    frame_pending_q <= 1'b1;
-                    frame_command_q <= FRAME_HIDE;
-                    show_drained_q  <= 1'b1;
-                end
             end
-
-            if (capture_drop_sticky && !capture_drop_seen_q && armed_q &&
-                !(ab_io_write && (io_idx == 4'h3) &&
-                  (ab_read.data == CMD_ARM))) begin
+            if (gap) begin
                 capture_drop_seen_q <= 1'b1;
                 stale_q             <= 1'b1;
                 armed_q             <= 1'b0;
@@ -452,7 +473,7 @@ module linear_text_overlay_card (
     always_comb begin
         case (ps_read_addr)
             REG_STATE: ps_rdata = {
-                19'd0,
+                frame_number_q,
                 visible_q,
                 armed_q,
                 frame_pending_q,

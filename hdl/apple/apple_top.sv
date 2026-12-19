@@ -1271,6 +1271,8 @@ module apple_top(
     wire gs_sp_guest_copy;
     globals::SoftSwitchState                  capture_sss;
     logic                                     overlay_devsel_enabled;
+    logic                                     overlay_show_accept, overlay_replies_drained;
+    logic [18:0]                              overlay_show_number;
     logic                                     overlay_capture_armed;
     logic                                     overlay_capture_bank_aux;
     logic [15:0]                              overlay_capture_base;
@@ -1318,7 +1320,8 @@ module apple_top(
         .native_gs_c029(native_gs_c029),
         .native_gs_c02b(native_gs_c02b),
         .native_gs_border(native_gs_border),
-        .overlay_devsel_enabled(overlay_devsel_enabled),
+        .overlay_show_accept(overlay_show_accept),
+        .overlay_show_number(overlay_show_number),
         .overlay_capture_armed(overlay_capture_armed),
         .overlay_capture_bank_aux(overlay_capture_bank_aux),
         .overlay_capture_base(overlay_capture_base),
@@ -1363,6 +1366,7 @@ module apple_top(
         .stat_gap_markers          (egress_stat_gap_markers),
         .stat_bursts_issued        (egress_stat_bursts_issued),
         .stat_full_stall_cycles    (egress_stat_full_stall_cycles),
+        .replies_drained           (overlay_replies_drained),
         .ring_busy                 (egress_ring_busy),
         .axi_hp0_write             (axi_hp0_write)
     );
@@ -2470,8 +2474,11 @@ module apple_top(
         .ab_write(smartport_ab_write),
         .smartport_irq(smartport_irq),
         .overlay_capture_drop(overlay_capture_drop_internal),
-        .overlay_canvas_shr_active(shr_capture_active_w),
         .overlay_devsel_enabled(overlay_devsel_enabled),
+        .overlay_replies_drained(overlay_replies_drained),
+        .overlay_canvas_shr_active(shr_capture_active_w),
+        .overlay_show_accept(overlay_show_accept),
+        .overlay_show_number(overlay_show_number),
         .overlay_capture_armed(overlay_capture_armed),
         .overlay_capture_bank_aux(overlay_capture_bank_aux),
         .overlay_capture_base(overlay_capture_base),

@@ -20,7 +20,7 @@ module tb_gs_capture_recovery;
         .fake_shr_allowed(1'b0), .native_gs_active(active), .native_gs_observe(active),
         .native_gs_tick(tick), .native_gs_phase_locked(1'b0), .native_gs_c022(8'd0),
         .native_gs_c029(8'd0), .native_gs_c02b(8'd0), .native_gs_border(border),
-        .overlay_devsel_enabled(1'b0), .overlay_capture_armed(1'b0),
+        .overlay_show_accept(1'b0), .overlay_show_number(19'd0), .overlay_capture_armed(1'b0),
         .overlay_capture_bank_aux(1'b0), .overlay_capture_base(16'd0),
         .overlay_capture_limit(16'd0), .direct_valid(1'b0),
         .direct_addr(17'd0), .direct_data(8'd0), .suppress_bus_writes(1'b0),

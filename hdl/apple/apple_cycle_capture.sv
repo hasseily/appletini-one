@@ -23,7 +23,8 @@ module apple_cycle_capture (
 
     // Slot-7 linear text overlay capture window. The bank bit matches
     // addr_decode_late[16]; limit is exclusive.
-    input  logic                            overlay_devsel_enabled,
+    input  logic                            overlay_show_accept,
+    input  logic [18:0]                     overlay_show_number,
     input  logic                            overlay_capture_armed,
     input  logic                            overlay_capture_bank_aux,
     input  logic [15:0]                     overlay_capture_base,
@@ -145,20 +146,12 @@ module apple_cycle_capture (
         ab_read.data_en &&
         is_video7_an3_access(cap_addr);
 
-    logic overlay_command_write;
-    assign overlay_command_write =
-        overlay_devsel_enabled &&
-        ab_read.data_en &&
-        (cap_rw == 1'b0) &&
-        (cap_addr == 16'hC0F3) &&
-        (ab_read.data == 8'h02);
-
     logic io_push_request;
     assign io_push_request =
         native_io_write ||
         (!soft_reset && !native_gs_observe && !native_gs_active &&
          (vidhd_register_write || video7_softswitch_access ||
-          overlay_command_write));
+          overlay_show_accept));
 
     // Fake-SHR on the Apple //e is selected by C029 only. While active,
     // the PS renderer builds complete frames from the captured AUX shadow,
@@ -283,6 +276,7 @@ module apple_cycle_capture (
                 line_in_frame,
                 cycle_in_line
             );
+            if (overlay_show_accept) io_record_din[18:0] = overlay_show_number;
         end
     end
 
@@ -352,7 +346,7 @@ module apple_cycle_capture (
             state_push_request_q <= native_state_request;
             overlay_drop_source_q <=
                 (apple_push_request && overlay_rule_valid) ||
-                (io_push_request && overlay_command_write);
+                (io_push_request && overlay_show_accept);
         end
     end
 

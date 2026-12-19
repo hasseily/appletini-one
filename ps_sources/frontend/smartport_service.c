@@ -2124,33 +2124,38 @@ static int image_parse_layout(sp_device_t *dev,
     if (fr != FR_OK) {
         return -(int)fr;
     }
-    if (br != sizeof(header) || le32_load(&header[0]) != SP_2MG_MAGIC) {
+    if (br != sizeof(header)) {
+        return -2;
+    }
+    if (le32_load(&header[0]) != SP_2MG_MAGIC) {
         return 0;
     }
 
     {
+        const uint32_t header_bytes = le32_load(&header[8]) & 0xFFFFU;
         const uint32_t image_format = le32_load(&header[12]);
         const uint32_t flags = le32_load(&header[16]);
         const uint32_t block_count = le32_load(&header[20]);
         const uint32_t image_offset = le32_load(&header[24]);
         uint32_t image_bytes = le32_load(&header[28]);
-        uint32_t max_bytes;
-
         if (image_format != SP_2MG_FORMAT_PRODOS ||
+            header_bytes < SP_2MG_HEADER_SIZE || image_offset < header_bytes ||
             image_offset >= raw_bytes) {
             return -2;
         }
 
-        max_bytes = raw_bytes - image_offset;
-        if (image_bytes == 0U || image_bytes > max_bytes) {
-            image_bytes = max_bytes;
-        }
-        if (block_count != 0U && block_count <= (image_bytes / SP_BLOCK_SIZE)) {
+        /* Older writers may omit byte length. Never count trailing
+         * comments or creator data as writable disk blocks. */
+        if (image_bytes == 0U && block_count <= (raw_bytes - image_offset) / SP_BLOCK_SIZE) {
             image_bytes = block_count * SP_BLOCK_SIZE;
         }
-
+        if (image_bytes == 0U || image_bytes > raw_bytes - image_offset ||
+            image_bytes % SP_BLOCK_SIZE != 0U ||
+            (block_count != 0U && block_count != image_bytes / SP_BLOCK_SIZE)) {
+            return -2;
+        }
         *data_offset = image_offset;
-        *data_bytes = image_bytes - (image_bytes % SP_BLOCK_SIZE);
+        *data_bytes = image_bytes;
         *locked = ((flags & SP_2MG_FLAG_LOCKED) != 0U) ? 1U : 0U;
     }
 

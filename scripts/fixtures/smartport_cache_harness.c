@@ -139,6 +139,30 @@ static uint32_t check_read(sp_device_t *dev, unsigned block, unsigned vtw)
     return next;
 }
 
+static void test_2mg_layout(void)
+{
+    sp_device_t *dev = setup(64);
+    uint8_t header[64] = { '2', 'I', 'M', 'G', [8] = 64, [12] = 1,
+                           [20] = 1, [29] = 2 };
+    uint32_t size;
+    uint8_t locked;
+
+    for (unsigned offset = 0; offset <= 64; offset += offset ? 1 : 63) {
+        header[24] = offset;
+        memcpy(disk[0], header, sizeof(header));
+        int rc = image_parse_layout(dev, dev->image_file.size,
+                                    &dev->image_data_offset, &size, &locked);
+        assert((rc == 0) == (offset == 64));
+    }
+    assert(size == 512 && !locked);
+    assert(sp_write_block_to_image(dev, 0, payload) == 0);
+    assert(!memcmp(header, disk[0], sizeof(header)));
+    assert(!memcmp(disk[0] + 64, payload, sizeof(payload)));
+    disk[0][8] = 65;
+    assert(image_parse_layout(dev, dev->image_file.size,
+                              &dev->image_data_offset, &size, &locked) != 0);
+}
+
 static void test_reads(void)
 {
     for (unsigned vtw = 0; vtw < 2; ++vtw) {
@@ -372,6 +396,7 @@ static void test_failures(void)
 
 int main(void)
 {
+    test_2mg_layout();
     test_reads();
     test_prefetch();
     test_prodos_file();

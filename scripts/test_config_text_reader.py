@@ -271,6 +271,9 @@ def main() -> int:
         }
         static void test_input_and_empty(void)
         {
+            reset("\n\nNext"); open_reader(); draw();
+            CHECK(!strcmp(draw_lines[2], " ") && !strcmp(draw_lines[3], " ") &&
+                  !strcmp(draw_lines[4], "Next"));
             reset("\n"); open_reader(); CHECK(g_text_reader.count == 1U); check_line(0U, "");
             reset(""); open_reader(); CHECK(g_text_reader.count == 0U && live_allocs == 1U);
             key(UI_KEY_DOWN); key(UI_KEY_RIGHT); CHECK(g_text_reader.top == 0U);

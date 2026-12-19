@@ -311,8 +311,8 @@ void linear_text_overlay_draw(uint16_t *framebuffer, uint8_t shr_canvas)
                             }
                             if (set != 0U) {
                                 dst[canvas_x * output_scale / 2U] = s_vga_palette[fg];
-                            } else if ((s_active.config &
-                                       LTO_CONFIG_TRANSPARENT) == 0U) {
+                            } else if ((s_active.config & LTO_CONFIG_TRANSPARENT) == 0U ||
+                                       (cursor_here && cursor_shape == 0U)) {
                                 dst[canvas_x * output_scale / 2U] = s_vga_palette[bg];
                             }
                         }

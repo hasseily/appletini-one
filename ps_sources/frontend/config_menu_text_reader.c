@@ -423,7 +423,7 @@ void config_menu_text_reader_draw(uint16_t *fb, const cmui_rect_t *body)
             cmui_text_clipped(fb, text_x,
                                body->y + TEXT_READER_HEADER_H +
                                    (int)(index - g_text_reader.top) * TEXT_READER_LINE_H,
-                               text_w, line, CMUI_COLOR_TEXT,
+                               text_w, line[0] ? line : " ", CMUI_COLOR_TEXT,
                                CMUI_COLOR_PANEL, CMUI_BODY_SCALE);
         }
     }

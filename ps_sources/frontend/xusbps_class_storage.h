@@ -271,6 +271,7 @@ int XUsbPs_StorageTryFastRx(XUsbPs *InstancePtr, u8 *BufferPtr,
 void XUsbPs_StoragePoll(void);
 int XUsbPs_StorageHasPending(void);
 int XUsbPs_StorageFlushPending(void);
+int XUsbPs_StorageRecover(int discard);
 int XUsbPs_StorageHostEjectRequested(void);
 void XUsbPs_StorageClearHostEjectRequested(void);
 void XUsbPs_StoragePrimeWatchdog(XUsbPs *InstancePtr);

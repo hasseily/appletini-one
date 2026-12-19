@@ -200,6 +200,8 @@ static volatile u32 writePipeTail;
 static volatile u32 writePipeQueued;
 static u32 activeWriteSlot = USB_WRITE_PIPE_INVALID;
 static volatile u32 asyncWriteFailed;
+static u32 writeRetries;
+static XTime lastWriteFailure;
 static volatile u32 hostEjectRequested;
 
 /* SCSI sense bookkeeping. While media is absent, REQUEST SENSE must report
@@ -314,9 +316,6 @@ static void ResetStorageState(void)
 	activeWriteSlot = USB_WRITE_PIPE_INVALID;
 	cswPending = 0U;
 	cswQueued = 0U;
-	if (writePipeQueued == 0U) {
-		asyncWriteFailed = 0U;
-	}
 	SENSE_CLEAR();
 }
 
@@ -711,6 +710,9 @@ static void SendStatusNoData(XUsbPs *InstancePtr, const USB_CBW *CBW,
 	cswPending = 1U;
 	cswQueued = 0U;
 
+	if (Requested && !(CBW->bmCBWFlags & 0x80U)) {
+		XUsbPs_EpStall(InstancePtr, 1, XUSBPS_EP_DIRECTION_OUT);
+	}
 	if ((Requested != 0U) && ((CBW->bmCBWFlags & 0x80U) != 0U)) {
 		ClassStats.ep1_protocol_stalls++;
 		XUsbPs_EpStall(InstancePtr, 1, XUSBPS_EP_DIRECTION_IN);
@@ -788,64 +790,88 @@ static int WritePipeHasFreeSlot(void)
 	return ((writePipeQueued + Active) < USB_WRITE_PIPE_DEPTH) ? 1 : 0;
 }
 
+static int WritePipeError(void)
+{
+	asyncWriteFailed = 1U;
+	XTime_GetTime(&lastWriteFailure);
+	ClassStats.write_async_failures++;
+	return XST_FAILURE;
+}
+
 static int WritePipeFlushOne(void)
 {
-	usb_write_pipe_slot_t *Slot;
-	int Status;
-	u32 Cpsr;
+	if (!writePipeQueued) return XST_SUCCESS;
 
-	if (writePipeQueued == 0U) {
-		return XST_SUCCESS;
+	usb_write_pipe_slot_t *slot = &WritePipe[writePipeHead];
+	if (!slot->Pending ||
+	    usb_storage_write(slot->Block, slot->Blocks, slot->Data) != XST_SUCCESS) {
+		return WritePipeError();
 	}
-
-	Slot = &WritePipe[writePipeHead];
-	if (Slot->Pending == 0U) {
-		asyncWriteFailed = 1U;
-		ClassStats.write_async_failures++;
-		Cpsr = WritePipeIrqSave();
-		writePipeHead = (writePipeHead + 1U) % USB_WRITE_PIPE_DEPTH;
-		writePipeQueued--;
-		stats_update_pending_slots();
-		WritePipeIrqRestore(Cpsr);
-		return XST_FAILURE;
-	}
-
-	Status = usb_storage_write(Slot->Block, Slot->Blocks, Slot->Data);
-	if (Status != XST_SUCCESS) {
-		asyncWriteFailed = 1U;
-		ClassStats.write_async_failures++;
-	}
-
-	Slot->Pending = 0U;
-	Cpsr = WritePipeIrqSave();
+	u32 cpsr = WritePipeIrqSave();
+	slot->Pending = 0U;
 	writePipeHead = (writePipeHead + 1U) % USB_WRITE_PIPE_DEPTH;
 	writePipeQueued--;
 	stats_update_pending_slots();
-	WritePipeIrqRestore(Cpsr);
-	return Status;
+	WritePipeIrqRestore(cpsr);
+	return XST_SUCCESS;
+}
+
+static int WritePipeSync(void)
+{
+	if (usb_storage_sync() != XST_SUCCESS) return WritePipeError();
+	writeRetries = 0;
+	asyncWriteFailed = 0;
+	return XST_SUCCESS;
 }
 
 int XUsbPs_StorageFlushPending(void)
 {
-	int Status = XST_SUCCESS;
-
-	while (writePipeQueued != 0U) {
-		if (WritePipeFlushOne() != XST_SUCCESS) {
-			Status = XST_FAILURE;
-		}
+	if (asyncWriteFailed) return XST_FAILURE;
+	while (writePipeQueued) {
+		if (WritePipeFlushOne() != XST_SUCCESS) return XST_FAILURE;
 	}
+	return WritePipeSync();
+}
 
-	return (asyncWriteFailed != 0U) ? XST_FAILURE : Status;
+/* Only the detached, foreground owner can retry or discard the whole queue. */
+int XUsbPs_StorageRecover(int discard)
+{
+	if (!asyncWriteFailed) return XST_FAILURE;
+	if (discard) {
+		writePipeHead = writePipeTail;
+		writePipeQueued = 0;
+		stats_update_pending_slots();
+		writeRetries = 0;
+		asyncWriteFailed = 0;
+		return XST_SUCCESS;
+	}
+	while (writePipeQueued) {
+		if (WritePipeFlushOne() != XST_SUCCESS) return XST_FAILURE;
+	}
+	return WritePipeSync();
 }
 
 void XUsbPs_StoragePoll(void)
 {
-	(void)WritePipeFlushOne();
+	if (asyncWriteFailed) {
+		XTime now;
+		XTime_GetTime(&now);
+		if (!usb_storage_medium_ready() || writeRetries >= 2 ||
+		    now - lastWriteFailure < COUNTS_PER_SECOND / 4U) return;
+		writeRetries++;
+		if (writePipeQueued) {
+			if (WritePipeFlushOne() != XST_SUCCESS) return;
+			writeRetries = 0;
+		}
+		if (!writePipeQueued) (void)WritePipeSync();
+	} else if (writePipeQueued) {
+		(void)WritePipeFlushOne();
+	}
 }
 
 int XUsbPs_StorageHasPending(void)
 {
-	return ((writePipeQueued != 0U) ||
+	return ((writePipeQueued != 0U && !asyncWriteFailed) ||
 		(activeWriteSlot < USB_WRITE_PIPE_DEPTH) ||
 		(phase != USB_EP_STATE_COMMAND) ||
 		(rxBytesLeft != 0)) ? 1 : 0;
@@ -916,6 +942,11 @@ static int StorageStartWrite(XUsbPs *InstancePtr, const USB_CBW *CBW,
 	int Invalid = 0;
 	int Slot = -1;
 
+	if (asyncWriteFailed) {
+		SENSE_MEDIUM_WRITE_ERROR();
+		SendStatusNoData(InstancePtr, CBW, 1);
+		return 1;
+	}
 	if (Requested != 0U) {
 		if (usb_storage_medium_ready() == 0) {
 			SENSE_NOT_READY_NO_MEDIUM();
@@ -997,7 +1028,8 @@ static void StorageHandleWriteData(XUsbPs *InstancePtr, const u8 *BufferPtr,
 		XTime DoneTick;
 		u64 RxTicks;
 
-		if ((Rem != 0U) || (Whole != writeBlockCount)) {
+		if (asyncWriteFailed || (Rem != 0U) || (Whole != writeBlockCount)) {
+			SENSE_MEDIUM_WRITE_ERROR();
 			writeFailed = 1;
 		}
 		XTime_GetTime(&RxDoneTick);
@@ -1245,11 +1277,13 @@ void XUsbPs_HandleStorageReq(XUsbPs *InstancePtr, u8 EpNum,
 #ifdef CLASS_STORAGE_DEBUG
 				printf("SCSI: SYNC CACHE\n");
 #endif
-				SendStatus(InstancePtr, CBW, 0,
-					   (XUsbPs_StorageFlushPending() ==
-					    XST_SUCCESS) ? 0U : 1U);
+				if (XUsbPs_StorageFlushPending() != XST_SUCCESS) {
+					SENSE_MEDIUM_WRITE_ERROR();
+					SendStatus(InstancePtr, CBW, 0, 1);
+				} else {
+					SendStatus(InstancePtr, CBW, 0, 0);
+				}
 				break;
-
 
 			case USB_RBC_WRITE:
 				(void)StorageStartWrite(InstancePtr, CBW, 1);
@@ -1269,6 +1303,7 @@ void XUsbPs_HandleStorageReq(XUsbPs *InstancePtr, u8 EpNum,
 #endif
 					(void)immed;
 					flushStatus = XUsbPs_StorageFlushPending();
+					if (flushStatus != XST_SUCCESS) SENSE_MEDIUM_WRITE_ERROR();
 					if (flushStatus == XST_SUCCESS &&
 					    (start & 0x03U) == 0x02U) {
 						hostEjectRequested = 1U;

@@ -109,7 +109,7 @@ int http_url_resolve(const char *base, const char *location, char *out, size_t c
     else if (!strncmp(location, "//", 2))
         n = snprintf(out, cap, "%s:%s", url.tls ? "https" : "http", location);
     else {
-        if (strchr(location, ':') && (!strchr(location, '/') || strchr(location, ':') < strchr(location, '/')))
+        if (location[strcspn(location, ":/?#")] == ':')
             return HTTP_UNSUPPORTED;
         if (location[0] == '/') n = snprintf(path, sizeof(path), "%s", location);
         else {

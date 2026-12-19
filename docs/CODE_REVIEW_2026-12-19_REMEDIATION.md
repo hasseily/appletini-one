@@ -161,6 +161,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C6-8, C6-10 | Masked Graphics II pattern and color addresses independently. Shifted the 40-column text origin to x=6. The host checked distinct third masks and the active text edges at 6 and 245. All ten SuperSprite tests passed. |
 | C6-5, C6-7, A8 | Advanced FLASH on legacy frame starts even while publication stops. Disabled HGR half-dot delay with DHIRES alone and required DHIRES for double lores. The native renderer passed 16 held MIXED frames, adjacent HGR phase settings and distinct lores banks, including pixel comparisons. |
 | C6-3 | Decoded PNG tests passed for all 384 woven rows at 2x and the active 192 rows of a merged page with borders enabled, plus the existing layouts. |
+| C5-17, C5-18 | HTTP and 1WWW tests passed for a colon in a relative query, unsupported schemes and a nested mixed-case color property. |
 
 ## Recovery rules
 

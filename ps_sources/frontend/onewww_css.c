@@ -334,8 +334,17 @@ static int split(const char *v, size_t n, token_t *out, int max)
 
 static const onewww_css_t *s_parsing;
 
-/* Copies a value in lower case, takes "!important" off and replaces
- * var(name, fallback) by the fallback. Returns the length, or 0. */
+/* Preserve custom property names until all substitutions finish. */
+static char *find_keyword(char *text, const char *word)
+{
+    for (; *text; text++) {
+        size_t i = 0;
+        while (word[i] && lower((unsigned char)text[i]) == word[i]) i++;
+        if (!word[i]) return text;
+    }
+    return NULL;
+}
+
 static size_t prepare(const char *v, size_t n, char *out, int *important)
 {
     size_t used = 0;
@@ -343,20 +352,21 @@ static size_t prepare(const char *v, size_t n, char *out, int *important)
     while (n != 0U && is_space(*v)) { v++; n--; }
     while (n != 0U && is_space(v[n - 1U])) n--;
     if (n >= VALUE_MAX) return 0U;
-    for (size_t i = 0; i < n; i++) out[used++] = (char)lower((unsigned char)v[i]);
+    memcpy(out, v, n);
+    used = n;
     out[used] = '\0';
     *important = 0;
     {
         char *bang = strchr(out, '!');
         if (bang != NULL) {
-            *important = strstr(bang, "important") != NULL;
+            *important = find_keyword(bang, "important") != NULL;
             *bang = '\0';
             used = strlen(out);
             while (used != 0U && is_space(out[used - 1U])) out[--used] = '\0';
         }
     }
     for (int round = 0; round < 8; round++) {
-        char *var = strstr(out, "var("), *q, *comma = NULL, *name, *name_end;
+        char *var = find_keyword(out, "var("), *q, *comma = NULL, *name, *name_end;
         char value[VALUE_MAX];
         const char *found = NULL;
         size_t found_n = 0, tail_n;
@@ -391,6 +401,7 @@ static size_t prepare(const char *v, size_t n, char *out, int *important)
         memcpy(var, value, found_n);
     }
     used = strlen(out);
+    for (size_t i = 0; i < used; i++) out[i] = (char)lower((unsigned char)out[i]);
     if (strstr(out, "calc(") != NULL || strstr(out, "env(") != NULL) return 0U;
     return used;
 }
@@ -1073,7 +1084,7 @@ static void collect_vars(onewww_css_t *css, const char *p, const char *end, int 
                     while (v_end > v && is_space(v_end[-1])) v_end--;
                     value = arena(css, (size_t)(v_end - v) + 1U);
                     if (value == NULL) return;
-                    for (size_t i = 0; i < (size_t)(v_end - v); i++) value[i] = (char)lower((unsigned char)v[i]);
+                    memcpy(value, v, (size_t)(v_end - v));
                     value[v_end - v] = '\0';
                     css->var[css->vars].name = keep(css, d, (size_t)(name_end - d));
                     css->var[css->vars].value = value;

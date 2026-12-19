@@ -675,6 +675,8 @@ module tb_pc_transporter_card;
         start_cycle(16'hCF30, 1'b1, 1'b1);
         expect_quiet(4);
         finish_cycle('0);
+        expect_read(16'hC500, 8'hFF);
+        expect_read(16'hCF30, 8'h00, 8'h00); // reselect restores the drive
         // On the A3 logical slot path, HOME leaves the selected Transporter
         // port accessible after the motherboard restores peripheral ROM.
         expect_read(16'hC5F5, 8'hAE);

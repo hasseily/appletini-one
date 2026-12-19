@@ -300,7 +300,7 @@ def test_onee_uses_fixed_keyboard_controls_and_blocks_menu_leakage() -> None:
     desktop = function_body(source, "hid_collect_desktop_item")
     mouse_buttons = function_body(source, "mouse_menu_process_buttons")
     require("raw_buttons_down" in released and
-            "raw_axis_active_mask" in released and
+            "raw_axis_active_mask" not in released and
             "raw_hat_active" in released and
             "slot->raw_axis_active_mask" in desktop and
             "slot->raw_axis_rest[axis]" in desktop and

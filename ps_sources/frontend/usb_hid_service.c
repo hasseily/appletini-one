@@ -658,7 +658,7 @@ static void hid_slot_reset_menu_state(usb_hid_slot_t *slot)
     if (slot == NULL) {
         return;
     }
-    slot->prev_buttons = 0U;
+    /* Cancel holds without inventing a new press on the next report. */
     slot->prev_gamepad_buttons = slot->gamepad_buttons;
     slot->gamepad_tab = 0U;
     /* Keep keyboard edges across menu and policy changes. A held Pause or
@@ -1421,6 +1421,7 @@ static void hid_process_boot_mouse_report(usb_hid_slot_t *slot,
     }
 
     buttons = report[0];
+    slot->native_mouse_buttons = buttons;
     slot->raw_buttons_down = (buttons != 0U) ? 1U : 0U;
     raw_dx = (int8_t)report[1];
     raw_dy = (int8_t)report[2];
@@ -3241,8 +3242,10 @@ void usb_hid_service_set_binding_capture(uint8_t active)
             continue;
         }
         slot->prev_gamepad_buttons = slot->gamepad_buttons;
-        slot->prev_buttons = (uint8_t)(slot->gamepad_buttons & 0x1FU);
+        slot->prev_buttons = hid_legacy_menu_buttons(slot);
         slot->ok_down = slot->open_close_down = 0U;
+        slot->ok_hold_fired = slot->open_close_hold_fired = 0U;
+        slot->ok_down_tick = slot->open_close_down_tick = 0U;
     }
 }
 
@@ -3311,7 +3314,6 @@ uint8_t usb_hid_service_all_input_released(void)
     for (uint32_t i = 0U; i < USB_HID_SLOT_COUNT; ++i) {
         if (g_hid_slots[i].keyboard_keys_down != 0U ||
             g_hid_slots[i].raw_buttons_down != 0U ||
-            g_hid_slots[i].raw_axis_active_mask != 0U ||
             g_hid_slots[i].raw_hat_active != 0U) {
             return 0U;
         }

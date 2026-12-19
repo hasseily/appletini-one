@@ -129,6 +129,7 @@ static void config_menu_set_sd_error(config_menu_t *menu, const char *message, F
 void uthernet2_default_config(uthernet2_network_config_t *config)
 {
     memset(config, 0, sizeof(*config));
+    config->mac[0] = 2;
 }
 void onee_input_service_default_joystick_config(onee_input_joystick_config_t *config)
 {
@@ -200,6 +201,7 @@ int main(void)
     unsigned saved_pal_writes, saved_ntsc_writes, before;
     char saved_pal[APPLETINI_CFG_MAX];
     memset(&menu, 0, sizeof(menu));
+    uthernet2_default_config(&menu.ethernet_config);
     menu.vtw_65c02_speed.divider = menu.vtw_65816_speed.divider = 2;
     char dir[111];
     memset(dir, 'A', sizeof(dir));
@@ -313,6 +315,23 @@ int main(void)
           strstr(file_for(APPLETINI_CFG_PATH, 0)->bytes, "onee.video.standard=PAL\n"),
           "global config keeps enable and desired standard");
     puts("PASS global configuration retains enable plus video standard");
+    menu.vtw_enabled = menu.applicard_slot5_enabled = 1;
+    menu.slot5_processor = CONFIG_SLOT5_PROCESSOR_Z80;
+    config_menu_cycle_slot5_processor(&menu, 1);
+    CHECK(menu.slot5_processor == CONFIG_SLOT5_PROCESSOR_TRANSPORTER, "skip AD8088 forward");
+    config_menu_cycle_slot5_processor(&menu, -1);
+    CHECK(menu.slot5_processor == CONFIG_SLOT5_PROCESSOR_Z80, "skip AD8088 backward");
+    menu.item_focus = CONFIG_ETHERNET_ITEM_MAC;
+    menu.ethernet_edit_index = 0;
+    uint8_t *mac = menu.ethernet_config.mac;
+    memset(mac, 0, 6);
+    mac[0] = 254;
+    mac[5] = 1;
+    config_menu_ethernet_adjust_value(&menu, 1);
+    CHECK(!mac[0], "even MAC wraps");
+    menu.ethernet_edit_index = 5;
+    config_menu_ethernet_adjust_value(&menu, -1);
+    CHECK(mac[5] == 1, "reject zero MAC");
     puts("6 ONEe profile video groups passed (native; no hardware)");
     return 0;
 }

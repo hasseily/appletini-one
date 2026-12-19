@@ -21,6 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 FRONT = ROOT / 'ps_sources/frontend'
 OUT = ROOT / 'build/profile_onee_video'
 CORE = (
+    'config_menu_cycle_slot5_processor', 'config_menu_set_slot5_processor',
+    'config_menu_ethernet_adjust_value', 'config_menu_ethernet_edit_target',
+    'config_menu_ethernet_selected_index', 'config_menu_ethernet_field_name',
+    'config_menu_wrapped_u8_delta', 'config_menu_save_settings',
     'config_menu_build_settings', 'config_menu_valid_profile',
     'config_menu_cfg_sibling', 'config_menu_replace_cfg', 'config_menu_recover_cfg',
     'config_menu_save_settings_to_path', 'config_menu_save_profile_settings',
@@ -63,6 +67,8 @@ def main():
     for name in ('profile_manager_join_path', 'profile_manager_cfg_path',
                  'profile_manager_thumb_path', 'profile_paths_fit'):
         real[name] = extract_function(manager, name)
+    real["uthernet2_mac_is_valid"] = extract_function(
+        (FRONT / "uthernet2_control.c").read_text(), "uthernet2_mac_is_valid")
     pending = list(PURE)
     # Pure text helpers retain their actual helper dependencies, too.
     while pending:

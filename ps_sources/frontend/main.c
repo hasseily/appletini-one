@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "xiltimer.h"
+#include "sleep.h"
 #include "xil_cache.h"
 #include "xil_mmu.h"
 #include "xparameters.h"
@@ -4625,6 +4626,9 @@ int main(void)
     XTime boot_stage_started = 0U;
 
     axisimple_mmio_mmu_init();
+    /* First BSP sleep zeroes the shared timer. Do this on CPU0 before
+     * any deadlines, even when the board-ID probe skips its delays. */
+    usleep(1U);
     uart_init_both(921600U);
     board_revision_read();
     uart_puts(UART0_BASE, "Board revision ");

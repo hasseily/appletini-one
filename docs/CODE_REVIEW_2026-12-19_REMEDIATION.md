@@ -172,6 +172,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H4-7 | Registered the pixel reset hold and waited for assertion before clock changes. XSim passed all display presets, loss of lock, fallback and framebuffer restart with reset held through commit. |
 | H4-8 | Counted high clocks per 48 kHz interval and scaled with a constant before the DC filter. XSim passed equal averages at two pulse phases, static silence, clamp and mute checks. |
 | H5-5 | Numbered accepted frame commands. Only a real SHOW emits a numbered I/O record. Both CPUs echo it. Reuse waits for CPU0 and a drained capture queue. XSim passed ignored SHOW, stale ACK after RES#, simultaneous HIDE and ACK, capture and egress. ARM compile and IIgs raster tests passed. |
+| G3 | Both BSPs zero the shared counter on first sleep. Primed it on CPU0 before the board probe. CPU1 renderer and CGA paths only read the timer. The dev45 ELF had sleep calls in unused DAC and I2C routines. Timer, CGA and AMP host checks and ARM compile passed. Board expiry check remains. |
 
 ## Recovery rules
 

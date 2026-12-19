@@ -1378,7 +1378,9 @@ module apple_top(
     logic                                     sdd_tap_drop_sticky_internal;
     logic                                     sdd_egress_drop_ack;
 
+    logic        vtw_bus_owned;
     logic        sdd_cfg_enable_q;
+    logic [1:0]  sdd_trap_enable_q, sdd_freeze_reason;
     logic [31:0] sdd_cfg_ring_base_q;
     logic [4:0]  sdd_cfg_ring_size_log2_q;
     logic [31:0] sdd_cfg_producer_ptr_addr_q;
@@ -1602,7 +1604,9 @@ module apple_top(
         .clk                      (clk),
         .resetn                   (rstn[0]),
         .enable                   (sdd_cfg_enable_q),
-        .virtual_bus              (onee_enable_effective),
+        .virtual_bus              (onee_enable_effective || vtw_bus_owned),
+        .trap_enable              (sdd_trap_enable_q),
+        .freeze_reason            (sdd_freeze_reason),
         .ab_read                  (ab_read),
         .route_info               ({
             (sss.route_kind == globals::APPLE_ROUTE_CACHE) && sss.addr_decode_en,
@@ -1836,7 +1840,6 @@ module apple_top(
      * and provides the PS DMA staging port. Main RAM, language-card RAM,
      * and Disk II track staging are owned by other memory paths. */
     /* vTW RamWorks line port (vtw_core_top <-> psram_simple). */
-    logic        vtw_bus_owned;
     logic        vtw_video_phase_1mhz;
     logic        vtw_rw_req_valid;
     logic        vtw_rw_req_rw;
@@ -3323,6 +3326,7 @@ module apple_top(
             egress_cfg_producer_ptr_addr_q  <= 32'h0;
             egress_cfg_consumer_ptr_q       <= 32'h0;
             egress_cfg_reset_pulse          <= 1'b0;
+            sdd_trap_enable_q               <= 2'b00;
             sdd_cfg_enable_q                <= 1'b0;
             sdd_cfg_ring_base_q             <= 32'h0;
             sdd_cfg_ring_size_log2_q        <= 5'd17; // 128 KB default
@@ -3548,8 +3552,9 @@ module apple_top(
                     8'h25: egress_cfg_reset_pulse <= as_common.wstrb[0] && as_common.wdata[0];
                     8'h50: begin
                         automatic logic [31:0] tmp = globals::apply_wstrb(
-                            {31'b0, sdd_cfg_enable_q}, as_common.wdata, as_common.wstrb);
+                            {22'b0, sdd_freeze_reason, 5'b0, sdd_trap_enable_q, sdd_cfg_enable_q}, as_common.wdata, as_common.wstrb);
                         sdd_cfg_enable_q <= tmp[0];
+                        sdd_trap_enable_q <= tmp[2:1];
                     end
                     8'h51: sdd_cfg_ring_base_q <= globals::apply_wstrb(
                                 sdd_cfg_ring_base_q, as_common.wdata, as_common.wstrb);
@@ -3756,7 +3761,7 @@ module apple_top(
                     vtw_dbg_c000_context;
                 CARD_CTRL_REG_VTW_C000_CNT: as_client_rdata_q <=
                     vtw_dbg_c000_counts;
-                8'h50:   as_client_rdata_q <= {31'b0, sdd_cfg_enable_q};
+                8'h50:   as_client_rdata_q <= {22'b0, sdd_freeze_reason, 5'b0, sdd_trap_enable_q, sdd_cfg_enable_q};
                 8'h51:   as_client_rdata_q <= sdd_cfg_ring_base_q;
                 8'h52:   as_client_rdata_q <= {27'b0, sdd_cfg_ring_size_log2_q};
                 8'h53:   as_client_rdata_q <= sdd_cfg_producer_ptr_addr_q;

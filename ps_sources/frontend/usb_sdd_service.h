@@ -34,6 +34,8 @@ extern "C" {
 #endif
 
 /* PL register indices 0x50..0x5A in the card-control block. */
+/* For a running stream set bits 1 (IRQ) or 2 (jam) via MMIO to arm
+ * diagnostics. Read bits 8 and 9 for the cause. Host restart clears both. */
 #define SDD_REG_CFG_ENABLE          CARD_CTRL_REG_ADDR(0x50U)
 #define SDD_REG_CFG_RING_BASE       CARD_CTRL_REG_ADDR(0x51U)
 #define SDD_REG_CFG_RING_SIZE_LOG2  CARD_CTRL_REG_ADDR(0x52U)

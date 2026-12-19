@@ -42,6 +42,7 @@ R_CLMAXLO = $C0AA
 R_CLMAXHI = $C0AB
 R_CMD     = $C0AC
 R_MODE    = $C0AE
+R_SAMPLE  = $C0AD
 R_ACK     = $C0AF
 
 ; Hardware command register values.
@@ -50,7 +51,7 @@ CMD_CLAMPNOW = $02
 CMD_CLDEFLT  = $03
 
 ; ACK register: bit0 clears status reasons + latches previous buttons,
-; bit1 releases the interrupt output latch. READMOUSE clears only status;
+; bit1 releases the interrupt output latch. READMOUSE reads R_SAMPLE.
 ; SERVEMOUSE owns IRQ release, matching the original card's race handling.
 ACK_STATUS   = $01
 ACK_IRQ      = $02
@@ -147,7 +148,8 @@ svnone:
           rts
 
 ; Copy the card position/status registers into the screen holes.
-regs2holes:
+readmouse:
+          jsr slotregs
           lda R_XLO
           sta H_XLO,x
           lda R_XHI
@@ -156,13 +158,11 @@ regs2holes:
           sta H_YLO,x
           lda R_YHI
           sta H_YHI,x
-          lda R_STATUS
+          lda R_SAMPLE        ; consume only the X-low snapshot
           sta H_STAT,x
+          clc
           rts
 
-readmouse:
-          jsr slotregs
-          jsr regs2holes
 ackstatus:
           lda #ACK_STATUS
           sta R_ACK

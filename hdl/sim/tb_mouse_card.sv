@@ -46,48 +46,48 @@ module tb_mouse_card;
 
     // One register write as the card sees it (data_en-keyed).
     task automatic io_write(input logic [3:0] r, input logic [7:0] d);
-        @(posedge clk);
+        @(negedge clk);
         ab_read.addr    = {8'hC0, 4'hA, r};
         ab_read.rw      = 1'b0;
         ab_read.data    = d;
         ab_read.data_en = 1'b1;
-        @(posedge clk);
+        @(negedge clk);
         ab_read.data_en = 1'b0;
         ab_read.rw      = 1'b1;
-        @(posedge clk);
+        @(negedge clk);
     endtask
 
     // One register read (serve_en-keyed; response registers next clock).
     logic [7:0] rd;
     task automatic io_read(input logic [3:0] r);
-        @(posedge clk);
+        @(negedge clk);
         ab_read.addr     = {8'hC0, 4'hA, r};
         ab_read.rw       = 1'b1;
         ab_read.serve_en = 1'b1;
-        @(posedge clk);
+        @(negedge clk);
         ab_read.serve_en = 1'b0;
-        @(posedge clk);
+        @(negedge clk);
         rd = ab_write.wr_data;
-        @(posedge clk);
+        @(negedge clk);
     endtask
 
     task automatic vbl_pulse;
-        @(posedge clk);
+        @(negedge clk);
         vbl = 1'b1;
-        @(posedge clk);
+        @(negedge clk);
         vbl = 1'b0;
-        repeat (2) @(posedge clk);
+        repeat (2) @(negedge clk);
     endtask
 
     task automatic axi_write(input logic [7:0] r, input logic [31:0] d);
-        @(posedge clk);
+        @(negedge clk);
         as_common.awaddr = r;
         as_common.wdata  = d;
         as_common.wstrb  = 4'hF;
         asif.awvalid     = 1'b1;
-        @(posedge clk);
+        @(negedge clk);
         asif.awvalid     = 1'b0;
-        @(posedge clk);
+        @(negedge clk);
     endtask
 
     initial begin
@@ -174,6 +174,24 @@ module tb_mouse_card;
         io_write(4'hF, 8'h02);
         io_write(4'hF, 8'h01);
         io_write(4'hE, 8'h00);
+
+        io_write(4'hE, 8'h03);
+        axi_write(8'h01, 32'hFF);
+        axi_write(8'h02, 32'hFF);
+        axi_write(8'h04, 3);
+        io_read(4'h1); check(rd == 8'hFF, "X low before rollover");
+        axi_write(8'h01, 32'h100);
+        axi_write(8'h02, 32'h100);
+        axi_write(8'h04, 4);
+        io_read(4'h2); check(rd == 0, "X high stayed with X low");
+        io_read(4'h3); check(rd == 8'hFF, "Y low stayed with X low");
+        io_read(4'h4); check(rd == 0, "Y high stayed with X low");
+        io_read(4'hD); check((rd & 8'h22) == 8'h22, "first motion sampled");
+        io_write(4'hF, 8'h02);
+        io_read(4'h1); check(rd == 0, "next X low after rollover");
+        io_read(4'hD); check((rd & 8'h22) == 8'h22, "second motion survived READ and SERVE");
+        io_read(4'h0); check((rd & 8'h22) == 0, "second snapshot consumed");
+        io_write(4'hE, 0);
 
         // --- 3. 16-bit clamps + AppleWin min>max normalization ----------
         io_write(4'h7, 8'h00);          // axis X

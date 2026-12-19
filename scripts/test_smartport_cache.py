@@ -100,6 +100,14 @@ def run_cache_tests(bsp=None):
                             str(HARNESS.with_name("smartport_fatfs_harness.c")),
                             "-o", str(exe)], check=True, env=env)
             subprocess.run([str(exe)], check=True, env=env)
+            disk2 = SERVICE.with_name("disk2_service.c").read_text()
+            (Path(tmp) / "disk2_under_test.h").write_text(disk2[disk2.index("#define DISK2_BASE"):])
+            subprocess.run([compiler, "-std=c11", "-O2", "-fno-strict-aliasing", "-DSDT",
+                            "-I", tmp, "-I", str(src / "include"), str(src / "ff.c"),
+                            str(src / "ffunicode.c"), str(ROOT / "ps_sources/lib/crc32.c"),
+                            str(HARNESS.with_name("disk2_fatfs_harness.c")), "-o", str(exe)],
+                           check=True, env=env)
+            subprocess.run([str(exe)], check=True, env=env)
 
 
 def test_smartport_cache():

@@ -95,6 +95,15 @@
 
 #define DISK2_WOZ_STRUCTURE_REJECT (-22)
 
+extern int appletini_sd_card_id(uint32_t cid[4]);
+typedef struct {
+    uint8_t bytes[DISK2_TRACK_STREAM_BYTES];
+    uint32_t length, bit_count, generation;
+    uint32_t cid[4], cluster;
+    uint8_t qtrack, fault;
+} disk2_snapshot_t;
+static disk2_snapshot_t g_snapshot[DISK2_DRIVE_COUNT];
+
 static uint32_t g_uart_base = 0U;
 static char g_disk2_paths[DISK2_DRIVE_COUNT][DISK2_IMAGE_PATH_MAX];
 static disk2_image_info_t g_disk2_info[DISK2_DRIVE_COUNT];
@@ -163,7 +172,7 @@ static void publish_drive(uint8_t drive)
     base = drive_reg_base(drive);
     info = &g_disk2_info[drive];
     info_word = ((uint32_t)info->present) |
-                ((uint32_t)info->read_only << 1) |
+                ((uint32_t)(info->read_only || g_snapshot[drive].fault) << 1) |
                 ((uint32_t)info->format << 4);
 
     /* Staging region: PL reads it over AXI, so keep it out of the
@@ -411,7 +420,7 @@ static int read_drive_bytes(uint8_t drive, uint32_t offset, void *buf, uint32_t 
         return -(int)fr;
     }
     rc = file_read_exact_at(&file, offset, buf, (UINT)len);
-    (void)f_close(&file);
+    if (f_close(&file) != FR_OK && !rc) rc = -1;
     return rc;
 }
 
@@ -435,7 +444,7 @@ static int write_drive_bytes(uint8_t drive, uint32_t offset, const void *buf, ui
             rc = -(int)sync_fr;
         }
     }
-    (void)f_close(&file);
+    if (f_close(&file) != FR_OK && !rc) rc = -1;
     return rc;
 }
 
@@ -1045,6 +1054,7 @@ static int probe_file(uint8_t drive)
         return -1;
     }
 
+    if (g_snapshot[drive].fault) return -4;
     path = g_disk2_paths[drive];
     clear_drive_state(drive);
     if (path[0] == '\0') {
@@ -1062,6 +1072,11 @@ static int probe_file(uint8_t drive)
     }
 
     memset(&info, 0, sizeof(info));
+    g_snapshot[drive].cluster = file.obj.sclust;
+    if (!appletini_sd_card_id(g_snapshot[drive].cid)) {
+        (void)f_close(&file);
+        return -1;
+    }
     info.present = 1U;
     info.read_only = 0U;
     info.volume_number = DISK2_DEFAULT_VOLUME_NUMBER;
@@ -2242,8 +2257,7 @@ static int write_woz_physical_qtrack(uint8_t drive,
             rc = -(int)sync_fr;
         }
     }
-    (void)f_close(&file);
-
+    if (f_close(&file) != FR_OK && !rc) rc = -1;
     if (rc == 0) {
         info->file_size = file_size;
         info->logical_blocks = file_size / 512U;
@@ -2871,71 +2885,30 @@ static void disable_sector_write_after_missing(uint8_t drive,
     }
 }
 
-static int flush_dirty_track(uint8_t drive, uint8_t qtrack)
+static int persist_track(uint8_t drive, uint8_t qtrack, uint32_t length,
+                         uint32_t bit_count, uint32_t generation)
 {
-    uint8_t track;
-    uint32_t length = disk2_reg_read(DISK2_REG_TRACK_LENGTH);
-    uint32_t bit_count;
+    const disk2_image_info_t *info = &g_disk2_info[drive];
+    uint8_t track = qtrack_to_track(qtrack, info->track_count);
     uint32_t write_crc = 0U;
     uint32_t verify_crc = 0U;
     uint32_t verify_length = 0U;
     uint32_t verify_bit_count = 0U;
     uint32_t verify_diff = 0xFFFFFFFFU;
-    uint32_t snap_write_count;
-    uint32_t post_write_info;
-    uint32_t post_write_count;
-    const disk2_image_info_t *info;
     int rc;
     int verify_rc = -1;
     disk2_track_scan_t woz_before_scan;
     disk2_track_scan_t woz_after_scan;
 
-    if (drive >= DISK2_DRIVE_COUNT || length == 0U) {
-        return -1;
-    }
-
-    info = &g_disk2_info[drive];
-    if (info->present == 0U || info->read_only != 0U) {
-        return -1;
-    }
-
-    track = qtrack_to_track(qtrack, info->track_count);
-    if (info->format != DISK2_IMAGE_WOZ &&
-        track == DISK2_NO_PHYSICAL_TRACK) {
-        return -1;
-    }
-
-    bit_count = disk2_reg_read(DISK2_REG_TRACK_BIT_COUNT);
-
-    /* Snapshot stream_write_count before copying the DDR staging region.
-       Recheck busy + write_count afterward: if either has advanced, a new
-       PL bit-write landed during our window and the bytes we just captured
-       are already stale. Aborting leaves dirty=1 set so the next poll
-       cycle will retry with current staging contents instead of writing
-       a stale snapshot to disk. */
-    const uint32_t before = disk2_reg_read(DISK2_REG_WRITE_INFO);
-    if ((before & (DISK2_WRITE_INFO_DDR_ERROR | DISK2_WRITE_INFO_BUSY_BIT)) ||
-        !(before & DISK2_WRITE_INFO_DIRTY_BIT) ||
-        write_info_drive(before) != drive || write_info_qtrack(before) != qtrack) return -1;
-    snap_write_count = disk2_reg_read(DISK2_REG_WRITE_SNAPSHOT);
-    if (read_loaded_track_ddr(g_track_buf, length) != 0) {
-        return -1;
-    }
-    post_write_info = disk2_reg_read(DISK2_REG_WRITE_INFO);
-    post_write_count = disk2_reg_read(DISK2_REG_WRITE_SNAPSHOT);
-    if ((post_write_info & (DISK2_WRITE_INFO_DDR_ERROR | DISK2_WRITE_INFO_BUSY_BIT)) ||
-        !(post_write_info & DISK2_WRITE_INFO_DIRTY_BIT) ||
-        write_info_drive(post_write_info) != drive || write_info_qtrack(post_write_info) != qtrack ||
-        post_write_count != snap_write_count) {
-        return -1;
-    }
-    disk2_reg_write(DISK2_REG_WRITE_SNAPSHOT, snap_write_count);
+    if (info->format != DISK2_IMAGE_WOZ && track == DISK2_NO_PHYSICAL_TRACK)
+        return DISK2_WOZ_STRUCTURE_REJECT;
     if (info->format == DISK2_IMAGE_WOZ && g_woz_write_enable[drive] != 0U) {
         write_crc = buffer_crc32(g_track_buf, length);
         verify_rc = read_woz_qtrack_as_stream(drive, qtrack, g_scan_buf,
                                               &verify_length,
                                               &verify_bit_count);
-        if (verify_rc == 0) {
+        if (verify_rc != 0) return verify_rc;
+        {
             analyze_woz_track(g_scan_buf, verify_bit_count, drive, track,
                               qtrack, &woz_before_scan);
             analyze_woz_track(g_track_buf, bit_count, drive, track, qtrack,
@@ -2956,7 +2929,7 @@ static int flush_dirty_track(uint8_t drive, uint8_t qtrack)
 
     if (info->format == DISK2_IMAGE_NIB) {
         if (length < DISK2_NIB_TRACK_BYTES) {
-            return -2;
+            return DISK2_WOZ_STRUCTURE_REJECT;
         }
         rc = write_nib_physical_track(drive, track, g_track_buf);
     } else if (info->format == DISK2_IMAGE_WOZ) {
@@ -2998,19 +2971,118 @@ static int flush_dirty_track(uint8_t drive, uint8_t qtrack)
                            verify_length, verify_bit_count, verify_diff,
                            write_crc, verify_crc, verify_rc);
         }
-        log_woz_flush(drive, qtrack, length, bit_count, snap_write_count,
-                      post_write_count, post_write_info, rc);
+        log_woz_flush(drive, qtrack, length, bit_count, generation,
+                      generation, disk2_reg_read(DISK2_REG_WRITE_INFO), rc);
     }
 
     if (rc == 0 && g_loaded_drive == drive && g_loaded_qtrack == qtrack) {
         g_loaded_track_length = length;
-        g_loaded_track_bit_count = disk2_reg_read(DISK2_REG_TRACK_BIT_COUNT);
+        g_loaded_track_bit_count = bit_count;
+    }
+    return rc;
+}
+
+static int flush_dirty_track(uint8_t drive, uint8_t qtrack)
+{
+    if (drive >= DISK2_DRIVE_COUNT || g_snapshot[drive].fault) return -1;
+    const disk2_image_info_t *info = &g_disk2_info[drive];
+    uint32_t length = disk2_reg_read(DISK2_REG_TRACK_LENGTH);
+    if (!info->present || info->read_only || !length || length > sizeof(g_track_buf)) return -1;
+    uint32_t bit_count = disk2_reg_read(DISK2_REG_TRACK_BIT_COUNT);
+    uint32_t snap_write_count, post_write_count, post_write_info;
+    const uint32_t before = disk2_reg_read(DISK2_REG_WRITE_INFO);
+    if ((before & (DISK2_WRITE_INFO_DDR_ERROR | DISK2_WRITE_INFO_BUSY_BIT)) ||
+        !(before & DISK2_WRITE_INFO_DIRTY_BIT) ||
+        write_info_drive(before) != drive || write_info_qtrack(before) != qtrack) return -1;
+    snap_write_count = disk2_reg_read(DISK2_REG_WRITE_SNAPSHOT);
+    if (read_loaded_track_ddr(g_track_buf, length) != 0) {
+        return -1;
+    }
+    post_write_info = disk2_reg_read(DISK2_REG_WRITE_INFO);
+    post_write_count = disk2_reg_read(DISK2_REG_WRITE_SNAPSHOT);
+    if ((post_write_info & (DISK2_WRITE_INFO_DDR_ERROR | DISK2_WRITE_INFO_BUSY_BIT)) ||
+        !(post_write_info & DISK2_WRITE_INFO_DIRTY_BIT) ||
+        write_info_drive(post_write_info) != drive || write_info_qtrack(post_write_info) != qtrack ||
+        post_write_count != snap_write_count) {
+        return -1;
+    }
+    disk2_reg_write(DISK2_REG_WRITE_SNAPSHOT, snap_write_count);
+    int rc = persist_track(drive, qtrack, length, bit_count, snap_write_count);
+    if (!rc) return 0;
+
+    /* The PL still owns DDR until it accepts this exact snapshot. The
+     * drive path and mount stay pinned until retry or confirmed discard. */
+    disk2_snapshot_t *saved = &g_snapshot[drive];
+    memcpy(saved->bytes, g_track_buf, length);
+    saved->length = length;
+    saved->bit_count = bit_count;
+    saved->qtrack = qtrack;
+    saved->generation = snap_write_count;
+    disk2_reg_write(DISK2_REG_WRITE_INFO, DISK2_WRITE_INFO_HANDOFF |
+                    ((uint32_t)drive << DISK2_WRITE_INFO_DRIVE_SHIFT) |
+                    ((uint32_t)qtrack << DISK2_WRITE_INFO_QTRACK_SHIFT));
+    if (write_info_has_pending(disk2_reg_read(DISK2_REG_WRITE_INFO))) return -4;
+    saved->fault = rc == DISK2_WOZ_STRUCTURE_REJECT ? DISK2_FAULT_LAYOUT : DISK2_FAULT_SD;
+    g_loaded_drive = g_loaded_qtrack = DISK2_NO_LOADED_TRACK;
+    if (saved->fault == DISK2_FAULT_LAYOUT) disable_woz_write_after_reject(drive, qtrack);
+    else publish_drive(drive);
+    uart_puts(g_uart_base, "Disk II unsaved track: ");
+    uart_puts(g_uart_base, g_disk2_paths[drive]);
+    uart_puts(g_uart_base, "\r\n");
+    return rc;
+}
+
+uint8_t disk2_service_fault(uint8_t drive)
+{
+    if (drive >= DISK2_DRIVE_COUNT) return DISK2_FAULT_NONE;
+    uint32_t state = disk2_reg_read(DISK2_REG_WRITE_INFO);
+    if ((state & DISK2_WRITE_INFO_DDR_ERROR) && write_info_drive(state) == drive)
+        return DISK2_FAULT_DDR;
+    return g_snapshot[drive].fault;
+}
+
+int disk2_service_recover(uint8_t drive, uint8_t expected, uint8_t discard)
+{
+    if (!expected || disk2_service_fault(drive) != expected) return -1;
+    if (expected == DISK2_FAULT_DDR) {
+        if (!discard) return -1;
+        disk2_reg_write(DISK2_REG_WRITE_INFO, DISK2_WRITE_INFO_DISCARD |
+                        ((uint32_t)drive << DISK2_WRITE_INFO_DRIVE_SHIFT));
+        if (disk2_service_fault(drive)) return -1;
+        g_loaded_drive = g_loaded_qtrack = DISK2_NO_LOADED_TRACK;
+        return 0;
+    }
+    disk2_snapshot_t *saved = &g_snapshot[drive];
+    if (discard) {
+        saved->fault = 0;
+        /* A partial file write can differ from the old cache. Leave
+         * this drive offline until a fresh probe checks the image. */
+        clear_drive_state(drive);
+        return 0;
+    }
+    if (expected != DISK2_FAULT_SD) return -1;
+    FIL file;
+    uint32_t cid[4];
+    if (f_open(&file, g_disk2_paths[drive], FA_READ) != FR_OK) return -1;
+    int same = file.obj.sclust == saved->cluster && appletini_sd_card_id(cid) &&
+               !memcmp(cid, saved->cid, sizeof(cid));
+    if (f_close(&file) != FR_OK || !same) return -1;
+    memcpy(g_track_buf, saved->bytes, saved->length);
+    int rc = persist_track(drive, saved->qtrack, saved->length,
+                           saved->bit_count, saved->generation);
+    if (!rc) {
+        saved->fault = 0;
+        publish_drive(drive);
+    } else if (rc == DISK2_WOZ_STRUCTURE_REJECT) {
+        saved->fault = DISK2_FAULT_LAYOUT;
+        disable_woz_write_after_reject(drive, saved->qtrack);
     }
     return rc;
 }
 
 static int flush_drive_before_media_change(uint8_t drive)
 {
+    if (g_snapshot[drive].fault) return -4;
     /* The PL write FIFO normally drains in only a few polls. Bound the wait
      * so a broken memory port cannot hang the configuration UI forever. */
     for (uint32_t attempt = 0U; attempt < 65536U; ++attempt) {
@@ -3032,11 +3104,6 @@ static int flush_drive_before_media_change(uint8_t drive)
         }
         dirty_qtrack = write_info_qtrack(write_info);
         rc = flush_dirty_track(dirty_drive, dirty_qtrack);
-        if (rc == DISK2_WOZ_STRUCTURE_REJECT) {
-            ack_dirty_track(dirty_drive, dirty_qtrack);
-            disable_woz_write_after_reject(dirty_drive, dirty_qtrack);
-            return 0;
-        }
         if (rc != 0) {
             return rc;
         }
@@ -3076,26 +3143,18 @@ static uint32_t g_flush_fail_count;
 
 int disk2_service_flush_dirty_now(void)
 {
+    if (g_snapshot[0].fault || g_snapshot[1].fault) return -4;
     const uint32_t write_info = disk2_reg_read(DISK2_REG_WRITE_INFO);
     uint8_t drive;
     uint8_t qtrack;
     int rc;
 
     if (write_info & DISK2_WRITE_INFO_DDR_ERROR) return -4;
-    if ((write_info & DISK2_WRITE_INFO_DIRTY_BIT) == 0U) {
-        return 0;
-    }
-    if ((write_info & DISK2_WRITE_INFO_BUSY_BIT) != 0U) {
-        return -1;
-    }
+    if (write_info & DISK2_WRITE_INFO_BUSY_BIT) return -1;
+    if (!(write_info & DISK2_WRITE_INFO_DIRTY_BIT)) return 0;
     drive = write_info_drive(write_info);
     qtrack = write_info_qtrack(write_info);
     rc = flush_dirty_track(drive, qtrack);
-    if (rc == DISK2_WOZ_STRUCTURE_REJECT) {
-        ack_dirty_track(drive, qtrack);
-        disable_woz_write_after_reject(drive, qtrack);
-        return 0;
-    }
     if (rc != 0) {
         return rc;
     }
@@ -3112,7 +3171,18 @@ void disk2_service_poll(void)
     uint8_t qtrack = requested_qtrack(track_info);
     int rc;
 
-    if (write_info & DISK2_WRITE_INFO_DDR_ERROR) return;
+    static uint8_t reported;
+    if (write_info & DISK2_WRITE_INFO_DDR_ERROR) {
+        if (!reported) {
+            uart_puts(g_uart_base, "Disk II DDR write failed: ");
+            uart_puts(g_uart_base, g_disk2_paths[write_info_drive(write_info)]);
+            uart_puts(g_uart_base, "\r\n");
+            reported = 1;
+        }
+        return;
+    }
+    reported = 0;
+    if (write_info & DISK2_WRITE_INFO_BUSY_BIT) return;
     if ((write_info & DISK2_WRITE_INFO_DIRTY_BIT) != 0U) {
         uint8_t dirty_drive =
             (uint8_t)((write_info >> DISK2_WRITE_INFO_DRIVE_SHIFT) & 0x01U);
@@ -3130,11 +3200,6 @@ void disk2_service_poll(void)
             return;
         }
         rc = flush_dirty_track(dirty_drive, dirty_qtrack);
-        if (rc == DISK2_WOZ_STRUCTURE_REJECT) {
-            ack_dirty_track(dirty_drive, dirty_qtrack);
-            disable_woz_write_after_reject(dirty_drive, dirty_qtrack);
-            return;
-        }
         if (rc != 0) {
             if (g_flush_fail_count == 0U ||
                 (g_flush_fail_count % 256U) == 0U) {
@@ -3169,6 +3234,7 @@ void disk2_service_poll(void)
     /* An unmatched request for an empty drive is normal. Leave it pending so
      * the PL continues to present no media, but do not report it as an I/O
      * failure on every retry. */
+    if (g_snapshot[drive].fault) return;
     if (g_disk2_info[drive].present == 0U) {
         g_load_fail_count = 0U;
         return;
@@ -3282,6 +3348,7 @@ int disk2_service_get_image_info(uint8_t drive, disk2_image_info_t *out)
         return -1;
     }
     *out = g_disk2_info[drive];
+    if (disk2_service_fault(drive)) out->read_only = 1U;
     return 0;
 }
 
@@ -3305,6 +3372,7 @@ int disk2_service_set_woz_write_enable(uint8_t drive, uint8_t enable)
     write_info = disk2_reg_read(DISK2_REG_WRITE_INFO);
     dirty_drive = write_info_drive(write_info);
     dirty_qtrack = write_info_qtrack(write_info);
+    if (disk2_service_fault(drive)) return -4;
 
     if (enable == 0U) {
         if ((write_info & DISK2_WRITE_INFO_DIRTY_BIT) != 0U &&
@@ -3313,11 +3381,6 @@ int disk2_service_set_woz_write_enable(uint8_t drive, uint8_t enable)
                 return -4;
             }
             rc = flush_dirty_track(dirty_drive, dirty_qtrack);
-            if (rc == DISK2_WOZ_STRUCTURE_REJECT) {
-                ack_dirty_track(dirty_drive, dirty_qtrack);
-                disable_woz_write_after_reject(dirty_drive, dirty_qtrack);
-                return 0;
-            }
             if (rc != 0) {
                 return -5;
             }

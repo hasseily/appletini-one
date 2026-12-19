@@ -51,7 +51,8 @@ def main() -> int:
         "endmodule\n",
         encoding="utf-8",
     )
-    run("xvlog", ["--sv", str(wrapper), str(BENCH)])
+    run("xvlog", ["--sv", str(wrapper), str(BENCH), str(ROOT / "hdl/globals.sv"),
+                  str(ROOT / "hdl/audio_spdif_pcm_tx.sv"), str(BENCH.with_name("tb_audio_spdif.sv"))])
     run("xelab", ["tb_audio_mix", "-s", "audio_mix_snap"])
     output = run("xsim", ["audio_mix_snap", "--runall"])
     if "AUDIO MIX PASS" not in output:
@@ -59,6 +60,11 @@ def main() -> int:
     for line in output.splitlines():
         if "AUDIO MIX PASS" in line:
             print(line.strip())
+    run("xelab", ["tb_audio_spdif", "-s", "audio_spdif_snap"])
+    output = run("xsim", ["audio_spdif_snap", "--runall"])
+    if "SPDIF PASS" not in output:
+        raise RuntimeError(output)
+    print("SPDIF PASS")
     return 0
 
 

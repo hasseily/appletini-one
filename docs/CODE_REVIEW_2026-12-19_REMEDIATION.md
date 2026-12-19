@@ -83,6 +83,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H5-4 | Separated the physical data phase from slot selection. Appli-Card and AD8088 checks passed. XSim covered A3, B1, unselected I/O, bulk capture and cancellation with no ghost writes. |
 | G2 | Guarded slot-7-only code in both shared pages. The shared assembler rejects overlaps, overruns and out-of-page dispatch targets. SSC tests including XSim and SmartPort ROM tests passed against all four original images. |
 | H3-2 | Rejected ProDOS 3+ and SmartPort 10+ before FIFO writes. Kept the unrolled ProDOS read path and used a six-byte loop for other ProDOS headers to fit below $CB80. Regenerated ROMs. All 11 ROM checks and XSim native PIO with retry passed. |
+| A6 | Reject short headers, overlapping or out-of-bounds data and inconsistent block lengths. Checked offsets 0, 63 and 64, a longer declared header and a block-zero write with both FatFs sector sizes. SmartPort service checks passed. |
 
 ## Recovery rules
 

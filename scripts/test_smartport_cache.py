@@ -26,7 +26,7 @@ def cache_source() -> str:
 
     constants = re.findall(
         r"^#define (?:SP_(?:BLOCK_SIZE|RAMDISK_BASE|CACHE_DDR_BASE|CACHE_BLOCK_COUNT|"
-        r"MAX_DEVICES|IMAGE_PATH_MAX)|SMARTPORT_SERVICE_ALL_DEVICES)\s+[^\n]+",
+        r"MAX_DEVICES|IMAGE_PATH_MAX|2MG_\w+)|SMARTPORT_SERVICE_ALL_DEVICES)\s+[^\n]+",
         source + "\n" + header, re.M)
     return "\n".join([
         *constants,
@@ -41,6 +41,8 @@ def cache_source() -> str:
         *re.findall(r"^static (?:sp_device_t|sp_cache_entry_t|uint32_t) "
                     r"g_(?:devices\[|cache|fill_|prefetch_|write_(?:sync|data_sync|error)_count).*?;",
                     source, re.M),
+        function("le32_load"),
+        function("image_parse_layout"),
         function("device_index_from_ptr"),
         function("cache_addr_for_index"),
         function("sp_cache_invalidate_device"),

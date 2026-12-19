@@ -195,8 +195,8 @@ static void install_update_file(updater_result_t *r, const update_file_t *entry)
         return;
     }
     if (f_rename(entry->source, entry->done) != FR_OK) {
-        /* Installed bytes and metadata are already verified. Retrying the
-         * file on a later boot is safe; do not hide the successful install. */
+        /* On retry mb_install checks live v2 bytes before skipping the
+         * erase. Always retry this rename after successful verification. */
         file_err(r, 8, entry->source, "verified image; cannot rename update file; update file retained");
         r->rename_failures++;
         r->files_failed++;

@@ -282,6 +282,7 @@ typedef struct {
     uint8_t family;
     uint8_t prefix_len;
     uint8_t direct;
+    uint8_t interrupted;
     uint8_t prefix[10];
 } sp_vtw_write_preflight_t;
 
@@ -1641,6 +1642,7 @@ static void execute_command(void)
     uint8_t result = ERR_DEVICE_OK;
     uint8_t direct_completed = 0U;
     uint8_t direct_write_requested = 0U;
+    uint8_t interrupted = 0U;
     uint8_t activity_cmd = 0U;
     sp_device_t *dev = NULL;
     uint32_t prefetch = 0U;
@@ -1660,6 +1662,7 @@ static void execute_command(void)
                     g_cmd_buf, len);
             memcpy(g_cmd_buf, g_vtw_write_preflight.prefix,
                    g_vtw_write_preflight.prefix_len);
+            interrupted = g_vtw_write_preflight.interrupted;
             direct_write_requested =
                 (g_vtw_write_preflight.direct != 0U && len == 0U) ? 1U : 0U;
             len += g_vtw_write_preflight.prefix_len;
@@ -1667,7 +1670,12 @@ static void execute_command(void)
         memset(&g_vtw_write_preflight, 0, sizeof(g_vtw_write_preflight));
     }
 
-    if ((raw_family & SP_FAMILY_PREFLIGHT_BIT) != 0U) {
+    if (interrupted) {
+        /* The saved prefix named the previous SD session. The payload
+         * has now drained, so return one status without touching media. */
+        result = ERR_DEVICE_OFFLINE;
+        sp_response_append(result);
+    } else if ((raw_family & SP_FAMILY_PREFLIGHT_BIT) != 0U) {
         uint16_t buffer_addr = 0U;
         uint8_t prefix_len = 0U;
         uint8_t write_command = 0U;
@@ -2693,12 +2701,26 @@ int smartport_service_sync_sd(void)
     return 0;
 }
 
+static void sp_sd_handover(void)
+{
+    /* Finish the current mailbox before changing which units are online.
+     * Keep a split write's prefix until its normal-family CTRL arrives. */
+    if (smartport_service_has_pending()) smartport_service_poll();
+    if (g_vtw_write_preflight.active) {
+        const uint8_t *prefix = g_vtw_write_preflight.prefix;
+        sp_device_t *dev = g_vtw_write_preflight.family == SP_FAMILY_PRODOS
+            ? device_for_blk_unit(prefix[1]) : device_for_sp_unit(prefix[2]);
+        if (dev == NULL || !dev->is_ram)
+            g_vtw_write_preflight.interrupted = 1U;
+    }
+}
+
 void smartport_service_suspend_sd(void)
 {
     uint8_t i;
 
     smartport_devices_ensure_defaults();
-    smartport_service_apple_reset();
+    sp_sd_handover();
     for (i = 0U; i < SP_MAX_DEVICES; ++i) {
         if (g_devices[i].is_ram == 0U) {
             close_device(&g_devices[i]);
@@ -2711,6 +2733,7 @@ void smartport_service_suspend_sd(void)
 int smartport_service_resume_sd(void)
 {
     uint8_t i;
+    sp_sd_handover();
     sd_volume_resume();
     /* Disk II also needs this volume when all SmartPort slots are empty. */
     int first_error = ensure_sd_mounted();
@@ -2727,7 +2750,6 @@ int smartport_service_resume_sd(void)
             first_error = rc;
         }
     }
-    smartport_service_apple_reset();
     return first_error;
 }
 

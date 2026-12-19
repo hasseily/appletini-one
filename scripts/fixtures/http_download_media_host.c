@@ -54,7 +54,14 @@ static int probe_file(uint8_t drive)
     return cached_bytes[drive] < 0 ? -1 : 0;
 }
 static void smartport_devices_ensure_defaults(void) {}
-static void smartport_service_apple_reset(void) {}
+#define SP_FAMILY_PRODOS 1
+static struct { uint8_t active, family, interrupted, prefix[10]; } g_vtw_write_preflight;
+static sp_device_t *device_for_blk_unit(uint8_t unit) { return &g_devices[unit >> 7]; }
+static sp_device_t *device_for_sp_unit(uint8_t unit) { return &g_devices[unit - 1]; }
+static int mailbox;
+static int smartport_service_has_pending(void) { return mailbox; }
+static void smartport_service_poll(void) { assert(mailbox); mailbox = 0; }
+static int smartport_service_sync_sd(void) { return 0; }
 static void close_device(sp_device_t *dev) { assert(!dev->is_ram); dev->image_open = 0; }
 static void sp_cache_invalidate_device(uint8_t i) { g_devices[i].cached = -1; }
 static void sd_volume_suspend(void) { fs_mounted = g_fs_mounted = 0; }
@@ -94,7 +101,12 @@ int main(void)
     control_poll_usb0_sd_handover();
     assert(!connects && g_usb0_sd_handover_pending);
     cleanup_failure=0;
+    mailbox = g_vtw_write_preflight.active = 1;
+    g_vtw_write_preflight.family = SP_FAMILY_PRODOS;
+    g_vtw_write_preflight.prefix[1] = 0x70;
     control_poll_usb0_sd_handover();
+    assert(!mailbox && g_vtw_write_preflight.active && g_vtw_write_preflight.interrupted);
+    g_vtw_write_preflight.active = 0;
     assert(connects==1 && flushes==2 && !g_usb0_sd_handover_pending && !active);
     control_poll_usb0_sd_handover();
     assert(connects==1);
@@ -120,7 +132,11 @@ int main(void)
     assert(ftp_starts==1 && g_shared_sd_active);
     sd_bytes[0] = -1;
     sd_bytes[1] = 8;
+    g_vtw_write_preflight.active = 1;
+    g_vtw_write_preflight.interrupted = 0;
+    g_vtw_write_preflight.prefix[1] = 0xf0;
     control_set_ethernet_ftp_sd_remote(NULL,0,detail,sizeof detail);
+    assert(g_vtw_write_preflight.active && !g_vtw_write_preflight.interrupted);
     assert(probes[0]==2 && probes[1]==2 && cached_bytes[0]==-1 && !g_shared_sd_active && g_card_slot_enable_mask==0xff);
     assert(cached_bytes[1] == 8 && g_devices[0].cached == 8 && g_devices[1].cached == 55);
     flush_failure=-1;

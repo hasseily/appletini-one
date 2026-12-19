@@ -1651,7 +1651,8 @@ static int control_suspend_shared_sd(uint32_t suppressed_slots)
 {
     g_shared_sd_saved_slot_mask = g_card_slot_enable_mask;
     card_control_write_slot_mask(g_card_slot_enable_mask & ~suppressed_slots);
-    int rc = disk2_service_suspend_sd();
+    int rc = smartport_service_sync_sd();
+    if (rc == 0) rc = disk2_service_suspend_sd();
     if (rc != 0) {
         card_control_write_slot_mask(g_shared_sd_saved_slot_mask);
         return rc;
@@ -4035,6 +4036,10 @@ static void ui_handle_apple_reset(ui_state_t *s, config_menu_t *menu)
 
     g_apple_reset_seq_last = reset_seq;
     boot_menu_service_apple_reset();
+    if (g_shared_sd_active || g_usb0_sd_handover_pending) {
+        smartport_service_apple_reset();
+        return;
+    }
     if (menu != NULL) {
         config_menu_apply_boot_runtime(menu);
     }
@@ -5115,6 +5120,11 @@ int main(void)
             vtw_service_poll();
         }
         config_menu_poll_ethernet(&config_menu);
+        if (g_shared_sd_active || g_usb0_sd_handover_pending) {
+            ui_handle_apple_reset(&ui, &config_menu);
+            smartport_service_poll();
+            vtw_service_poll();
+        }
         if (config_menu_ethernet_ftp_sd_remote_active(&config_menu) != 0U) {
             if (ftp_modal_was_active == 0U) {
                 ftp_modal_was_active = 1U;

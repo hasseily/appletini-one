@@ -10,7 +10,8 @@ static void mock_write(uint32_t address, uint32_t value);
 #include "../../ps_sources/lib/psdma.c"
 
 static uint32_t hardware_status;
-static unsigned reads;
+static unsigned reads, writes;
+static uint32_t result;
 static uint32_t mock_read(uint32_t address)
 {
     assert(address == PSDMA_STATUS_REG);
@@ -19,11 +20,13 @@ static uint32_t mock_read(uint32_t address)
 }
 static void mock_write(uint32_t address, uint32_t value)
 {
-    (void)address;
-    (void)value;
-    assert(0); /* Reserving the port must not submit or cancel another DMA. */
+    ++writes;
+    if (address == PSDMA_LEN_RW_REG) {
+        assert(value == 1016);
+        hardware_status = result;
+    }
 }
-void XTime_GetTime(XTime *out) { *out = 0; }
+void XTime_GetTime(XTime *out) { static XTime now; *out = now++; }
 
 int main(void)
 {
@@ -46,6 +49,20 @@ int main(void)
     assert(psdma_current_owner() == PSDMA_OWNER_NONE);
     assert(psdma_acquire(PSDMA_OWNER_SMARTPORT) == PSDMA_OK);
     psdma_release(PSDMA_OWNER_SMARTPORT);
+    assert(writes == 0);
+    unsigned before = reads;
+    const uint32_t invalid[] = {0, 1023, 1024};
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+        assert(psdma_transfer(PSDMA_OWNER_UART, 0, 0, invalid[i],
+                              PSDMA_MC_TO_DDR, 1, 1) == PSDMA_ERR_ARG);
+    assert(writes == 0 && reads == before);
+    result = PSDMA_DONE_BIT;
+    assert(psdma_transfer(PSDMA_OWNER_UART, 0, 0, 1016,
+                          PSDMA_MC_TO_DDR, 1, 1) == PSDMA_OK);
+    assert(writes == 3);
+    result = PSDMA_ERROR_BIT;
+    assert(psdma_transfer(PSDMA_OWNER_UART, 0, 0, 1016,
+                          PSDMA_MC_TO_DDR, 1, 1) == PSDMA_ERR_ARG);
     puts("PASS shared PSRAM ownership: hardware busy, nested use, owner-only release");
     return 0;
 }

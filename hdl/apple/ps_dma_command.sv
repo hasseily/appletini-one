@@ -6,10 +6,10 @@
 // Register map (AxiSimple, byte addresses are awaddr<<2):
 //   0x00  MC_ADDR     [23:0]  : PSRAM byte address
 //   0x01  DDR_ADDR    [31:0]  : DDR byte address (8-byte aligned)
-//   0x02  LENGTH_RW   [31]=rw, [15:0]=length
+//   0x02  LENGTH_RW   [31]=rw, [9:0]=length (1..1023), other bits zero
 //                              : writing this register kicks off a DMA
 //                                with the currently-latched values
-//   0x03  STATUS      [0]=complete, [1]=busy, [2]=aborted
+//   0x03  STATUS      [0]=complete, [1]=busy, [2]=aborted, [3]=invalid
 //                         Results stay set until the next LENGTH_RW command.
 //   0x04  CONTROL     [0]=abort current command. The engine drains any
 //                         accepted AXI/PSRAM operation before ABORTED rises.
@@ -26,7 +26,7 @@ module ps_dma_command (
     // Client interface to apple_dma_engine
     output logic [23:0]              dma_req_mc_addr,
     output logic [31:0]              dma_req_ddr_addr,
-    output logic [15:0]              dma_req_length,
+    output logic [9:0]               dma_req_length,
     output logic                     dma_req_rw,
     output logic                     dma_req_valid,
     output logic                     dma_req_abort,
@@ -41,24 +41,32 @@ module ps_dma_command (
     localparam logic [7:0] REG_STATUS    = 8'h03;
     localparam logic [7:0] REG_CONTROL   = 8'h04;
 
-    logic [23:0] mc_addr_q;
+    logic [31:0] mc_addr_q;
     logic [31:0] ddr_addr_q;
-    logic [15:0] length_q;
+    logic [9:0]  length_q;
     logic        rw_q;
     logic        req_valid_q;
     logic        req_abort_q;
     logic        ps_cmd_busy_q;
     logic        ps_cmd_complete_q;
     logic        ps_cmd_aborted_q;
+    logic        ps_cmd_error_q;
 
-    wire [31:0] mc_addr_word    = {8'h00, mc_addr_q};
-    wire [31:0] length_rw_word  = {rw_q, 15'h0, length_q};
+    wire [31:0] length_rw_word  = {rw_q, 21'h0, length_q};
 
-    wire [31:0] mc_addr_next    = globals::apply_wstrb(mc_addr_word,   as_common.wdata, as_common.wstrb);
+    wire [31:0] mc_addr_next    = globals::apply_wstrb(mc_addr_q,   as_common.wdata, as_common.wstrb);
     wire [31:0] ddr_addr_next   = globals::apply_wstrb(ddr_addr_q,     as_common.wdata, as_common.wstrb);
     wire [31:0] length_rw_next  = globals::apply_wstrb(length_rw_word, as_common.wdata, as_common.wstrb);
 
-    assign dma_req_mc_addr  = mc_addr_q;
+    // Aligned DDR beats round up at the end. Only the last KiB of
+    // either address space can wrap for a legal length.
+    wire [9:0] last_offset = length_rw_next[9:0] - 10'd1;
+    wire command_ok = !(|length_rw_next[30:10]) && (|length_rw_next[9:0]) &&
+                      !(|mc_addr_q[31:24]) && !(|ddr_addr_q[2:0]) &&
+                      !((&mc_addr_q[23:10]) && last_offset > ~mc_addr_q[9:0]) &&
+                      !((&ddr_addr_q[31:10]) && last_offset > ~ddr_addr_q[9:0]);
+
+    assign dma_req_mc_addr  = mc_addr_q[23:0];
     assign dma_req_ddr_addr = ddr_addr_q;
     assign dma_req_length   = length_q;
     assign dma_req_rw       = rw_q;
@@ -71,11 +79,11 @@ module ps_dma_command (
     logic [31:0] as_client_rdata_q;
     always_ff @(posedge clk) begin
         case (as_common.araddr)
-            REG_MC_ADDR:   as_client_rdata_q <= mc_addr_word;
+            REG_MC_ADDR:   as_client_rdata_q <= mc_addr_q;
             REG_DDR_ADDR:  as_client_rdata_q <= ddr_addr_q;
             REG_LENGTH_RW: as_client_rdata_q <= length_rw_word;
             REG_STATUS:    as_client_rdata_q <= {
-                29'h0, ps_cmd_aborted_q, ps_cmd_busy_q, ps_cmd_complete_q
+                28'h0, ps_cmd_error_q, ps_cmd_aborted_q, ps_cmd_busy_q, ps_cmd_complete_q
             };
             default:       as_client_rdata_q <= 32'h0000_0000;
         endcase
@@ -93,6 +101,7 @@ module ps_dma_command (
             ps_cmd_busy_q     <= 1'b0;
             ps_cmd_complete_q <= 1'b0;
             ps_cmd_aborted_q  <= 1'b0;
+            ps_cmd_error_q    <= 1'b0;
         end else begin
             if (req_valid_q && dma_req_ready)
                 req_valid_q <= 1'b0;
@@ -113,14 +122,15 @@ module ps_dma_command (
 
             if (as_client.awvalid) begin
                 case (as_common.awaddr)
-                    REG_MC_ADDR:   mc_addr_q  <= mc_addr_next[23:0];
-                    REG_DDR_ADDR:  ddr_addr_q <= ddr_addr_next;
-                    REG_LENGTH_RW: begin
-                        length_q          <= length_rw_next[15:0];
+                    REG_MC_ADDR:  if (!ps_cmd_busy_q) mc_addr_q  <= mc_addr_next;
+                    REG_DDR_ADDR: if (!ps_cmd_busy_q) ddr_addr_q <= ddr_addr_next;
+                    REG_LENGTH_RW: if (!ps_cmd_busy_q && |as_common.wstrb) begin
+                        length_q          <= length_rw_next[9:0];
                         rw_q              <= length_rw_next[31];
-                        req_valid_q       <= 1'b1;
+                        req_valid_q       <= command_ok;
+                        ps_cmd_error_q    <= !command_ok;
                         req_abort_q       <= 1'b0;
-                        ps_cmd_busy_q     <= 1'b1;
+                        ps_cmd_busy_q     <= command_ok;
                         ps_cmd_complete_q <= 1'b0;
                         ps_cmd_aborted_q  <= 1'b0;
                     end

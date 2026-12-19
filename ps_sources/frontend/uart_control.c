@@ -4154,7 +4154,7 @@ static uart_control_event_t process_command(
 
         if (str_ieq(argv[1], "dump")) {
             /* Raw PSRAM read via the psdma path (MC -> DDR), for
-             * inspecting card-served memory (aux banks, disk2 staging)
+             * inspecting aux banks in PSRAM
              * while the Apple is wedged. 24-bit MC byte address; bank
              * N of aux lives at N*0x10000. Read-only. */
             static uint8_t dump_buf[64] __attribute__((aligned(64)));

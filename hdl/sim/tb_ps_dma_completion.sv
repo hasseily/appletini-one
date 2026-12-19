@@ -111,7 +111,7 @@ module tb_ps_dma_completion;
     logic dma_req_abort_done = 1'b0;
     logic [23:0] dma_req_mc_addr;
     logic [31:0] dma_req_ddr_addr;
-    logic [15:0] dma_req_length;
+    logic [9:0]  dma_req_length;
     logic dma_req_rw, dma_req_valid, dma_req_abort;
     int fails = 0;
     int idle_status_addresses = 0;

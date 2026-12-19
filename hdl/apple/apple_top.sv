@@ -2469,7 +2469,7 @@ module apple_top(
     // PS-driven DMA command interface to apple_dma_engine.
     logic [23:0] dma_req_mc_addr;
     logic [31:0] dma_req_ddr_addr;
-    logic [15:0] dma_req_length;
+    logic [9:0]  dma_req_length;
     logic        dma_req_rw;
     logic        dma_req_valid;
     logic        dma_req_abort;
@@ -2493,17 +2493,13 @@ module apple_top(
         .dma_req_abort_done(dma_req_abort_done)
     );
 
-    // smartport_card splits any transfer at 256-byte page boundaries
-    // (and at LC-window remap edges), and the SP_STATUS payloads are
-    // tiny, so req_length is bounded well below 1024 bytes. A 10-bit
-    // engine shaves ~6 bits off every counter / carry chain inside
-    // apple_dma_engine, which is what closes timing at 133 MHz.
+    // ps_dma_command validates the full register before issuing a 10-bit length.
     apple_dma_engine #(.LENGTH_W(10)) apple_dma_engine_i (
         .clk(clk),
         .rstn(rstn[0]),
         .req_mc_addr(dma_req_mc_addr),
         .req_ddr_addr(dma_req_ddr_addr),
-        .req_length(dma_req_length[9:0]),
+        .req_length(dma_req_length),
         .req_rw(dma_req_rw),
         .req_valid(dma_req_valid && !vtw_copy_busy),
         .req_abort(dma_req_abort),

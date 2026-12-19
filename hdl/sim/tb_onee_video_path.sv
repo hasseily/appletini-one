@@ -169,7 +169,6 @@ module tb_onee_video_path;
         .cycle_capture_rd_en(capture_rd_en),
         .cycle_capture_empty(capture_empty),
         .capture_drop_sticky(capture_drop),
-        .capture_drop_ack(1'b0),
         .overlay_capture_drop_sticky(),
         .shr_capture_active()
     );

@@ -1288,7 +1288,6 @@ module apple_top(
     logic [31:0] egress_stat_full_stall_cycles;
     logic        egress_ring_busy;
 
-    logic        egress_capture_drop_ack;
 
     logic shr_capture_active_w;
     always_comb begin
@@ -1333,7 +1332,6 @@ module apple_top(
         .cycle_capture_rd_en(cycle_capture_rd_en_internal),
         .cycle_capture_empty(cycle_capture_empty_internal),
         .capture_drop_sticky(capture_drop_sticky_internal),
-        .capture_drop_ack(egress_capture_drop_ack),
         .overlay_capture_drop_sticky(overlay_capture_drop_internal),
         .shr_capture_active(shr_capture_active_w)
     );
@@ -1347,8 +1345,8 @@ module apple_top(
         .cycle_capture_data        (cycle_capture_data_internal),
         .cycle_capture_empty       (cycle_capture_empty_internal),
         .cycle_capture_rd_en       (cycle_capture_rd_en_internal),
-        .capture_drop_sticky       (capture_drop_sticky_internal),
-        .capture_drop_ack          (egress_capture_drop_ack),
+        .capture_drop_sticky       (1'b0),
+        .capture_drop_ack          (),
         .cfg_enable                (egress_cfg_enable_q),
         // Direct records can remain queued after TURBO has drained its
         // motherboard mirror. Ring fullness alone must never erase them.

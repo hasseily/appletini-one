@@ -355,6 +355,7 @@ uint8_t config_menu_phasor_append_settings(const config_menu_t *menu,
 
 static uint8_t phasor_slot_index(const config_menu_t *menu)
 {
+    /* While Phasor occupies slot 2, keep the slot 4 choice for later. */
     return menu->slot2_card == SLOT2_CARD_PHASOR ? 2U :
            menu->mockingboard_slot4_enabled ? 1U : 0U;
 }

@@ -25,7 +25,7 @@ CORE = (
     'config_menu_ethernet_adjust_value', 'config_menu_ethernet_edit_target',
     'config_menu_ethernet_selected_index', 'config_menu_ethernet_field_name',
     'config_menu_wrapped_u8_delta', 'config_menu_save_settings',
-    'config_menu_save_active_profile_if_selected', 'config_menu_quote_path',
+    'config_menu_coerce_border', 'config_menu_save_active_profile_if_selected', 'config_menu_quote_path',
     'config_menu_build_settings', 'config_menu_valid_profile',
     'config_menu_cfg_sibling', 'config_menu_replace_cfg', 'config_menu_recover_cfg',
     'config_menu_save_settings_to_path', 'config_menu_save_profile_settings',

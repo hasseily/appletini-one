@@ -333,6 +333,11 @@ int main(void)
           strstr(pal->bytes, "video.bezel.visible=ON\n"), "only bezel key changed");
     CHECK(config_menu_load_profile_settings(&menu, menu.profile_source_dir) &&
           menu.vtw_cpu == VTW_CPU_65C02 && menu.show_bezel, "reload edited profile");
+    menu.border_flood = menu.show_bezel = menu.show_debugging = 1;
+    CHECK(config_menu_save_profile_settings(&menu, "0:/profiles/PAL"), "save flood");
+    menu.show_bezel = menu.show_debugging = 0;
+    CHECK(config_menu_load_profile_settings(&menu, "0:/profiles/PAL") &&
+          menu.border_flood && menu.show_bezel && menu.show_debugging, "preserve hidden choices");
     menu.vtw_enabled = menu.applicard_slot5_enabled = 1;
     menu.slot5_processor = CONFIG_SLOT5_PROCESSOR_Z80;
     before = attempts;

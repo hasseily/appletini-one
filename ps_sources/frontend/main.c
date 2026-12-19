@@ -3833,9 +3833,9 @@ static int ui_compose_frame(uint16_t *fb,
     static XTime s_base_draw_ticks = 0U;
     XTime t0 = 0U, t1 = 0U;
     const uint8_t show_debugging =
-        (menu != NULL && menu->show_debugging != 0U) ? 1U : 0U;
+        (menu != NULL && !menu->border_flood && menu->show_debugging != 0U) ? 1U : 0U;
     const uint8_t show_bezel =
-        (menu == NULL || menu->show_bezel != 0U) ? 1U : 0U;
+        (menu == NULL || (!menu->border_flood && menu->show_bezel != 0U)) ? 1U : 0U;
     const uint8_t show_disk_activity =
         (menu == NULL || menu->disk2_activity_visible != 0U) ? 1U : 0U;
     const uint8_t draw_disk_activity_after_menu =

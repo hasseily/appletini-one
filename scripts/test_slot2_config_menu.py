@@ -120,7 +120,7 @@ static void test_slot2_selector(void)
         code += re.search(r"static const char \* const " + label_array + r"\[CONFIG_TAB_COUNT\] = \{.*?\n};", menu, re.S).group(0) + "\n"
     code += r'''
 typedef struct {
-    uint8_t slot2_card, slot2_card_explicit, slot2_player_devices[4];
+    uint8_t slot2_card, slot2_displaced, slot2_card_explicit, slot2_player_devices[4];
     uint8_t mouse_slot2_enabled, mouse_sensitivity;
     usb_controller_identity_t mouse_source;
     uint8_t mockingboard_slot4_enabled;
@@ -207,7 +207,7 @@ typedef struct { int unused; } FIL;
 static const char *cfg_contents;
 #define f_size(file) strlen(cfg_contents)
 #define config_menu_stage_settings(menu) (menu)
-#define config_menu_valid_profile(menu,raw,v) 1
+#define config_menu_valid_profile(menu,raw,v) ((void)(v), 1)
 #define config_menu_accept_settings(live,next) 1
 static int cfg_read_result;
 static FRESULT config_menu_open_cfg(FIL *file,unsigned flags)
@@ -228,6 +228,8 @@ static void config_menu_parse_key_value(config_menu_t *m,const char *key,const c
 { if (strcmp(key,"phasor.slot4.enabled")==0) m->mockingboard_slot4_enabled=config_menu_bool_text(value);
   else (void)config_menu_parse_slot2(m,key,value); }
 '''
+    end = menu.index("} profile_edit_t;") + len("} profile_edit_t;")
+    code += menu[menu.rindex("typedef struct {", 0, end):end] + "\n"
     loaders = function(menu, "config_menu_load_settings") + function(menu, "config_menu_read_settings_from_path")
     for helper in sorted(set(re.findall(r"^    (config_menu_(?:coerce_\w+|migrate_\w+|usb_bindings_coerce|resolve_video_blending))\(menu\);", loaders, re.M))):
         if helper == "config_menu_coerce_phasor_slot":
@@ -373,9 +375,9 @@ int main(void)
         cfg_contents = both_orders[i];
         m.settings_loaded = 0;
         config_menu_load_settings(&m);
-        assert(m.slot2_card == SLOT2_CARD_PHASOR && !m.mockingboard_slot4_enabled);
+        assert(m.slot2_card == SLOT2_CARD_PHASOR && m.mockingboard_slot4_enabled);
         assert(config_menu_read_settings_from_path(&m, "profile", 1, NULL));
-        assert(m.slot2_card == SLOT2_CARD_PHASOR && !m.mockingboard_slot4_enabled);
+        assert(m.slot2_card == SLOT2_CARD_PHASOR && m.mockingboard_slot4_enabled);
     }
     cfg_contents="phasor.slot4.enabled=ON\nmouse.slot2.enabled=ON\n";
     assert(config_menu_read_settings_from_path(&m,"profile",1,NULL));
@@ -410,15 +412,17 @@ int main(void)
     slot2_control &= ~CARD_CTRL_SLOT2_PHASOR_PRESENT_BIT;
     config_menu_refresh_vtw_slowdown(&m);
     assert(applied_slowdown_mask == 1U && applied_slowdown_cycles == 0U);
-    assert(m.slot2_card == SLOT2_CARD_PHASOR && !m.mockingboard_slot4_enabled);
+    assert(m.slot2_card == SLOT2_CARD_PHASOR && m.mockingboard_slot4_enabled);
     slot2_control |= CARD_CTRL_SLOT2_PHASOR_PRESENT_BIT;
+    cfg_contents="slot2.card=PHASOR\nslot2.displaced=MOUSE\nphasor.slot4.enabled=ON\n";
+    assert(config_menu_read_settings_from_path(&m, "profile", 0, NULL));
     config_menu_set_phasor_slot(&m, 4);
-    assert(applied_card==SLOT2_CARD_OFF && applied_slot4 && m.item_focus==0);
+    assert(applied_card==SLOT2_CARD_MOUSE && applied_slot4 && m.item_focus==1);
     config_menu_set_phasor_slot(&m, 2);
     m.item_focus=0;
     assert(config_menu_slot2_adjust(&m,1));
-    assert(applied_card==SLOT2_CARD_OFF && !applied_slot4);
-    assert(applied_slowdown_mask == m.vtw_slowdown_mask && m.vtw_slowdown_mask == 1U);
+    assert(applied_card==SLOT2_CARD_OFF && applied_slot4);
+    assert(applied_slowdown_mask == (1U | VTW_SLOW_SLOT_BIT(4U)) && m.vtw_slowdown_mask == 1U);
     assert(m.mouse_sensitivity==65 && legacy_applies==0 && device_applies==card_applies);
     m.platform.set_slot_enabled=apply_legacy;
     m.platform.set_slot2_card=NULL;

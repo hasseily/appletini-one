@@ -163,14 +163,18 @@ module tb_apple_dma_abort;
         rstn = 1'b1;
         repeat (4) @(posedge clk);
 
-        // Abort after an eight-beat AXI read burst has been accepted. The
-        // engine must discard and drain all eight beats before it responds.
+        // A stalled AR remains an obligation even if the caller cancels.
+        axi_read.arready = 0;
         start_write(10'd64);
-        wait (axi_read.arvalid && axi_read.arready);
+        wait (axi_read.arvalid);
         @(negedge clk);
-        check(axi_read.arlen == 4'd7, "64-byte request issues eight AXI beats");
-        req_abort = 1'b1;
-        repeat (2) @(posedge clk);
+        req_abort = 1;
+        repeat (3) begin
+            @(negedge clk);
+            check(axi_read.arvalid && axi_read.araddr == req_ddr_addr &&
+                  axi_read.arlen == 7 && !req_abort_done, "stalled AR held");
+        end
+        axi_read.arready = 1;
         for (int beat = 0; beat < 8; beat++) begin
             send_read_beat(64'h1000 + 64'(beat));
             if (beat != 7)
@@ -184,14 +188,46 @@ module tb_apple_dma_abort;
         req_abort = 1'b0;
         wait (req_ready);
 
-        // Let one PSRAM write get accepted, then abort before its response.
-        // The abort must wait for dma_rvalid and must not launch another op.
+        // Simulate the registered admission pulse from psram_simple.
+        start_write(64);
+        send_read_beat(64'h8877665544332211);
+        wait (dma_valid && !dma_rw);
+        @(posedge clk);
+        @(negedge clk);
+        dma_ready = 1;
+        req_abort = 1;
+        @(negedge clk);
+        dma_ready = 0;
+        check(!dma_valid && !req_abort_done, "await admitted write");
+        dma_rvalid = 1;
+        @(negedge clk);
+        dma_rvalid = 0;
+        for (int beat = 1; beat < 8; beat++) begin
+            check(!req_abort_done && !dma_valid, "unread DDR data");
+            send_read_beat(beat);
+        end
+        wait (req_abort_done);
+        @(negedge clk);
+        req_abort = 0;
+
+        dma_ready = 1;
+        start_write(8);
+        send_read_beat(64'h0123456789abcdef);
+        wait (dma_valid && !dma_rw);
+        check(dma_wdata == 64'h0123456789abcdef, "fresh data after drain");
+        @(posedge clk);
+        @(negedge clk);
+        dma_rvalid = 1;
+        @(negedge clk);
+        dma_rvalid = 0;
+        wait (req_done);
+
+        // Abort after admission while waiting for the memory response.
         psram_write_accepts = 0;
-        dma_ready = 1'b1;
-        start_write(10'd8);
-        wait (axi_read.arvalid && axi_read.arready);
+        start_write(8);
         send_read_beat(64'h8877665544332211);
         wait (dma_valid && !dma_rw && dma_ready);
+        @(posedge clk);
         @(negedge clk);
         req_abort = 1'b1;
         repeat (10) begin
@@ -212,6 +248,31 @@ module tb_apple_dma_abort;
         req_abort = 1'b0;
         wait (req_ready);
 
+        req_rw = 0;
+        start_write(64);
+        wait (axi_write.awvalid);
+        @(posedge clk);
+        @(negedge clk);
+        req_abort = 1;
+        for (int beat = 0; beat < 8; beat++) begin
+            wait (dma_valid && dma_rw);
+            @(posedge clk);
+            @(negedge clk);
+            dma_rvalid = 1;
+            @(negedge clk);
+            dma_rvalid = 0;
+            wait (axi_write.wvalid);
+            check(!req_abort_done && axi_write.wlast == (beat == 7),
+                  "finish promised W beats");
+        end
+        wait (axi_write.bready);
+        @(negedge clk);
+        check(!req_abort_done && !req_done, "wait for B");
+        axi_write.bvalid = 1;
+        @(negedge clk);
+        axi_write.bvalid = 0;
+        check(req_abort_done && !req_done, "abort wins over success");
+        req_abort = 0;
         boundary_copy();
         if (fails == 0) $display("APPLE DMA ABORT PASS");
         else            $display("APPLE DMA ABORT FAILED: %0d checks", fails);

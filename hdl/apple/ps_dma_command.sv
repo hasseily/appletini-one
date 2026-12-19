@@ -66,6 +66,9 @@ module ps_dma_command (
                       !((&mc_addr_q[23:10]) && last_offset > ~mc_addr_q[9:0]) &&
                       !((&ddr_addr_q[31:10]) && last_offset > ~ddr_addr_q[9:0]);
 
+    wire abort_write = as_client.awvalid && as_common.awaddr == REG_CONTROL &&
+                       as_common.wstrb[0] && as_common.wdata[0] && ps_cmd_busy_q;
+
     assign dma_req_mc_addr  = mc_addr_q[23:0];
     assign dma_req_ddr_addr = ddr_addr_q;
     assign dma_req_length   = length_q;
@@ -110,7 +113,7 @@ module ps_dma_command (
             // to other clients. It cannot acknowledge this owner's result.
             // Retain completion until LENGTH_RW starts the next command so
             // delayed firmware polls cannot miss a finished transfer.
-            if (dma_req_done) begin
+            if (dma_req_done && !abort_write) begin
                 ps_cmd_busy_q     <= 1'b0;
                 ps_cmd_complete_q <= 1'b1;
             end
@@ -135,8 +138,7 @@ module ps_dma_command (
                         ps_cmd_aborted_q  <= 1'b0;
                     end
                     REG_CONTROL: begin
-                        if (as_common.wstrb[0] && as_common.wdata[0] &&
-                            ps_cmd_busy_q) begin
+                        if (abort_write && !dma_req_abort_done) begin
                             req_valid_q <= 1'b0;
                             req_abort_q <= 1'b1;
                         end

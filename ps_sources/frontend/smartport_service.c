@@ -27,7 +27,7 @@
 #include "xil_exception.h"
 #include "xparameters.h"
 #include "xscugic.h"
-#include "xiltimer.h"
+#include "timer_us.h"
 #include "sd_volume.h"
 #include "diskio.h"
 
@@ -304,13 +304,7 @@ static inline void sp_ctl(uint32_t bits)
 
 static uint32_t sp_ticks_to_us(XTime ticks)
 {
-    uint64_t us;
-
-    if (ticks == 0U || COUNTS_PER_SECOND == 0U) {
-        return 0U;
-    }
-    us = ((uint64_t)ticks * 1000000ULL) /
-         (uint64_t)COUNTS_PER_SECOND;
+    uint64_t us = timer_ticks_us(ticks);
     return (us > UINT32_MAX) ? UINT32_MAX : (uint32_t)us;
 }
 

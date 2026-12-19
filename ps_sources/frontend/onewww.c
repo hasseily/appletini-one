@@ -14,7 +14,7 @@
 #include "onewww_dom.h"
 #include "onewww_render.h"
 #include "onewww_task.h"
-#include "xiltimer.h"
+#include "timer_us.h"
 
 #define OP_OPEN  1U
 #define OP_CLOSE 2U
@@ -325,7 +325,7 @@ static uint64_t now_us(void)
 {
     XTime ticks;
     XTime_GetTime(&ticks);
-    return (uint64_t)ticks * 1000000ULL / (uint64_t)COUNTS_PER_SECOND;
+    return timer_ticks_us(ticks);
 }
 
 /* The parser and the layout call this often (onewww_pause). */

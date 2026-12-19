@@ -32,7 +32,7 @@
 #include "config_menu.h"
 #include "xusbps_class_storage.h"
 #include "xusbps_hw.h"
-#include "xiltimer.h"
+#include "timer_us.h"
 
 #define UART_SR_OFFSET    0x2CU
 #define UART_FIFO_OFFSET  0x30U
@@ -1422,24 +1422,16 @@ static void print_snapshot(const uart_control_t *control, const uart_control_ops
 
 static uint32_t ticks_to_us_sat(u64 ticks)
 {
-    u64 us;
-
-    if (ticks == 0U || COUNTS_PER_SECOND == 0U) {
-        return 0U;
-    }
-    us = (ticks * 1000000ULL) / (u64)COUNTS_PER_SECOND;
+    u64 us = timer_ticks_us(ticks);
     return (us > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (uint32_t)us;
 }
 
 static uint32_t mibps_x100(u64 bytes, u64 ticks)
 {
-    u64 rate;
-
-    if (bytes == 0U || ticks == 0U || COUNTS_PER_SECOND == 0U) {
-        return 0U;
-    }
-    rate = (bytes * (u64)COUNTS_PER_SECOND * 100ULL) /
-           (ticks * 1048576ULL);
+    u64 us = timer_ticks_us(ticks);
+    if (!us) return 0;
+    /* 100 million / 2^20, reduced to avoid overflow on long transfers. */
+    u64 rate = (bytes * 390625ULL / 4096ULL) / us;
     return (rate > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : (uint32_t)rate;
 }
 

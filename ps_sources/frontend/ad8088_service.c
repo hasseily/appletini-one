@@ -13,7 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "xiltimer.h"
+#include "timer_us.h"
 
 #include "ad8088_machine.h"
 #include "applicard_regs.h"
@@ -100,7 +100,7 @@ static XTime    g_paddle_deadline;
 
 static uint64_t ad8088_us_to_ticks(uint32_t us)
 {
-    return ((uint64_t)us * COUNTS_PER_SECOND) / 1000000ULL;
+    return ((uint64_t)us * (COUNTS_PER_SECOND)) / 1000000ULL;
 }
 
 static void ad8088_paddle_trigger(void)
@@ -127,8 +127,7 @@ static void ad8088_paddle_read(uint32_t paddle, uint8_t value)
 
         XTime_GetTime(&now);
         sample->count = g_paddle_count[paddle];
-        sample->us = (uint32_t)(((uint64_t)(now - g_paddle_start) *
-                                 1000000ULL) / COUNTS_PER_SECOND);
+        sample->us = (uint32_t)timer_ticks_us(now - g_paddle_start);
         g_paddle_ring_pos[paddle] =
             (uint8_t)((g_paddle_ring_pos[paddle] + 1U) % AD8088_PADDLE_RING);
         g_paddle_measurements[paddle]++;
@@ -1245,7 +1244,7 @@ void ad8088_service_uart_status(uint32_t uart_base)
     XTime_GetTime(&now);
     if (g_status_tick != 0U && now > g_status_tick) {
         ips = ((g_machine.instructions - g_status_instructions) *
-               (uint64_t)COUNTS_PER_SECOND) /
+               (uint64_t)(COUNTS_PER_SECOND)) /
               (uint64_t)(now - g_status_tick);
         ips_valid = 1U;
     }

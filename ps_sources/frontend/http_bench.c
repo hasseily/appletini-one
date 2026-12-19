@@ -10,7 +10,7 @@
 #include "smartport_service.h"
 #include "usb_hid_service.h"
 #include "usb_xbox_360.h"
-#include "xiltimer.h"
+#include "timer_us.h"
 #include <stdio.h>
 #include <string.h>
 #define PROBE_STORAGE_BLOCKS 64U
@@ -45,7 +45,7 @@ static uint64_t probe_us(void)
 {
     XTime ticks;
     XTime_GetTime(&ticks);
-    return (uint64_t)ticks * 1000000ULL / (uint64_t)(COUNTS_PER_SECOND);
+    return timer_ticks_us(ticks);
 }
 static void update_max(uint32_t *maximum, uint64_t value)
 { if (value > *maximum) *maximum = value > UINT32_MAX ? UINT32_MAX : (uint32_t)value; }

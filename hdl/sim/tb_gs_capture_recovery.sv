@@ -25,11 +25,11 @@ module tb_gs_capture_recovery;
         .overlay_capture_limit(16'd0), .direct_valid(1'b0),
         .direct_addr(17'd0), .direct_data(8'd0), .suppress_bus_writes(1'b0),
         .cycle_capture_data(record), .cycle_capture_rd_en(pop), .cycle_capture_empty(empty),
-        .capture_drop_sticky(dropped), .capture_drop_ack(ack)
+        .capture_drop_sticky(dropped)
     );
     apple_cycle_egress writer (
         .clk, .resetn, .cycle_capture_data(record), .cycle_capture_rd_en(pop),
-        .cycle_capture_empty(empty), .capture_drop_sticky(dropped), .capture_drop_ack(ack),
+        .cycle_capture_empty(empty), .capture_drop_sticky(1'b0), .capture_drop_ack(ack),
         .reset_request(1'b0), .cfg_enable(1'b1), .cfg_lossless(1'b0), .cfg_ring_base_addr(32'h3F20_0000),
         .cfg_ring_size_log2(5'd12), .cfg_producer_ptr_addr(32'h3F00_0000),
         .cfg_consumer_ptr(consumer), .stat_records_written(records),

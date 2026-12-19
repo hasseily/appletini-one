@@ -198,7 +198,7 @@ state, but it cannot reconstruct a lost RAM write. That data needs a host
 redraw; no GS DMA rescan is permitted. Tests and board reports must keep
 control recovery separate from complete memory recovery.
 
-The egress gap marker can precede older records still in the capture FIFO
+A ring-full gap can precede older records still in the capture FIFO
 or egress staging. Native recovery therefore skips the first locked frame
 boundary after a gap and consumes at least 4160 timed records before
 accepting another boundary. This exceeds the 4096-entry capture FIFO, the
@@ -215,12 +215,11 @@ the gap count at `$400000A0` rose from `$09501D06` to `$095C705F`.
 All 4,096 sampled ring entries held zero. These observations identify
 where capture stopped. They do not identify the first dropped record.
 
-If a GS state update finds the FIFO full, capture retries the update.
-The old writer gave each new drop report priority over FIFO reads.
-That left the FIFO full and the retry active. After sending a gap, the
-writer now drains one batch before it can send another gap if data
-remains. It still respects the reserved ring slots. The capture side
-retains new drop reports until the writer acknowledges them.
+Capture drains both pending records before it writes one zero marker
+into the FIFO. That marker covers any new physical write it displaces.
+Capture holds direct writes until the marker enters the FIFO and retries
+lost GS state updates. A full DDR ring still has its own gap rule. The
+writer reserves space for the gap and drains a batch before another gap.
 
 `python scripts/test_vtw_video_path.py` stops the simulated DDR reader
 until a GS snapshot fails, then resumes the reader. The test checks that

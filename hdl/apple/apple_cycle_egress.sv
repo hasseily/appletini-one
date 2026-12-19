@@ -396,6 +396,9 @@ module apple_cycle_egress
             // Stage-fill from capture FIFO (FWFT: data is valid on the
             // same cycle rd_en is asserted; it advances on next clock).
             if (stage_pull) begin
+                // Renderer capture queues its own ordered loss markers.
+                if (cycle_capture_data == '0)
+                    stat_gap_markers <= stat_gap_markers + 32'd1;
                 stage_q[stage_wr_idx_q] <= cycle_capture_data;
                 stage_wr_idx_q          <= stage_wr_idx_q + 4'd1;
                 stage_count_q           <= stage_count_q + 5'd1;

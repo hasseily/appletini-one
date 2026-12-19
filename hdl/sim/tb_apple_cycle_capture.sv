@@ -32,7 +32,6 @@ module tb_apple_cycle_capture;
     logic            cycle_capture_rd_en = 1'b0;
     logic            cycle_capture_empty;
     logic            capture_drop_sticky;
-    logic            capture_drop_ack = 1'b0;
     logic            overlay_capture_drop_sticky;
     logic            shr_capture_active;
     logic            direct_valid = 1'b0;
@@ -73,7 +72,6 @@ module tb_apple_cycle_capture;
         .cycle_capture_rd_en(cycle_capture_rd_en),
         .cycle_capture_empty(cycle_capture_empty),
         .capture_drop_sticky(capture_drop_sticky),
-        .capture_drop_ack(capture_drop_ack),
         .overlay_capture_drop_sticky(overlay_capture_drop_sticky),
         .shr_capture_active(shr_capture_active)
     );
@@ -96,7 +94,6 @@ module tb_apple_cycle_capture;
             ab_read = '0;
             sss = '0;
             frame_en = 1'b0;
-            capture_drop_ack = 1'b0;
             overlay_devsel_enabled = 1'b0;
             overlay_capture_armed = 1'b0;
             overlay_capture_bank_aux = 1'b0;
@@ -147,15 +144,10 @@ module tb_apple_cycle_capture;
         end
     endtask
 
-    task automatic pulse_drop_ack;
-        begin
-            @(negedge clk);
-            capture_drop_ack = 1'b1;
-            @(posedge clk);
-            #1;
-            @(negedge clk);
-            capture_drop_ack = 1'b0;
-        end
+    task automatic expect_gap;
+        AppleCycleRecord marker;
+        pop_record(marker);
+        check(marker == '0 && !capture_drop_sticky, "one ordered gap rearms capture");
     endtask
 
     task automatic fill_capture_fifo;
@@ -306,11 +298,11 @@ module tb_apple_cycle_capture;
         end
     endtask
 
-    task automatic test_pending_drop_set_wins;
+    task automatic test_pending_drop;
         AppleCycleRecord first;
         AppleCycleRecord second;
         begin
-            $display("TEST: pending collision, set-wins, and ack");
+            $display("TEST: pending collision and ordered gap");
             soft_reset_dut();
             ab_read.addr = 16'hC022;
             ab_read.rw = 1'b0;
@@ -324,30 +316,27 @@ module tb_apple_cycle_capture;
             #1;
 
             // The pending Apple record writes now. This new write is the
-            // third source and is dropped. Ack is high in the same cycle.
+            // third source and is dropped.
             @(negedge clk);
             ab_read.addr = 16'h0400;
             ab_read.data = 8'h82;
             sss.addr_decode_late = 24'h000400;
             sss.addr_decode_late_en = 1'b1;
             frame_en = 1'b0;
-            capture_drop_ack = 1'b1;
             @(posedge clk);
             #1;
 
-            // The third record reaches arbitration one cycle later. Keep
-            // ack high so the drop still tests set-over-clear priority.
+            // The third record reaches arbitration one cycle later.
             @(negedge clk);
             ab_read.data_en = 1'b0;
             frame_en = 1'b0;
             @(posedge clk);
             #1;
             check(capture_drop_sticky,
-                  "pending collision sets sticky over simultaneous ack");
+                  "pending collision sets loss pending");
             check(!overlay_capture_drop_sticky,
                   "non-overlay pending collision leaves overlay clean");
             @(negedge clk);
-            capture_drop_ack = 1'b0;
 
             pop_record(first);
             pop_record(second);
@@ -355,34 +344,30 @@ module tb_apple_cycle_capture;
                   "pending collision keeps first IO record");
             check(second.record_kind == RECORD_KIND_LEGACY && second.frame_en,
                   "pending collision keeps queued Apple record");
-            #1 check(cycle_capture_empty,
-                     "third pending-collision record is dropped");
-            pulse_drop_ack();
-            #1 check(!capture_drop_sticky, "ack clears pending-drop sticky");
+            expect_gap();
+            #1 check(cycle_capture_empty, "no extra byte or gap");
         end
     endtask
 
     task automatic test_full_and_overlay_drop;
+        AppleCycleRecord unused;
         begin
-            $display("TEST: full FIFO drop flags and ack priority");
+            $display("TEST: full FIFO loss flags");
             soft_reset_dut();
             fill_capture_fifo();
             #1 check(dut.fifo_full, "capture FIFO reaches full boundary");
 
-            // A normal loss sets only the general sticky. Set must beat ack.
-            capture_drop_ack = 1'b1;
+            // A normal loss sets only the general sticky.
             ab_read.data = 8'hE1;
             push_cycle();
             @(posedge clk);
             #1;
             check(capture_drop_sticky,
-                  "full normal write sets general sticky over ack");
+                  "full normal write sets general sticky");
             check(!overlay_capture_drop_sticky,
                   "full normal write leaves overlay sticky clear");
             @(negedge clk);
-            capture_drop_ack = 1'b0;
-            pulse_drop_ack();
-            #1 check(!capture_drop_sticky, "ack clears full-drop sticky");
+            #1 check(capture_drop_sticky, "full keeps the marker pending");
 
             // This range is outside normal video memory and qualifies only
             // because overlay capture is armed.
@@ -404,23 +389,22 @@ module tb_apple_cycle_capture;
             check(!overlay_capture_drop_sticky,
                   "full FIFO without an overlay push leaves overlay clean");
 
-            capture_drop_ack = 1'b1;
             push_cycle();
             @(posedge clk);
             #1;
             check(capture_drop_sticky,
                   "full overlay-only write sets general sticky");
             check(overlay_capture_drop_sticky,
-                  "full overlay-only write sets overlay sticky over ack");
+                  "full overlay-only write sets overlay sticky");
             @(negedge clk);
-            capture_drop_ack = 1'b0;
             sss.addr_decode_late = 24'h000000;
             sss.addr_decode_late_en = 1'b0;
             ab_read.rw = 1'b1;
-            pulse_drop_ack();
+            pop_record(unused);
+            repeat (6) @(posedge clk);
             #1 check(!capture_drop_sticky &&
                      !overlay_capture_drop_sticky,
-                     "ack clears both overlay loss flags");
+                     "gap clears both overlay loss flags");
 
             soft_reset_dut();
             check(cycle_capture_empty, "soft reset clears full FIFO");
@@ -666,6 +650,10 @@ module tb_apple_cycle_capture;
         ab_read.data = 8'h80;
         ab_read.data_en = 1'b1;
         @(negedge clk);
+        // A second batch collides with both queued records.
+        cycle_in_line = 7'd1;
+        ab_read.data = 8'h81;
+        @(negedge clk);
         native_gs_tick = 1'b0;
         ab_read.data_en = 1'b0;
         frame_en = 1'b0;
@@ -682,6 +670,7 @@ module tb_apple_cycle_capture;
         bits = got;
         check(bits == {3'd3, 16'hC029, 8'h80, 9'd0, 7'd0, 21'd0},
               "native C029 has its own IO kind and original bus byte");
+        expect_gap();
         check(cycle_capture_empty && !capture_drop_sticky && !shr_capture_active,
               "three simultaneous native sources fit without synthetic SHR");
 
@@ -800,10 +789,9 @@ module tb_apple_cycle_capture;
         check(got.record_kind == RECORD_KIND_GS_STATE && !bits[7],
               "periodic snapshot preserves unselected frame state");
         pop_record(got);
-        check(got.record_kind == RECORD_KIND_LEGACY && got.cycle_in_line == 0 &&
-              cycle_capture_empty && capture_drop_sticky,
+        check(got.record_kind == RECORD_KIND_LEGACY && got.cycle_in_line == 0,
               "older native batch remains ordered and new loss is explicit");
-        pulse_drop_ack();
+        expect_gap();
 
         cycle_in_line = 7'd2;
         native_gs_tick = 1'b1;
@@ -839,12 +827,11 @@ module tb_apple_cycle_capture;
         pop_record(got);
         check(got.record_kind == RECORD_KIND_LEGACY && got.frame_en,
               "last native frame tick precedes the exit");
+        expect_gap();
         pop_record(got);
         bits = got;
-        check(got.record_kind == RECORD_KIND_GS_STATE && !bits[60] &&
-              capture_drop_sticky,
+        check(got.record_kind == RECORD_KIND_GS_STATE && !bits[60] && !capture_drop_sticky,
               "a dropped native exit retries its inactive snapshot");
-        pulse_drop_ack();
 
         // A mode change while reset is held still has to retire the active
         // state, even if an older batch forces the first exit attempt out.
@@ -863,10 +850,11 @@ module tb_apple_cycle_capture;
         pop_record(got);
         check(got.record_kind == RECORD_KIND_LEGACY && got.frame_en,
               "reset-held entry preserves the queued tick");
+        expect_gap();
         pop_record(got);
         bits = got;
         check(got.record_kind == RECORD_KIND_GS_STATE && !bits[60] &&
-              bits[0] && capture_drop_sticky,
+              bits[0] && !capture_drop_sticky,
               "native exit retries without clearing the FIFO while reset stays low");
         soft_reset = 1'b0;
     endtask
@@ -884,7 +872,7 @@ module tb_apple_cycle_capture;
         test_back_to_back_writes();
         test_frame_and_write();
         test_io_apple_order();
-        test_pending_drop_set_wins();
+        test_pending_drop();
         test_full_and_overlay_drop();
         test_c029_and_soft_reset();
         test_direct_video();

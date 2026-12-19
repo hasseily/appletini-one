@@ -50,11 +50,8 @@ module apple_cycle_capture (
     input  logic                            cycle_capture_rd_en,
     output logic                            cycle_capture_empty,
 
-    // Drop-sticky handshake. Asserted when a push_request was suppressed
-    // by fifo_full; cleared when egress acks. Egress emits a gap marker
-    // record into the PS-side ring on ack.
+    // Loss stays pending until the FIFO accepts an ordered zero marker.
     output logic                            capture_drop_sticky,
-    input  logic                            capture_drop_ack,
     output logic                            overlay_capture_drop_sticky,
 
     // Authoritative fake-SHR capture state, exported so the PS can
@@ -384,6 +381,11 @@ module apple_cycle_capture (
     wire AppleCycleRecord incoming_second =
         (state_push_request_q && primary_valid) ? primary_record : secondary_record;
 
+    logic capture_drop_sticky_q;
+    wire gap_due = capture_drop_sticky_q && !pending_record_valid && !pending_tail_valid;
+    wire insert_gap = gap_due && !fifo_full;
+    wire incoming_blocked = pending_record_valid || fifo_full || capture_drop_sticky_q;
+
     always_comb begin
         direct_record = '0;
         direct_record.addr_decode = {7'd0, direct_addr};
@@ -392,6 +394,8 @@ module apple_cycle_capture (
 
         if (pending_record_valid)
             record_din = pending_record_q;
+        else if (gap_due)
+            record_din = '0;
         else if (state_push_request_q)
             record_din = state_record_q;
         else if (primary_valid)
@@ -423,19 +427,18 @@ module apple_cycle_capture (
     end
     assign direct_ready = direct_slow_ok_q &&
         !native_gs_active && !native_gs_active_q &&
-        !native_state_retry_q &&
+        !native_state_retry_q && !capture_drop_sticky_q &&
         !pending_record_valid && !incoming_valid && !ab_read.data_en;
     wire direct_push = (direct_valid === 1'b1) && direct_ready;
 
     // Combined push request -- used for the drop-sticky check below.
-    wire push_request = pending_record_valid || incoming_valid;
+    wire push_request = pending_record_valid || gap_due || incoming_valid;
 
     assign fifo_wr_en = (push_request || direct_push) && !fifo_full;
     assign fifo_rd_en = cycle_capture_rd_en && !fifo_empty;
 
     // Keep the oldest batch together. If another batch arrives before the
     // pending records drain, report the lost batch instead of reordering.
-    logic capture_drop_sticky_q;
     always_ff @(posedge clk) begin
         if (capture_reset) begin
             capture_drop_sticky_q <= 1'b0;
@@ -448,7 +451,7 @@ module apple_cycle_capture (
             // Publish the current state after a lost snapshot. Inactive
             // mode has no periodic snapshot to repair a dropped exit.
             if (state_push_request_q)
-                native_state_retry_q <= fifo_full || pending_record_valid;
+                native_state_retry_q <= incoming_blocked;
 
             if (pending_record_valid && fifo_wr_en) begin
                 pending_record_q <= pending_tail_q;
@@ -456,17 +459,18 @@ module apple_cycle_capture (
                 pending_tail_valid <= 1'b0;
             end
 
-            if (incoming_pair && !pending_record_valid && !fifo_full) begin
+            if (incoming_pair && !incoming_blocked) begin
                 pending_record_q     <= incoming_second;
                 pending_record_valid <= 1'b1;
                 pending_tail_valid   <= incoming_triple;
                 pending_tail_q       <= secondary_record;
             end
 
-            if (incoming_valid && (fifo_full || pending_record_valid))
-                capture_drop_sticky_q <= 1'b1;
-            else if (capture_drop_ack)
+            // This marker also covers a physical batch on its write edge.
+            if (insert_gap)
                 capture_drop_sticky_q <= 1'b0;
+            else if (incoming_valid && incoming_blocked)
+                capture_drop_sticky_q <= 1'b1;
         end
     end
     assign capture_drop_sticky = capture_drop_sticky_q;
@@ -479,16 +483,15 @@ module apple_cycle_capture (
         if (capture_reset) begin
             overlay_capture_drop_sticky_q <= 1'b0;
         end else begin
-            if (((!pending_record_valid && fifo_full) ||
-                 pending_record_valid) &&
-                overlay_drop_source_q) begin
-                overlay_capture_drop_sticky_q <= 1'b1;
-            end else if (capture_drop_ack) begin
+            if (insert_gap)
                 overlay_capture_drop_sticky_q <= 1'b0;
-            end
+            else if (incoming_blocked && overlay_drop_source_q)
+                overlay_capture_drop_sticky_q <= 1'b1;
         end
     end
-    assign overlay_capture_drop_sticky = overlay_capture_drop_sticky_q;
+    // A watched write displaced by the marker must invalidate the overlay too.
+    assign overlay_capture_drop_sticky = overlay_capture_drop_sticky_q ||
+                                         (insert_gap && overlay_drop_source_q);
 
     assign cycle_capture_data  = AppleCycleRecord'(fifo_dout);
     assign cycle_capture_empty = fifo_empty;

@@ -849,7 +849,8 @@ typedef struct {
     char *value;                /* text fields: what the user typed */
     uint8_t type;               /* ONEWWW_FIELD_* */
     uint8_t checked;
-    uint16_t option;            /* selected <option> of a list */
+    const onewww_node_t **options;
+    size_t option, count;
 } field_t;
 
 static field_t s_field[FIELD_MAX];
@@ -857,7 +858,10 @@ static unsigned s_fields;
 
 static void fields_free(void)
 {
-    for (unsigned i = 0; i < s_fields; i++) free(s_field[i].value);
+    for (unsigned i = 0; i < s_fields; i++) {
+        free(s_field[i].value);
+        free(s_field[i].options);
+    }
     memset(s_field, 0, sizeof(s_field));
     s_fields = 0U;
 }
@@ -907,29 +911,43 @@ static int field_kind(const onewww_node_t *n)
     return ONEWWW_FIELD_TEXT;
 }
 
-/* The n-th <option> below a node, in document order. */
-static const onewww_node_t *option_at(const onewww_node_t *n, unsigned *index)
+/* Index each select once, including options inside groups. */
+static int options_build(field_t *fd)
 {
-    for (const onewww_node_t *c = n->first; c != NULL; c = c->next) {
-        const onewww_node_t *found;
+    const onewww_node_t *c = fd->node->first;
+    size_t capacity = 0;
+    unsigned steps = 0;
+    int selected = 0;
+    while (c) {
+        if (!(++steps & 255U)) pause_point();
+        if (s_abort) return 0;
         if (c->tag == OW_OPTION) {
-            if (*index == 0U) return c;
-            (*index)--;
-        } else if (c->tag != OW_TEXT && (found = option_at(c, index)) != NULL) {
-            return found;
+            if (fd->count == capacity) {
+                if (capacity > SIZE_MAX / 2U / sizeof(*fd->options)) return 0;
+                capacity = capacity ? capacity * 2U : 8U;
+                const onewww_node_t **list = realloc(fd->options, capacity * sizeof(*list));
+                if (!list) return 0;
+                fd->options = list;
+            }
+            if (!selected && attr_has(c, "selected")) {
+                selected = 1;
+                fd->option = fd->count;
+            }
+            fd->options[fd->count++] = c;
+        } else if (c->first && c->tag != OW_SELECT) {
+            c = c->first;
+            continue;
         }
+        while (c != fd->node && !c->next) c = c->parent;
+        if (c == fd->node) break;
+        c = c->next;
     }
-    return NULL;
+    return 1;
 }
 
-static unsigned option_count(const onewww_node_t *select)
+static const onewww_node_t *selected_option(const field_t *fd)
 {
-    unsigned count = 0;
-    for (;;) {
-        unsigned index = count;
-        if (option_at(select, &index) == NULL) return count;
-        count++;
-    }
+    return fd && fd->option < fd->count ? fd->options[fd->option] : NULL;
 }
 
 /* The text of an element, with its white space collapsed. */
@@ -959,7 +977,7 @@ static int field_for(const onewww_node_t *n, int create)
     field_t *fd;
 
     if (field >= 0 || !create || kind <= 0 || s_fields == FIELD_MAX ||
-        attr_has(n, "disabled")) return field;
+        (kind != ONEWWW_FIELD_LIST && attr_has(n, "disabled"))) return field;
     fd = &s_field[s_fields];
     fd->node = n; fd->type = (uint8_t)kind; fd->checked = (uint8_t)attr_has(n, "checked");
     fd->option = 0U; fd->value = NULL;
@@ -967,12 +985,10 @@ static int field_for(const onewww_node_t *n, int create)
         if (n->tag == OW_TEXTAREA) node_text(n, text, sizeof(text));
         else if (onewww_attr(n, "value", text, sizeof(text)) < 0) text[0] = '\0';
         fd->value = copy_text(text);
-    } else if (kind == ONEWWW_FIELD_LIST) {
-        const unsigned count = option_count(n);
-        for (unsigned i = 0; i < count; i++) {
-            unsigned index = i;
-            if (attr_has(option_at(n, &index), "selected")) { fd->option = (uint16_t)i; break; }
-        }
+    } else if (kind == ONEWWW_FIELD_LIST && !options_build(fd)) {
+        free(fd->options);
+        memset(fd, 0, sizeof(*fd));
+        return -1;
     }
     return (int)s_fields++;
 }
@@ -995,8 +1011,7 @@ static void field_show(const onewww_node_t *n, int field, char *out, size_t cap)
         else if (n->tag == OW_TEXTAREA) node_text(n, out, cap);
         else if (onewww_attr(n, "value", out, cap) < 0) out[0] = '\0';
     } else if (kind == ONEWWW_FIELD_LIST) {
-        unsigned index = fd != NULL ? fd->option : 0U;
-        node_text(option_at(n, &index), out, cap);
+        node_text(selected_option(fd), out, cap);
     } else if (kind == ONEWWW_FIELD_SEND) {
         if (onewww_attr(n, "value", out, cap) <= 0) snprintf(out, cap, "Send");
     }
@@ -1058,8 +1073,7 @@ void onewww_field_activate(int field)
     fd = &s_field[field];
     if (fd->type == ONEWWW_FIELD_CHECK) fd->checked = !fd->checked;
     else if (fd->type == ONEWWW_FIELD_LIST) {
-        const unsigned count = option_count(fd->node);
-        fd->option = (uint16_t)(count != 0U ? (fd->option + 1U) % count : 0U);
+        if (++fd->option >= fd->count) fd->option = 0;
     } else if (fd->type == ONEWWW_FIELD_RADIO) {
         /* One button of a group is on: those with the same name in the
          * same form. */
@@ -1150,8 +1164,7 @@ static void form_collect(form_data_t *d, const onewww_node_t *n)
                 pair(d, name, value);
             }
         } else if (kind == ONEWWW_FIELD_LIST) {
-            unsigned index = fd != NULL ? fd->option : 0U;
-            const onewww_node_t *option = option_at(c, &index);
+            const onewww_node_t *option = selected_option(fd);
             if (option != NULL) {
                 if (onewww_attr(option, "value", value, sizeof(value)) < 0) {
                     node_text(option, value, sizeof(value));
@@ -1592,7 +1605,7 @@ static void walk_node(flow_t *f, const onewww_node_t *n, text_t tx)
         tx.colour = readable(tx.colour, f->paper);
         tx.back = mix(f->paper, tx.colour, 1, kind == ONEWWW_FIELD_SEND || kind == 0 ? 3 : 6);
         if (kind > 0 && attr_has(n, "disabled")) tx.back = OW_NO_COLOR;
-        if (fd != NULL && f->s != NULL) {
+        if (fd != NULL && f->s != NULL && !attr_has(n, "disabled")) {
             char address[20];
             snprintf(address, sizeof(address), "field:%d", field);
             tx.link = link_add(address);
@@ -2012,13 +2025,17 @@ void onewww_page_free(void)
     s_page.paper = 0x0FFF; s_page.ink = 0x0000;
 }
 
-/* Finds the style sheets of the page, in document order. */
-static void find_sheets(const onewww_node_t *n)
+/* Collect sheets and index selects before layout or submission. */
+static int index_page(const onewww_node_t *n)
 {
     static char text[HTTP_URL_MAX], url[HTTP_URL_MAX];
 
     for (; n != NULL; n = n->next) {
-        if (s_work.sheets == MAX_SHEETS) return;
+        if (n->tag == OW_SELECT) {
+            if (s_fields < FIELD_MAX && field_for(n, 1) < 0) return s_abort ? -2 : -1;
+            continue;
+        }
+        if (s_work.sheets == MAX_SHEETS && (n->tag == OW_STYLE || n->tag == OW_LINK)) continue;
         if (n->tag == OW_STYLE && n->first != NULL) {
             if (onewww_attr(n, "media", text, sizeof(text)) > 0 &&
                 strstr(text, "print") != NULL && strstr(text, "screen") == NULL) continue;
@@ -2035,9 +2052,11 @@ static void find_sheets(const onewww_node_t *n)
             s_work.sheet[s_work.sheets].url = copy_text(url);
             if (s_work.sheet[s_work.sheets].url != NULL) s_work.sheets++;
         } else if (n->tag != OW_TEXT && n->first != NULL) {
-            find_sheets(n->first);
+            int result = index_page(n->first);
+            if (result) return result;
         }
     }
+    return 0;
 }
 
 int onewww_page_parse(const uint8_t *html, size_t length,
@@ -2059,8 +2078,9 @@ int onewww_page_parse(const uint8_t *html, size_t length,
         s_doc.title[n++] = space ? ' ' : *t;
     }
     s_doc.title[n] = '\0';
-    find_sheets(onewww_dom_root(s_work.dom));
-    return 0;
+    int result = index_page(onewww_dom_root(s_work.dom));
+    if (result) onewww_page_free();
+    return result;
 }
 
 unsigned onewww_page_sheets(void) { return s_work.sheets; }

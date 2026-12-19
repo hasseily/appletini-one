@@ -134,6 +134,12 @@ Operational notes:
 - IRQ/NMI are sampled at the late-PHI0 data snap with a 2-consecutive-
   sample filter: bus-drive ground bounce otherwise forges IRQ edges, and
   an unenhanced //e vectors them through its internal handler.
+- On a physical host at FULL or TURBO a short IRQ handler can run twice.
+  A card such as the slot 2 mouse can pull the shared pin low. After the
+  handler clears the card, the sampled line can still read low until the
+  next late-PHI0 sample. For a short handler, enable slowdown on the slot
+  with a window that covers the return. ONE//e has no slot pin delay.
+  Ignoring the pin on return could hide another card's interrupt.
 - Parked I/O-page addresses are sanitized to $FFFF: our parked cycles are
   clean, fully-decodable replays, and a replayed $C0xx read would
   re-execute read side effects every idle cycle.
@@ -175,7 +181,7 @@ which also means our own snooping paths observe our cycles perfectly.
 | Idle cycles | Bus actively parked: last real address re-driven with R/W = 1 (I/O-page addresses sanitized to $FFFF so read side effects are never replayed). No floating, no decay. |
 | $C074 | Decoded by the vTW (motherboard-space register, same as the real card): write 0 = full speed, 1 = cycle-locked 1 MHz, 3 = off-until-reset. RocketChip-compatible software expects this. The optional `Ignore $C074 Speed Switch` setting discards every value and clears any value latched before it was enabled. This keeps the chosen menu or USB speed in force, but can break timed I/O and copy protection. |
 | RES# | Filtered RES# resets the core through the shadow's reset vector (autostart ROM). **The bus is released for the entire reset window** — /DMA deasserted, nothing driven — **and the motherboard 6502 then runs 80 stock cycles after RES# rises before the bus is re-taken.** Both halves are required by the //e MMU: it does not process a reset while a DMA master holds the bus, and its soft-switch clear is only completed by the 6502's own post-reset activity (reset sequence + $FFFC/$FFFD vector fetch). 80 cycles covers the vector fetch and INIT's display-mode switches (snooped by the tracker) while ending well before the reset handler's first MMU write (the $FA77 trampoline's `STA $C007`, ~cycle 160); the 6502's remaining traffic is zero-page/stack writes to real RAM, which is stale under the vTW anyway. The vTW core boots from shadow in parallel and stalls on its first $C0xx sync access until the engine re-owns the bus. CTRL-RESET with vTW disabled simply never re-takes: the machine returns to the motherboard 6502 cold. |
-| IRQ/NMI | The sampled slot pins (already in `ab_read`) wire directly to the core's IRQ#/NMI# inputs. Vector fetches go through the shadow with correct LC banking. Strictly better than the real TW's power-on reboot stub, with the same observable contract for a booted OS. |
+| IRQ/NMI | vTW combines the direct card IRQ with the sampled slot IRQ. It samples NMI at the slot. Vector reads use the shadow and current LC bank. |
 
 ## 3. Architecture — fabric 65C02
 

@@ -157,6 +157,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C1-2 | Reserved members, parts and backups before writing. Renamed one checked MTU1 record at publication, final firmware and completion. The frontend reconciles names and validates pending firmware or the consumed file and live slot. Online update tests passed five restart points, including stale .OK, pending .BIN and a modeled Golden install. Ambiguous states retain backups and report over UART. |
 | C6-6 | Reset deferred PAL work before clearing the writer for weave or flip. The native renderer and pixel checks passed with a pending-line flag on weave entry. Real PAL timing remains a board check. |
 | C6-1 | Tracked active legacy ranges, paired SHR fields and both 3200 palette windows. Bounded settling to 333,500,000 CPU1 cycles without releasing explicit load holds. The host renderer passed unrelated main writes, continuous SHR writes and pixel checks. ARM, VidHD, IIgs and framebuffer handoff tests passed. |
+| G5, H3-7 (measurement pending) | Documented private card and guest ownership. XSim passed Disk II and SmartPort resets, IIgs boot, guest grant loss with a distinct reply, probe and Appli-Card. A 7.5 ns PHI0 pulse ended a guest copy early. Left the filter open for physical measurements. |
 
 ## Recovery rules
 
@@ -214,6 +215,14 @@ Keep SD work in the poll loop under one owner. Check short writes, sync, close a
 2. Use the existing member readback. Publish firmware last. Record the start of publication and the final firmware rename before those steps. Keep backups until all members and the firmware identity agree. Record success before cleanup. Reconcile actual names on restart if a rename completed before the progress update.
 3. Undo incomplete work before the firmware step. Restore originals and remove only owned files. If the final rename could have occurred, verify the actual `.BIN` product, length and CRC-32. A matching pending file means ready for Golden.
 4. If Golden consumed the file, check the valid Multitini slot from `mb_metadata_load()` against `image_size` and `image_crc32`. Verify live flash with `mb_slot_verify()` or `mb_slot_verify_b1()`. Accept `.OK` only if it matches the candidate and live slot. A stale marker or an already matching slot cannot complete unfinished staging. Keep backups on uncertainty.
+
+### Private card and IIgs ownership checks
+
+**G5.** In vtw_core_top, ISSUE holds the address and target until valid and ready coincide. WAIT consumes only the selected card's reply. Reset or core stop abandons WAIT. It cannot undo an accepted side effect. Disk II registers one event and refuses a new event through its response pulse. SmartPort snapshots its selected byte on acceptance. Its busy bit and the core's in-flight bit prevent reuse while the reply drains. Fabric reset clears outstanding state.
+
+The IIgs boot master and probe hold the guest FIFO head until their own read sample or write completes. Abort suppresses acknowledgement and drops run. The boot master parks the guest and keeps the pad grant while SmartPort borrows a bank-zero interval. SmartPort steps only on a qualified falling edge. It returns the bus after each 64-byte burst and commits FIFO offsets only on whole-block success. Loss of permission or grant cancels the copy. Earlier physical writes can survive an abort.
+
+**H3-7.** All three masters use the raw PHI0 level and a one-clock history. In the guest DMA test, a 7.5 ns low pulse before the next sample ended the burst without a duplicate step. This shows sensitivity to a glitch. It does not establish a glitch on B1. Keep the raw cutoffs and current timing until a physical trace supports a common filter. Check PHI0, data sample, address release and data release on the same trace.
 
 ## Baseline evidence to preserve
 

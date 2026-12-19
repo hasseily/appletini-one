@@ -17,7 +17,7 @@ module vtw_turbo_cache #(
     // Only that word leaves the caches; no fill is taken in this clock.
     input  logic        drop,
     input  logic [15:0] drop_addr,
-    // No fill or snoop write in this clock (a flush or a drop is active).
+    // Block fills. An already committed CPU store must still update a hit.
     input  logic        hold,
     input  logic [15:0] addr,
     output logic        read_valid,
@@ -250,8 +250,8 @@ module vtw_turbo_cache #(
         (* KEEP = "TRUE" *) wire data_store_hit, low_store_hit;
         assign data_store_hit = snoop_hit && snoop_addr[1:0] == 2'(lane);
         assign low_store_hit = low_snoop_hit && snoop_addr[1:0] == 2'(lane);
-        wire lane_write = !block &&
-            ((!snoop_select && data_fill_request) || (snoop_write && data_store_hit));
+        wire lane_write = (!block && !snoop_select && data_fill_request) ||
+                                (snoop_write && data_store_hit);
         wire [7:0] lane_wdata = snoop_select ? snoop_data : word_data[8*lane +: 8];
         assign read_word[8*lane +: 8] = byte_mem[word_index];
         assign read2_word[8*lane +: 8] = byte_mem[word2_index];
@@ -262,8 +262,8 @@ module vtw_turbo_cache #(
         end
 
         (* ram_style = "distributed" *) logic [7:0] low_mem [0:LOW_COUNT-1];
-        wire low_lane_write = !block &&
-            ((!snoop_select && low_fill_request) || (snoop_write && low_store_hit));
+        wire low_lane_write = (!block && !snoop_select && low_fill_request) ||
+                                (snoop_write && low_store_hit);
         assign low_word[8*lane +: 8] = low_mem[low_index];
         always_ff @(posedge clk) begin
             if (low_lane_write)
@@ -284,7 +284,7 @@ module vtw_turbo_cache #(
             if (drop_addr[15:9] == 7'd0)
                 low_valid_q[drop_addr[8:2]] <= 1'b0;
         end
-        // A hold blocks the tag and data writes. Keep the valid bits
+        // A hold blocks the fill. Keep the valid bits
         // unchanged so a blocked fill cannot expose an old entry.
         else if (!block) begin
             if (map_fill)

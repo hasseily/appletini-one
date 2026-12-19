@@ -962,6 +962,50 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
               "zero-page benchmark produced an invalid route or dropped write");
     endtask
 
+    task automatic demand_fill_collision;
+        begin_program(2'd3);
+        sh_write(18'h09000, 8'h19);
+        absolute(8'hAD, 16'h9000); // Either value is legal on this edge.
+        absolute(8'hAD, 16'h9000);
+        absolute(8'h8D, 16'hA100);
+        immediate(8'hA9, 8'h47);
+        absolute(8'h8D, 16'h9000);
+        absolute(8'hAD, 16'h9000);
+        absolute(8'h8D, 16'hA101);
+        halt_loop();
+        start_program();
+        // A port B write during capture sends the miss through X_ROUTE.
+        do @(negedge clk); while (!(dut.xstate_q == dut.X_CAPTURE && dut.request_ready &&
+                                     dut.core_rwb && dut.core_addr == 16'h9000));
+        sh_en = 1; sh_we = 1; sh_addr = 18'h08200; sh_wdata = 0;
+        @(negedge clk);
+        check(dut.core_shadow_issue && !dut.shadow_a_we, "missing shadow demand");
+        sh_addr = 18'h09000; sh_wdata = 8'hE7;
+        @(negedge clk);
+        sh_en = 0; sh_we = 0;
+        wait_marker(0, 1);
+        check(marker_value[0] == 8'hE7, "port B collision filled stale RAM");
+        if (dut.legacy_cpu_q) begin
+            do @(negedge clk); while (!(dut.xstate_q == dut.X_CAPTURE && dut.request_ready &&
+                                         !dut.core_rwb && dut.core_addr == 16'h9000));
+            sh_en = 1; sh_we = 1; sh_addr = 18'h08200; sh_wdata = 0;
+            @(negedge clk);
+            sh_en = 0; sh_we = 0;
+            arm_rw_flush_req = 1;
+            @(posedge clk);
+            check(dut.shadow_a_en && dut.shadow_a_we, "store did not commit on hold");
+            @(negedge clk);
+            arm_rw_flush_req = 0;
+            wait (arm_rw_flush_done);
+            @(negedge clk);
+            arm_rw_hold_release = 1;
+            @(negedge clk);
+            arm_rw_hold_release = 0;
+        end
+        wait_marker(1, 1);
+        check(marker_value[1] == 8'h47, "hold lost CPU store snoop");
+    endtask
+
     task automatic coherency_program;
         integer n;
         integer core_before;
@@ -2518,6 +2562,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         zero_page_benchmark(zp_cold, zp_hot);
         $display("VTW TURBO SPEED zero page: TURBO cold/hot=%0d/%0d clocks",
                  zp_cold, zp_hot);
+        demand_fill_collision();
         coherency_program();
         prefetch_across_block();
         hold_on_read_ahead_fill();

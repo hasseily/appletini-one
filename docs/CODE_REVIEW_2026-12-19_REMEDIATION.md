@@ -188,6 +188,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C6-9, C6-12, C7-17 | Filled the transparent block cursor only while visible, limited the built-in font index and passed a blank cell for empty text lines. Native bounds checks passed for four character boundaries and both blink phases. Text reader tests passed with two consecutive blanks. |
 | C6-11, C7-11 | Shared the NTSC tint conversion with PAL Accurate. Checked amber and green at luminance 128 and ran mono and video settings tests. Updated the flood check for retained preferences. |
 | H2-2, C1-5, G11 | Rechecked physical IRQ release and documented per-slot slowdown. Kept the shared pin live, the accepted update stall and the existing HDL source lists. Left SSI-263 unchanged. |
+| C7-19, C7-11, C7-5 | Aligned menu fixtures with recovery flags, the global serializer and flood display gating. Native fixed gamepad, ONE//e and SmartPort menu suites passed. |
 
 ## Recovery rules
 

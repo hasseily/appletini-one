@@ -4371,6 +4371,11 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
         return 0U;
     }
 
+    if (!uthernet2_mac_is_valid(menu->ethernet_config.mac)) {
+        if (global_cfg) menu->session_only = 1U;
+        config_menu_set_status(menu, 1U, "INVALID MAC ADDRESS - CONFIG NOT SAVED");
+        return 0U;
+    }
     int len = config_menu_build_settings(menu, global_cfg, buffer);
     if (len <= 0) {
         if (global_cfg) menu->session_only = 1U;
@@ -5490,10 +5495,14 @@ static void config_menu_set_slot5_processor(config_menu_t *menu,
 
 static void config_menu_cycle_slot5_processor(config_menu_t *menu, int delta)
 {
-    unsigned next = (unsigned)menu->slot5_processor +
-        (delta < 0 ? CONFIG_SLOT5_PROCESSOR_COUNT - 1U : 1U);
-    config_menu_set_slot5_processor(menu,
-        (uint8_t)(next % CONFIG_SLOT5_PROCESSOR_COUNT));
+    unsigned next = menu->slot5_processor;
+    const unsigned step = delta < 0 ? CONFIG_SLOT5_PROCESSOR_COUNT - 1U : 1U;
+    for (unsigned i = 0; i < CONFIG_SLOT5_PROCESSOR_COUNT; ++i) {
+        next = (next + step) % CONFIG_SLOT5_PROCESSOR_COUNT;
+        if (next == CONFIG_SLOT5_PROCESSOR_AD8088 && menu->vtw_enabled) continue;
+        config_menu_set_slot5_processor(menu, (uint8_t)next);
+        return;
+    }
 }
 
 /* Single authority for the selected slot-5 card's enable state. */
@@ -6474,7 +6483,17 @@ static uint8_t config_menu_ethernet_adjust_value(config_menu_t *menu,
     }
 
     index = config_menu_ethernet_selected_index(menu, width);
-    target[index] = config_menu_wrapped_u8_delta(target[index], delta);
+    uint8_t previous = target[index];
+    if (menu->item_focus == CONFIG_ETHERNET_ITEM_MAC) {
+        target[index] = (uint8_t)(previous + (index == 0U ? 2 : 1) * delta);
+        if (!uthernet2_mac_is_valid(target)) {
+            target[index] = previous;
+            config_menu_set_status(menu, 1U, "INVALID MAC ADDRESS");
+            return 1U;
+        }
+    } else {
+        target[index] = config_menu_wrapped_u8_delta(previous, delta);
+    }
     config_menu_save_settings(menu);
     if (menu->session_only != 0U) {
         return 1U;

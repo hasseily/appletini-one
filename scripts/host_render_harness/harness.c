@@ -139,7 +139,9 @@ void apple_pal_video_set_framebuffer(uint32_t *fb) { (void)fb; }
 void apple_pal_video_set_video_output(uint8_t a, uint8_t b, uint8_t c)
 { (void)a; (void)b; (void)c; }
 void apple_pal_video_reset(void) {}
-void apple_pal_video_resync(void) {}
+int apple_cycle_egress_drained(void) { return 1; }
+static int pending_pal;
+void apple_pal_video_resync(void) { pending_pal = 0; }
 void apple_pal_video_begin_frame(void) {}
 uint8_t apple_pal_video_end_frame(void) { return 1u; }
 void apple_pal_video_preroll_line0_cycle(uint32_t cycle, uint32_t sw)
@@ -570,12 +572,14 @@ static void t2_legacy_weave(void)
     expect(s_pub_mode == APPLE_FB_DISPLAY_MODE_LEGACY,
            "T2 weave suspends when TEXT comes back");
 
+    pending_pal = 1;
     /* HGR again: resumes. */
     legacy_frame(SW_HGR);
     legacy_frame(SW_HGR);
     legacy_frame(SW_HGR);
     expect(s_pub_mode == APPLE_FB_DISPLAY_MODE_LEGACY_I,
            "T2 weave resumes when HGR returns");
+    expect(!pending_pal, "T2 discard deferred PAL work before weaving");
 
     /* Mode-byte disarm. */
     feed(rec_write(0x00407Cu, 0u));

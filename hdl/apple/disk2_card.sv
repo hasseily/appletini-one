@@ -20,6 +20,9 @@ module disk2_card (
     output logic [7:0]               mc_wstrb,
     output logic                     mc_valid,
     input  logic                     mc_ready,
+    input  logic                     mc_wready,
+    input  logic                     mc_bvalid,
+    input  logic                     mc_berror,
     input  logic [63:0]              mc_rdata,
     input  logic                     mc_rvalid,
     output globals::AppleBus_write   ab_write,
@@ -256,6 +259,8 @@ module disk2_card (
     logic [7:0]  disk_write_byte_q;
     logic [2:0]  disk_write_offset_q;
     logic        write_req_q;
+    logic        write_outstanding_q;
+    logic        write_fault_q;
     logic [20:0] write_req_line_q;
     logic [7:0]  write_req_byte_q;
     logic [2:0]  write_req_offset_q;
@@ -307,7 +312,7 @@ module disk2_card (
     // The two emulated drives are always physically connected. Bit 0 says
     // whether media is inserted; it must not gate the motor or stepper.
     wire drive_has_media = drive_info_q[drive_select_q][0];
-    wire drive_read_only = drive_info_q[drive_select_q][1];
+    wire drive_read_only = drive_info_q[drive_select_q][1] || write_fault_q;
     wire [7:0] current_qtrack = drive_qtrack_q[drive_select_q];
     wire [12:0] selected_stream_pos = drive_stream_pos_q[drive_select_q];
     wire [16:0] selected_bit_offset = drive_bit_offset_q[drive_select_q];
@@ -645,6 +650,7 @@ module disk2_card (
         q7_after_access;
     wire write_fifo_full = (write_fifo_count_q == 5'd16);
     wire write_busy =
+        write_outstanding_q ||
         write_req_q ||
         disk_write_pending_q ||
         woz_write_pending_q ||
@@ -1029,6 +1035,8 @@ module disk2_card (
             woz_cached_offset_q <= 3'd0;
             stream_read_count_q <= 32'h0000_0000;
             write_dirty_q <= 1'b0;
+            write_outstanding_q <= 1'b0;
+            write_fault_q <= 1'b0;
             write_dirty_drive_q <= 1'b0;
             write_dirty_qtrack_q <= 8'h00;
             stream_write_count_q <= 32'h0000_0000;
@@ -1164,18 +1172,26 @@ module disk2_card (
             end
 
             write_fifo_pop_v =
-                !write_req_q &&
+                !write_req_q && !write_outstanding_q && !write_fault_q &&
                 write_fifo_count_q != 5'd0 &&
                 (!disk_write_pending_q || write_fifo_full) &&
                 (!woz_write_pending_q || write_fifo_full);
-            write_fifo_push_v =
+            write_fifo_push_v = !write_fault_q &&
                 (disk_write_pending_q || woz_write_pending_q) &&
                 (!write_fifo_full || write_fifo_pop_v);
             write_fifo_push_woz_v =
                 write_fifo_push_v && !disk_write_pending_q && woz_write_pending_q;
 
-            if (write_req_q && mc_ready) begin
+            // The bridge registers acceptance. The live port can already
+            // select a write when acceptance of a prefetch comes back.
+            if (write_req_q && mc_wready) begin
                 write_req_q <= 1'b0;
+                write_outstanding_q <= 1'b1;
+            end
+            if (write_outstanding_q && mc_bvalid) begin
+                write_outstanding_q <= 1'b0;
+                if (mc_berror)
+                    write_fault_q <= 1'b1;
             end
             if (write_fifo_pop_v) begin
                 write_req_q <= 1'b1;
@@ -1234,7 +1250,7 @@ module disk2_card (
             end
             endcase
 
-            if (!write_req_q && prefetch_req_q && mc_ready) begin
+            if (prefetch_req_q && mc_ready) begin
                 prefetch_req_q <= 1'b0;
                 prefetch_resp_pending_q <= 1'b1;
             end
@@ -1757,7 +1773,7 @@ module disk2_card (
                         control_q <= globals::apply_wstrb(
                             control_q, as_common.wdata, as_common.wstrb);
                     end
-                    D2_REG_PSRAM_BASE: begin
+                    D2_REG_PSRAM_BASE: if (!write_busy && !write_fault_q && !write_dirty_q) begin
                         automatic logic [31:0] base_tmp = globals::apply_wstrb(
                             psram_base_q, as_common.wdata, as_common.wstrb);
                         psram_base_q <= {base_tmp[31:3], 3'b000};
@@ -1790,7 +1806,7 @@ module disk2_card (
                         io_access_count_q <= globals::apply_wstrb(
                             io_access_count_q, as_common.wdata, as_common.wstrb);
                     end
-                    D2_REG_TRACK_INFO: begin
+                    D2_REG_TRACK_INFO: if (!write_busy && !write_fault_q && !write_dirty_q) begin
                         if (as_common.wstrb[0] && as_common.wdata[0] == 1'b0) begin
                             track_loaded_q <= 1'b0;
                             track_woz_q <= 1'b0;
@@ -1893,7 +1909,7 @@ module disk2_card (
                             woz_cached_ready_q <= 1'b0;
                         end
                     end
-                    D2_REG_TRACK_LENGTH: begin
+                    D2_REG_TRACK_LENGTH: if (!write_busy && !write_fault_q && !write_dirty_q) begin
                         automatic logic [31:0] length_tmp = globals::apply_wstrb(
                             {18'h00000, track_length_q}, as_common.wdata, as_common.wstrb);
                         automatic logic [13:0] length_next = length_tmp[13:0];
@@ -1977,7 +1993,7 @@ module disk2_card (
                     D2_REG_TRACK_DATA: begin
                         track_write_index_q <= (track_write_index_q + 13'd4) & TRACK_STREAM_LAST;
                     end
-                    D2_REG_STREAM_POS: begin
+                    D2_REG_STREAM_POS: if (!write_busy && !write_fault_q && !write_dirty_q) begin
                         automatic logic [31:0] pos_tmp = globals::apply_wstrb(
                             {19'h00000, selected_stream_pos}, as_common.wdata, as_common.wstrb);
                         automatic logic [12:0] pos_next = pos_tmp[12:0] & TRACK_STREAM_LAST;
@@ -2004,8 +2020,21 @@ module disk2_card (
                             stream_read_count_q, as_common.wdata, as_common.wstrb);
                     end
                     D2_REG_WRITE_INFO: begin
-                        if (as_common.wstrb[0] && as_common.wdata[0] &&
-                            !write_busy &&
+                        if (write_fault_q && as_common.wstrb[0] && as_common.wdata[4] &&
+                            as_common.wstrb[2] && as_common.wdata[16] == write_dirty_drive_q) begin
+                            // Only explicit discard can release failed DDR staging.
+                            write_fault_q <= 1'b0;
+                            write_dirty_q <= 1'b0;
+                            write_req_q <= 1'b0;
+                            write_fifo_count_q <= 0;
+                            write_fifo_head_q <= 0;
+                            write_fifo_tail_q <= 0;
+                            disk_write_pending_q <= 1'b0;
+                            woz_write_pending_q <= 1'b0;
+                            track_loaded_q <= 1'b0;
+                            prefetch_valid_q <= '0;
+                        end else if (as_common.wstrb[0] && as_common.wdata[0] &&
+                            !write_busy && !write_fault_q &&
                             as_common.wdata[16] == write_dirty_drive_q &&
                             as_common.wdata[15:8] == write_dirty_qtrack_q) begin
                             write_dirty_q <= 1'b0;
@@ -2129,7 +2158,8 @@ module disk2_card (
                         7'h00,
                         write_dirty_drive_q,
                         write_dirty_qtrack_q,
-                        6'h00,
+                        5'h00,
+                        write_fault_q,
                         write_busy,
                         write_dirty_q
                     };

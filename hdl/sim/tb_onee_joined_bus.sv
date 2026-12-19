@@ -311,6 +311,7 @@ module tb_onee_joined_bus;
         .mc_wstrb(disk_mc_wstrb),
         .mc_valid(disk_mc_valid),
         .mc_ready(1'b1),
+        .mc_wready(1'b0), .mc_bvalid(1'b0), .mc_berror(1'b0),
         .mc_rdata(64'h0),
         .mc_rvalid(1'b0),
         .ab_write(disk_write),

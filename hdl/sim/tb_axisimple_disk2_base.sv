@@ -141,6 +141,7 @@ module tb_axisimple_disk2_base;
         .mc_wstrb(mc_wstrb),
         .mc_valid(mc_valid),
         .mc_ready(1'b0),
+        .mc_wready(1'b0), .mc_bvalid(1'b0), .mc_berror(1'b0),
         .mc_rdata(64'h0000_0000_0000_0000),
         .mc_rvalid(1'b0),
         .ab_write(ab_write),

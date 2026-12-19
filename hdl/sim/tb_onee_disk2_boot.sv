@@ -205,12 +205,18 @@ module tb_onee_disk2_boot;
         end
     end
 
+    logic model_bvalid = 0;
+    logic model_berror = 0;
+    always_ff @(posedge clk)
+        model_bvalid <= mc_valid && mc_ready && !mc_rw;
+
     disk2_card disk2_i (
         .clk(clk), .rstn(resetn), .ab_read(ab_read), .rom_serve_en(1'b0),
         .sss(sss), .slot_assign(3'd6), .as_common(as_common),
         .as_client(disk2_axi), .mc_line_addr(mc_line_addr), .mc_rw(mc_rw),
         .mc_wdata(mc_wdata), .mc_wstrb(mc_wstrb), .mc_valid(mc_valid),
-        .mc_ready(mc_ready), .mc_rdata(mc_rdata), .mc_rvalid(mc_rvalid),
+        .mc_ready(mc_ready && mc_rw),
+        .mc_wready(mc_ready && !mc_rw), .mc_bvalid(model_bvalid), .mc_berror(model_berror), .mc_rdata(mc_rdata), .mc_rvalid(mc_rvalid),
         .ab_write(disk2_write),
         .vtw_active(1'b0), .vtw_req_valid(1'b0), .vtw_req_addr(4'h0),
         .vtw_req_ready(), .vtw_resp_valid(), .vtw_resp_rdata(),

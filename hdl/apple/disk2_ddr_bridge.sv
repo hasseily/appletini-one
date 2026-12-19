@@ -29,7 +29,10 @@ module disk2_ddr_bridge #(
     input  logic [63:0] mc_wdata,
     input  logic [7:0]  mc_wstrb,
     input  logic        mc_valid,
-    output logic        mc_ready,       // one-cycle accept pulse
+    output logic        mc_ready,       // accepted read
+    output logic        mc_wready,      // accepted write
+    output logic        mc_bvalid,
+    output logic        mc_berror,
     output logic [63:0] mc_rdata,
     output logic        mc_rvalid,      // one-cycle completion pulse
 
@@ -66,6 +69,9 @@ module disk2_ddr_bridge #(
         if (!rstn) begin
             bst        <= B_IDLE;
             mc_ready   <= 1'b0;
+            mc_wready  <= 1'b0;
+            mc_bvalid  <= 1'b0;
+            mc_berror  <= 1'b0;
             mc_rvalid  <= 1'b0;
             mc_rdata   <= 64'd0;
             pct_ready  <= 1'b0;
@@ -83,6 +89,8 @@ module disk2_ddr_bridge #(
             axi_write.bready  <= 1'b0;
         end else begin
             mc_ready  <= 1'b0;
+            mc_wready <= 1'b0;
+            mc_bvalid <= 1'b0;
             mc_rvalid <= 1'b0;
             pct_ready <= 1'b0;
             pct_done  <= 1'b0;
@@ -90,7 +98,8 @@ module disk2_ddr_bridge #(
                 // Disk II has priority when both requests arrive together.
                 B_IDLE: if (mc_valid) begin
                     pct_owner_q <= 1'b0;
-                    mc_ready <= 1'b1;
+                    mc_ready <= mc_rw;
+                    mc_wready <= !mc_rw;
                     addr_q   <= DDR_BASE + {8'b0, mc_line_addr, 3'b000};
                     wdata_q  <= mc_wdata;
                     wstrb_q  <= mc_wstrb;
@@ -148,7 +157,8 @@ module disk2_ddr_bridge #(
                         pct_error <= axi_write.bresp != 2'b00;
                         pct_done  <= 1'b1;
                     end else begin
-                        mc_rvalid <= 1'b1;
+                        mc_bvalid <= 1'b1;
+                        mc_berror <= axi_write.bresp != 2'b00;
                     end
                     bst <= B_IDLE;
                 end

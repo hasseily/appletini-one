@@ -45,12 +45,35 @@ module onee_speaker_audio #(
         end
     endfunction
 
-    always_comb begin
-        if (speaker_level)
-            target_sample = SPEAKER_AMPLITUDE;
-        else
-            target_sample = -SPEAKER_AMPLITUDE;
+    // 48 kHz at 133 1/3 MHz gives 2777 or 2778 clocks per sample.
+    // Count high clocks, then convert the completed interval to Q12 PCM.
+    localparam integer STEP_Q12 = (SPEAKER_AMPLITUDE * 8192 + 1389) / 2778;
+    logic [11:0] high_count, high_sample;
+    logic seen_low, full_high, scale_valid, target_valid;
+    wire [28:0] scaled = high_sample * STEP_Q12 + 2048;
 
+    always_ff @(posedge clk) begin
+        if (!resetn || !enabled) begin
+            high_count <= 0;
+            seen_low <= 0;
+            scale_valid <= 0;
+            target_valid <= 0;
+        end else begin
+            scale_valid <= audio_sample_tick;
+            target_valid <= scale_valid;
+            high_count <= audio_sample_tick ? 0 : high_count + speaker_level;
+            seen_low <= !audio_sample_tick && (seen_low || !speaker_level);
+            if (audio_sample_tick) begin
+                high_sample <= high_count + speaker_level;
+                full_high <= !seen_low && speaker_level;
+            end
+            if (scale_valid)
+                target_sample <= full_high ? SPEAKER_AMPLITUDE :
+                                 $signed({1'b0, scaled[27:12]}) - SPEAKER_AMPLITUDE;
+        end
+    end
+
+    always_comb begin
         dc_error_wide = {target_sample[16], target_sample} -
                         {dc_estimate_q[16], dc_estimate_q};
         dc_step_wide = dc_error_wide >>> DC_BLOCK_SHIFT;
@@ -71,13 +94,13 @@ module onee_speaker_audio #(
 
     always_ff @(posedge clk) begin
         if (!resetn) begin
-            dc_estimate_q <= target_sample;
+            dc_estimate_q <= speaker_level ? SPEAKER_AMPLITUDE : -SPEAKER_AMPLITUDE;
             highpass_q    <= '0;
             sample_pending_q <= 1'b0;
             audio_mono    <= 16'sd0;
         end else if (!enabled) begin
             // Track the muted level so enabling ONE//e does not add a click.
-            dc_estimate_q <= target_sample;
+            dc_estimate_q <= speaker_level ? SPEAKER_AMPLITUDE : -SPEAKER_AMPLITUDE;
             highpass_q    <= '0;
             sample_pending_q <= 1'b0;
             audio_mono    <= 16'sd0;
@@ -91,7 +114,7 @@ module onee_speaker_audio #(
             if (sample_pending_q)
                 audio_mono <= saturate_pcm16(highpass_q);
 
-            if (audio_sample_tick) begin
+            if (target_valid) begin
                 dc_estimate_q   <= dc_next_wide[16:0];
                 highpass_q      <= highpass_wide;
                 sample_pending_q <= 1'b1;

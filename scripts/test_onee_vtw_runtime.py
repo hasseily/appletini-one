@@ -215,7 +215,8 @@ def test_onee_reset_uses_private_runtime_paths() -> None:
     cold_reboot = between(main,
                           "static void ui_start_onee_cold_reboot",
                           "static ui_input_t ui_make_input")
-    main_loop = main[main.index("int main(void)"):]
+    # Match the normal loop after the separate SD share branches.
+    main_loop = main[main.rindex("ui_handle_apple_reset(&ui, &config_menu);"):]
     vtw = read(VTW_C)
     reboot_service = between(vtw,
                              "uint8_t vtw_service_onee_cold_reboot",
@@ -226,12 +227,7 @@ def test_onee_reset_uses_private_runtime_paths() -> None:
     uart = read(FRONTEND / "uart_control.c")
 
     require("config_menu_apply_boot_runtime(menu);" in reset and
-            "if ((onee_service_status() &\n"
-            "         CARD_CTRL_ONEE_STATUS_EFFECTIVE_BIT) == 0U &&\n"
-            "        vtw_service_boot_start_pending() == 0U &&\n"
-            "        boot_menu_service_host_bus_master_allowed() != 0U) {\n"
-            "        (void)uart_control_dma_bus_write(0xC029U, 0x01U);\n"
-            "    }" in reset,
+            "uart_control_dma_bus_write" not in reset,
             "ONE//e reset must reapply config without issuing host IIgs DMA")
     require("onee_input_service_take_cold_reboot_request()" in cold_reboot and
             cold_reboot.find("vtw_service_onee_cold_reboot()") <

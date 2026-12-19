@@ -154,23 +154,10 @@ def test_host_memory_writers_are_blocked() -> None:
     sdd = read("usb_sdd_service.c")
     main = read("main.c")
 
-    peek = between(uart, "static int dma_peek_raw_read",
-                   "static int dma_probe_write")
-    probe = between(uart, "static int dma_probe_write",
-                    "int uart_control_dma_bus_write")
-    shared = between(uart, "int uart_control_dma_bus_write",
-                     "static int parse_rtc_datetime")
-    for body, name in ((peek, "peek"), (probe, "probe"), (shared, "shared write")):
-        require("boot_menu_service_host_bus_master_allowed()" in body,
-                f"DMA {name} must fail closed before touching its registers")
-    require("dma host access: BLOCKED by machine policy" in uart,
-            "UART commands must report the safety block")
-    require("boot_menu_service_host_bus_master_allowed() == 0U" in sdd and
+    require("uart_control_dma_bus_write" not in uart + sdd + main and
+            "REG_WRITE(AT_" not in uart and "REG_READ(SP_DBG" not in uart and
             "SddRamBlocked" in sdd,
-            "USB SDD host-memory writes must be rejected and counted")
-    require("boot_menu_service_host_bus_master_allowed() != 0U" in main and
-            "uart_control_dma_bus_write(0xC029U, 0x01U)" in main,
-            "the reset-time C029 write must require an allowed host bus master")
+            "absent debug windows must never start Apple bus transactions")
 
 
 def test_vtw_and_ad8088_recheck_policy_while_running() -> None:

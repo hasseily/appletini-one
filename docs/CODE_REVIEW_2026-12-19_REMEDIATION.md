@@ -123,6 +123,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C1-1 | SSC now drops transmit ready at capacity. UART0 reports a drop before clearing overflow. The ROM, interpreter and XSim tests passed, including all bytes after a full FIFO resumes. The printer service passed ARM syntax. |
 | C1-9 | Both Apple and SDD now use one checked BCD decoder. The weekday helper guards month. Host MMIO tests rejected month zero, invalid digits, a non-leap day and hour zero in 12-hour mode without a write. Leap day, clock RTL and ARM syntax passed. |
 | A5 | Check SCSI allocation, direction and BOT length before dispatch. Six zero-length mismatches now return phase error without data or a write slot. Zero-block READ and WRITE pass. USB host fixtures and ARM syntax passed. |
+| C2-3, C2-8 | Removed absent DMA debug commands, paste mode and the reset write. Kept PSRAM dump and GS commands. SDD rejects a RAM block once. ARM syntax, UART help, IIgs policy, ONE//e, SDD and VidHD checks passed. No live console test. |
 
 ## Recovery rules
 

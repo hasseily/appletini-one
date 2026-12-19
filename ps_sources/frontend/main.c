@@ -4067,15 +4067,6 @@ static void ui_handle_apple_reset(ui_state_t *s, config_menu_t *menu)
     boot_menu_service_refresh_machine_policy();
     control_refresh_machine_policy();
     smartport_service_apple_reset();
-    /* Reset fake-SHR state only on a host for which legacy bus mastering is
-     * allowed. A IIgs owns NEWVIDEO itself; UNKNOWN and IIgs must not start a
-     * host DMA transaction. ONE//e uses its private bus. */
-    if ((onee_service_status() &
-         CARD_CTRL_ONEE_STATUS_EFFECTIVE_BIT) == 0U &&
-        vtw_service_boot_start_pending() == 0U &&
-        boot_menu_service_host_bus_master_allowed() != 0U) {
-        (void)uart_control_dma_bus_write(0xC029U, 0x01U);
-    }
     if (config_menu_is_active(menu)) {
         ui_set_boot_menu_visible(s, menu, 0U);
     }

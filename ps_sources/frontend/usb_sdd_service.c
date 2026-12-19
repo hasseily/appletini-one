@@ -24,9 +24,7 @@
 #include "capture_reset.h"
 #include "../lib/uart.h"
 #include "card_control_regs.h"
-#include "boot_menu_service.h"
 #include "usb_sdd_service.h"
-#include "uart_control.h"
 #include "usb0_personality.h"
 #include "usb_storage_service.h"
 #include "sd_volume.h"
@@ -57,11 +55,7 @@
 #define SDD_ADDR_NSC_TIME_0     0x0014U
 #define SDD_ADDR_NSC_TIME_1     0x0018U
 
-/* RAM window: 0x10000 + apple_addr is a live bus write. Register
- * numbers all sit below 0x10000, so raw Apple addresses (which share
- * that range) are framed out of collision by the offset. The write
- * lands through the CURRENT soft-switch map, exactly like a 6502
- * store: RAMWRT routes it to aux, 80STORE/PAGE2 and the LC apply. */
+/* This PL has no Apple memory probe. Refuse a whole RAM message. */
 #define SDD_ADDR_RAM_BASE       0x00010000U
 #define SDD_ADDR_RAM_END        0x0001FFFFU
 
@@ -108,8 +102,6 @@ static u32 SddOverflowCount;
 static u32 SddHostEnables;
 static u32 SddWatchdogWrites;
 static u32 SddUnknownWrites;
-static u32 SddRamBytes;
-static u32 SddRamErrors;
 static u32 SddRamBlocked;
 
 /* ------------------------------------------------------------------ */
@@ -367,33 +359,7 @@ static void sdd_handle_reg_write(u32 addr, u32 value)
             SddWatchdogWrites++;
             break;
         default:
-            if (addr >= SDD_ADDR_RAM_BASE && addr <= SDD_ADDR_RAM_END) {
-                /* One 32-bit word = 4 bytes onto the bus, high byte
-                 * first, so "4CE20001" pastes as $4C $E2 $00 $01 at
-                 * ascending addresses (hex dumps read left to right). */
-                u32 a = addr - SDD_ADDR_RAM_BASE;
-                int shift;
-
-                if (boot_menu_service_host_bus_master_allowed() == 0U) {
-                    SddRamBlocked++;
-                    break;
-                }
-                for (shift = 24; shift >= 0; shift -= 8) {
-                    if (a > 0xFFFFU) {
-                        break;              /* clip at the top of RAM */
-                    }
-                    if (uart_control_dma_bus_write(
-                            (uint16_t)a,
-                            (uint8_t)((value >> shift) & 0xFFU)) != 0) {
-                        SddRamErrors++;
-                        break;
-                    }
-                    SddRamBytes++;
-                    a++;
-                }
-            } else {
-                SddUnknownWrites++;
-            }
+            SddUnknownWrites++;
             break;
     }
 }
@@ -417,6 +383,13 @@ static void sdd_parse_rx_buffer(void)
         need  = 8U + count * 4U;
         if (avail < need) {
             break;
+        }
+        if (count && addr <= SDD_ADDR_RAM_END &&
+            (addr >= SDD_ADDR_RAM_BASE ||
+             (incr && addr + (count - 1U) * 4U >= SDD_ADDR_RAM_BASE))) {
+            SddRamBlocked++;
+            off += need;
+            continue;
         }
         for (i = 0U; i < count; i++) {
             u32 value;
@@ -764,14 +737,12 @@ void usb_sdd_service_print_status(uint32_t uart_base)
     uart_puts(uart_base, line);
     (void)snprintf(line, sizeof(line),
                    "sdd: events=%lu msgs=%lu enables=%lu wdog=%lu "
-                   "unk=%lu ram=%lu ramerr=%lu ramblock=%lu\r\n",
+                   "unk=%lu ramblock=%lu\r\n",
                    (unsigned long)SddEventsSent,
                    (unsigned long)SddMessagesSent,
                    (unsigned long)SddHostEnables,
                    (unsigned long)SddWatchdogWrites,
                    (unsigned long)SddUnknownWrites,
-                   (unsigned long)SddRamBytes,
-                   (unsigned long)SddRamErrors,
                    (unsigned long)SddRamBlocked);
     uart_puts(uart_base, line);
     (void)snprintf(line, sizeof(line),

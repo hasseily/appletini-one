@@ -29,6 +29,15 @@ The setup follows the same-board fix in
 See also the [Microchip USB3300 data sheet, sections 6.5.3 and 6.5.4](https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ProductDocuments/DataSheets/00001783C.pdf).
 The adapted source retains its GPL-3.0-only notice.
 
+## Mouse motion
+
+The ARM sends signed 17-bit X and Y deltas and sets bit 8 of the commit
+word at `$40050010`. Apple position writes take effect on Y-high. Clamp
+writes take effect on the clamp command. When either coincides with USB
+motion, the FPGA applies the delta once after the Apple change. A button
+report alone leaves both coordinates untouched. READMOUSE samples both
+coordinates and status at X-low and consumes that sample at `$C0AD`.
+
 ## UART evidence
 
 A successful PHY startup prints:

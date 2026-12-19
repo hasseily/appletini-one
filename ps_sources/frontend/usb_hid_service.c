@@ -197,8 +197,6 @@ static usb_hid_menu_source_t g_menu_open_close_source = USB_HID_MENU_ACTION_SELE
 static usb_hid_menu_source_t g_screenshot_a2_source = USB_HID_MENU_SOURCE_NONE;
 static usb_hid_menu_source_t g_screenshot_1080p_source = USB_HID_MENU_SOURCE_NONE;
 static usb_hid_menu_source_t g_vtw_sources[USB_HID_VTW_SOURCE_COUNT];
-static int32_t g_x;
-static int32_t g_y;
 static int32_t g_x_residue;
 static int32_t g_y_residue;
 
@@ -487,35 +485,6 @@ const char *usb_hid_menu_source_text(usb_hid_menu_source_t source)
         (void)snprintf(text, sizeof(text), "USB Key %02X", (unsigned)usage);
     }
     return text;
-}
-
-static int32_t mouse_clamp_16bit(int32_t value)
-{
-    if (value < 0) {
-        return 0;
-    }
-    if (value > 0xFFFF) {
-        return 0xFFFF;
-    }
-    return value;
-}
-
-/* The card's clamp windows are full 16-bit (AppleWin-normalized, so
- * min <= max after every firmware commit; keep the guard as a safety). */
-static int32_t mouse_clamp_range(int32_t value, uint32_t min_value, uint32_t max_value)
-{
-    min_value &= 0xFFFFU;
-    max_value &= 0xFFFFU;
-    if (max_value < min_value) {
-        max_value = min_value;
-    }
-    if (value < (int32_t)min_value) {
-        return (int32_t)min_value;
-    }
-    if (value > (int32_t)max_value) {
-        return (int32_t)max_value;
-    }
-    return value;
 }
 
 static int32_t mouse_scale_delta(int32_t delta, int32_t *residue)
@@ -1234,13 +1203,14 @@ static void gamepad_menu_process_buttons(usb_hid_slot_t *slot)
     }
 }
 
-static void mouse_publish_state(uint8_t connected, int32_t x, int32_t y, uint8_t buttons)
+static void mouse_publish_state(uint8_t connected, int32_t dx, int32_t dy, uint8_t buttons)
 {
     REG_WRITE(MOUSE_REG_STATUS, connected ? 1U : 0U);
-    REG_WRITE(MOUSE_REG_X, (uint32_t)mouse_clamp_16bit(x));
-    REG_WRITE(MOUSE_REG_Y, (uint32_t)mouse_clamp_16bit(y));
+    REG_WRITE(MOUSE_REG_X, (uint32_t)dx);
+    REG_WRITE(MOUSE_REG_Y, (uint32_t)dy);
     REG_WRITE(MOUSE_REG_BUTTONS, (uint32_t)(buttons & MOUSE_BUTTON_APPLE_MASK));
-    REG_WRITE(MOUSE_REG_COMMIT, (uint32_t)g_seq++);
+    /* Bit 8 commits signed 17-bit motion against the live Apple position. */
+    REG_WRITE(MOUSE_REG_COMMIT, 0x100U | (uint8_t)g_seq++);
 }
 
 uint8_t usb_hid_service_mouse_devices(void)
@@ -1304,9 +1274,7 @@ static void mouse_refresh_sources(void)
     g_routed_mice = mask;
     g_ready = mask != 0U;
     g_x_residue = g_y_residue = 0;
-    g_x = (int32_t)(REG_READ(MOUSE_REG_X) & 0xFFFFU);
-    g_y = (int32_t)(REG_READ(MOUSE_REG_Y) & 0xFFFFU);
-    mouse_publish_state(g_ready, g_x, g_y, mouse_card_publish_buttons());
+    mouse_publish_state(g_ready, 0, 0, mouse_card_publish_buttons());
 }
 
 void usb_hid_service_set_mouse_source(const usb_controller_identity_t *source)
@@ -1351,7 +1319,7 @@ static void mouse_mark_disconnected(void)
     }
     g_ready = 0U;
     g_last_error = 0;
-    mouse_publish_state(0U, g_x, g_y, 0U);
+    mouse_publish_state(0U, 0, 0, 0U);
 }
 
 static void mouse_release_slot(usb_hid_slot_t *slot)
@@ -1372,10 +1340,6 @@ static void mouse_apply_motion(usb_hid_slot_t *slot,
 {
     int32_t dx;
     int32_t dy;
-    uint32_t x_min;
-    uint32_t x_max;
-    uint32_t y_min;
-    uint32_t y_max;
 
     if (slot == NULL ||
         mouse_slot_contributes(slot) == 0U ||
@@ -1390,16 +1354,7 @@ static void mouse_apply_motion(usb_hid_slot_t *slot,
 
     dx = mouse_scale_delta(raw_dx, &g_x_residue);
     dy = mouse_scale_delta(raw_dy, &g_y_residue);
-    x_min = REG_READ(MOUSE_REG_X_MIN);
-    x_max = REG_READ(MOUSE_REG_X_MAX);
-    y_min = REG_READ(MOUSE_REG_Y_MIN);
-    y_max = REG_READ(MOUSE_REG_Y_MAX);
-
-    g_x = (int32_t)(REG_READ(MOUSE_REG_X) & 0xFFFFU);
-    g_y = (int32_t)(REG_READ(MOUSE_REG_Y) & 0xFFFFU);
-    g_x = mouse_clamp_range(g_x + dx, x_min, x_max);
-    g_y = mouse_clamp_range(g_y + dy, y_min, y_max);
-    mouse_publish_state(1U, g_x, g_y, mouse_card_aggregate_buttons());
+    mouse_publish_state(1U, dx, dy, mouse_card_aggregate_buttons());
 }
 
 static void hid_process_gamepad_report(usb_hid_slot_t *slot,
@@ -3024,8 +2979,6 @@ int usb_hid_service_init(void)
     g_menu_event_rd = 0U;
     g_menu_event_wr = 0U;
     g_menu_event_count = 0U;
-    g_x = 512;
-    g_y = 384;
     g_x_residue = 0;
     g_y_residue = 0;
     g_report_count = 0U;
@@ -3035,7 +2988,7 @@ int usb_hid_service_init(void)
     hid_slots_reset_all();
     slot2_gamepad_service_set_blocked(0U);
     onee_input_service_release_all();
-    mouse_publish_state(0U, g_x, g_y, 0U);
+    mouse_publish_state(0U, 0, 0, 0U);
 
     uart_puts(UART0_BASE, "[usb1] CherryUSB HID service init (stopped)\r\n");
     return 0;
@@ -3066,7 +3019,7 @@ int usb_hid_service_start(void)
     g_transfer_error_count = 0U;
     g_last_error = 0;
     hid_slots_reset_all();
-    mouse_publish_state(0U, g_x, g_y, 0U);
+    mouse_publish_state(0U, 0, 0, 0U);
 
     uart_puts(UART0_BASE, "[usb1] CherryUSB host start\r\n");
     g_host_restart_used = 0U;
@@ -3177,9 +3130,7 @@ void usb_hid_service_set_menu_capture(uint8_t capture)
     g_y_residue = 0;
     hid_slots_reset_menu_state();
     if (capture != 0U && g_ready != 0U) {
-        g_x = (int32_t)(REG_READ(MOUSE_REG_X) & 0xFFFFU);
-        g_y = (int32_t)(REG_READ(MOUSE_REG_Y) & 0xFFFFU);
-        mouse_publish_state(1U, g_x, g_y, 0U);
+        mouse_publish_state(1U, 0, 0, 0U);
     }
 }
 

@@ -316,7 +316,7 @@ static void test_drive_readback_failure(void)
 static unsigned g_started, g_power_shutdown_required, g_ready;
 static uint8_t g_host_restart_used;
 static unsigned g_report_count, g_submit_error_count, g_transfer_error_count;
-static int g_last_error, g_x, g_y;
+static int g_last_error;
 static unsigned init_calls, deinit_calls;
 static int init_result;
 static unsigned missing_hub_handles;

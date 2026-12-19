@@ -123,9 +123,11 @@ module mouse_card (
     logic [15:0] clamp_x_max_q;
     logic [15:0] clamp_y_min_q;
     logic [15:0] clamp_y_max_q;
-    /* Normalized views used at CMD_CLAMP_CURRENT commit time. */
-    wire [31:0] clamp_x_norm = clamp_norm(clamp_x_min_q, clamp_x_max_q);
-    wire [31:0] clamp_y_norm = clamp_norm(clamp_y_min_q, clamp_y_max_q);
+    logic [15:0] pos_x_q, clamp_min_q, clamp_max_q;
+    logic [7:0] pos_y_lo_q;
+    wire [31:0] new_window = clamp_norm(clamp_min_q, clamp_max_q);
+    wire [31:0] clamp_x_norm = clamp_axis_q ? {clamp_x_min_q, clamp_x_max_q} : new_window;
+    wire [31:0] clamp_y_norm = clamp_axis_q ? new_window : {clamp_y_min_q, clamp_y_max_q};
 
     /* Clamp commands are completed on the following fabric clock. This
      * separates window normalization (compare/add) from position clamping
@@ -141,8 +143,14 @@ module mouse_card (
     logic [15:0] clamp_apply_y_min_q;
     logic [15:0] clamp_apply_y_max_q;
 
-    logic [15:0] ps_x_shadow_q;
-    logic [15:0] ps_y_shadow_q;
+    logic [16:0] ps_x_shadow_q, ps_y_shadow_q;
+    logic [15:0] delta_x_q, delta_y_q;
+    logic delta_pending_q, position_changed_q;
+    function automatic logic [15:0] add_delta(input logic [15:0] pos, input logic [16:0] delta);
+        logic signed [17:0] sum;
+        sum = $signed({2'b0, pos}) + $signed({delta[16], delta});
+        return sum[17] ? 16'd0 : sum[16] ? 16'hffff : sum[15:0];
+    endfunction
     logic [7:0] ps_buttons_shadow_q;
     logic       ps_connected_shadow_q;
 
@@ -151,8 +159,6 @@ module mouse_card (
                             ((slot_assign != 3'h3) || sss.sw_slotc3rom) &&
                             ab_read.res;
     wire mouse_enabled = mode_q[MODE_ENABLE_BIT];
-    wire ps_position_changed =
-        (ps_x_shadow_q != mouse_x_q) || (ps_y_shadow_q != mouse_y_q);
     wire slot_rom_hit =
         apple_bus_active &&
         sss.slot_access &&
@@ -189,9 +195,19 @@ module mouse_card (
     logic [3:0] later_q;
     wire sample_now = ab_io_read && io_idx == IO_X_LO;
     wire consume = ab_io_read && io_idx == IO_READ_STATUS && sample_valid_q;
-    wire ps_report = as_client.awvalid && as_common.awaddr == AXI_REG_COMMIT &&
-                     as_common.wstrb[0] && ps_connected_shadow_q && mouse_enabled;
-    wire moved = ps_report && ps_position_changed;
+    // The PS posts signed 17-bit deltas. Separate the add from the
+    // window compares. If an Apple commit intervenes, redo the add.
+    wire apple_position = ab_io_write && (io_idx == IO_Y_HI || io_idx == IO_COMMAND);
+    wire position_busy = apple_position || clamp_apply_pending_q;
+    wire ps_commit = as_client.awvalid && as_common.awaddr == AXI_REG_COMMIT && as_common.wstrb[0];
+    wire relative = as_common.wstrb[1] && as_common.wdata[8];
+    wire apply_delta = delta_pending_q && !position_busy && !position_changed_q;
+    wire ps_report = ((ps_commit && !relative) || apply_delta) && ps_connected_shadow_q && mouse_enabled;
+    wire [15:0] target_x = clamp16(apply_delta ? delta_x_q : ps_x_shadow_q[15:0], clamp_x_min_q, clamp_x_max_q);
+    wire [15:0] target_y = clamp16(apply_delta ? delta_y_q : ps_y_shadow_q[15:0], clamp_y_min_q, clamp_y_max_q);
+    wire move_x = !apply_delta || ps_x_shadow_q != 0;
+    wire move_y = !apply_delta || ps_y_shadow_q != 0;
+    wire moved = ps_report && ((move_x && target_x != mouse_x_q) || (move_y && target_y != mouse_y_q));
     wire [3:0] causes = {moved, vblank_start_pulse && mode_q[MODE_VBL_IRQ_BIT],
                          ps_report && ps_buttons_shadow_q != buttons_q && mode_q[MODE_BUTTON_IRQ_BIT],
                          moved && mode_q[MODE_MOVE_IRQ_BIT]};
@@ -289,8 +305,14 @@ module mouse_card (
             clamp_apply_x_max_q <= 16'd1023;
             clamp_apply_y_min_q <= 16'd0;
             clamp_apply_y_max_q <= 16'd1023;
-            ps_x_shadow_q <= 16'd0;
-            ps_y_shadow_q <= 16'd0;
+            pos_x_q <= 0;
+            pos_y_lo_q <= 0;
+            clamp_min_q <= 0;
+            clamp_max_q <= 1023;
+            delta_pending_q <= 0;
+            position_changed_q <= 0;
+            ps_x_shadow_q <= 0;
+            ps_y_shadow_q <= 0;
             ps_buttons_shadow_q <= 8'd0;
             ps_connected_shadow_q <= 1'b0;
             ab_write_q <= '0;
@@ -309,6 +331,16 @@ module mouse_card (
                 clamp_apply_pending_q <= 1'b0;
             end
 
+            delta_x_q <= add_delta(mouse_x_q, ps_x_shadow_q);
+            delta_y_q <= add_delta(mouse_y_q, ps_y_shadow_q);
+            position_changed_q <= position_busy;
+            if (apply_delta) delta_pending_q <= 0;
+            if (ps_report) begin
+                if (move_x) mouse_x_q <= target_x;
+                if (move_y) mouse_y_q <= target_y;
+                buttons_q <= ps_buttons_shadow_q;
+            end
+
             if (as_client.awvalid) begin
                 case (as_common.awaddr)
                     AXI_REG_STATUS: begin
@@ -316,12 +348,14 @@ module mouse_card (
                             ps_connected_shadow_q <= as_common.wdata[0];
                     end
                     AXI_REG_X: begin
-                        if (as_common.wstrb[0] || as_common.wstrb[1])
-                            ps_x_shadow_q <= as_common.wdata[15:0];
+                        if (as_common.wstrb[0]) ps_x_shadow_q[7:0] <= as_common.wdata[7:0];
+                        if (as_common.wstrb[1]) ps_x_shadow_q[15:8] <= as_common.wdata[15:8];
+                        if (as_common.wstrb[2]) ps_x_shadow_q[16] <= as_common.wdata[16];
                     end
                     AXI_REG_Y: begin
-                        if (as_common.wstrb[0] || as_common.wstrb[1])
-                            ps_y_shadow_q <= as_common.wdata[15:0];
+                        if (as_common.wstrb[0]) ps_y_shadow_q[7:0] <= as_common.wdata[7:0];
+                        if (as_common.wstrb[1]) ps_y_shadow_q[15:8] <= as_common.wdata[15:8];
+                        if (as_common.wstrb[2]) ps_y_shadow_q[16] <= as_common.wdata[16];
                     end
                     AXI_REG_BUTTONS: begin
                         if (as_common.wstrb[0])
@@ -330,13 +364,9 @@ module mouse_card (
                     AXI_REG_COMMIT: begin
                         if (as_common.wstrb[0]) begin
                             connected_q <= ps_connected_shadow_q;
-                            if (ps_connected_shadow_q && mouse_enabled) begin
-                                mouse_x_q <= clamp16(ps_x_shadow_q, clamp_x_min_q, clamp_x_max_q);
-                                mouse_y_q <= clamp16(ps_y_shadow_q, clamp_y_min_q, clamp_y_max_q);
-                                buttons_q <= ps_buttons_shadow_q;
-                            end else if (!ps_connected_shadow_q) begin
+                            delta_pending_q <= relative && ps_connected_shadow_q && mouse_enabled;
+                            if (!ps_connected_shadow_q)
                                 buttons_q <= 8'd0;
-                            end
                             seq_q <= as_common.wdata[7:0];
                         end
                     end
@@ -352,35 +382,18 @@ module mouse_card (
                      * with a nonzero clamp minimum, and AppleWin's
                      * SetPositionAbs does not clamp either. Clamping happens
                      * on PS delta commits, CMD_HOME, and clamp commits. */
-                    IO_X_LO: mouse_x_q[7:0] <= ab_read.data;
-                    IO_X_HI: mouse_x_q[15:8] <= ab_read.data;
-                    IO_Y_LO: mouse_y_q[7:0] <= ab_read.data;
-                    IO_Y_HI: mouse_y_q[15:8] <= ab_read.data;
+                    IO_X_LO: pos_x_q[7:0] <= ab_read.data;
+                    IO_X_HI: pos_x_q[15:8] <= ab_read.data;
+                    IO_Y_LO: pos_y_lo_q <= ab_read.data;
+                    IO_Y_HI: begin
+                        mouse_x_q <= pos_x_q;
+                        mouse_y_q <= {ab_read.data, pos_y_lo_q};
+                    end
                     IO_CLAMP_AXIS: clamp_axis_q <= ab_read.data[0];
-                    IO_CLAMP_MIN_LO: begin
-                        if (clamp_axis_q)
-                            clamp_y_min_q[7:0] <= ab_read.data;
-                        else
-                            clamp_x_min_q[7:0] <= ab_read.data;
-                    end
-                    IO_CLAMP_MIN_HI: begin
-                        if (clamp_axis_q)
-                            clamp_y_min_q[15:8] <= ab_read.data;
-                        else
-                            clamp_x_min_q[15:8] <= ab_read.data;
-                    end
-                    IO_CLAMP_MAX_LO: begin
-                        if (clamp_axis_q)
-                            clamp_y_max_q[7:0] <= ab_read.data;
-                        else
-                            clamp_x_max_q[7:0] <= ab_read.data;
-                    end
-                    IO_CLAMP_MAX_HI: begin
-                        if (clamp_axis_q)
-                            clamp_y_max_q[15:8] <= ab_read.data;
-                        else
-                            clamp_x_max_q[15:8] <= ab_read.data;
-                    end
+                    IO_CLAMP_MIN_LO: clamp_min_q[7:0] <= ab_read.data;
+                    IO_CLAMP_MIN_HI: clamp_min_q[15:8] <= ab_read.data;
+                    IO_CLAMP_MAX_LO: clamp_max_q[7:0] <= ab_read.data;
+                    IO_CLAMP_MAX_HI: clamp_max_q[15:8] <= ab_read.data;
                     IO_COMMAND: begin
                         if (ab_read.data == CMD_HOME) begin
                             mouse_x_q <= clamp_x_min_q;
@@ -474,6 +487,7 @@ module mouse_card (
             if (|causes[2:0]) irq_pending_q <= 1'b1;
 
             if (!ab_read.res || !enabled) begin
+                delta_pending_q <= 1'b0;
                 sample_valid_q <= 1'b0;
                 movement_since_read_q <= 1'b0;
                 movement_irq_pending_q <= 1'b0;

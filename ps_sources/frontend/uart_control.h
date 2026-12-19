@@ -85,12 +85,7 @@ typedef struct {
     void (*set_audio_mute)(void *ctx, uint8_t mute);
     void (*set_audio_tone_hz)(void *ctx, uint32_t tone_hz);
     void (*set_audio_amp)(void *ctx, uint32_t amp);
-    int (*self_update_boot)(void *ctx,
-                            uint32_t control_uart_base,
-                            uint32_t mirror_uart_base,
-                            uint32_t *boot_offset_out);
-    void (*reboot_qspi_image)(void *ctx, uint32_t boot_offset);
-    void (*reboot_system)(void *ctx);
+    int (*request_restart)(void *ctx, uint8_t self_update);
     int (*smartport_reset_media)(void *ctx);
     int (*smartport_read_block)(void *ctx,
                                 uint32_t block_num,

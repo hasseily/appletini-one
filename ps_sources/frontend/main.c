@@ -1624,9 +1624,24 @@ static void control_set_audio_amp(void *ctx, uint32_t amp)
     audio_apply_config();
 }
 
+static int control_sd_shared(const config_menu_t *menu)
+{
+    return !menu || g_shared_sd_active || g_usb0_sd_handover_pending ||
+           menu->usb_save_failed || config_menu_usb0_sd_remote_active(menu) ||
+           config_menu_ethernet_ftp_sd_remote_active(menu);
+}
+
+static int control_uart_sd_blocked(void)
+{
+    return control_sd_shared(g_config_menu_state) || g_firmware_switch_active ||
+           g_golden_boot_update_request || g_firmware_switch_request != MB_PRODUCT_NONE ||
+           smartport_service_has_pending() || disk2_service_fault(0) || disk2_service_fault(1);
+}
+
 static int control_smartport_reset_media(void *ctx)
 {
     (void)ctx;
+    if (control_uart_sd_blocked() || smartport_service_sync_sd()) return -1;
     return smartport_service_reset_media(SMARTPORT_SERVICE_ALL_DEVICES);
 }
 
@@ -1923,47 +1938,8 @@ static int control_smartport_read_block(void *ctx,
                                         uint32_t *actual_out)
 {
     (void)ctx;
+    if (control_uart_sd_blocked()) return -1;
     return smartport_service_read_block(1U, block_num, buffer, count, actual_out);
-}
-
-static void control_reboot_qspi_image(void *ctx, uint32_t boot_offset)
-{
-    const uint32_t slcr_unlock = 0xF8000008U;
-    const uint32_t slcr_lock = 0xF8000004U;
-    const uint32_t slcr_unlock_key = 0x0000DF0DU;
-    const uint32_t slcr_lock_key = 0x0000767BU;
-    const uint32_t devcfg_multiboot = 0xF800702CU;
-    const uint32_t ps_rst_ctrl = 0xF8000200U;
-    const uint32_t multiboot = boot_offset / 0x00008000U;
-
-    (void)ctx;
-
-    if (board_revision_park_bus() != 0) {
-        uart_puts(UART0_BASE, "Apple bus park timed out; power cycle required\r\n");
-        return;
-    }
-
-    /* Select the 32 KiB-aligned QSPI image used by the next soft reset. */
-    REG_WRITE(slcr_unlock, slcr_unlock_key);
-    REG_WRITE(devcfg_multiboot, multiboot & 0x1FFFU);
-
-    /* Zynq PS soft reset via SLCR. */
-    REG_WRITE(ps_rst_ctrl, 0x00000001U);
-    REG_WRITE(slcr_lock, slcr_lock_key);
-    for (;;) {
-        __asm__ volatile("wfi");
-    }
-}
-
-static void control_reboot_system(void *ctx)
-{
-    uint32_t offset = GOLDEN_SELF_UPDATE_PRIMARY_OFFSET;
-    if (board_revision_current() == BOARD_REV_B1 &&
-        mb_platform_golden_offset(&offset) != MB_OK) {
-        uart_puts(UART0_BASE, "No compatible Golden image; restart cancelled\r\n");
-        return;
-    }
-    control_reboot_qspi_image(ctx, offset);
 }
 
 static int control_write_multiboot_checked(uint32_t value)
@@ -2509,8 +2485,7 @@ static void control_service_firmware_switch(config_menu_t *menu)
         cogs_service_active() ||
 #endif
         (REG_READ(CARD_CTRL_SSC_STATUS_REG) & CARD_CTRL_SSC_STATUS_COUNT_MASK) != 0U ||
-        config_menu_usb0_sd_remote_active(menu) != 0U ||
-        config_menu_ethernet_ftp_sd_remote_active(menu) != 0U) {
+        control_sd_shared(menu)) {
         error = "FINISH DOWNLOADS, SD SHARING, SCREENSHOTS AND PRINTING FIRST";
         goto failed;
     }
@@ -2523,6 +2498,11 @@ static void control_service_firmware_switch(config_menu_t *menu)
 #endif
     /* Presence is advisory. The request checks Golden before reset; Golden
      * fully checks target payload and fallback before executing firmware. */
+    if (golden_updater && board_revision_current() == BOARD_REV_B1 &&
+        mb_platform_golden_offset(&golden_offset) != MB_OK) {
+        error = "NO COMPATIBLE GOLDEN IMAGE";
+        goto failed;
+    }
     if (!golden_updater) {
         control_refresh_multiboot();
         if (g_multiboot_status_valid == 0U ||
@@ -2683,8 +2663,7 @@ static void control_service_golden_boot_update(config_menu_t *menu)
         online_update_active() || cogs_service_active() ||
 #endif
         (REG_READ(CARD_CTRL_SSC_STATUS_REG) & CARD_CTRL_SSC_STATUS_COUNT_MASK) != 0U ||
-        config_menu_usb0_sd_remote_active(menu) != 0U ||
-        config_menu_ethernet_ftp_sd_remote_active(menu) != 0U) {
+        control_sd_shared(menu)) {
         error = "Finish downloads, SD sharing, screenshots and printing first";
         goto failed;
     }
@@ -2809,29 +2788,11 @@ failed:
     control_handoff_failed(menu, &state, error);
 }
 
-static int control_self_update_boot(void *ctx,
-                                    uint32_t control_uart_base,
-                                    uint32_t mirror_uart_base,
-                                    uint32_t *boot_offset_out)
+static int control_request_restart(void *ctx, uint8_t self_update)
 {
-    golden_self_update_result_t result;
-    int rc;
-
-    (void)ctx;
-    if (boot_offset_out == NULL) {
-        return -1;
-    }
-    rc = golden_self_update_run("0:/BOOT.BIN",
-                                control_uart_base,
-                                mirror_uart_base,
-                                &result);
-    if (rc != 0 || result.updated == 0 || result.verified == 0 ||
-        result.reset_required == 0 ||
-        result.boot_offset != GOLDEN_SELF_UPDATE_TRIAL_OFFSET) {
-        return -1;
-    }
-    *boot_offset_out = result.boot_offset;
-    return 0;
+    if (control_sd_shared(g_config_menu_state)) return -1;
+    return self_update ? menu_platform_request_golden_boot_update(ctx) :
+        menu_platform_request_firmware_switch(ctx, CONFIG_MENU_FIRMWARE_TARGET_GOLDEN_UPDATER);
 }
 
 static const uart_control_ops_t g_uart_control_ops = {
@@ -2846,9 +2807,7 @@ static const uart_control_ops_t g_uart_control_ops = {
     .set_audio_mute = control_set_audio_mute,
     .set_audio_tone_hz = control_set_audio_tone_hz,
     .set_audio_amp = control_set_audio_amp,
-    .self_update_boot = control_self_update_boot,
-    .reboot_qspi_image = control_reboot_qspi_image,
-    .reboot_system = control_reboot_system,
+    .request_restart = control_request_restart,
     .smartport_reset_media = control_smartport_reset_media,
     .smartport_read_block = control_smartport_read_block
 };

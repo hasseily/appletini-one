@@ -70,7 +70,7 @@ typedef struct {
 } config_menu_platform_t;
 typedef struct {
     config_menu_platform_t platform;
-    uint8_t multiboot_ready, multiboot_present_mask, session_only;
+    uint8_t usb_save_failed, multiboot_ready, multiboot_present_mask, session_only;
     uint8_t onee_persist_write_failed, status_warning, applicard_slot5_enabled;
     uint8_t online_update_install_pending;
     uint32_t startup_firmware;
@@ -136,6 +136,12 @@ static uint8_t config_menu_usb0_sd_remote_active(const config_menu_t *menu) { (v
 static uint8_t config_menu_ethernet_ftp_sd_remote_active(const config_menu_t *menu) { (void)menu; return (uint8_t)ftp_remote; }
 static uint8_t control_onee_isolated(void) { return (uint8_t)isolated; }
 static uint8_t boot_menu_service_host_bus_master_allowed(void) { return (uint8_t)host_allowed; }
+static uint8_t g_shared_sd_active, g_usb0_sd_handover_pending;
+static config_menu_t *g_config_menu_state;
+enum { BOARD_REV_B1 = 1 };
+static int board_revision_current(void) { return BOARD_REV_B1; }
+static int mb_platform_golden_offset(uint32_t *offset) { *offset = MB_GOLDEN_OFFSET; return MB_OK; }
+static int disk2_service_fault(unsigned drive) { (void)drive; return disk_rc != 0; }
 static uint8_t vtw_service_onee_running(void) { return 1; }
 static uint8_t vtw_service_onee_paused(void) { return 0; }
 static uint8_t vtw_service_onee_set_paused(uint8_t paused) { if (!paused) { event('j'); return 1; } event('J'); return (uint8_t)pause_ok; }
@@ -262,6 +268,9 @@ static void control_reboot_preselected_golden(void) {
     code += function(smartport, "smartport_service_sync_sd") + "\n"
     code += function(runtime, "control_hold_quiet_connector") + "\n"
     code += function(runtime, "control_hold_apple_reset") + "\n"
+    for name in ("control_sd_shared", "control_uart_sd_blocked",
+                 "menu_platform_request_golden_boot_update", "control_request_restart"):
+        code += function(runtime, name) + "\n"
     code += runtime[runtime.index("typedef struct handoff_state"):runtime.index("static void control_service_firmware_switch(")]
     code += function(runtime, "control_service_firmware_switch") + "\n"
     code += r'''
@@ -446,6 +455,18 @@ int main(void) {
     assert(!resets && hw_multiboot==64 && clears==1);
     assert(g_firmware_switch_active && g_firmware_switch_fault && menu.status_warning);
     assert(dma_owner==PSDMA_OWNER_FIRMWARE_UPDATE && !dma_releases);
+    menu=prepare(); g_config_menu_state=&menu; g_firmware_switch_request=MB_PRODUCT_NONE;
+    menu.usb_save_failed=1;
+    assert(control_request_restart(NULL,0) && control_uart_sd_blocked());
+    menu.usb_save_failed=0; disk_rc=1;
+    assert(!control_request_restart(NULL,0));
+    control_service_firmware_switch(&menu); cancelled(&menu);
+    assert(control_uart_sd_blocked() && disk_calls && !sync_calls);
+    assert(strchr(events,'j'));
+    disk_rc=0; event_count=0; events[0]=0;
+    assert(!control_uart_sd_blocked() && !control_request_restart(NULL,0));
+    control_service_firmware_switch(&menu);
+    assert(resets==1 && sync_calls==1 && !requests);
     menu=prepare(); pending_count=80; menu.online_update_install_pending=1;
     control_service_firmware_switch(&menu); cancelled(&menu);
     assert(online_failures==1 && !menu.online_update_install_pending);
@@ -581,7 +602,7 @@ typedef struct {
     uint8_t fixed, usb_bindings_editable, usb_binding_capture;
     uint8_t boot_timeout_mode, boot_device, onee_mode_state;
     uint8_t computer_confirm, computer_accept;
-    uint8_t multiboot_ready, multiboot_present_mask;
+    uint8_t usb_save_failed, multiboot_ready, multiboot_present_mask;
     uint32_t startup_firmware, item_focus;
     uint8_t usb_menu_bindings[14];
 } config_menu_t;

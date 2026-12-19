@@ -23,7 +23,7 @@ PREAMBLE = r'''
 #include "../lib/psdma.h"
 #define APPLETINI_HTTP_SERVICE 1
 typedef uint64_t XTime;
-typedef struct { unsigned pending,online_update_install_pending,status_warning; char status[128]; } config_menu_t;
+typedef struct { unsigned pending,online_update_install_pending,status_warning,usb_save_failed; char status[128]; } config_menu_t;
 typedef struct { int updated,verified,reset_required; uint32_t boot_offset; char error_msg[96]; } golden_self_update_result_t;
 enum { UART0_BASE=0,UART1_BASE=1 };
 enum { FAULT_COGS_BUSY=35, FAULT_PARK_TIMEOUT };
@@ -77,8 +77,8 @@ static unsigned printer_service_job_active(void) { return fault==2; }
 static unsigned http_download_active(void) { return fault==33; }
 static unsigned online_update_active(void) { return fault==34; }
 static int cogs_service_active(void) { return fault==FAULT_COGS_BUSY; }
-static unsigned config_menu_usb0_sd_remote_active(config_menu_t *m) { (void)m;return fault==4; }
-static unsigned config_menu_ethernet_ftp_sd_remote_active(config_menu_t *m) { (void)m;return fault==21; }
+static unsigned config_menu_usb0_sd_remote_active(const config_menu_t *m) { (void)m;return fault==4; }
+static unsigned config_menu_ethernet_ftp_sd_remote_active(const config_menu_t *m) { (void)m;return fault==21; }
 static unsigned menu_platform_get_golden_boot_file_present(void *p) { assert(p==NULL);return fault!=6; }
 static unsigned control_onee_isolated(void) { return fault==19 || fault==20; }
 static unsigned boot_menu_service_host_bus_master_allowed(void) { return fault!=18 && fault!=22; }
@@ -91,6 +91,7 @@ static void card_control_sync_apple_reset_seq(void) {
     assert(!(read_reg(CARD_CTRL_APPLE_RESET_STATUS_REG)&CARD_CTRL_APPLE_RESET_RES_BIT));
     ++reset_syncs; event('a');
 }
+static uint8_t g_shared_sd_active, g_usb0_sd_handover_pending;
 static unsigned vtw_service_onee_running(void) { return 1; }
 static unsigned vtw_service_onee_paused(void) { return 0; }
 static unsigned vtw_service_onee_set_paused(unsigned paused) { if (!paused) return 1;event('p');return fault!=19; }
@@ -281,6 +282,7 @@ def main():
     helpers = function(source, "ticks_to_us") + function(source, "control_golden_boot_update_allowed") + function(source, "control_hold_apple_reset")
     OUT.mkdir(parents=True, exist_ok=True)
     harness = OUT / "runtime.c"
+    helpers += function(source, "control_sd_shared")
     helpers += source[source.index("typedef struct handoff_state"):source.index("static void control_service_firmware_switch(")]
     harness.write_text(PREAMBLE + helpers + service + SCENARIOS, encoding="utf-8")
     compiler = shutil.which("gcc") or "C:/msys64/ucrt64/bin/gcc.exe"

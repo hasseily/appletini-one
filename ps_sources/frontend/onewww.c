@@ -289,7 +289,7 @@ static const char *failure_text(int result)
 }
 
 /* Replaces a gzip body by its content. Returns 0 on success. */
-static int gunzip(void)
+static int gunzip(size_t limit)
 {
     LodePNGDecompressSettings settings = lodepng_default_decompress_settings;
     unsigned char *out = NULL;
@@ -306,9 +306,9 @@ static int gunzip(void)
     if (flags & 16U) { while (at < s.body_length && s.body[at++] != 0U) {} }
     if (flags & 2U) at += 2U;
     if (at + 8U >= s.body_length) return -1;
-    settings.max_output_size = PAGE_MAX;
+    settings.max_output_size = limit;
     if (lodepng_inflate(&out, &out_size, s.body + at, s.body_length - at - 8U,
-                        &settings) != 0U && out_size == 0U) {
+                        &settings) != 0U || out_size > limit) {
         free(out);
         return -1;
     }
@@ -456,7 +456,7 @@ static void parse_task(void)
     s.old_top = s.top;
     strcpy(s.old_url, s.url);
     if (s.body_length >= 3U && s.body[0] == 0x1FU && s.body[1] == 0x8BU &&
-        gunzip() != 0) {
+        gunzip(PAGE_MAX) != 0) {
         body_free();
         show_note("The page did not load", "The compressed data has a fault.");
         return;
@@ -569,10 +569,14 @@ static void images_poll(void)
             http_service_status(&status);
             if (status.status != s.body_status) { s.body_status = status.status; s.body_length = 0U; }
             while ((n = http_service_read_owned(HTTP_OWNER_WWW, piece, sizeof(piece))) != 0U) {
-                (void)body_add(piece, n, IMAGE_MAX);
+                if (body_add(piece, n, IMAGE_MAX)) {
+                    onewww_page_image_failed(s.image);
+                    done = 1;
+                    break;
+                }
             }
             http_service_status(&status);
-            if (status.state == HTTP_S_DONE && status.buffered == 0U) {
+            if (!done && status.state == HTTP_S_DONE && status.buffered == 0U) {
                 unsigned char *rgba = NULL;
                 unsigned w = 0, h = 0;
                 if (status.status >= 200U && status.status < 300U && s.body_length != 0U &&
@@ -621,7 +625,7 @@ static void images_poll(void)
 
 static int body_add(const uint8_t *piece, size_t n, size_t limit)
 {
-    if (s.body_length + n > limit) return -1;
+    if (s.body_length > limit || n > limit - s.body_length) return -1;
     if (s.body_length + n > s.body_capacity) {
         size_t wanted = s.body_capacity ? s.body_capacity * 2U : 65536U;
         uint8_t *bigger;
@@ -651,13 +655,13 @@ static void sheets_poll(void)
             http_service_status(&status);
             if (status.status != s.body_status) { s.body_status = status.status; s.body_length = 0U; }
             while ((n = http_service_read_owned(HTTP_OWNER_WWW, piece, sizeof(piece))) != 0U) {
-                (void)body_add(piece, n, SHEET_MAX);
+                if (body_add(piece, n, SHEET_MAX)) { done = 1; break; }
             }
             http_service_status(&status);
-            if (status.state == HTTP_S_DONE && status.buffered == 0U) {
+            if (!done && status.state == HTTP_S_DONE && status.buffered == 0U) {
                 if (status.status >= 200U && status.status < 300U && url != NULL &&
                     !(s.body_length >= 3U && s.body[0] == 0x1FU && s.body[1] == 0x8BU &&
-                      gunzip() != 0) && s.body_length != 0U) {
+                      gunzip(SHEET_MAX) != 0) && s.body_length != 0U) {
                     cache_put(url, s.body, s.body_length);
                     onewww_page_sheet_text(s.sheet, (const char *)s.body, s.body_length);
                 }
@@ -711,17 +715,13 @@ static void load_poll(void)
         s.body_status = status.status; s.body_length = 0U;
     }
     while ((n = http_service_read_owned(HTTP_OWNER_WWW, piece, sizeof(piece))) != 0U) {
-        if (s.body_length + n > BODY_MAX) continue;    /* keep the first part */
-        if (s.body_length + n > s.body_capacity) {
-            size_t wanted = s.body_capacity ? s.body_capacity * 2U : 65536U;
-            uint8_t *bigger;
-            while (wanted < s.body_length + n) wanted *= 2U;
-            bigger = realloc(s.body, wanted);
-            if (bigger == NULL) continue;
-            s.body = bigger; s.body_capacity = wanted;
+        if (body_add(piece, n, BODY_MAX)) {
+            owner_drop();
+            body_free();
+            s.restore_top = 0U;
+            show_note("The page did not load", "The page is too large for memory.");
+            return;
         }
-        memcpy(s.body + s.body_length, piece, n);
-        s.body_length += n;
     }
     if ((uint32_t)(s.body_length >> 14) != s.progress) {
         s.progress = (uint32_t)(s.body_length >> 14); s.dirty = 1U;

@@ -24,7 +24,7 @@ typedef struct {
     uint8_t retain;
 } http_request_t;
 typedef struct {
-    uint8_t state, retained;
+    uint8_t state, retained, crossed_origin;
     uint16_t status;
     int result;
     uint32_t verify, body_bytes, buffered, max_step_us, max_slice_us, tls_heap_peak;

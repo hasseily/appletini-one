@@ -69,6 +69,8 @@ typedef struct {
     uint64_t wait_note_ms;
     char cwd[FTP_PATH_LEN];
     char rename_from[FTP_PATH_LEN];
+    uint8_t staged;
+    char stage[FTP_FAT_PATH_LEN], backup[FTP_FAT_PATH_LEN];
     sd_entry_t entry;
     char reserved_path[FTP_FAT_PATH_LEN];
     char control_rx[FTP_CONTROL_BUFFER_LEN];
@@ -418,6 +420,24 @@ static int ftp_store_flush(ftp_session_t *s)
             written == len) ? 0 : -1;
 }
 
+static int ftp_still_reserved(const ftp_session_t *s);
+
+/* Side files stay in the target directory. Leave ambiguous entries
+ * alone after a failed rename. FatFs can link both names to one chain. */
+static int ftp_publish(ftp_session_t *s)
+{
+    FILINFO info;
+    const char *target = s->reserved_path;
+    if (!ftp_still_reserved(s) || f_stat(s->backup, &info) != FR_NO_FILE) return -1;
+    if (s->entry.type && f_rename(target, s->backup) != FR_OK) return -1;
+    if (f_rename(s->stage, target) != FR_OK) {
+        if (s->entry.type && f_stat(target, &info) == FR_NO_FILE)
+            (void)f_rename(s->backup, target);
+        return -1;
+    }
+    return s->entry.type && f_unlink(s->backup) != FR_OK ? -1 : 0;
+}
+
 static int ftp_close_file_objects(ftp_session_t *s)
 {
     int failed = 0;
@@ -433,7 +453,7 @@ static int ftp_close_file_objects(ftp_session_t *s)
         if (f_close(&s->file) != FR_OK) {
             failed = 1;
         }
-        s->file_open = 0U;
+        else s->file_open = 0U;
     }
     if (s->dir_open != 0U) {
         if (f_closedir(&s->dir) != FR_OK) {
@@ -458,6 +478,7 @@ static uint8_t ftp_reset_transfer_state(ftp_session_t *s)
     s->send_pos = 0U;
     s->passive_wait = 0U;
     s->transfer = FTP_TRANSFER_NONE;
+    s->staged = s->file_open = 0;
     s->write_changed = 0U;
     s->reserved_path[0] = '\0';
     return changed;
@@ -470,11 +491,22 @@ static void ftp_note_transfer_write(uint8_t changed)
     }
 }
 
+static int ftp_end_files(ftp_session_t *s, int success)
+{
+    if (ftp_close_file_objects(s)) success = 0;
+    if (s->staged) {
+        if (success) return ftp_publish(s);
+        if (s->file_open || f_unlink(s->stage) != FR_OK)
+            (void)ftp_reply(s, "451 Upload cleanup failed. Check .ATPART.\r\n");
+    }
+    return success ? 0 : -1;
+}
+
 static void ftp_abort_transfer(ftp_session_t *s)
 {
     uint8_t changed;
 
-    (void)ftp_close_file_objects(s);
+    (void)ftp_end_files(s, 0);
     if (s->data_socket != FTP_NO_SOCKET) {
         socket_close(s->data_socket);
     }
@@ -486,7 +518,7 @@ static void ftp_finish_transfer(ftp_session_t *s, uint8_t success)
 {
     uint8_t changed;
 
-    if (ftp_close_file_objects(s) != 0) {
+    if (ftp_end_files(s, success) != 0) {
         success = 0U;
     }
     socket_release(s->data_socket);
@@ -600,6 +632,27 @@ static int ftp_path_matches(const char *a, const char *b, int ancestors)
     return !*b || (ancestors && *b == '/');
 }
 
+/* On a short-name match FatFs can return the alias in both fields.
+ * Look up that entry in its parent before checking reserved names. */
+static int ftp_expand_alias(char *path, size_t at, FILINFO *info)
+{
+    if (!strchr(info->fname, '~') || strcmp(info->fname, info->altname)) return 0;
+    DIR dir;
+    path[at] = 0;
+    if (f_opendir(&dir, at == 2 ? "0:/" : path) != FR_OK) return -1;
+    int found = 0;
+    const char *alias = path + at + 1;
+    while (f_readdir(&dir, info) == FR_OK && info->fname[0]) {
+        if ((info->altname[0] && ftp_path_matches(alias, info->altname, 0)) ||
+            ftp_path_matches(alias, info->fname, 0)) {
+            found = 1;
+            break;
+        }
+    }
+    path[at] = '/';
+    return f_closedir(&dir) == FR_OK && found ? 0 : -1;
+}
+
 /* Resolve each parent, including short directory aliases. Only the last
  * component may be new. Keep the full FatFs name for replacement. */
 static int ftp_resolve(const char *input, char *path, sd_entry_t *key)
@@ -619,6 +672,7 @@ static int ftp_resolve(const char *input, char *path, sd_entry_t *key)
         FRESULT fr = f_stat(path, &info);
         if (!end && fr == FR_NO_FILE) return 0;
         if (fr != FR_OK || !info.fname[0] || !strcmp(info.fname, "?")) return -1;
+        if (ftp_expand_alias(path, at - 1, &info)) return -1;
         n = strlen(info.fname);
         if (at + n >= FTP_FAT_PATH_LEN) return -1;
         memcpy(path + at, info.fname, n + 1);
@@ -631,10 +685,33 @@ static int ftp_resolve(const char *input, char *path, sd_entry_t *key)
     return -1;
 }
 
+static int ftp_side_paths(const char *path, char *stage, char *backup)
+{
+    size_t n = strlen(path);
+    if (n + sizeof(".ATPART") > FTP_FAT_PATH_LEN) return -1;
+    memcpy(stage, path, n);
+    memcpy(stage + n, ".ATPART", sizeof(".ATPART"));
+    memcpy(backup, path, n);
+    memcpy(backup + n, ".ATBAK", sizeof(".ATBAK"));
+    return 0;
+}
+
+static int ftp_reserved_name(const char *path, int check_leftovers)
+{
+    char stage[FTP_FAT_PATH_LEN], backup[FTP_FAT_PATH_LEN];
+    FILINFO info;
+    const char *suffix = strrchr(path, '.');
+    if (suffix && (ftp_path_matches(".ATPART", suffix, 0) ||
+                   ftp_path_matches(".ATBAK", suffix, 0))) return 1;
+    if (!check_leftovers || ftp_side_paths(path, stage, backup)) return 0;
+    return f_stat(stage, &info) != FR_NO_FILE || f_stat(backup, &info) != FR_NO_FILE;
+}
+
 static int ftp_available(const char *input, const ftp_session_t *owner, int ancestors,
                          char *path, sd_entry_t *key)
 {
     if (ftp_resolve(input, path, key) || http_seed_path_private(path + 2) ||
+        (path[3] && ftp_reserved_name(path, !owner)) ||
         ftp_path_matches("0:/D2D1.RDO", path, 0) || ftp_path_matches("0:/D2D2.RDO", path, 0))
         return 0;
     for (unsigned i = 0; i < FTP_SESSION_COUNT; ++i) {
@@ -676,28 +753,28 @@ static uint8_t data_socket_available(const ftp_session_t *s)
 
 static int ftp_open_store_file(ftp_session_t *s)
 {
-    BYTE mode = FA_CREATE_ALWAYS | FA_WRITE;
-
-    if (s->file_open != 0U) {
-        return 0;
+    FILINFO info;
+    const char *path = s->reserved_path;
+    if (s->file_open) return 0;
+    if (!ftp_still_reserved(s)) return -1;
+    BYTE mode = FA_WRITE;
+    if (s->stor_append) {
+        mode |= FA_OPEN_APPEND;
+    } else if (s->stor_offset) {
+        if (f_stat(path, &info) != FR_OK || s->stor_offset > info.fsize) return -1;
+    } else {
+        if (ftp_side_paths(path, s->stage, s->backup) ||
+            f_stat(s->backup, &info) != FR_NO_FILE) return -1;
+        path = s->stage;
+        mode |= FA_CREATE_NEW;
     }
-    if (s->stor_append != 0U) {
-        mode = FA_OPEN_APPEND | FA_WRITE;
-    } else if (s->stor_offset != 0U) {
-        mode = FA_OPEN_ALWAYS | FA_WRITE;
-    }
-    if (!ftp_still_reserved(s) ||
-        f_open(&s->file, s->reserved_path, mode) != FR_OK) {
-        return -1;
-    }
-    s->file_open = 1U;
-    s->write_changed = 1U;
-    s->entry = sd_entry(&s->file);
-    if (s->stor_append == 0U && s->stor_offset != 0U &&
+    if (f_open(&s->file, path, mode) != FR_OK) return -1;
+    s->file_open = s->write_changed = 1;
+    s->staged = path == s->stage;
+    if (!s->staged) s->entry = sd_entry(&s->file);
+    if (s->stor_offset && !s->stor_append &&
         (f_lseek(&s->file, s->stor_offset) != FR_OK ||
-         f_truncate(&s->file) != FR_OK)) {
-        return -1;
-    }
+         f_tell(&s->file) != s->stor_offset || f_truncate(&s->file) != FR_OK)) return -1;
     return 0;
 }
 
@@ -1330,6 +1407,10 @@ static uint8_t ftp_data_connect_poll(ftp_session_t *s, uint8_t status)
             return 0U;
         }
     } else if (s->data_listening != 0U) {
+        if (status == W5100_SR_CLOSED && s->transfer == FTP_TRANSFER_STOR) {
+            ftp_finish_transfer(s, 0U);
+            return 0U;
+        }
         if (status != W5100_SR_ESTABLISHED &&
             status != W5100_SR_CLOSE_WAIT) {
             return 0U;

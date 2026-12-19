@@ -103,6 +103,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C5-9, A3 | Rechecked the RX count after FIN. The HTTP host fixture received the late 128 bytes, then EOF, and rejected CLOSED. Network, core, mobile and setup suites passed. Left TLS EOF policy intact. |
 | C5-4, A1 | Sampled FTP status before the RX count and bounded unstable counter retries by socket and direction. Raw DHCP now retries changing counts. Real FatFs with modeled W5100S accepted the final 128 bytes after a transient count and aborted persistent instability. FTP, layout and Uthernet II simulation passed. |
 | C5-8, C3-10 (file identity) | Compared FAT window offsets or exFAT directory offsets with the volume. FTP reserves file and parent names through close. The FatFs test matched a long name and short alias across two mounts, blocked alias and parent changes and allowed an unrelated file. Local mount checks follow. |
+| A2, C5-8 | Ordinary STOR now stages in .ATPART, backs up to .ATBAK and returns 226 only after close and replacement. Ambiguous rename failures leave side files for manual recovery. Real FatFs confirmed the original survived CLOSED, timeout, failed publication and REST past EOF. The test also caught a short-name lookup that required reading the parent directory. FTP and ARM checks passed. |
 
 ## Recovery rules
 

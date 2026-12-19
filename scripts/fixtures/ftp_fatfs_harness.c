@@ -2,7 +2,15 @@
 #include "fatfs_ram_disk.h"
 #define SCREENSHOT_SERVICE_H
 void screenshot_service_note_local_sd_write_complete(void);
+static int fail_publish;
+static FRESULT test_rename(const char *from, const char *to)
+{
+    if (fail_publish && strstr(from, ".ATPART")) return FR_DISK_ERR;
+    return f_rename(from, to);
+}
+#define f_rename test_rename
 #include "../../ps_sources/frontend/ftp_sd_service.c"
+#undef f_rename
 
 static uint8_t state;
 static unsigned changing;
@@ -82,6 +90,10 @@ static void test_reservation(void)
     assert(!ftp_prepare_transfer(s, FTP_TRANSFER_STOR, name + 2, 0, 0));
     assert(!ftp_can_mutate(alias) && !ftp_can_mutate("0:/Long Directory"));
     assert(ftp_can_mutate("0:/Long Directory/other.bin"));
+    assert(!f_stat("0:/Long Directory", &info) && *info.altname);
+    char parent[32];
+    snprintf(parent, sizeof(parent), "0:/%s", info.altname);
+    assert(!ftp_can_mutate(parent));
     ftp_abort_transfer(s);
     assert(ftp_can_mutate(alias) && ftp_can_mutate("0:/Long Directory"));
 }
@@ -108,6 +120,31 @@ int main(void)
     changing = 100;
     for (int i = 0; i < 100; ++i) ftp_data_poll(s);
     assert(!strncmp(s->control_out, "426", 3));
-    puts("FTP FatFs final packet and counter timeout passed");
+    check_upload();
+    changing = 0;
+    s = start();
+    ftp_data_poll(s);
+    state = W5100_SR_CLOSED;
+    ftp_data_poll(s);
+    assert(!strncmp(s->control_out, "426", 3));
+    check_upload();
+    s = start();
+    FILINFO info;
+    assert(!f_stat(s->stage, &info) && *info.altname);
+    char alias[64];
+    snprintf(alias, sizeof(alias), "0:/%s", info.altname);
+    assert(!ftp_can_mutate(alias));
+    fail_publish = 1;
+    state = W5100_SR_CLOSE_WAIT;
+    ftp_data_poll(s);
+    assert(!strncmp(s->control_out, "426", 3));
+    check_upload();
+    assert(!ftp_can_mutate("0:/test.bin"));
+    assert(!f_unlink(s->stage));
+    state = W5100_SR_ESTABLISHED;
+    s->data_socket = s->data_connected = 1;
+    assert(ftp_prepare_transfer(s, FTP_TRANSFER_STOR, "/test.bin", 129, 0));
+    check_upload();
+    puts("FTP FatFs final packet, abort, timeout and replacement passed");
     return 0;
 }

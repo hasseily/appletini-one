@@ -64,7 +64,10 @@ module video_mode_control #(
 
     assign busy = state != IDLE && state != FAILED;
     assign reader_pause = state != IDLE && state != START_VIDEO && state != WAIT_FRAME;
-    assign video_hold = reader_pause;
+    // Drive the asynchronous pixel reset from one flop. Keep geometry
+    // stable for the commit clock before starting pixel-domain release.
+    always_ff @(posedge clk)
+        video_hold <= !resetn || reader_pause;
     assign clock_bready = 1'b1;
     assign clock_resetn = resetn && state != RECOVER_RESET;
 
@@ -108,7 +111,7 @@ module video_mode_control #(
                         state <= state == FAILED ? RECOVER_DRAIN : QUIESCE;
                     end
                 end
-                QUIESCE: if (reader_quiescent && clock_locked) begin
+                QUIESCE: if (video_hold && reader_quiescent && clock_locked) begin
                     write_index <= 0;
                     state <= WRITE_SEND;
                 end
@@ -157,7 +160,7 @@ module video_mode_control #(
                     else if (&settle_count) state <= WAIT_FRAME;
                 end
                 WAIT_FRAME: if (frame_latched) state <= IDLE;
-                RECOVER_DRAIN: if (reader_quiescent) begin
+                RECOVER_DRAIN: if (video_hold && reader_quiescent) begin
                     settle_count <= 0;
                     state <= RECOVER_RESET;
                 end

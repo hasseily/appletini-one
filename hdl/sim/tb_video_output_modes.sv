@@ -158,6 +158,8 @@ module tb_video_mode_control;
     real expected_clock[VIDEO_MODE_COUNT] = '{65.0, 67.5, 108.0, 119.0, 148.5, 85.5};
     real running_clock;
     always @(negedge clock_resetn) reset_events++;
+    always @(negedge clk) if (resetn && busy && (!locked || commit) && !hold_video)
+        $fatal(1, "pixel reset released before stable clock and geometry");
     always @(negedge clk) if (commit) begin
         running_clock = 150.0 * (real'(running_feedback[15:8]) +
             real'(running_feedback[25:16]) / 1000.0) /

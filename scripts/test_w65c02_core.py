@@ -302,6 +302,8 @@ def run_suite(packed: Path) -> str:
 def git_revision(vector_dir: Path) -> str:
     current = vector_dir.resolve()
     for candidate in (current, *current.parents):
+        if candidate == ROOT:
+            break  # An unpacked corpus inside this checkout has no upstream revision.
         if (candidate / ".git").exists():
             completed = subprocess.run(
                 ["git", "-C", str(candidate), "rev-parse", "HEAD"],

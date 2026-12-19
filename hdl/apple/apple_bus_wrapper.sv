@@ -461,10 +461,23 @@ module apple_bus_wrapper #(
     // Qualify the address request on its capture edge. The isolate gate
     // holds the pads off through acceptance; reset and grant loss stay live.
     wire b1_drive_without_grant = b1_addr_rw_en_q && !(res_clean && b1_dma_owned);
+
+    // Cards retire their reply on data_en, before a stretched PHI0
+    // ends. Keep the last selected read in the existing pad registers.
+    // Raw PHI0, isolation and ownership still gate the output below.
+    logic hold_reply_q;
+    always_ff @(posedge clk) begin
+        if (!rstn || !phi0_filt || !ab_read_r.res)
+            hold_reply_q <= 1'b0;
+        else if (data_phase_snap_bus)
+            hold_reply_q <= !host_is_iiplus && ab_read_r.cycle_valid &&
+                            ab_read_r.rw && physical_slave_select_ok &&
+                            ab_write.wr_data_en && !physical_bus_master_now;
+    end
     always_ff @(posedge clk) begin
         /* The cleared enable masks this byte during reset, so the data flops
          * need no reset input or extra control set. */
-        physical_data_q <= ab_write.wr_data;
+        if (!hold_reply_q) physical_data_q <= ab_write.wr_data;
         if (!rstn) begin
             physical_data_en_q    <= 1'b0;
             physical_addr_rw_en_q <= 1'b0;
@@ -472,7 +485,7 @@ module apple_bus_wrapper #(
             physical_rw_q         <= 1'b1;
             physical_ownership_dependent_q <= 1'b0;
             physical_select_allowed_q <= 1'b0;
-        end else begin
+        end else if (!hold_reply_q) begin
             physical_data_en_q    <= ab_write.wr_data_en;
             physical_addr_rw_en_q <= ab_write.wr_addr_rw_en;
             b1_addr_rw_en_q       <= EXTERNAL_BOARD_PADS && board_is_b1 && ab_write.wr_addr_rw_en;

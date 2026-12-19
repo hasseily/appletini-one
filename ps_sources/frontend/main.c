@@ -1692,6 +1692,7 @@ static int control_set_usb0_sd_remote_mount(void *ctx, uint8_t enable)
     (void)ctx;
     const int discard = enable == CONFIG_USB_SD_DISCARD;
     if (discard) enable = 0;
+    if (g_config_menu_state) g_config_menu_state->usb_handover_waiting = enable;
     if (enable) http_service_storage_busy(1U);
     /* Finish local ownership before handing the filesystem to the host. */
     if (screenshot_service_busy() != 0U) {
@@ -1734,6 +1735,7 @@ static int control_set_usb0_sd_remote_mount(void *ctx, uint8_t enable)
         }
         g_usb0_sd_handover_pending = 0U;
         usb_storage_service_connect();
+        if (g_config_menu_state) g_config_menu_state->usb_handover_waiting = 0;
     } else {
         g_usb0_sd_handover_pending = 0U;
         if (discard) {
@@ -4857,6 +4859,9 @@ int main(void)
         menu_platform.reset_smartport_media = menu_platform_reset_smartport_media;
         menu_platform.set_disk2_image_path = menu_platform_set_disk2_image;
         menu_platform.reset_disk2_media = control_disk2_reset_media;
+        menu_platform.disk2_fault = disk2_service_fault;
+        menu_platform.disk2_recover = disk2_service_recover;
+        menu_platform.disk2_path = disk2_service_get_image_path;
         menu_platform.get_disk2_image_read_only = menu_platform_get_disk2_image_read_only;
         menu_platform.set_bezel_path = menu_platform_set_bezel_path;
         menu_platform.read_rtc = menu_platform_read_rtc;

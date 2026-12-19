@@ -508,6 +508,14 @@ void config_menu_draw_disk2(uint16_t *fb,
                       HGR_WHITE);
     }
 
+    if (menu->platform.disk2_fault) {
+        for (uint8_t d = 0; d < 2; ++d) {
+            if (menu->platform.disk2_fault(d)) {
+                snprintf(line, sizeof(line), "Disk %u   Write failed. Select drive for recovery.", d + 1U);
+                hgr_draw_item(fb, x, y + row_h * (5 + d), w, 0U, line, HGR_WHITE);
+            }
+        }
+    }
     hgr_draw_disk2_sound_volume_item(fb,
                                      x,
                                      y + (row_h * 4),

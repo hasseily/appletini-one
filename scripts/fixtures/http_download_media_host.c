@@ -9,7 +9,7 @@
 #define CARD_CTRL_SLOT_ETHERNET 3U
 #define CARD_CTRL_SLOT_DISK2 6U
 #define SMARTPORT_SERVICE_ALL_DEVICES 255U
-typedef struct { uint8_t sd_share_verified; } config_menu_t;
+typedef struct { uint8_t sd_share_verified, usb_handover_waiting; } config_menu_t;
 static config_menu_t menu, *g_config_menu_state = &menu;
 static void control_restore_shared_sd(void);
 static int same_card = 1;

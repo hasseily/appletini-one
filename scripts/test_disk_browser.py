@@ -172,8 +172,6 @@ def main() -> int:
         static void config_menu_browser_preview_clear(void) { }
         static void config_menu_browser_preview_prepare(config_menu_t *menu)
         { (void)menu; ++previewed; }
-        static void config_menu_refresh_smartport_media_after_menu_sd(config_menu_t *menu)
-        { (void)menu; }
         static void config_menu_set_sd_error(config_menu_t *menu, const char *text, FRESULT fr)
         { (void)menu; (void)text; (void)fr; ++errors; }
         static uint8_t config_menu_browser_apply_file(config_menu_t *menu, const char *path)

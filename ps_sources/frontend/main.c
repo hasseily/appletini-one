@@ -255,7 +255,6 @@ static uint8_t g_usb1_background_compositor_ready = 0U;
 static uint8_t g_shared_sd_active = 0U;
 static uint32_t g_shared_sd_saved_slot_mask = 0U;
 static uint8_t g_usb0_sd_handover_pending = 0U;
-static uint8_t g_screenshot_media_refresh_pending = 0U;
 
 static void ui_invalidate_static_backgrounds(void);
 
@@ -2983,39 +2982,6 @@ static void usb1_boot_settle_poll(config_menu_t *menu)
     uart_puts(UART0_BASE, msg);
 }
 
-static void ui_screenshot_sd_write_complete(void *ctx)
-{
-    (void)ctx;
-    g_screenshot_media_refresh_pending = 1U;
-}
-
-static void ui_poll_screenshot_media_refresh(const config_menu_t *menu)
-{
-    int rc;
-    char line[96];
-
-    /* Reopening SmartPort remounts FatFs and invalidates an open download.
-     * A completed screenshot can wait until all local writes have closed. */
-    if (g_screenshot_media_refresh_pending == 0U || http_download_active() ||
-#ifdef APPLETINI_HTTP_SERVICE
-        online_update_active() ||
-#endif
-        config_menu_usb0_sd_remote_active(menu) != 0U ||
-        config_menu_ethernet_ftp_sd_remote_active(menu) != 0U ||
-        usb_sdd_service_active()) {
-        return;
-    }
-    g_screenshot_media_refresh_pending = 0U;
-    rc = smartport_service_reset_media(SMARTPORT_SERVICE_ALL_DEVICES);
-    if (rc != 0) {
-        (void)snprintf(line,
-                       sizeof(line),
-                       "screenshot: SmartPort media refresh failed rc=%d\r\n",
-                       rc);
-        uart_puts(UART0_BASE, line);
-    }
-}
-
 /* Config binding precedes USB storage initialization, so both the first
  * ready state and a later absent->present transition must run the settings
  * retry (0:/appletini_cfg.txt + runtime apply, which
@@ -4762,7 +4728,6 @@ int main(void)
     onee_service_init();
     onee_service_bind_log(onee_platform_log, NULL);
     screenshot_service_init();
-    screenshot_service_set_sd_write_hook(ui_screenshot_sd_write_complete, NULL);
     printer_service_init();
 
     {
@@ -5463,7 +5428,6 @@ int main(void)
         ui_poll_sd_media_arrival(&config_menu);
         usb0_priority_checkpoint();
         screenshot_service_poll();
-        ui_poll_screenshot_media_refresh(&config_menu);
         {
             screenshot_service_result_t screenshot_result;
             if (screenshot_service_take_result(&screenshot_result) != 0U) {

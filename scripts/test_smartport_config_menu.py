@@ -346,15 +346,12 @@ def test_smartport_selection_loads_before_save_and_rolls_back() -> None:
                                   save_pos)
     require(reload_pos >= 0 and save_pos > reload_pos,
             "SmartPort selection must open the candidate before saving it")
-    require(final_reload_pos > save_pos,
-            "SmartPort selection must reopen the exact unit after save-side media refresh")
+    require(final_reload_pos == -1, "saving settings must leave the selected file open")
     require("if (rc != 0) {" in block and
             "menu->smartport_slots[device - 1U] = old_enabled;" in block and
             "const char *restore_path = (old_enabled != 0U) ? old_path : \"\";" in block and
             "return 0U;" in block,
             "failed SmartPort selection must restore the old menu and backend path")
-    require("SMARTPORT SP%u FINAL LOAD FAILED RC=%d" in block,
-            "a failed final reopen must remain visible instead of being hidden by RAM32")
     select_start = source.find("static void config_menu_browser_select")
     select_end = source.find("static void config_menu_browser_parent", select_start)
     require(select_start >= 0 and select_end > select_start and

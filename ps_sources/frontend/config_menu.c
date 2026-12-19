@@ -10,7 +10,7 @@
 #include <string.h>
 
 #include "diskio.h"
-#include "ff.h"
+#include "sd_volume.h"
 
 #include "apple_fb_handoff.h"
 #include "glyph_api.h"
@@ -137,7 +137,6 @@ static const char *const k_browser_lastdir_keys[CONFIG_BROWSER_CAT_COUNT] = {
 #define CONFIG_USB_KEY_SOURCE(usage) \
     ((usb_hid_menu_source_t)(USB_HID_MENU_SOURCE_KEY_BASE | (usage)))
 
-#define CONFIG_SMARTPORT_ALL_DEVICES 0xFFU
 #define CONFIG_DISK2_STANDARD_TRACK_BYTES 4096U
 #define CONFIG_DISK2_STANDARD_TRACKS 35U
 #define CONFIG_DISK2_MAX_TRACKS 40U
@@ -248,8 +247,6 @@ typedef struct {
      (((CONFIG_BROWSER_PROFILE_PREVIEW_W - (2 * CONFIG_BROWSER_PROFILE_PREVIEW_PAD_X)) * \
        PROFILE_MANAGER_THUMB_H + PROFILE_MANAGER_THUMB_W - 1U) / PROFILE_MANAGER_THUMB_W))
 
-static FATFS g_config_fs;
-static config_menu_t *g_deferred_smartport_refresh;
 static config_browser_entry_t g_browser_entries[CONFIG_BROWSER_MAX_ENTRIES];
 static config_browser_preview_cache_t g_browser_preview_cache;
 
@@ -1396,25 +1393,7 @@ static void config_menu_parent_path(const char *path, char *out, size_t out_len)
 
 FRESULT config_menu_mount_sd(void)
 {
-    FRESULT fr;
-
-    /* Registering a different FATFS invalidates the download's live FIL. */
-    if (http_download_active()
-#ifdef APPLETINI_HTTP_SERVICE
-        || online_update_active()
-#endif
-        ) {
-        return FR_LOCKED;
-    }
-    fr = f_mount(&g_config_fs, "0:/", 1U);
-
-    if (fr == FR_OK) {
-        return fr;
-    }
-
-    (void)disk_initialize(0);
-    (void)f_mount((FATFS *)0, "0:/", 0U);
-    return f_mount(&g_config_fs, "0:/", 1U);
+    return sd_volume_mount();
 }
 
 static FRESULT config_menu_open_path(FIL *file, const char *path, BYTE mode)
@@ -1425,6 +1404,7 @@ static FRESULT config_menu_open_path(FIL *file, const char *path, BYTE mode)
         return FR_INVALID_OBJECT;
     }
 
+    if (!sd_volume_local()) return FR_LOCKED;
     fr = f_open(file, path, mode);
     if (fr != FR_NOT_ENABLED) {
         return fr;
@@ -3158,35 +3138,6 @@ static void config_menu_apply_smartport_paths(config_menu_t *menu)
     }
 }
 
-void config_menu_refresh_smartport_media_after_menu_sd(config_menu_t *menu)
-{
-    if (menu == NULL ||
-        menu->platform.reset_smartport_media == NULL) {
-        return;
-    }
-    if (menu->active == 0U && g_deferred_smartport_refresh != menu) {
-        return;
-    }
-    if (http_download_active()
-#ifdef APPLETINI_HTTP_SERVICE
-        || online_update_active()
-#endif
-        ) {
-        g_deferred_smartport_refresh = menu;
-        return;
-    }
-    g_deferred_smartport_refresh = NULL;
-
-    /*
-     * FatFs has one mounted object per volume. The config browser/save paths
-     * mount their own FATFS, which invalidates SmartPort's long-lived FIL.
-     * Refresh immediately while the Apple is still in the boot menu; the ROM
-     * handoff path does not wait for the PS close event before jumping to Cn00.
-     */
-    (void)menu->platform.reset_smartport_media(menu->platform.ctx,
-                                               CONFIG_SMARTPORT_ALL_DEVICES);
-}
-
 static void config_menu_apply_disk2_paths(config_menu_t *menu)
 {
     if (menu == NULL || menu->platform.set_disk2_image_path == NULL) {
@@ -3348,9 +3299,6 @@ void config_menu_poll_ethernet(config_menu_t *menu)
 
     if (menu == NULL || http_download_active()) {
         return;
-    }
-    if (g_deferred_smartport_refresh == menu) {
-        config_menu_refresh_smartport_media_after_menu_sd(menu);
     }
     /* Keep a completed DHCP result pending until its settings can be saved. */
     if (menu->ethernet_dhcp_pending == 0U) {
@@ -4440,7 +4388,6 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
     if (success_status != NULL) {
         config_menu_set_status(menu, 0U, success_status);
     }
-    config_menu_refresh_smartport_media_after_menu_sd(menu);
     return 1U;
 }
 
@@ -7615,7 +7562,6 @@ void config_menu_browser_reload_after_fileop(config_menu_t *menu)
     if (config_menu_browser_refresh(menu) == FR_OK) {
         config_menu_browser_preview_prepare(menu);
     }
-    config_menu_refresh_smartport_media_after_menu_sd(menu);
 }
 
 /* Name and path of the currently selected FILE row, for the printout
@@ -7678,7 +7624,6 @@ static void config_menu_browser_preview_prepare(config_menu_t *menu)
                                           sizeof(err)) == 0) {
         g_browser_preview_cache.valid = 1U;
     }
-    config_menu_refresh_smartport_media_after_menu_sd(menu);
 }
 
 static void config_menu_browser_close(config_menu_t *menu)
@@ -7782,7 +7727,6 @@ static void config_menu_browser_set_dir(config_menu_t *menu, const char *dir)
     } else {
         config_menu_browser_select_first_image(menu);
     }
-    config_menu_refresh_smartport_media_after_menu_sd(menu);
     config_menu_browser_preview_prepare(menu);
 }
 
@@ -7844,7 +7788,6 @@ static void config_menu_open_browser(config_menu_t *menu, uint8_t target)
     }
 
     fr = config_menu_browser_refresh(menu);
-    config_menu_refresh_smartport_media_after_menu_sd(menu);
     if (fr != FR_OK) {
         config_menu_browser_close(menu);
         config_menu_set_sd_error(menu, "FILE BROWSER OPEN FAILED", fr);
@@ -7916,35 +7859,6 @@ static uint8_t config_menu_browser_apply_file(config_menu_t *menu, const char *p
             return 0U;
         }
         config_menu_save_settings(menu);
-        /* Saving the config uses FatFs and refreshes every SmartPort unit.
-         * RAM32 or another mounted unit used to hide a failed SP1 reopen.
-         * Reopen this exact unit last; do not leave the browser unless the
-         * selected file is the live backend after all save-side SD work. */
-        rc = config_menu_reload_smartport_device(menu, device);
-        if (rc != 0) {
-            config_menu_copy_text(menu->smartport_disk_paths[device - 1U],
-                                  sizeof(menu->smartport_disk_paths[device - 1U]),
-                                  old_path);
-            menu->smartport_slots[device - 1U] = old_enabled;
-            if (menu->platform.set_smartport_image_path != NULL) {
-                const char *restore_path = (old_enabled != 0U) ? old_path : "";
-                int restore_rc = menu->platform.set_smartport_image_path(
-                    menu->platform.ctx, device, restore_path);
-                if (restore_rc == 0 &&
-                    menu->platform.reset_smartport_media != NULL) {
-                    (void)menu->platform.reset_smartport_media(menu->platform.ctx,
-                                                               device);
-                }
-            }
-            config_menu_save_settings(menu);
-            (void)snprintf(text,
-                           sizeof(text),
-                           "SMARTPORT SP%u FINAL LOAD FAILED RC=%d",
-                           (unsigned)device,
-                           rc);
-            config_menu_set_status(menu, 1U, text);
-            return 0U;
-        }
         return 1U;
     } else if (config_menu_browser_is_disk2_target(menu->browser_target) != 0U) {
         char text[CONFIG_MENU_STATUS_LEN];
@@ -7971,14 +7885,12 @@ static uint8_t config_menu_browser_apply_file(config_menu_t *menu, const char *p
         config_menu_save_settings(menu);
         config_menu_apply_bezel(menu);
         config_menu_save_active_profile_if_selected(menu);
-        config_menu_refresh_smartport_media_after_menu_sd(menu);
     } else if (menu->browser_target == CONFIG_BROWSER_TARGET_VIDEO_ROM) {
         config_menu_copy_text(menu->video_rom_path,
                               sizeof(menu->video_rom_path),
                               path);
         config_menu_save_settings(menu);
         config_menu_apply_video_rom(menu);
-        config_menu_refresh_smartport_media_after_menu_sd(menu);
     } else if (menu->browser_target == CONFIG_BROWSER_TARGET_PROFILE_IMAGE) {
         config_menu_profiles_set_image_from_png(menu, path);
     } else if (menu->browser_target == CONFIG_BROWSER_TARGET_PRINTOUT) {
@@ -8009,12 +7921,10 @@ static void config_menu_browser_apply_empty(config_menu_t *menu)
         config_menu_save_settings(menu);
         config_menu_apply_bezel(menu);
         config_menu_save_active_profile_if_selected(menu);
-        config_menu_refresh_smartport_media_after_menu_sd(menu);
     } else if (menu->browser_target == CONFIG_BROWSER_TARGET_VIDEO_ROM) {
         menu->video_rom_path[0] = '\0';
         config_menu_save_settings(menu);
         config_menu_apply_video_rom(menu);   /* -> baked Enhanced US */
-        config_menu_refresh_smartport_media_after_menu_sd(menu);
     } else if (menu->browser_target == CONFIG_BROWSER_TARGET_PROFILE_IMAGE) {
         config_menu_set_status(menu, 0U, "PROFILE IMAGE CANCELLED");
     }
@@ -8912,7 +8822,6 @@ void config_menu_set_active(config_menu_t *menu, uint8_t active)
          * retries after a bounded delay when the menu remains closed. */
         menu->onee_persist_retry_polls = 0U;
         config_menu_retry_settings_if_needed(menu);
-        config_menu_refresh_smartport_media_after_menu_sd(menu);
         /* Load the live hardware time so the Clock tab shows the RTC, not
          * the session default or a stale copy from the last open. */
         config_menu_try_read_rtc(menu, 0U);

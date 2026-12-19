@@ -30,8 +30,7 @@ def main():
     source = (frontend / "main.c").read_text()
     callbacks = ("control_suspend_shared_sd", "control_restore_shared_sd",
                  "control_set_usb0_sd_remote_mount", "control_poll_usb0_sd_handover",
-                 "control_set_ethernet_ftp_sd_remote", "ui_screenshot_sd_write_complete",
-                 "ui_poll_screenshot_media_refresh")
+                 "control_set_ethernet_ftp_sd_remote")
     functions = []
     for service in ("disk2_service", "smartport_service"):
         media = (frontend / (service + ".c")).read_text()

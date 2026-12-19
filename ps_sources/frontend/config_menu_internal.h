@@ -175,7 +175,6 @@ uint8_t config_menu_load_profile_settings(config_menu_t *menu,
                                           const char *profile_dir);
 uint8_t config_menu_save_profile_settings(config_menu_t *menu,
                                           const char *profile_dir);
-void config_menu_refresh_smartport_media_after_menu_sd(config_menu_t *menu);
 uint8_t config_menu_pan_clamp(uint32_t pan);
 const char *config_menu_basename(const char *path);
 const char *config_menu_boot_timeout_text(uint8_t mode);

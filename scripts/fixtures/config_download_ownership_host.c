@@ -7,7 +7,7 @@
 typedef int FRESULT;
 typedef unsigned char BYTE;
 typedef struct { int unused; } FATFS;
-typedef struct { int unused; } FIL;
+typedef struct { int unused; } FIL, FILINFO;
 typedef struct { uint8_t ip[4]; } uthernet2_network_config_t;
 enum { FR_OK, FR_DISK_ERR, FR_NO_FILE, FR_DENIED, FR_NOT_ENABLED,
        FR_LOCKED, FR_INVALID_OBJECT, FR_WRITE_PROTECTED, FR_NOT_READY };
@@ -16,6 +16,7 @@ enum { FR_OK, FR_DISK_ERR, FR_NO_FILE, FR_DENIED, FR_NOT_ENABLED,
 #define CONFIG_MENU_ETHERNET_ADDRESS_DHCP 1U
 #define CONFIG_MENU_ONEE_MODE_LOCKED 2U
 #define CONFIG_TAB_BOOT_SETTINGS 1U
+#define CONFIG_COMPUTER_NONE 0U
 #define CONFIG_TAB_ABOUT 2U
 #define CONFIG_MENU_BOOT_ONEE_STANDARD_ITEM 5U
 #define CONFIG_MENU_BOOT_ONEE_ITEM 2U
@@ -42,22 +43,22 @@ typedef struct {
     uint8_t tab, item_focus, ethernet_ftp_sd_remote_active, onee_persist_write_failed;
     uint8_t golden_boot_update_confirm, golden_boot_confirm_update;
     uint8_t online_update_confirm, online_update_confirm_update, about_credits_active;
+    uint8_t keyboard_page_active, computer_confirm;
     uint8_t joystick_page_active, usb_owned, usb_binding_capture;
     uint8_t profile_carousel_active, profile_name_editor_active;
     uint8_t printout_action_active, printout_editor_active, printout_delete_confirm_active;
     uthernet2_network_config_t ethernet_config;
 } config_menu_t;
-static FATFS g_config_fs;
-static config_menu_t *g_deferred_smartport_refresh;
 static unsigned mounts, initializes, opens, resets, dhcp_polls, saves, acks, probes, closes;
-static int busy, mounted, pending, save_ok, dhcp_result;
+static int busy, registered, pending, save_ok, dhcp_result;
 static FRESULT open_result;
 static int http_download_active(void) { return busy; }
 static FRESULT f_mount(FATFS *fs, const char *path, unsigned immediate)
-{ (void)path; (void)immediate; assert(!busy); ++mounts; mounted = fs != NULL; return FR_OK; }
-static int disk_initialize(int drive) { (void)drive; ++initializes; return 0; }
+{ (void)path; (void)immediate; assert(!busy); ++mounts; registered = fs != NULL; return FR_OK; }
+static FRESULT f_stat(const char *path, FILINFO *info)
+{ (void)path; (void)info; return registered ? FR_NO_FILE : FR_NOT_ENABLED; }
 static FRESULT f_open(FIL *file, const char *path, BYTE mode)
-{ (void)file; (void)path; (void)mode; ++opens; return mounted ? open_result : FR_NOT_ENABLED; }
+{ (void)file; (void)path; (void)mode; ++opens; return registered ? open_result : FR_NOT_ENABLED; }
 static int reset_media(void *ctx, uint8_t device)
 { (void)ctx; assert(!busy && device == CONFIG_SMARTPORT_ALL_DEVICES); ++resets; return 0; }
 static void dhcp_cancel(void *ctx) { (void)ctx; assert(!busy); }
@@ -108,8 +109,8 @@ static void reset(config_menu_t *m)
     m->platform.get_onee_mode_persist_update = persist_update;
     m->platform.ack_onee_mode_persist_update = persist_ack;
     mounts = initializes = opens = resets = dhcp_polls = saves = acks = probes = closes = 0;
-    busy = pending = 0; mounted = save_ok = dhcp_result = 1; open_result = FR_OK;
-    g_deferred_smartport_refresh = NULL;
+    busy = pending = 0; mounted = registered = save_ok = dhcp_result = 1; open_result = FR_OK;
+    sd_volume_resume();
 }
 int main(void)
 {
@@ -120,20 +121,18 @@ int main(void)
     config_menu_set_active(&m, 1);
     config_menu_retry_settings_if_needed(&m);
     assert(!m.active && !probes && !resets);
-    assert(config_menu_mount_sd() == FR_LOCKED && !mounts && !initializes);
-    /* Closing remains possible, and a requested refresh survives that close. */
+    assert(config_menu_mount_sd() == FR_OK);
+    assert(profile_manager_mount() == FR_OK && !mounts);
     m.active = 1;
-    config_menu_refresh_smartport_media_after_menu_sd(&m);
-    assert(g_deferred_smartport_refresh == &m && !resets);
     config_menu_set_active(&m, 0);
     config_menu_poll_ethernet(&m);
     assert(!m.active && closes == 1 && !resets);
     busy = 0;
     config_menu_poll_ethernet(&m);
     config_menu_poll_ethernet(&m);
-    assert(resets == 1 && !g_deferred_smartport_refresh);
+    assert(!resets);
     config_menu_set_active(&m, 1);
-    assert(m.active && probes == 2 && resets == 2);
+    assert(m.active && probes == 2 && !resets);
 
     reset(&m); busy = 1;
     m.ethernet_dhcp_pending = m.ethernet_slot1_enabled = m.ethernet_config_enabled = 1;
@@ -171,10 +170,10 @@ int main(void)
         assert(config_menu_open_path(&file, "0:/appletini_cfg.txt", 1) == errors[i]);
         assert(!mounts && !initializes && opens == 1);
     }
-    reset(&m); mounted = 0; busy = 1;
+    reset(&m); sd_volume_suspend(); mounts = 0;
     assert(config_menu_open_path(&file, "0:/appletini_cfg.txt", 1) == FR_LOCKED && !mounts);
-    busy = 0;
-    assert(config_menu_open_path(&file, "0:/appletini_cfg.txt", 1) == FR_OK && mounts == 1 && opens == 3);
-    puts("PASS config SD ownership: menu entry blocked, close allowed, refresh deferred once, DHCP/ONEe pending state saved after download, real open errors never remount");
+    sd_volume_resume();
+    assert(config_menu_open_path(&file, "0:/appletini_cfg.txt", 1) == FR_OK && mounts == 1 && opens == 2);
+    puts("PASS config SD ownership: menu entry blocked, close allowed, profile mount reused, DHCP/ONEe pending state saved after download, real open errors never remount");
     return 0;
 }

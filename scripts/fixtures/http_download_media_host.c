@@ -10,11 +10,11 @@
 #define CARD_CTRL_SLOT_DISK2 6U
 #define SMARTPORT_SERVICE_ALL_DEVICES 255U
 typedef struct { uint8_t usb, ftp; } config_menu_t;
-static uint8_t g_usb0_sd_handover_pending, g_screenshot_media_refresh_pending;
+static uint8_t g_usb0_sd_handover_pending;
 static uint8_t g_shared_sd_active;
 static uint32_t g_card_slot_enable_mask, g_shared_sd_saved_slot_mask;
 static int active, cleanup_failure, connects, disconnects, busy;
-static int screenshot_busy, screenshot_cancels, flushes, refreshes;
+static int screenshot_busy, screenshot_cancels, flushes;
 static int ftp_starts, ftp_running, sdd_running, sdd_stops;
 static int http_running, probe_running, bench_running;
 static int http_download_active(void) { return active; }
@@ -57,12 +57,8 @@ static void smartport_devices_ensure_defaults(void) {}
 static void smartport_service_apple_reset(void) {}
 static void close_device(sp_device_t *dev) { assert(!dev->is_ram); dev->image_open = 0; }
 static void sp_cache_invalidate_device(uint8_t i) { g_devices[i].cached = -1; }
-static int f_mount(FATFS *fs, const char *path, unsigned now)
-{
-    assert(fs == NULL && strcmp(path, "0:/") == 0 && !now);
-    fs_mounted = 0;
-    return 0;
-}
+static void sd_volume_suspend(void) { fs_mounted = g_fs_mounted = 0; }
+static void sd_volume_resume(void) { assert(!ftp_running); }
 static int ensure_sd_mounted(void)
 {
     assert(!ftp_running && !g_fs_mounted);
@@ -85,16 +81,10 @@ static int ftp_sd_service_start(char *detail, size_t size)
 static void ftp_sd_service_stop(void) { ftp_running=0; }
 #define xil_printf printf
 static void card_control_write_slot_mask(uint32_t mask) { g_card_slot_enable_mask=mask; }
-static int smartport_service_reset_media(uint8_t device)
-{ assert(device==SMARTPORT_SERVICE_ALL_DEVICES); refreshes++; return 0; }
-static int config_menu_usb0_sd_remote_active(const config_menu_t *menu) { return menu->usb; }
-static int config_menu_ethernet_ftp_sd_remote_active(const config_menu_t *menu) { return menu->ftp; }
-
 #include "main_download_media.inc"
 
 int main(void)
 {
-    config_menu_t menu={0};
     char detail[96];
     g_card_slot_enable_mask=0xff;
     active=1; cleanup_failure=1; screenshot_busy=1;
@@ -123,21 +113,6 @@ int main(void)
     assert(connects==1 && !g_usb0_sd_handover_pending && probes[0]==1 && probes[1]==1);
 
     active=1;
-    ui_screenshot_sd_write_complete(NULL);
-    ui_poll_screenshot_media_refresh(&menu);
-    assert(!refreshes && g_screenshot_media_refresh_pending);
-    active=0; menu.usb=1;
-    ui_poll_screenshot_media_refresh(&menu); assert(!refreshes);
-    menu.usb=0; menu.ftp=1;
-    ui_poll_screenshot_media_refresh(&menu); assert(!refreshes);
-    menu.ftp=0; sdd_running=1;
-    ui_poll_screenshot_media_refresh(&menu); assert(!refreshes);
-    sdd_running=0;
-    ui_poll_screenshot_media_refresh(&menu);
-    assert(refreshes==1 && !g_screenshot_media_refresh_pending);
-    ui_poll_screenshot_media_refresh(&menu); assert(refreshes==1);
-
-    active=1;
     assert(control_set_ethernet_ftp_sd_remote(NULL,1,detail,sizeof detail)==-1);
     assert(!ftp_starts && strstr(detail,"HTTP/S"));
     active=0;
@@ -156,6 +131,6 @@ int main(void)
     assert(connects==2 && g_shared_sd_active);
     control_set_usb0_sd_remote_mount(NULL,0);
     puts("PASS: USB and FTP reload replaced or missing media and preserve pending handovers");
-    puts("PASS: actual main callbacks defer SD handover/refresh, retry cleanup, cancel pending USB, and block FTP during downloads");
+    puts("PASS: actual main callbacks defer SD handover, retry cleanup, cancel pending USB, and block FTP during downloads");
     return 0;
 }

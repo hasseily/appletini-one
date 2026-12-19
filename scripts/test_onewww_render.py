@@ -51,6 +51,22 @@ int main(int argc, char **argv)
         frame_glyph(expected, 32, body, missing ? '?' : code, 8, 0, 0xffffffff);
         assert(!memcmp(frame, expected, sizeof(expected)));
     }
+    if (!strcmp(argv[1], "-")) {
+        char nested[94*5+1] = {0};
+        const char *miss = "p div div div div div div div {color:red}";
+        for (int i = 0; i < 94; i++) strcat(nested, "<div>");
+        onewww_dom_t *dom = onewww_dom_parse((const uint8_t *)nested, strlen(nested), NULL);
+        onewww_css_t *css = onewww_css_new();
+        onewww_css_add(css, miss, strlen(miss));
+        onewww_pause = stop_soon;
+        stop_after = 1;
+        assert(onewww_css_resolve(css, dom) == -2 && calls == 1);
+        calls = 0; stop_after = 1600;
+        assert(onewww_css_resolve(css, dom) == 0 && calls < stop_after);
+        onewww_pause = NULL;
+        onewww_css_free(css);
+        onewww_dom_free(dom);
+    }
     /* argv: html file or "-", base url, then pairs: top, output file */
     const unsigned char *html = (const unsigned char *)onewww_home_page;
     size_t length = strlen(onewww_home_page);

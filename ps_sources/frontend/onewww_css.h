@@ -23,7 +23,7 @@ void onewww_css_free(onewww_css_t *css);
 void onewww_css_add(onewww_css_t *css, const char *text, size_t length);
 /* Gives each element of the tree its style. css can be NULL: only the
  * built-in rules and the style attributes then apply.
- * Returns 0, or -1 without memory or when onewww_pause asked to stop. */
+ * Returns 0, -1 without memory, or -2 on cancellation. */
 int onewww_css_resolve(onewww_css_t *css, onewww_dom_t *dom);
 
 typedef struct {

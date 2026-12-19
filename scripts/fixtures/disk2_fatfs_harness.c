@@ -15,7 +15,18 @@ static uint32_t regs[256], generation, cid = 1;
 #define REG_READ(addr) reg_read(((addr) - DISK2_BASE) / 4)
 static uint32_t reg_read(unsigned reg);
 static void reg_write(unsigned reg, uint32_t value);
+static unsigned short_at;
+static FRESULT short_write(FIL *file, const void *data, UINT len, UINT *wrote)
+{
+    if (short_at && f_tell(file) == short_at) {
+        short_at = 0;
+        len /= 2;
+    }
+    return f_write(file, data, len, wrote);
+}
+#define f_write short_write
 #include "disk2_under_test.h"
+#undef f_write
 
 int appletini_sd_card_id(uint32_t words[4])
 {
@@ -74,6 +85,65 @@ static void test_snapshot(void)
     assert(!disk2_service_recover(0, DISK2_FAULT_DDR, 1) && written == before);
 }
 
+static void test_woz(unsigned version)
+{
+    const char *path = "0:/DISK.WOZ";
+    uint8_t image[1536] = "WOZ1\xff\n\r\n";
+    uint32_t size = version == 1 ? 256 : sizeof(image);
+    image[3] = '0' + version;
+    memcpy(image + 12, "INFO", 4);
+    image[16] = 60;
+    image[20] = version;
+    image[21] = 1;
+    memcpy(image + 80, "TMAP", 4);
+    image[84] = 160;
+    memset(image + 88, 0xff, 160);
+    memcpy(image + 248, "TRKS", 4);
+    le32_store(image + 252, size - 256);
+    memcpy(image + 256, "oldentry", 8);
+    FIL file;
+    assert(f_open(&file, path, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK);
+    assert(!file_write_exact_at(&file, 0, image, size) && !f_close(&file));
+    assert(!disk2_service_set_image_path(0, path));
+    disk2_image_info_t *info = &g_disk2_info[0];
+    assert(!info->read_only);
+    memset(staging, 0x55, 6400);
+    if (version == 2) {
+        short_at = size;
+        assert(write_woz_physical_qtrack(0, 0, staging, 6400) && !short_at);
+        assert(info->woz_tmap[0] == 255 && woz_read_record(0, 0) == 1);
+        short_at = size;
+        assert(!probe_file(0) && !short_at && info->read_only && info->file_size == size);
+        assert(!read_drive_bytes(0, 0, g_scan_buf, size) && !memcmp(g_scan_buf, image, size));
+        assert(woz_read_record(0, 0) == 1 && !probe_file(0));
+    } else {
+        short_at = 88;
+        assert(write_woz_physical_qtrack(0, 0, staging, 6400) && !short_at);
+        assert(info->woz_tmap[0] == 255 && info->file_size == size);
+        memcpy(g_track_buf, staging, 6400);
+        assert(!persist_track(0, 0, 6400, 51200, generation));
+    }
+    assert(!info->read_only && info->woz_tmap[0] == 0 && info->woz_tmap[1] == 0);
+    assert(info->file_size == size + 6656 && !woz_read_record(0, 0));
+    uint32_t bits = version == 1 ? size + DISK2_WOZ1_TRK_OFFSET + 2 : 260;
+    uint16_t count = 6400 * 8 - 3;
+    assert(!f_open(&file, path, FA_WRITE));
+    assert(!file_write_exact_at(&file, bits, &count, 2));
+    assert(!file_write_exact_at(&file, 8, image + 8, 4) && !f_close(&file));
+    assert(!probe_file(0));
+    staging[5]++;
+    unsigned before = syncs;
+    assert(!write_woz_physical_qtrack(0, 0, staging, 6400) && syncs - before == 3);
+    assert(!probe_file(0) && info->woz_header_crc);
+    assert(!read_drive_bytes(0, bits, image, 2) && le16_load(image) == count);
+    short_at = 8; /* Torn header CRC after a complete overwrite. */
+    staging[5]++;
+    assert(write_woz_physical_qtrack(0, 0, staging, 6400) && !short_at);
+    assert(woz_read_record(0, 0) == 1 && !probe_file(0) && !woz_read_record(0, 0));
+    assert(!read_drive_bytes(0, size, g_scan_buf, 6400) && !memcmp(staging, g_scan_buf, 6400));
+    assert(!disk2_service_set_image_path(0, ""));
+}
+
 int main(void)
 {
     static FATFS fs;
@@ -91,6 +161,8 @@ int main(void)
                == buffer_crc32(track, sizeof(track)));
     }
     test_snapshot();
+    test_woz(1);
+    test_woz(2);
     puts("Disk II FatFs retry and discard passed");
     return 0;
 }

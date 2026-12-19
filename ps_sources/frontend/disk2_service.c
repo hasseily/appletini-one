@@ -383,6 +383,7 @@ static int file_write_exact_at(FIL *file, uint32_t offset, const void *buf, UINT
 
     fr = f_lseek(file, offset);
     if (fr == FR_OK) {
+        if (f_tell(file) != offset) return -2;
         fr = f_write(file, buf, len, &wrote);
     }
     if (fr != FR_OK) {
@@ -424,6 +425,13 @@ static int read_drive_bytes(uint8_t drive, uint32_t offset, void *buf, uint32_t 
     return rc;
 }
 
+static int same_image(uint8_t drive, FIL *file)
+{
+    uint32_t cid[4];
+    return file->obj.sclust == g_snapshot[drive].cluster && appletini_sd_card_id(cid) &&
+           !memcmp(cid, g_snapshot[drive].cid, sizeof(cid));
+}
+
 static int write_drive_bytes(uint8_t drive, uint32_t offset, const void *buf, uint32_t len)
 {
     FIL file;
@@ -437,7 +445,7 @@ static int write_drive_bytes(uint8_t drive, uint32_t offset, const void *buf, ui
     if (fr != FR_OK) {
         return -(int)fr;
     }
-    rc = file_write_exact_at(&file, offset, buf, (UINT)len);
+    rc = same_image(drive, &file) ? file_write_exact_at(&file, offset, buf, (UINT)len) : -1;
     if (rc == 0) {
         FRESULT sync_fr = f_sync(&file);
         if (sync_fr != FR_OK) {
@@ -921,12 +929,11 @@ static int probe_woz(FIL *file, disk2_image_info_t *info)
         return -2;
     }
     expected_crc = le32_load(&hdr[8]);
+    int crc_rc = woz_calculate_crc(file, info->file_size, &actual_crc);
+    if (crc_rc != 0) return crc_rc;
+    info->woz_header_crc = expected_crc;
+    info->woz_crc = actual_crc;
     if (expected_crc != 0U) {
-        int crc_rc = woz_calculate_crc(file, info->file_size, &actual_crc);
-
-        if (crc_rc != 0) {
-            return crc_rc;
-        }
         if (actual_crc != expected_crc) {
             return -2;
         }
@@ -1041,6 +1048,8 @@ static int probe_woz(FIL *file, disk2_image_info_t *info)
     return 0;
 }
 
+static int woz_prepare_mount(uint8_t drive, const char *path, uint32_t cluster);
+
 static int probe_file(uint8_t drive)
 {
     FIL file;
@@ -1081,6 +1090,16 @@ static int probe_file(uint8_t drive)
     info.read_only = 0U;
     info.volume_number = DISK2_DEFAULT_VOLUME_NUMBER;
     info.format = format;
+    int repair = 0;
+    if (format == DISK2_IMAGE_WOZ) {
+        if (f_close(&file) != FR_OK) return -1;
+        repair = woz_prepare_mount(drive, path, g_snapshot[drive].cluster);
+        if (repair < 0 || f_open(&file, path, FA_READ) != FR_OK) return -1;
+        if (!same_image(drive, &file)) {
+            (void)f_close(&file);
+            return -1;
+        }
+    }
     if (file_size_u32(&file, &info.file_size) != 0) {
         (void)f_close(&file);
         clear_drive_state(drive);
@@ -1096,6 +1115,7 @@ static int probe_file(uint8_t drive)
             clear_drive_state(drive);
             return rc;
         }
+        if (repair) info.read_only = 1;
         g_woz_image_write_protected[drive] = info.read_only;
         if (info.read_only == 0U) {
             fr = f_open(&file, path, FA_READ | FA_WRITE);
@@ -1953,318 +1973,344 @@ static int woz_find_next_track_index(const disk2_image_info_t *info, uint8_t *in
     return 0;
 }
 
-static int woz_write_header_crc(FIL *file, uint32_t file_size)
-{
-    uint32_t crc;
-    uint8_t crc_bytes[4];
-    int rc;
+/* The two drives share this scratch space, as they do g_track_buf.
+ * Only the side files retain an edit between calls. */
+#define WOZ_REDO_MAGIC 0x31525A57U
+static const char *const woz_side[2] = {"0:/D2D1.RDO", "0:/D2D2.RDO"};
 
-    rc = woz_calculate_crc(file, file_size, &crc);
-    if (rc != 0) {
-        return rc;
-    }
-    le32_store(crc_bytes, crc);
-    return file_write_exact_at(file, 8U, crc_bytes, sizeof(crc_bytes));
+typedef struct {
+    uint32_t magic, checksum;
+    char path[DISK2_IMAGE_PATH_MAX];
+    uint32_t cluster, version, old_size, new_size, old_header, old_crc, new_crc;
+    uint32_t qtrack, tmap, trks, trks_size, map, aliases, entry, offset, bytes;
+    uint8_t old_map[3], new_map[3], old_entry[8], new_entry[8];
+    uint8_t payload[DISK2_TRACK_STREAM_BYTES + DISK2_WOZ_BLOCK_BYTES];
+} woz_redo_t;
+
+static woz_redo_t redo;
+
+static uint32_t redo_checksum(void)
+{
+    size_t start = offsetof(woz_redo_t, path);
+    return crc32_finish(crc32_update(crc32_init(), (uint8_t *)&redo + start, sizeof(redo) - start));
 }
 
-static int woz_update_tmap(FIL *file,
-                           disk2_image_info_t *info,
-                           uint8_t tmap_index,
-                           uint8_t trk_index)
+static int woz_close(FIL *file, int rc)
 {
-    if (file == NULL || info == NULL || tmap_index >= DISK2_WOZ_TMAP_SIZE) {
-        return -1;
-    }
-
-    info->woz_tmap[tmap_index] = trk_index;
-    if (tmap_index > 0U) {
-        info->woz_tmap[tmap_index - 1U] = trk_index;
-    }
-    if (tmap_index + 1U < DISK2_WOZ_TMAP_SIZE) {
-        info->woz_tmap[tmap_index + 1U] = trk_index;
-    }
-
-    return file_write_exact_at(file,
-                               info->woz_tmap_offset,
-                               info->woz_tmap,
-                               sizeof(info->woz_tmap));
+    FRESULT fr = f_close(file);
+    return rc ? rc : -(int)fr;
 }
 
-static int write_woz1_track(FIL *file,
-                            disk2_image_info_t *info,
-                            uint8_t tmap_index,
-                            uint8_t trk_index,
-                            uint8_t existing,
-                            const uint8_t *buf,
-                            uint32_t length,
-                            uint32_t *file_size_io)
-{
-    uint32_t offset = info->woz_trks_offset +
-                      ((uint32_t)trk_index * DISK2_WOZ1_TRACK_BYTES);
-    uint16_t bit_count;
-    uint16_t bytes_used;
-    int rc;
-
-    if (length > DISK2_WOZ1_TRK_OFFSET) {
-        return -2;
-    }
-
-    memset(g_scan_buf, 0, DISK2_WOZ1_TRACK_BYTES);
-    if (existing != 0U) {
-        if (offset + DISK2_WOZ1_TRACK_BYTES > *file_size_io ||
-            (uint32_t)(trk_index + 1U) * DISK2_WOZ1_TRACK_BYTES >
-            info->woz_trks_size) {
-            return -2;
-        }
-        rc = file_read_exact_at(file, offset, g_scan_buf, DISK2_WOZ1_TRACK_BYTES);
-        if (rc != 0) {
-            return rc;
-        }
-        bytes_used = le16_load(&g_scan_buf[DISK2_WOZ1_TRK_OFFSET]);
-        bit_count = le16_load(&g_scan_buf[DISK2_WOZ1_TRK_OFFSET + 2U]);
-        if (bytes_used != length || bit_count == 0U) {
-            return -2;
-        }
-    } else {
-        if (offset != *file_size_io ||
-            info->woz_trks_offset + info->woz_trks_size != *file_size_io) {
-            return -2;
-        }
-        bit_count = (uint16_t)(length * 8U);
-        rc = woz_update_tmap(file, info, tmap_index, trk_index);
-        if (rc != 0) {
-            return rc;
-        }
-        le32_store(g_file_io_buf, info->woz_trks_size + DISK2_WOZ1_TRACK_BYTES);
-        rc = file_write_exact_at(file,
-                                 info->woz_trks_offset - 4U,
-                                 g_file_io_buf,
-                                 4U);
-        if (rc != 0) {
-            return rc;
-        }
-        info->woz_trks_size += DISK2_WOZ1_TRACK_BYTES;
-        *file_size_io += DISK2_WOZ1_TRACK_BYTES;
-    }
-
-    memcpy(g_scan_buf, buf, length);
-    le16_store(&g_scan_buf[DISK2_WOZ1_TRK_OFFSET], (uint16_t)length);
-    le16_store(&g_scan_buf[DISK2_WOZ1_TRK_OFFSET + 2U], bit_count);
-    return file_write_exact_at(file, offset, g_scan_buf, DISK2_WOZ1_TRACK_BYTES);
-}
-
-static int write_woz2_track(FIL *file,
-                            disk2_image_info_t *info,
-                            uint8_t tmap_index,
-                            uint8_t trk_index,
-                            uint8_t existing,
-                            const uint8_t *buf,
-                            uint32_t length,
-                            uint32_t *file_size_io)
-{
-    uint8_t trk[DISK2_WOZ_TRKV2_BYTES];
-    uint32_t trk_offset = info->woz_trks_offset +
-                          ((uint32_t)trk_index * DISK2_WOZ_TRKV2_BYTES);
-    uint32_t bit_count;
-    uint16_t start_block;
-    uint16_t block_count;
-    uint32_t data_offset;
-    uint32_t write_length;
-    int rc;
-
-    if (trk_offset + DISK2_WOZ_TRKV2_BYTES >
-        info->woz_trks_offset + info->woz_trks_size) {
-        return -2;
-    }
-
-    if (existing != 0U) {
-        rc = file_read_exact_at(file, trk_offset, trk, sizeof(trk));
-        if (rc != 0) {
-            return rc;
-        }
-        start_block = le16_load(&trk[0]);
-        block_count = le16_load(&trk[2]);
-        bit_count = le32_load(&trk[4]);
-        if (start_block == 0U || block_count == 0U ||
-            length > (uint32_t)block_count * DISK2_WOZ_BLOCK_BYTES) {
-            return -2;
-        }
-        if (bit_count == 0U || ((bit_count + 7U) / 8U) != length) {
-            return -2;
-        }
-        write_length = length;
-    } else {
-        uint32_t padded_length =
-            (length + DISK2_WOZ_BLOCK_BYTES - 1U) &
-            ~(DISK2_WOZ_BLOCK_BYTES - 1U);
-        uint32_t aligned_file_size =
-            (*file_size_io + DISK2_WOZ_BLOCK_BYTES - 1U) &
-            ~(DISK2_WOZ_BLOCK_BYTES - 1U);
-        uint32_t pad_pos;
-
-        if (info->woz_trks_offset + info->woz_trks_size != *file_size_io ||
-            padded_length > 0xFFFFU * DISK2_WOZ_BLOCK_BYTES ||
-            aligned_file_size / DISK2_WOZ_BLOCK_BYTES > 0xFFFFU) {
-            return -2;
-        }
-
-        memset(g_file_io_buf, 0, sizeof(g_file_io_buf));
-        for (pad_pos = *file_size_io; pad_pos < aligned_file_size; ) {
-            uint32_t chunk = aligned_file_size - pad_pos;
-
-            if (chunk > sizeof(g_file_io_buf)) {
-                chunk = sizeof(g_file_io_buf);
-            }
-            rc = file_write_exact_at(file, pad_pos, g_file_io_buf, (UINT)chunk);
-            if (rc != 0) {
-                return rc;
-            }
-            pad_pos += chunk;
-        }
-
-        start_block = (uint16_t)(aligned_file_size / DISK2_WOZ_BLOCK_BYTES);
-        block_count = (uint16_t)(padded_length / DISK2_WOZ_BLOCK_BYTES);
-        bit_count = length * 8U;
-        write_length = padded_length;
-        le16_store(&trk[0], start_block);
-        le16_store(&trk[2], block_count);
-        le32_store(&trk[4], bit_count);
-
-        rc = file_write_exact_at(file, trk_offset, trk, sizeof(trk));
-        if (rc != 0) {
-            return rc;
-        }
-        rc = woz_update_tmap(file, info, tmap_index, trk_index);
-        if (rc != 0) {
-            return rc;
-        }
-        le32_store(g_file_io_buf,
-                   info->woz_trks_size +
-                   (aligned_file_size - *file_size_io) +
-                   padded_length);
-        rc = file_write_exact_at(file,
-                                 info->woz_trks_offset - 4U,
-                                 g_file_io_buf,
-                                 4U);
-        if (rc != 0) {
-            return rc;
-        }
-        info->woz_trks_size += (aligned_file_size - *file_size_io) + padded_length;
-        *file_size_io = aligned_file_size + padded_length;
-    }
-
-    data_offset = (uint32_t)start_block * DISK2_WOZ_BLOCK_BYTES;
-    if (data_offset + length > *file_size_io && existing != 0U) {
-        return -2;
-    }
-    if (write_length > length) {
-        uint32_t pad_pos;
-
-        memcpy(g_scan_buf, buf, length);
-        memset(&g_scan_buf[length], 0, write_length - length);
-        for (pad_pos = 0U; pad_pos < write_length; ) {
-            uint32_t chunk = write_length - pad_pos;
-
-            if (chunk > DISK2_IO_CHUNK_BYTES) {
-                chunk = DISK2_IO_CHUNK_BYTES;
-            }
-            rc = file_write_exact_at(file,
-                                     data_offset + pad_pos,
-                                     &g_scan_buf[pad_pos],
-                                     (UINT)chunk);
-            if (rc != 0) {
-                return rc;
-            }
-            pad_pos += chunk;
-        }
-        rc = 0;
-    } else {
-        rc = file_write_exact_at(file, data_offset, buf, (UINT)length);
-    }
-    if (rc == 0 && existing != 0U) {
-        rc = file_write_exact_at(file, trk_offset, trk, sizeof(trk));
-    }
-    return rc;
-}
-
-static int write_woz_physical_qtrack(uint8_t drive,
-                                     uint8_t qtrack,
-                                     const uint8_t *buf,
-                                     uint32_t length)
+static int woz_store_record(uint8_t slot, int clear)
 {
     FIL file;
-    FRESULT fr;
-    disk2_image_info_t *info;
-    uint8_t tmap_index;
-    uint8_t trk_index;
-    uint8_t existing;
-    uint32_t file_size;
-    int rc;
+    if (f_open(&file, woz_side[slot], FA_WRITE) != FR_OK) return -1;
+    uint32_t zero = 0;
+    int rc = clear ? file_write_exact_at(&file, 0, &zero, sizeof(zero)) :
+                     file_write_exact_at(&file, 0, &redo, sizeof(redo));
+    if (!rc && f_sync(&file) != FR_OK) rc = -1;
+    return woz_close(&file, rc);
+}
 
-    if (drive >= DISK2_DRIVE_COUNT || buf == NULL || length == 0U ||
-        length > DISK2_TRACK_STREAM_BYTES) {
-        return -1;
+/* Return 1 for a pending record, 0 for an empty slot. Never overwrite
+ * an unreadable file or a record with a damaged checksum. */
+static int woz_read_record(uint8_t slot, int create)
+{
+    FIL file;
+    FRESULT fr = f_open(&file, woz_side[slot], FA_READ);
+    if (fr == FR_NO_FILE && create) {
+        if (f_open(&file, woz_side[slot], FA_CREATE_NEW | FA_WRITE) != FR_OK) return -1;
+        memset(&redo, 0, sizeof(redo));
+        int rc = file_write_exact_at(&file, 0, &redo, sizeof(redo));
+        if (!rc && f_sync(&file) != FR_OK) rc = -1;
+        return woz_close(&file, rc);
     }
+    if (fr == FR_NO_FILE) return 0;
+    if (fr != FR_OK) return -1;
+    if (f_size(&file) != sizeof(redo) ||
+        file_read_exact_at(&file, 0, &redo.magic, sizeof(redo.magic))) return woz_close(&file, -1);
+    if (!redo.magic) return woz_close(&file, 0);
+    if (file_read_exact_at(&file, 0, &redo, sizeof(redo)) ||
+        redo.magic != WOZ_REDO_MAGIC || redo.checksum != redo_checksum() ||
+        !memchr(redo.path, 0, sizeof(redo.path))) return woz_close(&file, -1);
+    return woz_close(&file, 0) ? -1 : 1;
+}
 
-    info = &g_disk2_info[drive];
-    if (info->present == 0U || info->format != DISK2_IMAGE_WOZ ||
-        info->read_only != 0U) {
-        return -1;
-    }
+static int woz_build_record(FIL *file, const disk2_image_info_t *info,
+                            const char *path, uint8_t qtrack, const uint8_t *buf, uint32_t len)
+{
+    const uint8_t index = woz_qtrack_to_tmap_index(qtrack);
+    uint8_t track = info->woz_tmap[index];
+    int append = track == DISK2_WOZ_TMAP_EMPTY;
+    uint32_t size = info->file_size;
+    if (!len || len > DISK2_TRACK_STREAM_BYTES || f_size(file) != size ||
+        size > UINT32_MAX - sizeof(redo.payload) ||
+        (append && (info->woz_trks_offset + info->woz_trks_size != size ||
+                    woz_find_next_track_index(info, &track))) || track >= DISK2_WOZ_TMAP_SIZE)
+        return DISK2_WOZ_STRUCTURE_REJECT;
 
-    tmap_index = woz_qtrack_to_tmap_index(qtrack);
-    trk_index = info->woz_tmap[tmap_index];
-    existing = (trk_index != DISK2_WOZ_TMAP_EMPTY) ? 1U : 0U;
-    if (existing == 0U) {
-        rc = woz_find_next_track_index(info, &trk_index);
-        if (rc != 0) {
-            return rc;
+    memset(&redo, 0, sizeof(redo));
+    redo.magic = WOZ_REDO_MAGIC;
+    copy_path(redo.path, sizeof(redo.path), path);
+    redo.cluster = file->obj.sclust;
+    redo.version = info->woz_version;
+    redo.old_size = redo.new_size = size;
+    redo.old_header = info->woz_header_crc;
+    redo.old_crc = info->woz_crc;
+    redo.qtrack = qtrack;
+    redo.tmap = info->woz_tmap_offset;
+    redo.trks = info->woz_trks_offset;
+    redo.trks_size = info->woz_trks_size;
+    redo.bytes = len;
+
+    uint32_t pad = 0;
+    if (redo.version == 1) {
+        uint32_t rel = (uint32_t)track * DISK2_WOZ1_TRACK_BYTES;
+        if (len > DISK2_WOZ1_TRK_OFFSET || rel > redo.trks_size ||
+            (append ? rel != redo.trks_size : DISK2_WOZ1_TRACK_BYTES > redo.trks_size - rel))
+            return DISK2_WOZ_STRUCTURE_REJECT;
+        redo.offset = redo.trks + rel;
+        if (append) {
+            redo.bytes = DISK2_WOZ1_TRACK_BYTES;
+            le16_store(redo.payload + DISK2_WOZ1_TRK_OFFSET, len);
+            le16_store(redo.payload + DISK2_WOZ1_TRK_OFFSET + 2, len * 8);
+        } else {
+            uint8_t trailer[4];
+            if (file_read_exact_at(file, redo.offset + DISK2_WOZ1_TRK_OFFSET, trailer, 4)) return -1;
+            if (le16_load(trailer) != len || !le16_load(trailer + 2))
+                return DISK2_WOZ_STRUCTURE_REJECT;
+        }
+    } else {
+        redo.entry = redo.trks + track * 8U;
+        if (file_read_exact_at(file, redo.entry, redo.old_entry, 8)) return -1;
+        if (append) {
+            uint32_t start = (size + 511U) / 512U;
+            uint32_t blocks = (len + 511U) / 512U;
+            if (start > UINT16_MAX) return DISK2_WOZ_STRUCTURE_REJECT;
+            pad = start * 512U - size;
+            redo.offset = size;
+            redo.bytes = pad + blocks * 512U;
+            le16_store(redo.new_entry, start);
+            le16_store(redo.new_entry + 2, blocks);
+            le32_store(redo.new_entry + 4, len * 8);
+        } else {
+            uint32_t bits = le32_load(redo.old_entry + 4);
+            redo.offset = le16_load(redo.old_entry) * 512U;
+            if (redo.offset < redo.trks + DISK2_WOZ_TRKV2_TABLE_BYTES ||
+                redo.offset > redo.trks + redo.trks_size ||
+                len > redo.trks + redo.trks_size - redo.offset ||
+                len > le16_load(redo.old_entry + 2) * 512U ||
+                bits > len * 8 || bits <= (len - 1) * 8) return DISK2_WOZ_STRUCTURE_REJECT;
         }
     }
-    if (trk_index >= DISK2_WOZ_TMAP_SIZE) {
-        return -2;
+    memcpy(redo.payload + pad, buf, len);
+    uint32_t crc = redo.old_crc;
+    if (append) {
+        uint32_t first = index ? index - 1U : 0;
+        redo.aliases = 1U + (index > 0) + (index + 1U < DISK2_WOZ_TMAP_SIZE);
+        redo.map = info->woz_tmap_offset + first;
+        memcpy(redo.old_map, &info->woz_tmap[first], redo.aliases);
+        memset(redo.new_map, track, redo.aliases);
+        crc = crc32_replace(crc, redo.old_map, redo.new_map, redo.aliases,
+                            size - redo.map - redo.aliases);
+        uint32_t new_trks = redo.trks_size + redo.bytes;
+        crc = crc32_replace(crc, &redo.trks_size, &new_trks, 4, size - redo.trks);
+        if (redo.version == 2)
+            crc = crc32_replace(crc, redo.old_entry, redo.new_entry, 8, size - redo.entry - 8);
+        redo.new_size += redo.bytes;
+        crc = crc32_finish(crc32_update(crc32_finish(crc), redo.payload, redo.bytes));
+    } else {
+        /* Only the raw track bytes change. Leave the original bit count,
+         * splice trailer and block padding in place. */
+        if (file_read_exact_at(file, redo.offset, g_scan_buf, len)) return -1;
+        crc = crc32_replace(crc, g_scan_buf, buf, len, size - redo.offset - len);
     }
+    redo.new_crc = crc;
+    redo.checksum = redo_checksum();
+    return 0;
+}
 
-    fr = f_open(&file, g_disk2_paths[drive], FA_READ | FA_WRITE);
-    if (fr != FR_OK) {
-        return -(int)fr;
+static int woz_metadata(FIL *file, int restore)
+{
+    uint32_t size = redo.trks_size + (restore ? 0 : redo.bytes);
+    if (redo.version == 2 && file_write_exact_at(file, redo.entry,
+            restore ? redo.old_entry : redo.new_entry, 8)) return -1;
+    if (file_write_exact_at(file, redo.map, restore ? redo.old_map : redo.new_map,
+                            redo.aliases)) return -1;
+    return file_write_exact_at(file, redo.trks - 4, &size, 4);
+}
+
+/* Replay and first application use identical offsets and sync order. */
+static int woz_apply_record(FIL *file)
+{
+    if (file_write_exact_at(file, redo.offset, redo.payload, redo.bytes)) return -1;
+    if (redo.new_size != redo.old_size) {
+        if (f_size(file) != redo.new_size || f_sync(file) != FR_OK || woz_metadata(file, 0))
+            return -1;
     }
-    rc = file_size_u32(&file, &file_size);
-    if (rc != 0) {
-        (void)f_close(&file);
+    if (file_write_exact_at(file, 8, &redo.new_crc, 4)) return -1;
+    return f_sync(file) == FR_OK ? 0 : -1;
+}
+
+static int woz_verify_record(const char *path, int original, disk2_image_info_t *out)
+{
+    FIL file;
+    disk2_image_info_t info = {.format = DISK2_IMAGE_WOZ, .present = 1,
+                               .volume_number = DISK2_DEFAULT_VOLUME_NUMBER};
+    info.file_size = original ? redo.old_size : redo.new_size;
+    if (f_open(&file, path, FA_READ) != FR_OK) return -1;
+    int rc = file.obj.sclust != redo.cluster || f_size(&file) != info.file_size ||
+             probe_woz(&file, &info) || info.woz_version != redo.version ||
+             info.woz_trks_offset != redo.trks ||
+             info.woz_trks_size != redo.trks_size + (info.file_size - redo.old_size) ||
+             info.woz_crc != (original ? redo.old_crc : redo.new_crc) ||
+             info.woz_header_crc != (original ? redo.old_header : redo.new_crc);
+    if (woz_close(&file, rc)) return -1;
+    info.image_data_size = info.file_size;
+    if (out) *out = info;
+    return 0;
+}
+
+/* Reopen after a short write. FatFs latches some errors on the FIL. */
+static int woz_rollback_append(const char *path)
+{
+    FIL file;
+    if (redo.old_size == redo.new_size || f_open(&file, path, FA_WRITE) != FR_OK) return -1;
+    int rc = file.obj.sclust != redo.cluster || f_size(&file) < redo.old_size ||
+             f_size(&file) > redo.new_size || woz_metadata(&file, 1) ||
+             file_write_exact_at(&file, 8, &redo.old_header, 4) ||
+             f_lseek(&file, redo.old_size) != FR_OK || f_truncate(&file) != FR_OK ||
+             f_sync(&file) != FR_OK;
+    if (woz_close(&file, rc)) return -1;
+    return woz_verify_record(path, 1, NULL);
+}
+
+/* Compute the CRC of the proposed result without changing the image.
+ * Ignore a torn header CRC, partial payload and changed metadata. */
+static void woz_overlay(uint32_t pos, uint32_t len, uint32_t at, const void *src, uint32_t n)
+{
+    uint32_t start = pos > at ? pos : at;
+    uint32_t end = pos + len < at + n ? pos + len : at + n;
+    if (start < end)
+        memcpy(g_file_io_buf + (start - pos), (const uint8_t *)src + (start - at), end - start);
+}
+
+static int woz_can_replay(FIL *file)
+{
+    uint8_t hdr[8];
+    if (file->obj.sclust != redo.cluster || f_size(file) < redo.old_size ||
+        f_size(file) > redo.new_size || (redo.version != 1 && redo.version != 2) ||
+        redo.trks < 20 || redo.trks > redo.old_size ||
+        redo.trks_size > redo.old_size - redo.trks ||
+        !redo.bytes || redo.bytes > sizeof(redo.payload) ||
+        redo.offset < redo.trks || redo.offset > redo.old_size ||
+        redo.bytes > redo.new_size - redo.offset ||
+        file_read_exact_at(file, 0, hdr, 8) || memcmp(hdr, "WOZ", 3) ||
+        hdr[3] != '0' + redo.version || memcmp(hdr + 4, "\xff\n\r\n", 4) ||
+        file_read_exact_at(file, redo.trks - 8, hdr, 4) || memcmp(hdr, "TRKS", 4)) return 0;
+    int append = redo.old_size != redo.new_size;
+    if (append) {
+        if (redo.offset != redo.old_size || redo.new_size - redo.offset != redo.bytes ||
+            redo.trks_size != redo.old_size - redo.trks || redo.tmap < 20 ||
+            redo.tmap > redo.trks - 8 || DISK2_WOZ_TMAP_SIZE > redo.trks - 8 - redo.tmap ||
+            file_read_exact_at(file, redo.tmap - 8, hdr, 8) || memcmp(hdr, "TMAP", 4) ||
+            le32_load(hdr + 4) < DISK2_WOZ_TMAP_SIZE || redo.map < redo.tmap ||
+            redo.map - redo.tmap + redo.aliases > DISK2_WOZ_TMAP_SIZE ||
+            redo.map > redo.trks - 8 || !redo.aliases || redo.aliases > 3 ||
+            redo.aliases > redo.trks - 8 - redo.map ||
+            (redo.version == 2 && (redo.trks_size < DISK2_WOZ_TRKV2_TABLE_BYTES ||
+             redo.entry < redo.trks || redo.entry - redo.trks > DISK2_WOZ_TRKV2_TABLE_BYTES - 8 ||
+             (redo.entry - redo.trks) % 8))) return 0;
+    } else if (redo.offset > redo.trks + redo.trks_size ||
+               redo.bytes > redo.trks + redo.trks_size - redo.offset) return 0;
+
+    uint32_t crc = crc32_init();
+    uint32_t size = redo.trks_size + (redo.new_size - redo.old_size);
+    for (uint32_t pos = 12; pos < redo.new_size; ) {
+        uint32_t n = redo.new_size - pos;
+        if (n > sizeof(g_file_io_buf)) n = sizeof(g_file_io_buf);
+        uint32_t available = pos < redo.old_size ? redo.old_size - pos : 0;
+        if (available > n) available = n;
+        if (available && file_read_exact_at(file, pos, g_file_io_buf, available)) return 0;
+        woz_overlay(pos, n, redo.offset, redo.payload, redo.bytes);
+        if (append) {
+            woz_overlay(pos, n, redo.trks - 4, &size, 4);
+            woz_overlay(pos, n, redo.map, redo.new_map, redo.aliases);
+            if (redo.version == 2) woz_overlay(pos, n, redo.entry, redo.new_entry, 8);
+        }
+        crc = crc32_update(crc, g_file_io_buf, n);
+        pos += n;
+    }
+    return crc32_finish(crc) == redo.new_crc;
+}
+
+/* A positive result leaves a verified image readable with its redo intact.
+ * A negative result means no safe mount. */
+static int woz_replay(uint8_t slot, const char *path, disk2_image_info_t *updated)
+{
+    FIL file;
+    if (f_open(&file, path, FA_READ | FA_WRITE) != FR_OK) return -1;
+    if (!woz_can_replay(&file)) return woz_close(&file, -1);
+    if (woz_close(&file, woz_apply_record(&file))) {
+        return !woz_rollback_append(path) ? 1 : -1;
+    }
+    if (woz_verify_record(path, 0, updated)) return -1;
+    return woz_store_record(slot, 1) ? 1 : 0;
+}
+
+static int woz_prepare_mount(uint8_t drive, const char *path, uint32_t cluster)
+{
+    int pending = -1, read_only = 0;
+    for (unsigned slot = 0; slot < DISK2_DRIVE_COUNT; ++slot) {
+        int rc = woz_read_record(slot, slot == drive);
+        if (rc < 0) {
+            read_only = 1;
+            continue;
+        }
+        if (!rc) continue;
+        if (redo.cluster == cluster || path_ieq(redo.path, path)) {
+            if (pending >= 0 || redo.cluster != cluster || !path_ieq(redo.path, path))
+                return -1;
+            pending = slot;
+        } else if (slot == drive) {
+            read_only = 1;
+        }
+    }
+    if (pending >= 0) {
+        if (woz_read_record(pending, 0) != 1) return -1;
+        int rc = woz_replay(pending, path, NULL);
+        if (rc) return rc;
+    }
+    return read_only;
+}
+
+static int write_woz_physical_qtrack(uint8_t drive, uint8_t qtrack,
+                                     const uint8_t *buf, uint32_t length)
+{
+    FIL file;
+    disk2_image_info_t *info = &g_disk2_info[drive];
+    const char *path = g_disk2_paths[drive];
+    if (info->read_only || !g_woz_write_enable[drive]) return DISK2_WOZ_STRUCTURE_REJECT;
+    if (f_open(&file, path, FA_READ | FA_WRITE) != FR_OK) return -1;
+    if (!same_image(drive, &file)) return woz_close(&file, -1);
+    int rc = woz_build_record(&file, info, path, qtrack, buf, length);
+    if (rc || woz_store_record(drive, 0)) return woz_close(&file, rc ? rc : -1);
+    rc = woz_close(&file, woz_apply_record(&file));
+    if (rc) {
+        if (redo.new_size != redo.old_size) (void)woz_rollback_append(path);
         return rc;
     }
-
-    if (info->woz_version == 1U) {
-        rc = write_woz1_track(&file, info, tmap_index, trk_index, existing,
-                              buf, length, &file_size);
-    } else if (info->woz_version == 2U) {
-        rc = write_woz2_track(&file, info, tmap_index, trk_index, existing,
-                              buf, length, &file_size);
-    } else {
-        rc = -2;
-    }
-
-    if (rc == 0) {
-        rc = file_size_u32(&file, &file_size);
-        if (rc == 0) {
-            rc = woz_write_header_crc(&file, file_size);
-        }
-    }
-    if (rc == 0) {
-        FRESULT sync_fr = f_sync(&file);
-        if (sync_fr != FR_OK) {
-            rc = -(int)sync_fr;
-        }
-    }
-    if (f_close(&file) != FR_OK && !rc) rc = -1;
-    if (rc == 0) {
-        info->file_size = file_size;
-        info->logical_blocks = file_size / 512U;
+    if (redo.new_size != redo.old_size) {
+        memcpy(&info->woz_tmap[redo.map - info->woz_tmap_offset], redo.new_map, redo.aliases);
+        info->woz_trks_size += redo.bytes;
+        info->file_size = info->image_data_size = redo.new_size;
+        info->logical_blocks = redo.new_size / 512U;
         publish_drive(drive);
     }
-    return rc;
+    info->woz_header_crc = info->woz_crc = redo.new_crc;
+    return woz_store_record(drive, 1);
 }
+
 
 static int read_woz1_track(uint8_t drive,
                            const disk2_image_info_t *info,
@@ -2903,6 +2949,18 @@ static int persist_track(uint8_t drive, uint8_t qtrack, uint32_t length,
     if (info->format != DISK2_IMAGE_WOZ && track == DISK2_NO_PHYSICAL_TRACK)
         return DISK2_WOZ_STRUCTURE_REJECT;
     if (info->format == DISK2_IMAGE_WOZ && g_woz_write_enable[drive] != 0U) {
+        rc = woz_read_record(drive, 0);
+        if (rc < 0) return -1;
+        if (rc) {
+            const char *path = g_disk2_paths[drive];
+            if (redo.cluster != g_snapshot[drive].cluster || !path_ieq(redo.path, path) ||
+                woz_replay(drive, path, &g_disk2_info[drive])) return -1;
+            publish_drive(drive);
+            uint32_t pad = redo.version == 2 && redo.new_size != redo.old_size ?
+                           le16_load(redo.new_entry) * 512U - redo.old_size : 0;
+            if (redo.qtrack == qtrack && pad <= redo.bytes && length <= redo.bytes - pad &&
+                !memcmp(g_track_buf, redo.payload + pad, length)) return 0;
+        }
         write_crc = buffer_crc32(g_track_buf, length);
         verify_rc = read_woz_qtrack_as_stream(drive, qtrack, g_scan_buf,
                                               &verify_length,
@@ -3062,10 +3120,8 @@ int disk2_service_recover(uint8_t drive, uint8_t expected, uint8_t discard)
     }
     if (expected != DISK2_FAULT_SD) return -1;
     FIL file;
-    uint32_t cid[4];
     if (f_open(&file, g_disk2_paths[drive], FA_READ) != FR_OK) return -1;
-    int same = file.obj.sclust == saved->cluster && appletini_sd_card_id(cid) &&
-               !memcmp(cid, saved->cid, sizeof(cid));
+    int same = same_image(drive, &file);
     if (f_close(&file) != FR_OK || !same) return -1;
     memcpy(g_track_buf, saved->bytes, saved->length);
     int rc = persist_track(drive, saved->qtrack, saved->length,

@@ -42,6 +42,7 @@ typedef struct {
     uint32_t woz_tmap_offset;
     uint32_t woz_trks_offset;
     uint32_t woz_trks_size;
+    uint32_t woz_crc, woz_header_crc;
     /* Last DSK/DO/PO writeback that missed sectors; mask 0 means none.
      * Cleared on mount. */
     uint8_t sector_fault_track;

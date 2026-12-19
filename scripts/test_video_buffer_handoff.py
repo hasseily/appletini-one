@@ -88,7 +88,7 @@ def count_unsafe_claims(validated: bool) -> tuple[int, int, int]:
 def static_contract_checks() -> None:
     handoff = HANDOFF.read_text(encoding="utf-8")
     renderer = RENDERER.read_text(encoding="utf-8")
-    egress = EGRESS.read_text(encoding="utf-8")
+    egress = EGRESS.read_text(encoding="utf-8") + EGRESS.with_suffix(".h").read_text()
     reader = FB_READER.read_text(encoding="utf-8")
 
     require("localparam S_DRAIN       = 3'd3;" in reader,

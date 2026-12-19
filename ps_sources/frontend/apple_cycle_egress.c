@@ -357,18 +357,7 @@ void apple_cycle_egress_poll(void)
                         }
                         if (ace_record_kind(rec) == ACE_RECORD_KIND_LEGACY)
                             linear_text_overlay_capture_on_write(a, d);
-                        if ((uint16_t)(a & 0xFFFFU) >= 0x2000U &&
-                            (uint16_t)(a & 0xFFFFU) <= 0x9FFFU) {
-                            g_video_shadow_generation++;
-                        }
-                        const uint16_t video_addr =
-                            (uint16_t)(a & 0xFFFFU);
-                        if ((video_addr >= 0x0400U &&
-                             video_addr <= 0x0BFFU) ||
-                            (video_addr >= 0x2000U &&
-                             video_addr <= 0x9FFFU)) {
-                            g_legacy_video_shadow_generation++;
-                        }
+                        ace_shadow_write(a);
                         g_bus_writes_seen++;
                     }
 

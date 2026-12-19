@@ -441,8 +441,8 @@ def test_shr_generation_cache() -> None:
 
     require("volatile uint32_t g_video_shadow_generation = 1U;" in egress and
             "extern volatile uint32_t g_video_shadow_generation;" in egress and
-            "(uint16_t)(a & 0xFFFFU) >= 0x2000U" in egress and
-            "(uint16_t)(a & 0xFFFFU) <= 0x9FFFU" in egress and
+            "video_addr >= 0x2000U" in egress and
+            "video_addr <= 0x9FFFU" in egress and
             "g_video_shadow_generation++;" in egress,
             "egress must advance the video generation after each relevant shadow write")
     require("static uint8_t  s_shr_cache_valid = 0u;" in renderer and

@@ -140,6 +140,7 @@ void apple_pal_video_set_video_output(uint8_t a, uint8_t b, uint8_t c)
 { (void)a; (void)b; (void)c; }
 void apple_pal_video_reset(void) {}
 int apple_cycle_egress_drained(void) { return 1; }
+uint32_t test_cycles;
 static int pending_pal;
 void apple_pal_video_resync(void) { pending_pal = 0; }
 void apple_pal_video_begin_frame(void) {}
@@ -215,14 +216,7 @@ static void feed(uint64_t rec)
         } else {
             g_main_bank[a & 0xFFFFu] = d;
         }
-        const uint16_t video_addr = (uint16_t)(a & 0xFFFFu);
-        if (video_addr >= 0x2000u && video_addr <= 0x9FFFu) {
-            g_video_shadow_generation++;
-        }
-        if ((video_addr >= 0x0400u && video_addr <= 0x0BFFu) ||
-            (video_addr >= 0x2000u && video_addr <= 0x9FFFu)) {
-            g_legacy_video_shadow_generation++;
-        }
+        ace_shadow_write(a);
     }
     apple_cycle_renderer_on_record(rec);
 }
@@ -615,6 +609,20 @@ static void t3_shr_transitions(void)
            "T3 beach publishes SHR-3200 320 detail");
     dump_published_shr("t3_beach_frame.bin");
     dump_banks("t3_beach_main.bin", "t3_beach_aux.bin");
+
+    published = s_pub_count;
+    feed(rec_write(0x012000u, g_aux_bank[0x2000u] ^ 1u));
+    shr_marker();
+    feed(rec_write(0x006000u, 0x12u));
+    shr_marker();
+    expect(s_pub_count == published + 1u, "T3 unrelated main write permits SHR-3200 rebuild");
+    published = s_pub_count;
+    for (unsigned i = 0; i <= 5; ++i) {
+        feed(rec_write(0x012000u, g_aux_bank[0x2000u] ^ 1u));
+        shr_marker();
+        test_cycles += 66700000u;
+    }
+    expect(s_pub_count == published + 1u, "T3 continuous SHR writes publish at half a second");
 
     viewer_load_shr(eye, len_eye);
     expect(s_pub_mode == APPLE_FB_DISPLAY_MODE_SHR, "T3 eye320 published as SHR");
@@ -1424,7 +1432,8 @@ static void t12_border_enable_and_static_cache(void)
             for (unsigned slot = 0; slot < COMP_APPLE_SLOT_COUNT; ++slot) {
                 /* A new video write forces each cached mode through settling
                  * and a fresh writer slot, without changing its format. */
-                feed(rec_write(0x2000u, (uint8_t)(slot + 1)));
+                feed(rec_write((switches[mode] & SW_HGR) ? 0x2000u : 0x0400u,
+                               (uint8_t)(slot + 1)));
                 for (unsigned i = 0; i < 3; ++i) legacy_full_frame(switches[mode]);
                 slots |= 1u << s_pub_slot;
                 verify_composited_border();

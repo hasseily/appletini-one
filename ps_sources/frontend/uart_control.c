@@ -1903,12 +1903,7 @@ void uart_control_print_help(const uart_control_t *control, const uart_control_o
         "  dma trace [status|off|clear]\r\n"
         "  dma trace arm [addr|release|resume [addr]]\r\n"
         "  dma trace dump [start] [count]\r\n"
-        "RTC and raw PSRAM diagnostics:\r\n"
-        "  rtc get | rtc set YYYY-MM-DD HH:MM:SS\r\n"
-        "  pid | pqpi | pqpix | pres | ptr\r\n"
-        "  pqr <hex-addr> | pqw <hex-addr> <hex-hi> <hex-lo>\r\n"
-        "  psr <hex-addr> | psw <hex-addr> <hex-hi> <hex-lo>\r\n"
-        "  pd <hex-delay> | ps <hex-addr>\r\n");
+        "  rtc get | rtc set YYYY-MM-DD HH:MM:SS\r\n");
 }
 
 static uart_control_event_t process_smartport_command(
@@ -3500,87 +3495,6 @@ static uart_control_event_t process_command(
         }
         return event;
     }
-
-    if (str_ieq(argv[0], "pid")) {
-        ops->psram_read_id(ops->ctx);
-        return event;
-    }
-
-    if (str_ieq(argv[0], "pqpi")) {
-        ops->psram_qpi(ops->ctx);
-        return event;
-    }
-    
-    if (str_ieq(argv[0], "pqpix")) {
-        ops->psram_qpi_exit(ops->ctx);
-        return event;
-    }
-
-    if (str_ieq(argv[0], "pres")) {
-        ops->psram_reset(ops->ctx);
-        return event;
-    }
-
-    if (str_ieq(argv[0], "ptr")) {
-        ops->psram_toggle_wrap(ops->ctx);
-        return event;
-    }
-
-    if (str_ieq(argv[0], "pqr")) {
-        if (argc > 1) {
-            ops->psram_qspi_read(ops->ctx,argv[1]);
-        } else {
-            uart_puts(control->control_uart_base, "usage: pqr <hex-addr>\r\n");
-        }
-        return event;
-    }
-
-    if (str_ieq(argv[0], "pqw")) {
-        if (argc > 3) {
-            ops->psram_qspi_write(ops->ctx,argv[1],argv[2],argv[3]);
-        } else {
-            uart_puts(control->control_uart_base,
-                      "usage: pqw <hex-addr> <hex-hi> <hex-lo>\r\n");
-        }
-        return event;
-    }
-
-    if (str_ieq(argv[0], "psr")) {
-        if (argc > 1) {
-            ops->psram_spi_read(ops->ctx,argv[1]);
-        } else {
-            uart_puts(control->control_uart_base, "usage: psr <hex-addr>\r\n");
-        }
-        return event;
-    }
-
-    if (str_ieq(argv[0], "psw")) {
-        if (argc > 3) {
-            ops->psram_spi_write(ops->ctx,argv[1],argv[2],argv[3]);
-        } else {
-            uart_puts(control->control_uart_base,
-                      "usage: psw <hex-addr> <hex-hi> <hex-lo>\r\n");
-        }
-        return event;
-    }
-
-    if (str_ieq(argv[0], "pd")) {
-        if (argc > 1) {
-            ops->psram_set_delay(ops->ctx, argv[1]);
-        } else {
-            uart_puts(control->control_uart_base, "usage: pd <hex-delay>\r\n");
-        }
-        return event;
-    }
-
-    if (str_ieq(argv[0], "ps")) {
-        if (argc > 1) {
-            ops->psram_scan_delay(ops->ctx, argv[1]);
-        } else {
-            uart_puts(control->control_uart_base, "usage: ps <hex-addr>\r\n");
-        }
-        return event;
-    }  
 
     if (str_ieq(argv[0], "textmono")) {
         uint8_t fg_color;

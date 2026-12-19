@@ -52,7 +52,7 @@ module tb_disk2_sound;
     assign sample_read.arready = !response_pending && !sample_read.rvalid &&
                                  !force_ar_stall && (ar_wait == 0);
     always @(posedge clk) begin
-        if (!rstn || !enable || volume == 0 || sample_base_addr == 0) begin
+        if (!rstn) begin
             sample_read.rvalid <= 0;
             sample_read.rdata <= 0;
             sample_read.rlast <= 1;
@@ -62,6 +62,8 @@ module tb_disk2_sound;
             response_wait <= 0;
             previous_ar_stall <= 0;
         end else begin
+            if (!dut.active && !previous_ar_stall && sample_read.arvalid)
+                $fatal(1, "new address while audio stopped");
             if (previous_ar_stall &&
                 (!sample_read.arvalid || sample_read.araddr !== previous_araddr))
                 $fatal(1, "AXI address changed while ARREADY was low");
@@ -329,6 +331,30 @@ module tb_disk2_sound;
         end
     endtask
 
+    task automatic stop_during_fetch;
+        int before_stop;
+        reset_player();
+        force_ar_stall = 1;
+        hold_response = 1;
+        event_pulse(1, 60, 2);
+        unchecked_tick(); // The idle voice waits behind the stalled event.
+        if (!sample_read.arvalid || !dut.idle_req_q || !dut.event_req_q)
+            $fatal(1, "expected two pending voices");
+        before_stop = request_count;
+        enable = 0;
+        repeat (4) @(negedge clk);
+        force_ar_stall = 0;
+        repeat (10) @(negedge clk);
+        if (request_count != before_stop + 1 || !response_pending || audio_l || audio_r)
+            $fatal(1, "stopped player must finish only the old AR");
+        enable = 1;
+        event_pulse(2, 62, 2);
+        repeat (20) @(negedge clk);
+        hold_response = 0;
+        repeat (TICK_CLOCKS) @(negedge clk);
+        tick_value(pcm(seek_start(2, 62)));
+    endtask
+
     task automatic disable_rules;
         int mode;
         begin
@@ -344,7 +370,7 @@ module tb_disk2_sound;
                     3: sample_base_addr = 0;
                 endcase
                 repeat (8) @(negedge clk);
-                if (audio_l !== 0 || audio_r !== 0 || sample_read.arvalid)
+                if (audio_l !== 0 || audio_r !== 0)
                     $fatal(1, "mute/reset/disable mode %0d did not silence and stop reads", mode);
                 @(negedge clk);
                 rstn = 1; enable = 1; volume = 10; sample_base_addr = SAMPLE_BASE;
@@ -400,6 +426,7 @@ module tb_disk2_sound;
         stale_response(2, 1);
         stale_response(3, 1);
         zero_refresh_and_motor_stop();
+        stop_during_fetch();
         disable_rules();
         signed_mix_boundaries();
         $display("DISK2 SOUND PASS: %0d exact stereo samples, %0d DDR reads", sample_checks, request_count);

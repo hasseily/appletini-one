@@ -27,6 +27,8 @@ module audio_pcm16_ddr_fetcher #(
 
     logic [1:0]  state_q;
     logic        target_q;
+    logic        discard_q;
+    wire         selected_req = target_q ? voice1_req : voice0_req;
     logic        last_grant_q;
     logic [31:0] beat_addr_q;
     logic [1:0]  sample_lane_q;
@@ -65,6 +67,7 @@ module audio_pcm16_ddr_fetcher #(
         if (!rstn) begin
             state_q       <= S_IDLE;
             target_q      <= 1'b0;
+            discard_q     <= 1'b0;
             last_grant_q  <= 1'b0;
             beat_addr_q   <= 32'h00000000;
             sample_lane_q <= 2'd0;
@@ -75,6 +78,12 @@ module audio_pcm16_ddr_fetcher #(
         end else begin
             voice0_valid <= 1'b0;
             voice1_valid <= 1'b0;
+
+            // Never cancel AXI. A restarted voice cannot claim an old reply.
+            if (state_q == S_IDLE)
+                discard_q <= 1'b0;
+            else if (!selected_req)
+                discard_q <= 1'b1;
 
             unique case (state_q)
                 S_IDLE: begin
@@ -109,11 +118,11 @@ module audio_pcm16_ddr_fetcher #(
                         if (target_q == 1'b0) begin
                             voice0_data <= axi_read.rresp[1] ? 16'sd0 :
                                 sample_from_beat(axi_read.rdata, sample_lane_q);
-                            voice0_valid <= 1'b1;
+                            voice0_valid <= !discard_q && selected_req;
                         end else begin
                             voice1_data <= axi_read.rresp[1] ? 16'sd0 :
                                 sample_from_beat(axi_read.rdata, sample_lane_q);
-                            voice1_valid <= 1'b1;
+                            voice1_valid <= !discard_q && selected_req;
                         end
 
                         if (axi_read.rlast)

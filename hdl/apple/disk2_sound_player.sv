@@ -99,16 +99,16 @@ module disk2_sound_player (
         .SAMPLE_ADDR_WIDTH(18)
     ) sample_fetcher_i (
         .clk(clk),
-        .rstn(rstn && active),
+        .rstn(rstn),
         .sample_base_addr(sample_base_addr),
         .voice0_addr(idle_fetch_addr_q),
         // The fetcher's reply is registered. Suppress the held request on
         // that reply cycle so its idle state cannot grant the same request twice.
-        .voice0_req(idle_req_q && !idle_fetch_valid),
+        .voice0_req(active && idle_req_q && !idle_fetch_valid),
         .voice0_data(idle_fetch_data),
         .voice0_valid(idle_fetch_valid),
         .voice1_addr(event_fetch_addr_q),
-        .voice1_req(event_req_q && !event_fetch_valid),
+        .voice1_req(active && event_req_q && !event_fetch_valid),
         .voice1_data(event_fetch_data),
         .voice1_valid(event_fetch_valid),
         .axi_read(sample_read)

@@ -1546,6 +1546,10 @@ module vtw_core_top (
      * for each write it had more flushes than I/O cycles. Other targets
      * (language card, ROM area) keep the full flush. */
     wire turbo_ext_write = sh_en && sh_we;
+    // A simultaneous port A read can return the old byte. It is a
+    // valid response for this cycle but cannot supply either cache.
+    logic turbo_ext_write_q;
+    always_ff @(posedge clk) turbo_ext_write_q <= turbo_ext_write;
     wire turbo_ext_plain = turbo_ext_write && !sh_addr[17] &&
                            sh_addr[15:14] != 2'b11;
     wire turbo_flush_all = turbo_remap || (turbo_ext_write && !turbo_ext_plain);
@@ -1558,7 +1562,7 @@ module vtw_core_top (
     wire turbo_invalidate = turbo_remap || turbo_ext_write || arm_rw_flush_req;
     wire turbo_map_fill = (xstate_q == X_ROUTE) && !cycle_rw_q && xl_shadow_valid &&
                          core_res_n && cycle_addr_q[15:12] != 4'hC;
-    wire turbo_byte_fill = (xstate_q == X_MEM_CAPTURE) && cycle_rw_q &&
+    wire turbo_byte_fill = !turbo_ext_write_q && (xstate_q == X_MEM_CAPTURE) && cycle_rw_q &&
                           xl_shadow_valid && cycle_addr_q[15:12] != 4'hC;
     // Video and overlay writes keep the existing posted FIFO path. The
     // aux $9D page includes the private SHR paging control at $9DF8.
@@ -1775,7 +1779,7 @@ module vtw_core_top (
         .byte_fill(cache_byte_fill),
         .byte_addr(cache_fill_addr), .word_fill_set(cache_fill_set),
         .word_data(shadow_a_rdata32), .byte_phys(ira_return_q ? ira_phys : xl_shadow_phys),
-        .snoop_select(cache_store_select), .snoop_write(cache_store_select && !turbo_invalidate),
+        .snoop_select(cache_store_select), .snoop_write(shadow_a_en && shadow_a_we),
         .snoop_addr(acc_store_port ? acc_addr_q[15:0] : cycle_addr_q),
         .snoop_phys(shadow_write_addr),
         .snoop_data(shadow_wdata),
@@ -1880,7 +1884,7 @@ module vtw_core_top (
 
     // Select the snoop port before the mapping comparison finishes. A
     // hold blocks every tag, data and valid-bit fill in vtw_turbo_cache.
-    // Keep the late veto on both the snoop write and the actual RAM store.
+    // The actual port A write enables the snoop, including during hold.
     assign cache_store_select = (core_shadow_issue && xl_is_write) ||
                                 turbo_store_pending || acc_store_pending;
 `ifndef SYNTHESIS

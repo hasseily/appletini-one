@@ -34,7 +34,8 @@ static uint8_t frame_slot, output_mode, apple_slot;
 static const uint32_t *apple_override;
 static int frame_width, frame_height, capture_calls;
 static video_pixel_mask_frame_t frame_mask;
-static uint32_t apple_mode, video_settings;
+static uint32_t apple_mode, video_settings, detail;
+uint32_t apple_fb_reader_format_detail(void) { return detail; }
 volatile uint32_t g_compositor_last_apple_slot, g_compositor_last_apple_mode;
 const uint32_t comp_apple_slot_addr[COMP_APPLE_SLOT_COUNT] = {
     0x20000000U, 0x20100000U, 0x20200000U
@@ -246,7 +247,7 @@ static void reset_case(void)
     frame_slot = 1; output_mode = DISPLAY_MODE_DEFAULT;
     capture_calls = 0;
     memset(&frame_mask, 0, sizeof(frame_mask));
-    apple_slot = 1; video_settings = 0;
+    apple_slot = 1; video_settings = 0; detail = 0;
     apple_override = NULL;
     g_compositor_last_apple_slot = APPLE_FB_NO_SLOT;
     g_compositor_last_apple_mode = APPLE_FB_DISPLAY_MODE_LEGACY;
@@ -345,7 +346,12 @@ int main(int argc, char **argv)
     }
     reset_case(); set_apple_frame(APPLE_FB_DISPLAY_MODE_LEGACY_I);
     queue(SCREENSHOT_SERVICE_KIND_A2); result = finish(1);
-    export_png(argv[1], "raw-interlace-baseline", &result);
+    export_png(argv[1], "raw-interlace", &result);
+    reset_case(); set_apple_frame(APPLE_FB_DISPLAY_MODE_LEGACY);
+    detail = APPLE_FB_FORMAT_PAGE_FLIP_MERGE << APPLE_FB_FORMAT_PAGE_SHIFT;
+    video_settings = 1U << APPLE_VIDEO_SETTINGS_BORDER_ENABLE_SHIFT;
+    queue(SCREENSHOT_SERVICE_KIND_A2); result = finish(1);
+    export_png(argv[1], "raw-merge", &result);
 
     /* Capture an override while the underlying Apple is in legacy mode. */
     static uint32_t override_pixels[COMP_APPLE_SHR_ROW_PIXELS * COMP_APPLE_SHR_HEIGHT];

@@ -8,6 +8,7 @@
 
 #include "../lib/rtc_pcf8563.h"
 #include "uart_control.h"
+#include "disk2_service.h"
 #include "uthernet2_control.h"
 #include "usb_hid_service.h"
 #include "onee_input_service.h"
@@ -208,6 +209,9 @@ typedef struct {
     int (*set_smartport_image_path)(void *ctx, uint8_t device, const char *path);
     int (*reset_smartport_media)(void *ctx, uint8_t device);
     int (*set_disk2_image_path)(void *ctx, uint8_t drive, const char *path);
+    uint8_t (*disk2_fault)(uint8_t drive);
+    int (*disk2_recover)(uint8_t drive, uint8_t expected, uint8_t discard);
+    const char *(*disk2_path)(uint8_t drive);
     int (*reset_disk2_media)(void *ctx, uint8_t drive);
     uint8_t (*get_disk2_image_read_only)(void *ctx, uint8_t drive);
     int (*set_bezel_path)(void *ctx, const char *path);
@@ -345,8 +349,10 @@ typedef struct {
     uint8_t settings_loaded;
     uint8_t session_only;
     uint8_t usb_save_failed;
-    uint8_t usb_discard_confirm;
-    uint8_t usb_discard_selected;
+    uint8_t usb_handover_waiting;
+    uint8_t disk_fault, fault_drive;
+    uint8_t discard_confirm;
+    uint8_t discard_selected;
     uint8_t sd_save_deferred;
     uint8_t sd_share_verified;
     uint8_t multiboot_ready;

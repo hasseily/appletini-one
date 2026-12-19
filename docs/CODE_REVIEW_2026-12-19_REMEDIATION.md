@@ -97,6 +97,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H3-5 (PL) | Split read and write acceptance and responses. The request holds its data through B. A failed B protects the track and blocks reuse until explicit discard. XSim passed the shared Transporter bridge and a delayed failed B with another WOZ byte queued. Standard and WOZ host checks passed. PS recovery follows with C3-7. |
 | H3-4, C3-7 (generation) | Added a 32-bit write generation independent of the diagnostic counter. Matched drive, quarter track and generation across DDR copy and ACK. Rechecked pending writes after stopping the track. Seven XSim benches passed, including stale, same-clock and fresh ACKs. ARM syntax and both disk host checks passed. |
 | C3-3, C3-7, H3-5 (PS) | Retained one complete track per affected drive after a matched handoff. Blocked image changes and SD sharing until recovery. With BSP FatFs, a failed NIB save and retry left the other drive usable. A clone failed retry, the original recovered all 6,656 bytes and DDR discard issued no write. Discard of a RAM snapshot leaves the drive offline until reprobe. WOZ redo follows separately. |
+| C7-19 (Disk II) | Added recovery to Slot 6 using the mounted name and drive. The shared dialog offers retry only for a complete, retryable snapshot. USB handover tells the user how to cancel. The host exercised Retry, default Cancel and confirmed DDR discard. Menu, standard disk, SDD and handover checks passed. Display and keys still need hardware. |
 
 ## Recovery rules
 

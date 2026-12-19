@@ -5764,10 +5764,10 @@ static void config_menu_close_usb0_sd_remote(config_menu_t *menu,
     if (menu == NULL || menu->usb0_sd_remote_active == 0U) {
         return;
     }
-    const int discard = menu->usb_save_failed && menu->usb_discard_confirm &&
-                        menu->usb_discard_selected;
-    menu->usb_discard_confirm = 0;
-    menu->usb_discard_selected = 0;
+    const int discard = menu->usb_save_failed && menu->discard_confirm &&
+                        menu->discard_selected;
+    menu->discard_confirm = 0;
+    menu->discard_selected = 0;
     if (menu->platform.set_usb0_sd_remote_mount != NULL &&
         menu->platform.set_usb0_sd_remote_mount(menu->platform.ctx,
                                                 discard ? CONFIG_USB_SD_DISCARD : 0U) < 0) {
@@ -5795,22 +5795,32 @@ void config_menu_stop_usb0_sd_remote(config_menu_t *menu)
                                      "SD CARD REMOTE MOUNTING STOPPED");
 }
 
-static void config_menu_usb_recovery_key(config_menu_t *menu, int key)
+static void config_menu_recovery_key(config_menu_t *menu, int key)
 {
     if (key == UI_KEY_LEFT || key == UI_KEY_RIGHT) {
-        menu->usb_discard_selected = key == UI_KEY_RIGHT;
+        menu->discard_selected = key == UI_KEY_RIGHT;
     } else if (key == UI_KEY_ENTER) {
-        if (menu->usb_discard_selected && !menu->usb_discard_confirm) {
-            menu->usb_discard_confirm = 1;
-            menu->usb_discard_selected = 0;
-        } else if (menu->usb_discard_confirm && !menu->usb_discard_selected) {
-            menu->usb_discard_confirm = 0;
+        if (menu->discard_selected && !menu->discard_confirm) {
+            menu->discard_confirm = 1;
+            menu->discard_selected = 0;
+        } else if (!menu->discard_selected && (menu->discard_confirm ||
+                   (menu->disk_fault && menu->disk_fault != DISK2_FAULT_SD))) {
+            if (!menu->discard_confirm) menu->disk_fault = 0;
+            menu->discard_confirm = 0;
+        } else if (menu->disk_fault) {
+            uint8_t discard = menu->discard_confirm && menu->discard_selected;
+            int rc = menu->platform.disk2_recover(menu->fault_drive, menu->disk_fault, discard);
+            menu->disk_fault = menu->discard_selected = menu->discard_confirm = 0;
+            config_menu_set_status(menu, rc || discard,
+                                   rc ? "RECOVERY FAILED. CHECK DRIVE" :
+                                   discard ? "UNSAVED TRACK DISCARDED" : "TRACK SAVED");
         } else {
             config_menu_stop_usb0_sd_remote(menu);
         }
     } else if (key == UI_KEY_BACK || key == UI_KEY_ESC ||
                key == UI_KEY_MENU) {
-        menu->usb_discard_selected = menu->usb_discard_confirm = 0;
+        if (!menu->discard_confirm) menu->disk_fault = 0;
+        menu->discard_selected = menu->discard_confirm = 0;
     }
 }
 
@@ -8286,10 +8296,18 @@ static void config_menu_activate_item(config_menu_t *menu)
             menu->disk2_activity_visible =
                 (menu->disk2_activity_visible != 0U) ? 0U : 1U;
             config_menu_save_settings(menu);
-        } else if (menu->item_focus == 2U) {
-            config_menu_open_browser(menu, CONFIG_BROWSER_TARGET_DISK2_D1);
-        } else if (menu->item_focus == 3U) {
-            config_menu_open_browser(menu, CONFIG_BROWSER_TARGET_DISK2_D2);
+        } else if (menu->item_focus == 2U || menu->item_focus == 3U) {
+            uint8_t drive = menu->item_focus - 2U;
+            if (menu->platform.disk2_fault && menu->platform.disk2_recover) {
+                menu->disk_fault = menu->platform.disk2_fault(drive);
+                if (menu->disk_fault) {
+                    menu->fault_drive = drive;
+                    menu->discard_selected = menu->discard_confirm = 0;
+                    break;
+                }
+            }
+            if (drive == 0U) config_menu_open_browser(menu, CONFIG_BROWSER_TARGET_DISK2_D1);
+            else config_menu_open_browser(menu, CONFIG_BROWSER_TARGET_DISK2_D2);
         } else {
             menu->disk2_sound_volume = CONFIG_DEFAULT_DISK2_SOUND_VOLUME;
             config_menu_apply_disk2_sound(menu);
@@ -8892,6 +8910,7 @@ void config_menu_set_active(config_menu_t *menu, uint8_t active)
         menu->online_update_confirm_update = 0U;
         menu->about_credits_active = 0U;
         config_menu_about_reset_scroll();
+        menu->disk_fault = menu->discard_selected = menu->discard_confirm = 0;
         if (!menu->usb_save_failed) config_menu_stop_usb0_sd_remote(menu);
         if (menu->usb0_sd_remote_active) {
             menu->active = 1U;
@@ -9178,9 +9197,9 @@ uint8_t config_menu_handle_input(config_menu_t *menu, ui_input_t input)
     }
 
     if (config_menu_is_active(menu) &&
-        menu->usb0_sd_remote_active != 0U) {
-        if (menu->usb_save_failed) {
-            config_menu_usb_recovery_key(menu, input.key);
+        (menu->usb0_sd_remote_active || menu->disk_fault)) {
+        if (menu->usb_save_failed || menu->disk_fault) {
+            config_menu_recovery_key(menu, input.key);
             return 1U;
         }
         if (input.key == UI_KEY_ENTER ||
@@ -10631,7 +10650,26 @@ static void config_menu_draw_usb0_sd_remote_modal(const config_menu_t *menu, uin
         "Appletini is servicing the USB mass-storage bridge only.",
         "Eject the disk on the host before exiting this mode."
     };
-    if (menu->usb_save_failed) {
+    char drive_name[96];
+    const char *title = "SD Card Remote Mounting";
+    if (menu->disk_fault) {
+        const char *path = menu->platform.disk2_path(menu->fault_drive);
+        snprintf(drive_name, sizeof(drive_name), "Disk II drive %u   %s",
+                 menu->fault_drive + 1U, config_menu_basename(path));
+        title = drive_name;
+        lines[0] = menu->disk_fault == DISK2_FAULT_DDR ?
+            "DDR write failed. Both drives wait for discard." :
+            menu->disk_fault == DISK2_FAULT_LAYOUT ?
+            "Cannot save this track layout. The drive is protected." :
+            "SD write failed. Insert the original card to retry.";
+        lines[1] = "Discard loses the unsaved track. Any WOZ redo file stays.";
+        lines[2] = "Use Left/Right, then OK. Back cancels.";
+    } else if (menu->usb_handover_waiting) {
+        lines[0] = "Waiting for local writes before attaching USB0.";
+        lines[1] = "For a disk error, cancel and select the drive in Slot 6.";
+        lines[2] = "USB0 is still detached.";
+    } else if (menu->usb_save_failed) {
+        title = "USB0 write failure";
         lines[0] = "USB0 detached. Reinsert the original SD card to retry.";
         lines[1] = "Discard loses writes already accepted from the host.";
         lines[2] = "This can corrupt the filesystem. Left/Right, then OK.";
@@ -10650,7 +10688,7 @@ static void config_menu_draw_usb0_sd_remote_modal(const config_menu_t *menu, uin
     cmui_text(fb,
               panel.x + 28,
               panel.y + 28,
-              menu->usb_save_failed ? "USB0 write failure" : "SD Card Remote Mounting",
+              title,
               CMUI_COLOR_WARN,
               CMUI_COLOR_PANEL,
               CMUI_TITLE_SCALE);
@@ -10666,12 +10704,16 @@ static void config_menu_draw_usb0_sd_remote_modal(const config_menu_t *menu, uin
     }
     const char *keysRespond = (usb_owned != 0U) ? "Press USB OK, BACK or MENU to detach USB0." :
         "Press Enter, Esc, Back, or Menu to detach USB0.";
-    if (menu->usb_save_failed) {
-        if (menu->usb_discard_confirm) {
-            keysRespond = menu->usb_discard_selected ? " Cancel   [Discard USB writes]" :
-                                                      "[Cancel]   Discard USB writes";
+    if (menu->usb_handover_waiting) keysRespond = "Press Back to cancel";
+    if (menu->usb_save_failed || menu->disk_fault) {
+        if (menu->discard_confirm) {
+            keysRespond = menu->discard_selected ? " Cancel   [Confirm discard]" :
+                                                   "[Cancel]   Confirm discard";
+        } else if (menu->disk_fault && menu->disk_fault != DISK2_FAULT_SD) {
+            keysRespond = menu->discard_selected ? " Cancel   [Discard...]" :
+                                                   "[Cancel]   Discard...";
         } else {
-            keysRespond = menu->usb_discard_selected ? " Retry    [Discard...]" :
+            keysRespond = menu->discard_selected ? " Retry    [Discard...]" :
                                                       "[Retry]    Discard...";
         }
     }
@@ -10905,7 +10947,7 @@ void config_menu_draw(uint16_t *fb, const config_menu_t *menu, uint8_t usb_owned
             config_menu_draw_golden_boot_modal(fb, menu, &logical_body);
         } else if (menu->ethernet_ftp_sd_remote_active != 0U) {
             config_menu_draw_ethernet_ftp_sd_modal(fb, &logical_body, usb_owned);
-        } else if (menu->usb0_sd_remote_active != 0U) {
+        } else if (menu->usb0_sd_remote_active || menu->disk_fault) {
             config_menu_draw_usb0_sd_remote_modal(menu, fb, &logical_body, usb_owned);
 #ifdef APPLETINI_HTTP_SERVICE
         } else if (config_menu_cogs_active(menu) != 0U) {
@@ -10949,7 +10991,7 @@ void config_menu_draw(uint16_t *fb, const config_menu_t *menu, uint8_t usb_owned
         config_menu_draw_golden_boot_modal(fb, menu, &body);
     } else if (menu->ethernet_ftp_sd_remote_active != 0U) {
         config_menu_draw_ethernet_ftp_sd_modal(fb, &body, usb_owned);
-    } else if (menu->usb0_sd_remote_active != 0U) {
+    } else if (menu->usb0_sd_remote_active || menu->disk_fault) {
         config_menu_draw_usb0_sd_remote_modal(menu, fb, &body, usb_owned);
 #ifdef APPLETINI_HTTP_SERVICE
     } else if (config_menu_cogs_active(menu) != 0U) {

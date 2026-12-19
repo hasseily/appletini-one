@@ -51,14 +51,17 @@ int http_seed_select(http_seed_read_t read, void *ctx, uint8_t seed[HTTP_SEED_BY
     uint8_t a[HTTP_SEED_RECORD], b[HTTP_SEED_RECORD];
     int result = -1;
     memset(seed, 0, HTTP_SEED_BYTES);
-    if (read(ctx, 0, a, sizeof(a)) || read(ctx, 1, b, sizeof(b)) || !valid(a) || !valid(b)) goto done;
-    uint64_t ga = generation_of(a), gb = generation_of(b);
-    if ((ga == gb && memcmp(a, b, sizeof(a))) ||
-        (ga > gb && ga - gb != 1U) || (gb > ga && gb - ga != 1U)) goto done;
+    int ra = read(ctx, 0, a, sizeof(a)), rb = read(ctx, 1, b, sizeof(b));
+    if (ra < 0 || rb < 0) goto done;
+    uint64_t ga = !ra && valid(a) ? generation_of(a) : 0;
+    uint64_t gb = !rb && valid(b) ? generation_of(b) : 0;
+    if (!ga && !gb) goto done;
+    if (ga && gb && ((ga == gb && memcmp(a, b, sizeof(a))) ||
+        (ga > gb && ga - gb != 1U) || (gb > ga && gb - ga != 1U))) goto done;
     if (ga >= gb) { memcpy(seed, a + 16, HTTP_SEED_BYTES); *generation = ga; *next_slot = 1; }
     else { memcpy(seed, b + 16, HTTP_SEED_BYTES); *generation = gb; *next_slot = 0; }
     if (*generation == UINT64_MAX) { clear(seed, HTTP_SEED_BYTES); goto done; }
-    result = 0;
+    result = ga && gb ? 0 : HTTP_SEED_SINGLE;
 done:
     clear(a, sizeof(a)); clear(b, sizeof(b)); return result;
 }

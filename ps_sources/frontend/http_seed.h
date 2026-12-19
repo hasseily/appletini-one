@@ -4,6 +4,9 @@
 #include <stdint.h>
 #define HTTP_SEED_BYTES 48U
 #define HTTP_SEED_RECORD 72U
+/* Read returns 0, positive for missing/torn, negative for I/O errors.
+ * A single record needs a fresh sample and a verified rotation before use. */
+#define HTTP_SEED_SINGLE 1
 typedef int (*http_seed_read_t)(void *, unsigned, uint8_t *, size_t);
 typedef int (*http_seed_write_t)(void *, unsigned, const uint8_t *, size_t);
 int http_seed_path_private(const char *normalized_path);

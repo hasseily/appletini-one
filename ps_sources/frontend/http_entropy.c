@@ -241,7 +241,7 @@ const char *http_entropy_result_name(int result)
     default: return "not-run";
     }
 }
-int http_entropy_seed(uint8_t out[HTTP_ENTROPY_BYTES])
+static int collect(uint8_t out[HTTP_ENTROPY_BYTES], unsigned samples)
 {
     if (!out) return HTTP_ENTROPY_UNAVAILABLE;
     memset(out, 0, HTTP_ENTROPY_BYTES);
@@ -262,7 +262,7 @@ int http_entropy_seed(uint8_t out[HTTP_ENTROPY_BYTES])
         result = HTTP_ENTROPY_HASH; goto done;
     }
     next = now_us() + 2U * SAMPLE_GAP_US;
-    for (unsigned i = 0; i != HTTP_ENTROPY_SAMPLES; ++i) {
+    for (unsigned i = 0; i != samples; ++i) {
         unsigned spin;
         for (spin = 0; spin != SPIN_LIMIT; ++spin) {
             uint64_t time = now_us();
@@ -300,7 +300,7 @@ int http_entropy_seed(uint8_t out[HTTP_ENTROPY_BYTES])
         uint8_t sample[2] = {(uint8_t)raw, (uint8_t)(raw >> 8)};
         if (mbedtls_sha256_update(&hash, sample, sizeof(sample))) { result = HTTP_ENTROPY_HASH; goto done; }
     }
-    if (last.changes < HTTP_ENTROPY_SAMPLES/8U) { result = HTTP_ENTROPY_PROPORTION; goto done; }
+    if (last.changes < samples/8U) { result = HTTP_ENTROPY_PROPORTION; goto done; }
     if (mbedtls_sha256_finish(&hash, digest)) { result = HTTP_ENTROPY_HASH; goto done; }
     /* Domain-separated expansion to the seed record's 48 bytes. This adds
      * no entropy and makes no claim of 384 bits of input entropy. */
@@ -325,5 +325,17 @@ done:
     mbedtls_platform_zeroize(digest, sizeof(digest));
     mbedtls_platform_zeroize(expanded, sizeof(expanded));
     mbedtls_platform_zeroize(history, sizeof(history));
+    mbedtls_platform_zeroize(histogram, sizeof(histogram));
+    mbedtls_platform_zeroize(cycles, sizeof(cycles));
     return result;
+}
+
+int http_entropy_seed(uint8_t out[HTTP_ENTROPY_BYTES])
+{
+    return collect(out, HTTP_ENTROPY_SAMPLES);
+}
+
+int http_entropy_sample(uint8_t out[HTTP_ENTROPY_BYTES])
+{
+    return collect(out, 64U);
 }

@@ -54,6 +54,7 @@
 #include "printer_service.h"
 #include "https_probe.h"
 #include "http_service.h"
+#include "http_entropy.h"
 #include "http_download.h"
 #include "online_update_service.h"
 #include "cogs_service.h"
@@ -4916,6 +4917,13 @@ int main(void)
     http_service_clock(g_rtc.year,g_rtc.month,g_rtc.day,g_rtc.hour,g_rtc.min,g_rtc.sec,g_rtc.valid);
     {
         int http_rc = http_service_boot_prepare();
+        http_entropy_stats_t noise;
+        http_entropy_status(&noise);
+        if (noise.result < 0) {
+            uart_puts(UART0_BASE, "HTTP entropy sample failed: ");
+            uart_puts(UART0_BASE, http_entropy_result_name(noise.result));
+            uart_puts(UART0_BASE, "\r\n");
+        }
         uart_puts(UART0_BASE,"HTTP boot preparation: ");
         uart_putdec(UART0_BASE,(uint32_t)(http_rc < 0 ? -http_rc : http_rc));
         uart_puts(UART0_BASE,http_rc ? " (check SD, entropy and HTTPS settings)\r\n" : " ready\r\n");

@@ -2140,11 +2140,8 @@ def test_woz_flush_refuses_structural_prologue_regressions() -> None:
     """
     source = DISK2_SERVICE_C.read_text(encoding="utf-8")
     match = re.search(
-        r"static int flush_dirty_track\(uint8_t drive, uint8_t qtrack\)\n"
-        r"\{.*?\n\}\n",
-        source,
-        re.S)
-    require(match is not None, "flush_dirty_track not found")
+        r"static int persist_track\(.*?\n\}\n", source, re.S)
+    require(match is not None, "persist_track not found")
     body = match.group(0)
     require("Disk II WOZ structure" in source,
             "WOZ debug flush must log old/new prologue structure")
@@ -2159,36 +2156,11 @@ def test_woz_flush_refuses_structural_prologue_regressions() -> None:
             "WOZ flush must abort instead of writing a structurally regressed track")
 
 
-def test_woz_structure_reject_is_acknowledged_once() -> None:
-    """A structural WOZ reject is a permanent safety failure for that capture,
-    not a transient race. The service must clear the PL dirty latch and disable
-    WOZ writes for the drive; otherwise it logs the same rejected qtrack forever.
-    """
+def test_woz_structure_reject_is_protected() -> None:
     source = DISK2_SERVICE_C.read_text(encoding="utf-8")
-    require("#define DISK2_WOZ_STRUCTURE_REJECT (-22)" in source,
-            "WOZ structural reject should be a named result code")
-    require("static void ack_dirty_track(uint8_t drive, uint8_t qtrack)" in source,
-            "dirty-track acknowledgement should be centralized")
-    require("static void disable_woz_write_after_reject" in source,
-            "WOZ structural reject should disable further write attempts")
-
-    poll_match = re.search(
-        r"void disk2_service_poll\(void\)(.*?)\n}\n\nint disk2_service_set_image_path",
-        source, re.S)
-    require(poll_match is not None, "disk2_service_poll body not found")
-    poll_body = poll_match.group(1)
-    require("rc == DISK2_WOZ_STRUCTURE_REJECT" in poll_body,
-            "poll loop must handle permanent structural rejects specially")
-    reject_index = poll_body.find("rc == DISK2_WOZ_STRUCTURE_REJECT")
-    reject_body = poll_body[reject_index:reject_index + 320]
-    require("ack_dirty_track(dirty_drive, dirty_qtrack)" in reject_body,
-            "structural reject must acknowledge the dirty PL latch")
-    require("disable_woz_write_after_reject(dirty_drive, dirty_qtrack)" in reject_body,
-            "structural reject must disable unsafe WOZ writeback")
-
-    disable_match = re.search(
-        r"static void disable_woz_write_after_reject\(.*?\n}\n\nstatic int flush_dirty_track",
-        source, re.S)
+    require("DISK2_FAULT_LAYOUT" in source, "permanent capture failures must stop retries")
+    disable_match = re.search(r"static void disable_woz_write_after_reject\(.*?\n}\n",
+                              source, re.S)
     require(disable_match is not None, "disable_woz_write_after_reject body not found")
     disable_body = disable_match.group(0)
     require("g_woz_write_enable[drive] = 0U;" in disable_body,
@@ -2560,7 +2532,7 @@ TESTS = [
     test_uart_has_wozwrite_debug_command,
     test_woz_flush_logging_captures_dirty_metadata,
     test_woz_flush_refuses_structural_prologue_regressions,
-    test_woz_structure_reject_is_acknowledged_once,
+    test_woz_structure_reject_is_protected,
     test_woz_dirty_flush_treats_same_tmap_alias_as_current,
     test_pl_woz_io_access_requires_loaded_woz_track,
     test_pl_pipelines_prefetch_cache_patch_for_timing,

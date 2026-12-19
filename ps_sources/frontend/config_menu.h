@@ -342,6 +342,8 @@ typedef struct {
     uint8_t sp_ramdisk_enabled;
     uint8_t settings_loaded;
     uint8_t session_only;
+    uint8_t sd_save_deferred;
+    uint8_t sd_share_verified;
     uint8_t multiboot_ready;
     uint8_t multiboot_present_mask; /* bit 0 Appletini, bit 1 Multitini */
     uint32_t startup_firmware;

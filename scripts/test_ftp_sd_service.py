@@ -156,8 +156,8 @@ def test_exclusive_ethernet_and_sd_ownership() -> None:
     start = main.index("static int control_set_ethernet_ftp_sd_remote")
     end = main.index("static void control_set_applicard_resource_max", start)
     body = main[start:end]
-    suspend = main[main.index("static int control_suspend_shared_sd"):main.index("static void control_restore_shared_sd")]
-    restore = main[main.index("static void control_restore_shared_sd"):main.index("static void control_set_usb0_sd_remote_mount")]
+    suspend = main[main.index("static int control_suspend_shared_sd"):main.index("static void control_restore_shared_sd(void)\n{")]
+    restore = main[main.index("static void control_restore_shared_sd(void)\n{"):main.index("static void control_set_usb0_sd_remote_mount")]
     require(suspend.index("card_control_write_slot_mask") < suspend.index("disk2_service_suspend_sd()") <
             suspend.index("smartport_service_suspend_sd()"), "stop Apple writes before closing SD media")
     require("CARD_CTRL_SLOT_BIT(CARD_CTRL_SLOT_ETHERNET)" in body and

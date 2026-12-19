@@ -536,6 +536,49 @@ def enable_fatfs_timestamp_hook(domain_bsp: Path):
     print(f"  Patched {path}", flush=True)
 
 
+def patch_sd_card_identity(domain_bsp: Path):
+    """Keep card removal latched until disk_status can invalidate the CID."""
+    src = domain_bsp / "libsrc"
+    card = src / "sdps/src/xsdps_card.c"
+    text = card.read_text()
+    clear = "XSDPS_NORM_INTR_STS_OFFSET, XSDPS_NORM_INTR_ALL_MASK"
+    preserve = clear + " & ~XSDPS_INTR_CARD_REM_MASK"
+    if preserve not in text:
+        if text.count(clear) != 2:
+            raise RuntimeError("Unexpected SD command interrupt clears")
+        card.write_text(text.replace(clear, preserve))
+
+    disk = src / "xilffs/src/diskio.c"
+    text = disk.read_text()
+    if "appletini_sd_card_id" in text:
+        return
+    anchor = "/* If SD is not powered up then mark it as not initialized */"
+    if text.count(anchor) != 1:
+        raise RuntimeError("Unexpected SD status check")
+    text = text.replace(anchor, """/* Catch removal and reinsertion between two polls. */
+        if (XSdPs_ReadReg16(BaseAddress[pdrv], XSDPS_NORM_INTR_STS_OFFSET) &
+            XSDPS_INTR_CARD_REM_MASK) {
+            XSdPs_WriteReg16(BaseAddress[pdrv], XSDPS_NORM_INTR_STS_OFFSET,
+                             XSDPS_INTR_CARD_REM_MASK);
+            s |= STA_NOINIT;
+        }
+
+        """ + anchor)
+    disk.write_text(text + """
+void appletini_sd_invalidate(void)
+{
+    Stat[0] |= STA_NOINIT;
+}
+
+int appletini_sd_card_id(u32 cid[4])
+{
+    if (disk_status(0) & (STA_NOINIT | STA_NODISK)) return 0;
+    for (unsigned i = 0; i < 4; ++i) cid[i] = SdInstance[0].CardID[i];
+    return (cid[0] | cid[1] | cid[2] | cid[3]) != 0;
+}
+""")
+
+
 def patch_fatfs_no_card_hang(domain_bsp: Path):
     """Bound card detection in the generated FatFs diskio.c.
 
@@ -878,6 +921,12 @@ run_step(
         / "ps7_cortexa9_0"
         / "standalone_ps7_cortexa9_0"
         / "bsp"
+    ),
+)
+run_step(
+    "Expose SD card identity and latch removal",
+    lambda: patch_sd_card_identity(
+        Path("vitis_workspace/appletini_platform/ps7_cortexa9_0/standalone_ps7_cortexa9_0/bsp")
     ),
 )
 run_step(

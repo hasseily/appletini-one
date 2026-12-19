@@ -34,10 +34,23 @@
 #define CPSR_MODE_MASK 0x1FU
 #define CPSR_MODE_IRQ  0x12U
 
-static u32 SdBlockCount;
+/* The shared xilffs driver owns XSdPs and its cached CID. */
+extern int appletini_sd_card_id(u32 cid[4]);
+extern void appletini_sd_invalidate(void);
+
+typedef struct {
+    u32 cid[4];
+    u32 base;
+    u32 blocks;
+    u32 serial;
+} sd_identity_t;
+
+static sd_identity_t SdCard;
+static sd_identity_t SharedCard;
+static int Sharing;
 static u32 SdExportBaseBlock;
 static u32 SdExportBlockCount;
-static int SdReady;
+static volatile int SdReady;
 static volatile int SdIoBusy;
 static u8 ProbeBlock[USB_STORAGE_BLOCK_SIZE] __attribute__ ((aligned(32)));
 static usb_storage_backend_stats_t SdStats;
@@ -192,7 +205,10 @@ static s32 sd_attach_internal(int InitAttempts, int ProbeAttempts, u32 RetryUsec
     int Attempt;
     DRESULT IoctlResult;
 
+    sd_identity_t card = {0};
     SdReady = 0;
+    SdExportBaseBlock = 0;
+    SdExportBlockCount = 0;
 
     for (Attempt = 0; Attempt < InitAttempts; Attempt++) {
         if (!sd_io_begin()) {
@@ -222,10 +238,8 @@ static s32 sd_attach_internal(int InitAttempts, int ProbeAttempts, u32 RetryUsec
         xil_printf("SD backend: GET_SECTOR_COUNT failed\r\n");
         return XST_FAILURE;
     }
-    SdBlockCount = (u32)sectors;
-    SdExportBaseBlock = 0U;
-    SdExportBlockCount = SdBlockCount;
-    SdReady = 1;
+    if (!sectors || !appletini_sd_card_id(card.cid)) return XST_FAILURE;
+    card.blocks = sectors;
 
     Status = XST_FAILURE;
     for (Attempt = 0; Attempt < ProbeAttempts; Attempt++) {
@@ -244,75 +258,46 @@ static s32 sd_attach_internal(int InitAttempts, int ProbeAttempts, u32 RetryUsec
         return Status;
     }
 
-    {
-        const u32 Part0Offset = 0x1BEU;
-        u16 MbrSig = le16_at(&ProbeBlock[510]);
-        u8 Part0Type = ProbeBlock[Part0Offset + 4U];
-        u32 Part0Lba = le32_at(&ProbeBlock[Part0Offset + 8U]);
-        u32 Part0Blocks = le32_at(&ProbeBlock[Part0Offset + 12U]);
-
-        xil_printf("SD backend: block0=%02x %02x %02x %02x sig=%04x p0 type=%02x lba=%u count=%u\r\n",
-                   ProbeBlock[0], ProbeBlock[1], ProbeBlock[2], ProbeBlock[3],
-                   (unsigned)MbrSig, (unsigned)Part0Type,
-                   (unsigned)Part0Lba, (unsigned)Part0Blocks);
-
-        if ((MbrSig == 0xAA55U) && (Part0Type != 0U) && (Part0Lba < SdBlockCount)) {
-            Status = sd_read_blocks(Part0Lba, 1U, ProbeBlock);
-            if (Status == XST_SUCCESS) {
-                u16 BootSig = le16_at(&ProbeBlock[510]);
-                u16 ReservedSectors = le16_at(&ProbeBlock[14]);
-                u16 FsInfoSector = le16_at(&ProbeBlock[48]);
-                xil_printf("SD backend: p0 boot=%02x %02x %02x %02x %02x %02x %02x %02x sig=%04x\r\n",
-                           ProbeBlock[0], ProbeBlock[1], ProbeBlock[2], ProbeBlock[3],
-                           ProbeBlock[4], ProbeBlock[5], ProbeBlock[6], ProbeBlock[7],
-                           (unsigned)BootSig);
-                xil_printf("SD backend: p0 bpb bps=%u spc=%u rsv=%u fats=%u spf=%u root=%u fsinfo=%u backup=%u flags=%04x ver=%04x\r\n",
-                           (unsigned)le16_at(&ProbeBlock[11]),
-                           (unsigned)ProbeBlock[13],
-                           (unsigned)le16_at(&ProbeBlock[14]),
-                           (unsigned)ProbeBlock[16],
-                           (unsigned)le32_at(&ProbeBlock[36]),
-                           (unsigned)le32_at(&ProbeBlock[44]),
-                           (unsigned)le16_at(&ProbeBlock[48]),
-                           (unsigned)le16_at(&ProbeBlock[50]),
-                           (unsigned)le16_at(&ProbeBlock[40]),
-                           (unsigned)le16_at(&ProbeBlock[42]));
-                if ((FsInfoSector != 0U) && ((Part0Lba + FsInfoSector) < SdBlockCount) &&
-                    (sd_read_blocks(Part0Lba + FsInfoSector, 1U, ProbeBlock) == XST_SUCCESS)) {
-                    xil_printf("SD backend: p0 fsinfo lead=%08x struc=%08x free=%u next=%u trail=%08x\r\n",
-                               (unsigned)le32_at(&ProbeBlock[0]),
-                               (unsigned)le32_at(&ProbeBlock[484]),
-                               (unsigned)le32_at(&ProbeBlock[488]),
-                               (unsigned)le32_at(&ProbeBlock[492]),
-                               (unsigned)le32_at(&ProbeBlock[508]));
-                }
-                if ((ReservedSectors != 0U) && ((Part0Lba + ReservedSectors) < SdBlockCount) &&
-                    (sd_read_blocks(Part0Lba + ReservedSectors, 1U, ProbeBlock) == XST_SUCCESS)) {
-                    xil_printf("SD backend: p0 fat0[0]=%08x fat0[1]=%08x\r\n",
-                               (unsigned)le32_at(&ProbeBlock[0]),
-                               (unsigned)le32_at(&ProbeBlock[4]));
-                }
-                if ((BootSig == 0xAA55U) &&
-                    (Part0Blocks != 0U) &&
-                    (Part0Blocks <= (SdBlockCount - Part0Lba))) {
-                    SdExportBaseBlock = Part0Lba;
-                    SdExportBlockCount = Part0Blocks;
-                    xil_printf("SD backend: exporting partition 0 base=%u blocks=%u MB=%u\r\n",
-                               (unsigned)SdExportBaseBlock,
-                               (unsigned)SdExportBlockCount,
-                               (unsigned)(SdExportBlockCount / 2048U));
-                }
-            } else {
-                xil_printf("SD backend: p0 read failed lba=%u rc=%d\r\n",
-                           (unsigned)Part0Lba, (int)Status);
-            }
+    const u8 *part = ProbeBlock + 0x1BE;
+    const u32 base = le32_at(part + 8);
+    const u32 blocks = le32_at(part + 12);
+    if (le16_at(ProbeBlock + 510) == 0xAA55U && part[4] &&
+        base && base < sectors && blocks && blocks <= sectors - base) {
+        if (sd_read_blocks(base, 1, ProbeBlock) != XST_SUCCESS) return XST_FAILURE;
+        if (le16_at(ProbeBlock + 510) == 0xAA55U) {
+            card.base = base;
+            card.blocks = blocks;
         }
     }
-
-    xil_printf("SD backend: blocks=%u (0x%08x) MB=%u\r\n",
-               (unsigned)SdBlockCount, (unsigned)SdBlockCount,
-               (unsigned)(SdBlockCount / 2048U));
+    if (memcmp(ProbeBlock + 3, "EXFAT   ", 8) == 0) {
+        card.serial = le32_at(ProbeBlock + 100);
+    } else if (le16_at(ProbeBlock + 11) == USB_STORAGE_BLOCK_SIZE) {
+        card.serial = le32_at(ProbeBlock + (le16_at(ProbeBlock + 22) ? 39 : 67));
+    }
+    if (Sharing && memcmp(&SharedCard, &card, sizeof(card)) != 0) return XST_FAILURE;
+    SdCard = card;
+    SdExportBaseBlock = card.base;
+    SdExportBlockCount = card.blocks;
+    SdReady = 1;
     return XST_SUCCESS;
+}
+
+s32 usb_storage_begin_share(void)
+{
+    if (Sharing) return XST_FAILURE;
+    appletini_sd_invalidate();
+    if (sd_attach_internal(1, 1, 0) != XST_SUCCESS) return XST_FAILURE;
+    SharedCard = SdCard;
+    Sharing = 1;
+    return XST_SUCCESS;
+}
+
+int usb_storage_end_share(void)
+{
+    /* Reread the mapping before any deferred local save. */
+    int same = Sharing && sd_attach_internal(1, 1, 0) == XST_SUCCESS;
+    Sharing = 0;
+    return same;
 }
 
 s32 usb_storage_init(void)
@@ -360,7 +345,19 @@ static void sd_note_io_failure(void)
             xil_printf("SD backend: medium lost st=0x%02x\r\n", (unsigned)st);
         }
         SdReady = 0;
+        SdExportBlockCount = 0;
+        SdExportBaseBlock = 0;
+        appletini_sd_invalidate();
     }
+}
+
+s32 usb_storage_sync(void)
+{
+    if (!SdReady || !sd_io_begin()) return XST_FAILURE;
+    DRESULT rc = disk_ioctl(SD_PDRV, CTRL_SYNC, NULL);
+    sd_io_end();
+    if (rc != RES_OK) sd_note_io_failure();
+    return rc == RES_OK ? XST_SUCCESS : XST_FAILURE;
 }
 
 u32 usb_storage_block_count(void)

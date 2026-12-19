@@ -183,7 +183,23 @@ int main(int argc, char **argv)
             switch (field < 0 ? 0 : onewww_field_type(field)) {
             case ONEWWW_FIELD_TEXT: onewww_field_set(field, "apple ii & more"); break;
             case ONEWWW_FIELD_PASSWORD: onewww_field_set(field, "s3cret"); break;
-            case ONEWWW_FIELD_CHECK: case ONEWWW_FIELD_RADIO: case ONEWWW_FIELD_LIST:
+            case ONEWWW_FIELD_LIST: {
+                field_t *fd = &s_field[field];
+                assert(fd->count == 3 && fd->option == 1);
+                assert(fd->options[0]->parent->next == fd->options[2]->parent);
+                const onewww_node_t *last = fd->options[2];
+                fd->options = realloc(fd->options, 65537 * sizeof(*fd->options));
+                assert(fd->options);
+                fd->count = 65537; fd->option = 65535;
+                fd->options[65536] = last;
+                onewww_field_activate(field);
+                assert(fd->option == 65536 && selected_option(fd) == last);
+                char label[16];
+                field_show(fd->node, field, label, sizeof(label));
+                assert(!strcmp(label, "German"));
+                break;
+            }
+            case ONEWWW_FIELD_CHECK: case ONEWWW_FIELD_RADIO:
                 onewww_field_activate(field);
                 break;
             default: break;
@@ -196,6 +212,11 @@ int main(int argc, char **argv)
                 onewww_field_submit(field, url, sizeof(url), body, sizeof(body), &post) == 0) {
                 fprintf(stderr, "FORM %d %s|%s\n", post, url, body);
             }
+        }
+        for (unsigned i = 0; i < s_fields; ++i) {
+            if (s_field[i].type != ONEWWW_FIELD_LIST) continue;
+            onewww_field_activate(i);
+            assert(s_field[i].option == 0);
         }
     }
     printf("%u %u %s\n", (unsigned)onewww_page_rows(),
@@ -222,8 +243,8 @@ def decode(frame):
 FORM_PAGE = """<form action="/find" method="get">
 <input type="hidden" name="src" value="box">
 <input type="text" name="q" value="old">
-<select name="lang"><option value="en">English<option value="fr" selected>French
-<option value="de">German</select>
+<select name="lang"><optgroup><option value="en">English<option value="fr" selected>French
+</optgroup><optgroup><option value="de">German</optgroup></select>
 <input type="checkbox" name="exact" value="1">
 <input type="radio" name="size" value="s" checked><input type="radio" name="size" value="l">
 <input type="submit" name="go" value="Search"></form>

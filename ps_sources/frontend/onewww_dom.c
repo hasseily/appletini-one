@@ -32,7 +32,7 @@ static const char *const s_names[OW_TAG_COUNT] = {
     "ul", "ol", "li", "dl", "dt", "dd",
     "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption",
     "col", "colgroup",
-    "img", "form", "input", "button", "select", "option", "textarea",
+    "img", "form", "input", "button", "select", "option", "optgroup", "textarea",
     "label", "blockquote", "center", "small", "big", "sub", "sup",
     "font", "nav", "header", "footer", "section", "article", "aside",
     "main", "figure", "figcaption", "address", "noscript", "iframe",
@@ -297,7 +297,13 @@ static onewww_node_t *implied_close(onewww_node_t *cur, uint16_t t)
     up = NULL;
     if (t == OW_LI) up = close_open(cur, OW_LI, OW_LI, 1, OW_UL, OW_OL);
     else if (t == OW_DT || t == OW_DD) up = close_open(cur, OW_DT, OW_DD, 1, OW_DL, OW_DL);
-    else if (t == OW_OPTION) up = close_open(cur, OW_OPTION, OW_OPTION, 1, OW_SELECT, OW_SELECT);
+    else if (t == OW_OPTION || t == OW_OPTGROUP) {
+        up = close_open(cur, OW_OPTION, OW_OPTION, 1, OW_SELECT, OW_SELECT);
+        if (t == OW_OPTGROUP) {
+            if (up) cur = up;
+            up = close_open(cur, OW_OPTGROUP, OW_OPTGROUP, 1, OW_SELECT, OW_SELECT);
+        }
+    }
     else if (t == OW_A) up = close_open(cur, OW_A, OW_A, 1, OW_BODY, OW_BODY);
     else if (is_cell(t)) up = close_open(cur, OW_TD, OW_TH, 0, OW_TR, OW_TR);
     else if (t == OW_TR) {

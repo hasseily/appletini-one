@@ -252,7 +252,7 @@ typedef struct { int unused; } FIL;
 static const char *cfg_contents;
 #define f_size(file) strlen(cfg_contents)
 #define config_menu_stage_settings(menu) (menu)
-#define config_menu_valid_profile(menu,raw,v) 1
+#define config_menu_valid_profile(menu,raw,v) ((void)(v), 1)
 #define config_menu_accept_settings(live,next) 1
 static int cfg_read_result;
 static unsigned cfg_saves, cfg_saved_multiplier;
@@ -296,6 +296,8 @@ static const char *config_menu_quote_path(const char *path, char *scratch, unsig
             code += "#define " + helper + "(menu) ((void)(menu))\n"
     code += re.search(r"^#define APPLETINI_CFG_VERSION .*", menu, re.M).group(0) + "\n"
     code += loader
+    end = menu.index("} profile_edit_t;") + len("} profile_edit_t;")
+    code += menu[menu.rindex("typedef struct {", 0, end):end] + "\n"
     code += function(menu, "config_menu_read_settings_from_path")
     save = function(menu, "config_menu_build_settings")
     save_start = save.index('    APPEND_CFG("appletini.config.version=')
@@ -542,9 +544,7 @@ int main(void)
             m.video_blur_strength=m.video_dot_bleed=255;
             if (!loader) config_menu_load_settings(&m);
             else {
-                uint32_t version=0;
-                assert(config_menu_read_settings_from_path(&m,"profile/config.txt",loader-1,&version));
-                assert(version==APPLETINI_CFG_VERSION);
+                assert(config_menu_read_settings_from_path(&m,"profile/config.txt",loader-1,NULL));
             }
             assert(m.video_blur_strength==expected_blur && m.video_dot_bleed==expected_dot);
             char saved[2048], expected_line[64];

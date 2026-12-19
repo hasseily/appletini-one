@@ -289,6 +289,7 @@ typedef struct {
     uint8_t disk2_slots[2][4];
     char disk2_disk_paths[2][CONFIG_MENU_PATH_LEN];
     uint8_t slot2_card;
+    uint8_t slot2_displaced;
     uint8_t slot2_card_explicit; /* per-file key precedence over the legacy mouse key */
     uint8_t slot2_player_devices[4]; /* 0 Auto, 1..8 USB device, 9 Off */
     uint8_t mouse_slot2_enabled; /* derived from slot2_card for older callers */

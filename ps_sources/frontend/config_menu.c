@@ -2712,10 +2712,6 @@ static void config_menu_coerce_border(config_menu_t *menu)
     menu->border_enabled = (menu->border_enabled != 0u) ? 1u : 0u;
     menu->border_color = apple_video_iigs_border_color_clamp(menu->border_color);
     menu->border_flood = (menu->border_flood != 0u) ? 1u : 0u;
-    if (menu->border_flood != 0u) {
-        menu->show_bezel = 0U;
-        menu->show_debugging = 0U;
-    }
 }
 
 static void config_menu_coerce_vtw_speed(config_menu_t *menu)
@@ -3430,6 +3426,7 @@ static uint8_t config_menu_slot2_rows(uint8_t card)
 static void config_menu_slot2_reset(config_menu_t *menu)
 {
     menu->slot2_card = SLOT2_CARD_OFF;
+    menu->slot2_displaced = SLOT2_CARD_OFF;
     menu->slot2_card_explicit = 0U;
     menu->mouse_slot2_enabled = 0U;
     memset(menu->slot2_player_devices, 0, sizeof(menu->slot2_player_devices));
@@ -3442,6 +3439,16 @@ static uint8_t config_menu_parse_slot2(config_menu_t *menu,
     uint32_t player;
     const char *suffix;
 
+    if (!strcmp(key, "slot2.displaced")) {
+        for (uint8_t card = 0; card < SLOT2_CARD_COUNT; ++card) {
+            if (card != SLOT2_CARD_PHASOR &&
+                config_menu_str_ieq(value, config_menu_slot2_card_config(card))) {
+                menu->slot2_displaced = card;
+                break;
+            }
+        }
+        return 1U;
+    }
     if (strcmp(key, "slot2.card") == 0) {
         /* An explicit unknown mode fails closed, including when an older
          * mouse key follows it. Never inherit the previous file's mode. */
@@ -3511,9 +3518,8 @@ static void config_menu_apply_slot2(config_menu_t *menu)
 
 static void config_menu_coerce_phasor_slot(config_menu_t *menu)
 {
-    if (menu->slot2_card == SLOT2_CARD_PHASOR) {
-        menu->mockingboard_slot4_enabled = 0U;
-    }
+    if (menu->slot2_displaced >= SLOT2_CARD_COUNT || menu->slot2_displaced == SLOT2_CARD_PHASOR)
+        menu->slot2_displaced = SLOT2_CARD_OFF;
 }
 
 static void config_menu_apply_slot_cards(config_menu_t *menu)
@@ -3532,11 +3538,14 @@ static void config_menu_apply_slot_cards(config_menu_t *menu)
 void config_menu_set_phasor_slot(config_menu_t *menu, uint8_t slot)
 {
     if (slot == 2U) {
+        if (menu->slot2_card != SLOT2_CARD_PHASOR)
+            menu->slot2_displaced = menu->slot2_card;
         menu->slot2_card = SLOT2_CARD_PHASOR;
-    } else if (menu->slot2_card == SLOT2_CARD_PHASOR) {
-        menu->slot2_card = SLOT2_CARD_OFF;
+    } else {
+        if (menu->slot2_card == SLOT2_CARD_PHASOR)
+            menu->slot2_card = menu->slot2_displaced;
+        menu->mockingboard_slot4_enabled = slot == 4U;
     }
-    menu->mockingboard_slot4_enabled = slot == 4U;
     config_menu_apply_slot_cards(menu);
     config_menu_refresh_vtw_slowdown(menu);
     config_menu_save_settings(menu);
@@ -3591,9 +3600,11 @@ static uint8_t config_menu_slot2_adjust(config_menu_t *menu, int8_t delta)
     if (*value >= count) {
         *value = 0U;
     }
+    uint8_t prior = *value;
     *value = delta < 0 ? (*value == 0U ? count - 1U : *value - 1U) :
         (uint8_t)((*value + 1U) % count);
     if (menu->item_focus == 0U) {
+        if (*value == SLOT2_CARD_PHASOR) menu->slot2_displaced = prior;
         config_menu_apply_slot_cards(menu);
         config_menu_refresh_vtw_slowdown(menu);
         config_menu_save_settings(menu);
@@ -4233,6 +4244,7 @@ static int config_menu_build_settings(config_menu_t *menu, int global_cfg, char 
     }
 
     APPEND_CFG("slot2.card=%s\n", config_menu_slot2_card_config(menu->slot2_card));
+    APPEND_CFG("slot2.displaced=%s\n", config_menu_slot2_card_config(menu->slot2_displaced));
     char mouse_source[USB_CONTROLLER_IDENTITY_TEXT_BYTES];
     (void)usb_controller_identity_format(&menu->mouse_source, mouse_source, sizeof(mouse_source));
     APPEND_CFG("slot2.mouse.source=%s\n", mouse_source);

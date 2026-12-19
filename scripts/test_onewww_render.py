@@ -64,6 +64,13 @@ int main(int argc, char **argv)
         const char *quoted = "<div id='x>y'>";
         onewww_dom_t *q = onewww_dom_parse((const uint8_t *)quoted, strlen(quoted), NULL);
         assert(!strcmp(onewww_dom_root(q)->first->first->id, "x>y"));
+        const char *vars = ":root{--mainColor:#Ff0000;--maincolor:blue;--alias:var(--mainColor)}"
+                           "div{color:var(--alias)}";
+        onewww_css_t *sheet = onewww_css_new();
+        onewww_css_add(sheet, vars, strlen(vars));
+        assert(!onewww_css_resolve(sheet, q));
+        assert(onewww_dom_root(q)->first->first->style->color == 0xf00);
+        onewww_css_free(sheet);
         onewww_dom_free(q);
         char nested[94*5+1] = {0};
         const char *miss = "p div div div div div div div {color:red}";

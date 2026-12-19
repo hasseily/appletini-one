@@ -136,6 +136,8 @@ static void url_request_tests(void)
     assert(!strcmp(text, "https://example.test:443/"));
     assert(!http_url_resolve("https://example.test/a", "//other.test/path", text, sizeof(text)));
     assert(!strcmp(text, "https://other.test/path"));
+    assert(!http_url_resolve("https://example.test/a/b", "thumb.php?crop=16:9", text, sizeof(text)));
+    assert(!strcmp(text, "https://example.test:443/a/thumb.php?crop=16:9"));
     assert(http_url_resolve("https://example.test/a", "javascript:alert(1)", text, sizeof(text)) < 0);
     assert(!http_url_parse("https://example.test/test", &u));
     assert(http_request_build(&u, "POST", "Content-Type: application/json\r\nAuthorization: Bearer secret\r\nCookie: secret\r\n",

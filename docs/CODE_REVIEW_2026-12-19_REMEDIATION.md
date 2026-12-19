@@ -179,6 +179,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H5-7 | Documented both C8 selects. XSim checked $CF30 goes quiet after $C600 and responds after $C500. Transporter A3/B1 and shared DDR tests passed. |
 | G10 | The physical-bus bench measured a skipped byte at 40 and 41 PHI0 clocks. Replaying the measured step on sync gaps of a 6384-byte PO track changed the post-remount CRC from BA18F9AA to 92AD7037 in the production FatFs harness. Counted one more tick in Q7 write mode only. XSim now writes adjacent bytes at 39/40 and skips at 41. No-skip remount matched BA18F9AA. Updated the physical response monitor for H1-1. vTW read, standard media and splice tests passed. |
 | C7-14, C7-15 | Slot 5 skips AD8088 in both directions under vTW. MAC changes step through even first bytes and retain the prior address on rejection. Save uses the same validator as load. Profile and menu tests passed, including wrap and zero address. |
+| C7-8 | Returned saved, deferred or failed and kept the path helper Boolean. Protected edit warnings and flagged unsaved settings in the footer. Native slot edit test counted one failed write, verified the warning through retry and deferred an edit during sharing. Updated the menu fixtures. Twelve related checks passed. |
 
 ## Recovery rules
 

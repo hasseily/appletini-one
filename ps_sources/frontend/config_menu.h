@@ -19,6 +19,8 @@
 #include "../lib/multiboot.h"
 
 #define CONFIG_MENU_STATUS_LEN 96U
+
+enum { CONFIG_SAVE_FAILED, CONFIG_SAVED, CONFIG_SAVE_DEFERRED };
 #define CONFIG_MENU_PATH_LEN 128U
 
 /* File-manager "remember last directory" categories. Each feature that

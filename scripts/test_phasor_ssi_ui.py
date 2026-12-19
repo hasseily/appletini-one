@@ -57,7 +57,7 @@ static void reg_write(uint32_t reg, uint32_t value)
     ++writes;
 }
 #define REG_WRITE reg_write
-static void config_menu_save_settings(config_menu_t *menu) { (void)menu; ++saved; }
+static uint8_t config_menu_save_settings(config_menu_t *menu) { (void)menu; ++saved; return 1; }
 static void config_menu_set_phasor_slot(config_menu_t *menu, uint8_t slot)
 {
     menu->slot2_card = slot == 2U ? SLOT2_CARD_PHASOR : SLOT2_CARD_OFF;

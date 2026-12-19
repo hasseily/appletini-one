@@ -269,8 +269,8 @@ static FRESULT f_read(FIL *file, char *buffer, unsigned size, unsigned *read)
     return cfg_read_result;
 }
 static FRESULT f_close(FIL *file) { (void)file; return FR_OK; }
-static void config_menu_save_settings(config_menu_t *m)
-{ ++cfg_saves; cfg_saved_multiplier=config_menu_size_multiplier(m); m->session_only=0; }
+static uint8_t config_menu_save_settings(config_menu_t *m)
+{ ++cfg_saves; cfg_saved_multiplier=config_menu_size_multiplier(m); m->session_only=0; return 1; }
 static void config_menu_set_status(config_menu_t *m, unsigned warning, const char *text)
 { (void)m; (void)warning; (void)text; }
 static void config_menu_set_sd_error(config_menu_t *m, const char *text, FRESULT result)

@@ -145,7 +145,7 @@ void config_menu_set_status(config_menu_t *menu, uint8_t warning, const char *te
     if (warning) ++finish_calls;
 }
 void config_menu_refresh_golden_boot(config_menu_t *menu) { menu->golden_boot_update_allowed = allowed; }
-void config_menu_save_settings(config_menu_t *menu) { (void)menu; }
+uint8_t config_menu_save_settings(config_menu_t *menu) { (void)menu; return 1; }
 static void config_menu_ethernet_set_status_ip(config_menu_t *menu,const char *prefix,
                                              uint8_t warning,const uthernet2_network_config_t *config)
 {

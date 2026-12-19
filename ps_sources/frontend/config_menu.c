@@ -2181,7 +2181,7 @@ uint8_t config_menu_capture_usb_binding(config_menu_t *menu,
 
     config_menu_assign_usb_binding(menu, action, source);
     menu->usb_binding_capture = CONFIG_MENU_USB_BIND_CAPTURE_NONE;
-    config_menu_save_settings(menu);
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) return 1U;
     (void)snprintf(text,
                    sizeof(text),
                    "USB %s: %s",
@@ -4366,6 +4366,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
         !sd_volume_local()) {
         if (global_cfg) {
             menu->sd_save_deferred = 1U;
+            config_menu_set_status(menu, 1U, "SETTINGS IN RAM - WAITING FOR SD CARD");
             menu->session_only = 1U;
         }
         return 0U;
@@ -4390,6 +4391,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
         return 0U;
     }
     if (global_cfg) {
+        menu->sd_save_deferred = 0U;
         menu->settings_loaded = 1U;
         menu->session_only = 0U;
     }
@@ -4399,11 +4401,12 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
     return 1U;
 }
 
-void config_menu_save_settings(config_menu_t *menu)
+uint8_t config_menu_save_settings(config_menu_t *menu)
 {
-    (void)config_menu_save_settings_to_path(menu,
-                                            APPLETINI_CFG_PATH,
-                                            "WROTE 0:/appletini_cfg.txt");
+    if (config_menu_save_settings_to_path(menu, APPLETINI_CFG_PATH,
+                                          "WROTE 0:/appletini_cfg.txt"))
+        return CONFIG_SAVED;
+    return menu && menu->sd_save_deferred ? CONFIG_SAVE_DEFERRED : CONFIG_SAVE_FAILED;
 }
 
 uint8_t config_menu_flush_settings(config_menu_t *menu)
@@ -5484,7 +5487,7 @@ static void config_menu_set_slot5_processor(config_menu_t *menu,
         menu->platform.set_slot5_processor(menu->platform.ctx,
                                            menu->slot5_processor);
     }
-    config_menu_save_settings(menu);
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
     config_menu_set_status(menu, 0U,
         menu->slot5_processor == CONFIG_SLOT5_PROCESSOR_TRANSPORTER ?
             "SLOT 5: PC TRANSPORTER" :
@@ -5532,7 +5535,7 @@ void config_menu_set_applicard_enabled(config_menu_t *menu, uint8_t enable)
             menu->platform.get_slot_enabled(menu->platform.ctx,
                                             APPLICARD_CONTROL_SLOT);
     }
-    config_menu_save_settings(menu);
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
     if (menu->applicard_slot5_enabled != 0U) {
         config_menu_set_status(menu, 0U,
             menu->slot5_processor == CONFIG_SLOT5_PROCESSOR_TRANSPORTER ?
@@ -5582,7 +5585,7 @@ static void config_menu_vtw_cycle_cpu(config_menu_t *menu)
     if (menu->platform.set_vtw_cpu != NULL) {
         menu->platform.set_vtw_cpu(menu->platform.ctx, menu->vtw_cpu);
     }
-    config_menu_save_settings(menu);
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
     config_menu_set_status(menu, 0U, menu->vtw_cpu == VTW_CPU_65C02
                                ? "65C02 selected for next restart"
                                : "65816 selected for next restart");
@@ -5614,7 +5617,7 @@ static void config_menu_vtw_set_turbo_enabled(config_menu_t *menu, uint8_t enabl
         menu->platform.set_vtw_turbo_enabled(menu->platform.ctx,
                                              menu->vtw_turbo_enabled);
     }
-    config_menu_save_settings(menu);
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
     config_menu_set_status(menu, 0U, menu->vtw_turbo_enabled != 0U
         ? "TURBO SPEED ENABLED" : "TURBO SPEED DISABLED");
 }
@@ -5646,7 +5649,7 @@ void config_menu_set_vtw_enabled(config_menu_t *menu, uint8_t enable)
                                       menu->vtw_ignore_c074,
                                       menu->vtw_disable_disk2_accel);
     }
-    config_menu_save_settings(menu);
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
     config_menu_set_status(menu, menu->vtw_enabled,
                            menu->vtw_enabled != 0U ?
                                "TRANSWARP ENABLED FOR BOOT" :
@@ -5804,7 +5807,7 @@ void config_menu_set_sdd_stream(config_menu_t *menu, uint8_t enable)
         menu->platform.set_sdd_stream_enabled(menu->platform.ctx,
                                               menu->sdd_stream_enabled);
     }
-    config_menu_save_settings(menu);
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
     config_menu_set_status(menu, menu->sdd_stream_enabled,
                            menu->sdd_stream_enabled ?
                                "SDD STREAM ON - USB0 STREAMS TO SDD" :
@@ -6418,7 +6421,7 @@ static void config_menu_ethernet_toggle_slot(config_menu_t *menu)
     if (menu->ethernet_slot1_enabled != 0U) {
         (void)config_menu_apply_ethernet_config(menu, 0U);
     }
-    config_menu_save_settings(menu);
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
     config_menu_set_status(menu,
                            menu->ethernet_slot1_enabled ? 0U : 1U,
                            menu->ethernet_slot1_enabled ?
@@ -6795,7 +6798,7 @@ static void config_menu_adjust_gs_ram(config_menu_t *menu, int8_t delta)
         menu->vtw_iigs_ram = (uint8_t)((menu->vtw_iigs_ram + (delta < 0 ? 2U : 1U)) % 3U);
     }
     boot_menu_service_set_gs_ram(menu->vtw_iigs_ram, menu->vtw_iigs_video_mirror);
-    config_menu_save_settings(menu);
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
     config_menu_set_status(menu, 0U, "MEMORY SETTINGS APPLY AT NEXT IIgs BOOT");
 }
 
@@ -7215,7 +7218,7 @@ static void config_menu_clear_smartport_device(config_menu_t *menu, uint8_t devi
     }
     menu->smartport_disk_paths[index][0] = '\0';
     menu->smartport_slots[index] = 0U;
-    config_menu_save_settings(menu);
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
     (void)snprintf(text,
                    sizeof(text),
                    "SMARTPORT SP%u EMPTIED",
@@ -7259,7 +7262,7 @@ static void config_menu_clear_disk2_drive(config_menu_t *menu, uint8_t drive)
             menu->platform.ctx,
             CONFIG_DISK2_SOUND_EVENT_DOOR_OPEN);
     }
-    config_menu_save_settings(menu);
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
     (void)snprintf(text,
                    sizeof(text),
                    "DISK II D%u EMPTIED",
@@ -8228,7 +8231,7 @@ static void config_menu_activate_item(config_menu_t *menu)
                 break;
             }
             config_menu_usb_bindings_set_defaults(menu);
-            config_menu_save_settings(menu);
+            if (config_menu_save_settings(menu) != CONFIG_SAVED) break;
             config_menu_set_status(menu, 0U, "USB MENU BINDINGS RESET");
             break;
         } else if (menu->item_focus >= CONFIG_MENU_BOOT_USB_BIND_FIRST_ITEM &&
@@ -8373,7 +8376,7 @@ static void config_menu_activate_item(config_menu_t *menu)
                 menu->platform.set_supersprite_enabled(menu->platform.ctx,
                                                        menu->supersprite_enabled);
             }
-            config_menu_save_settings(menu);
+            if (config_menu_save_settings(menu) != CONFIG_SAVED) break;
             config_menu_set_status(menu, menu->supersprite_enabled,
                                    menu->supersprite_enabled ?
                                        "SUPERSPRITE ON - SMARTPORT DISABLED" :
@@ -8706,7 +8709,7 @@ static void config_menu_activate_item(config_menu_t *menu)
                 menu->platform.set_applicard_resource_max(
                     menu->platform.ctx, menu->applicard_resource_max);
             }
-            config_menu_save_settings(menu);
+            if (config_menu_save_settings(menu) != CONFIG_SAVED) break;
             config_menu_set_status(menu, 0U,
                 menu->applicard_resource_max != 0U ?
                     "SLOT 5 RESOURCE USAGE: MAXIMUM" :
@@ -10995,6 +10998,12 @@ void config_menu_draw(uint16_t *fb, const config_menu_t *menu, uint8_t usb_owned
     }
     const char *footer_status = menu->status;
     uint8_t footer_warning = menu->status_warning;
+    char unsaved[CONFIG_MENU_STATUS_LEN];
+    if (menu->session_only) {
+        (void)snprintf(unsaved, sizeof(unsaved), "UNSAVED - %.84s", menu->status);
+        footer_status = unsaved;
+        footer_warning = 1U;
+    }
 
     cmui_set_update_badge((uint8_t)(menu->online_update.available_mask != 0U));
     if (menu->profile_name_editor_active || menu->printout_editor_active) {

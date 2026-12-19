@@ -51,7 +51,7 @@ static void capture_check(const char *label, uint8_t checked, uint8_t disabled) 
 #define config_menu_phasor_slot_enabled(m,s) 0
 #define config_menu_vtw_speed_label(m) "1 MHz"
 
-void config_menu_save_settings(config_menu_t *menu) { (void)menu; saves++; }
+uint8_t config_menu_save_settings(config_menu_t *menu) { (void)menu; saves++; return 1; }
 void config_menu_set_status(config_menu_t *menu, uint8_t warning, const char *text)
 {
     (void)warning;

@@ -28,7 +28,7 @@ def main() -> int:
     assert "config_menu_set_vtw_speed(g_config_menu, mode, divider);" in speed_command
     assert "vtw_service_set_speed(mode, divider);" in speed_command
     assert "vtw_service_turbo_enabled() == 0U" in speed_command
-    assert "config_menu_read_settings_from_path(menu, cfg_path, 1U, NULL)" in source
+    assert "config_menu_read_settings_from_path(next, cfg_path, 1U, NULL)" in source
     assert "config_menu_save_settings_to_path(menu, cfg_path, NULL)" in source
     for start, end in (
         ("static void config_menu_load_settings(", "static void config_menu_restore_onee_intent("),
@@ -109,12 +109,13 @@ def main() -> int:
                 applied_mode = CARD_CTRL_VTW_SPEED_FULL;
             }
         }
-        static void config_menu_save_settings(config_menu_t *menu)
+        static uint8_t config_menu_save_settings(config_menu_t *menu)
         {
             ++saves;
         #define APPEND_CFG(...) (void)snprintf(saved, sizeof(saved), __VA_ARGS__)
     ''') + serializer + textwrap.dedent(r'''
         #undef APPEND_CFG
+        return 1;
         }
         static void parse_setting(config_menu_t *menu, const char *key,
                                   const char *value)

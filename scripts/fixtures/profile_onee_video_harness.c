@@ -83,9 +83,11 @@ static FRESULT f_read(FIL *file, void *buffer, UINT length, UINT *read)
     memcpy(buffer, data->bytes, *read);
     return FR_OK;
 }
+static unsigned attempts;
 static FRESULT f_write(FIL *file, const void *buffer, UINT length, UINT *written)
 {
     memory_file_t *data = &files[file->slot];
+    ++attempts;
     CHECK(length < sizeof(data->bytes), "serialized file fits");
     memcpy(data->bytes, buffer, length);
     data->bytes[length] = '\0';
@@ -120,11 +122,12 @@ static FRESULT f_rename(const char *from, const char *to)
 }
 void config_menu_set_status(config_menu_t *menu, uint8_t error, const char *message)
 {
-    (void)menu; (void)error; (void)message;
+    menu->status_warning = error;
+    snprintf(menu->status, sizeof(menu->status), "%s", message ? message : "");
 }
 static void config_menu_set_sd_error(config_menu_t *menu, const char *message, FRESULT error)
 {
-    (void)menu; (void)message; (void)error;
+    (void)error; config_menu_set_status(menu, 1, message);
 }
 void uthernet2_default_config(uthernet2_network_config_t *config)
 {
@@ -317,7 +320,18 @@ int main(void)
     puts("PASS global configuration retains enable plus video standard");
     menu.vtw_enabled = menu.applicard_slot5_enabled = 1;
     menu.slot5_processor = CONFIG_SLOT5_PROCESSOR_Z80;
+    before = attempts;
+    fail_publish = 1;
     config_menu_cycle_slot5_processor(&menu, 1);
+    CHECK(menu.session_only && menu.status_warning && strstr(menu.status, "WRITE FAILED") &&
+          attempts == before + 1, "one failed save keeps live edit and write warning");
+    fail_publish = 0;
+    CHECK(config_menu_save_settings(&menu) == CONFIG_SAVED && !menu.session_only &&
+          !menu.status_warning, "successful retry clears warning");
+    menu.usb0_sd_remote_active = 1;
+    CHECK(config_menu_save_settings(&menu) == CONFIG_SAVE_DEFERRED && menu.session_only &&
+          attempts == before + 2, "share defers save without a write");
+    menu.usb0_sd_remote_active = 0;
     CHECK(menu.slot5_processor == CONFIG_SLOT5_PROCESSOR_TRANSPORTER, "skip AD8088 forward");
     config_menu_cycle_slot5_processor(&menu, -1);
     CHECK(menu.slot5_processor == CONFIG_SLOT5_PROCESSOR_Z80, "skip AD8088 backward");

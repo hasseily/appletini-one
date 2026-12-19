@@ -45,7 +45,7 @@ void config_menu_printing_toggle_ssc(config_menu_t *menu)
         menu->platform.set_ssc_enabled(menu->platform.ctx,
                                        menu->ssc_slot1_enabled);
     }
-    config_menu_save_settings(menu);
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
     config_menu_set_status(menu,
                            menu->ssc_slot1_enabled ? 0U : 1U,
                            menu->ssc_slot1_enabled ?

@@ -50,7 +50,7 @@ FUNCTIONS = (
     "hid_process_report_protocol_report",
     "hid_parse_report_descriptor",
     "controller_string_descriptor", "controller_optional_strings", "identify_controller", "usb_gamepad_input_identify",
-    "usb_gamepad_input_report", "hid_process_report", "hid_report_complete",
+    "usb_gamepad_input_report", "hid_process_report", "hid_report_len", "hid_report_packet", "hid_report_complete",
     "hid_led_cancel", "hid_led_set_bit", "hid_poll_keyboard_leds",
     "hid_slots_retry_reports", "usbh_hid_run", "usbh_hid_stop",
     "usb_hid_service_set_menu_capture", "usb_hid_service_set_joystick_preview",

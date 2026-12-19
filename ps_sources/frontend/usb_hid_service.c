@@ -122,6 +122,8 @@ typedef struct {
     uint8_t native_mouse_buttons;
     uint8_t mouse_card;
     uint8_t report_info_valid;
+    uint8_t partial[HID_REPORT_BYTES];
+    uint8_t partial_len;
     uint8_t report_pending;
     uint8_t report_retry_armed;
     uint8_t prev_buttons;
@@ -1969,16 +1971,20 @@ static uint8_t hid_axis_active_from_rest(int32_t value,
 static void hid_menu_push_hat(usb_hid_slot_t *slot, uint8_t hat)
 {
     if (slot == NULL || hat == slot->fixed_hat) return;
+    /* Bits in order: up, down, left, right. */
+    static const uint8_t mask[8] = {1, 9, 8, 10, 2, 6, 4, 5};
+    uint8_t old = slot->fixed_hat < 8U ? mask[slot->fixed_hat] : 0U;
     slot->fixed_hat = hat;
     if (!g_menu_capture || slot->generic_axes || hat > 7U ||
         (slot->gamepad_buttons & (UINT32_C(1) << USB_GAMEPAD_BUTTON_HOME))) return;
-    if (hat == 7U || hat == 0U || hat == 1U)
+    uint8_t pressed = mask[hat] & ~old;
+    if (pressed & 1U)
         gamepad_menu_push_fixed(USB_HID_MENU_ACTION_ITEM_UP, USB_HID_MENU_SOURCE_NONE);
-    if (hat == 3U || hat == 4U || hat == 5U)
+    if (pressed & 2U)
         gamepad_menu_push_fixed(USB_HID_MENU_ACTION_ITEM_DOWN, USB_HID_MENU_SOURCE_NONE);
-    if (hat == 5U || hat == 6U || hat == 7U)
+    if (pressed & 4U)
         gamepad_menu_push_fixed(USB_HID_MENU_ACTION_LEFT, USB_HID_MENU_SOURCE_NONE);
-    if (hat == 1U || hat == 2U || hat == 3U)
+    if (pressed & 8U)
         gamepad_menu_push_fixed(USB_HID_MENU_ACTION_RIGHT, USB_HID_MENU_SOURCE_NONE);
 }
 
@@ -2494,6 +2500,29 @@ static uint32_t hid_report_len(const usb_hid_slot_t *slot)
     return len;
 }
 
+static const uint8_t *hid_report_packet(usb_hid_slot_t *slot, const uint8_t *data, uint32_t *len)
+{
+    const uint32_t packet = hid_report_len(slot);
+    const uint32_t used = slot->partial_len;
+    slot->partial_len = 0U;
+    if (!*len || *len > packet) return NULL;
+    if (!slot->report_info_valid || slot->ps4 || slot->boot_mouse || slot->boot_keyboard)
+        return data;
+
+    const uint8_t prefix = slot->report_info.using_report_id ? 1U : 0U;
+    const uint8_t id = prefix ? (used ? slot->partial[0] : data[0]) : 0U;
+    const uint32_t total = prefix + (slot->descriptor_meta.input_bits[id] + 7U) / 8U;
+    if (total <= packet) return data;
+    if (total > sizeof(slot->partial) || used + *len > total) return NULL;
+    memcpy(slot->partial + used, data, *len);
+    if (used + *len < total) {
+        if (*len == packet) slot->partial_len = (uint8_t)(used + *len);
+        return NULL;
+    }
+    *len = total;
+    return slot->partial;
+}
+
 static void hid_report_complete(void *arg, int nbytes)
 {
     usb_hid_slot_t *slot = (usb_hid_slot_t *)arg;
@@ -2503,6 +2532,7 @@ static void hid_report_complete(void *arg, int nbytes)
     }
 
     slot->report_pending = 0U;
+    if (nbytes <= 0) slot->partial_len = 0U;
     if (slot->active == 0U || slot->hid == NULL) {
         return;
     }
@@ -2511,9 +2541,13 @@ static void hid_report_complete(void *arg, int nbytes)
         slot->error_log_suppressed = 0U;
         slot->last_error = 0;
         g_last_error = 0;
-        slot->report_count++;
-        g_report_count++;
-        hid_process_report(slot, g_reports[slot->index], (uint32_t)nbytes);
+        uint32_t len = (uint32_t)nbytes;
+        const uint8_t *report = hid_report_packet(slot, g_reports[slot->index], &len);
+        if (report) {
+            slot->report_count++;
+            g_report_count++;
+            hid_process_report(slot, report, len);
+        }
     } else if (nbytes < 0) {
         slot->transfer_error_count++;
         g_transfer_error_count++;

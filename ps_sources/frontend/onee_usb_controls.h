@@ -64,15 +64,15 @@ static inline int8_t onee_usb_axis_direction(int32_t value,
                                              int32_t logical_min,
                                              int32_t logical_max)
 {
-    int32_t span;
-    int32_t low;
-    int32_t high;
+    int64_t span;
+    int64_t low;
+    int64_t high;
 
     if (logical_max <= logical_min) {
         return 0;
     }
 
-    span = logical_max - logical_min;
+    span = (int64_t)logical_max - (int64_t)logical_min;
     low = logical_min + (span / 3);
     high = logical_min + ((span * 2) / 3);
     if (value < low) {

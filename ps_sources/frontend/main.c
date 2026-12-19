@@ -1687,10 +1687,12 @@ static void control_restore_shared_sd(void)
     }
 }
 
-static void control_set_usb0_sd_remote_mount(void *ctx, uint8_t enable)
+static int control_set_usb0_sd_remote_mount(void *ctx, uint8_t enable)
 {
     (void)ctx;
-    http_service_storage_busy(enable);
+    const int discard = enable == CONFIG_USB_SD_DISCARD;
+    if (discard) enable = 0;
+    if (enable) http_service_storage_busy(1U);
     /* Finish local ownership before handing the filesystem to the host. */
     if (screenshot_service_busy() != 0U) {
         (void)screenshot_service_cancel();
@@ -1702,7 +1704,7 @@ static void control_set_usb0_sd_remote_mount(void *ctx, uint8_t enable)
             menu_platform_cancel_online_update(NULL);
             if (online_update_active()) {
                 g_usb0_sd_handover_pending = 1U;
-                return;
+                return 0;
             }
         }
 #endif
@@ -1715,28 +1717,34 @@ static void control_set_usb0_sd_remote_mount(void *ctx, uint8_t enable)
                           "usb0 sd remote: waiting for download cleanup\r\n");
             }
             g_usb0_sd_handover_pending = 1U;
-            return;
+            return 0;
         }
         if (usb_sdd_service_active()) {
             usb_sdd_service_stop();
         }
         if (g_shared_sd_active != 0U) {
-            return;
+            return 0;
         }
         if (control_suspend_shared_sd(CARD_CTRL_SLOT_BIT(CARD_CTRL_SLOT_DISK2)) != 0) {
             if (g_usb0_sd_handover_pending == 0U) {
                 uart_puts(UART0_BASE, "usb0 sd remote: waiting for Disk II writeback\r\n");
             }
             g_usb0_sd_handover_pending = 1U;
-            return;
+            return 0;
         }
         g_usb0_sd_handover_pending = 0U;
         usb_storage_service_connect();
     } else {
         g_usb0_sd_handover_pending = 0U;
-        (void)usb_storage_service_disconnect();
+        if (discard) {
+            if (usb_storage_service_discard() != 0) return -1;
+        } else if (usb_storage_service_disconnect() < 0) {
+            return -1;
+        }
         control_restore_shared_sd();
+        http_service_storage_busy(0U);
     }
+    return 0;
 }
 
 static void control_poll_usb0_sd_handover(void)

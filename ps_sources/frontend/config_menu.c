@@ -5731,11 +5731,9 @@ void config_menu_set_sdd_stream(config_menu_t *menu, uint8_t enable)
     if (menu == NULL) {
         return;
     }
-    if (enable != 0U && menu->usb0_sd_remote_active != 0U) {
-        if (menu->platform.set_usb0_sd_remote_mount != NULL) {
-            menu->platform.set_usb0_sd_remote_mount(menu->platform.ctx, 0U);
-        }
-        menu->usb0_sd_remote_active = 0U;
+    if (enable && (menu->usb0_sd_remote_active || menu->ethernet_ftp_sd_remote_active)) {
+        config_menu_set_status(menu, 1U, "STOP SD SHARING FIRST");
+        return;
     }
     menu->sdd_stream_enabled = enable ? 1U : 0U;
     if (menu->platform.set_sdd_stream_enabled != NULL) {
@@ -5766,10 +5764,23 @@ static void config_menu_close_usb0_sd_remote(config_menu_t *menu,
     if (menu == NULL || menu->usb0_sd_remote_active == 0U) {
         return;
     }
-    if (menu->platform.set_usb0_sd_remote_mount != NULL) {
-        menu->platform.set_usb0_sd_remote_mount(menu->platform.ctx, 0U);
+    const int discard = menu->usb_save_failed && menu->usb_discard_confirm &&
+                        menu->usb_discard_selected;
+    menu->usb_discard_confirm = 0;
+    menu->usb_discard_selected = 0;
+    if (menu->platform.set_usb0_sd_remote_mount != NULL &&
+        menu->platform.set_usb0_sd_remote_mount(menu->platform.ctx,
+                                                discard ? CONFIG_USB_SD_DISCARD : 0U) < 0) {
+        menu->usb_save_failed = 1;
+        return;
     }
+    menu->usb_save_failed = 0;
     menu->usb0_sd_remote_active = 0U;
+    if (discard) {
+        menu->sd_save_deferred = 0;
+        config_menu_set_status(menu, 1U, "USB WRITES DISCARDED. CHECK SD CARD");
+        return;
+    }
     if (!config_menu_finish_sd_save(menu)) return;
     config_menu_set_status(menu,
                            0U,
@@ -5784,8 +5795,28 @@ void config_menu_stop_usb0_sd_remote(config_menu_t *menu)
                                      "SD CARD REMOTE MOUNTING STOPPED");
 }
 
+static void config_menu_usb_recovery_key(config_menu_t *menu, int key)
+{
+    if (key == UI_KEY_LEFT || key == UI_KEY_RIGHT) {
+        menu->usb_discard_selected = key == UI_KEY_RIGHT;
+    } else if (key == UI_KEY_ENTER) {
+        if (menu->usb_discard_selected && !menu->usb_discard_confirm) {
+            menu->usb_discard_confirm = 1;
+            menu->usb_discard_selected = 0;
+        } else if (menu->usb_discard_confirm && !menu->usb_discard_selected) {
+            menu->usb_discard_confirm = 0;
+        } else {
+            config_menu_stop_usb0_sd_remote(menu);
+        }
+    } else if (key == UI_KEY_BACK || key == UI_KEY_ESC ||
+               key == UI_KEY_MENU) {
+        menu->usb_discard_selected = menu->usb_discard_confirm = 0;
+    }
+}
+
 void config_menu_usb0_sd_remote_host_ejected(config_menu_t *menu)
 {
+    if (menu == NULL || menu->usb_save_failed) return;
     config_menu_close_usb0_sd_remote(menu,
                                      "HOST EJECTED SD REMOTE MOUNT");
 }
@@ -8861,7 +8892,11 @@ void config_menu_set_active(config_menu_t *menu, uint8_t active)
         menu->online_update_confirm_update = 0U;
         menu->about_credits_active = 0U;
         config_menu_about_reset_scroll();
-        config_menu_stop_usb0_sd_remote(menu);
+        if (!menu->usb_save_failed) config_menu_stop_usb0_sd_remote(menu);
+        if (menu->usb0_sd_remote_active) {
+            menu->active = 1U;
+            return;
+        }
         config_menu_stop_ethernet_ftp_sd_remote(menu);
         menu->joystick_page_active = 0U;
         menu->keyboard_page_active = 0U;
@@ -9144,6 +9179,10 @@ uint8_t config_menu_handle_input(config_menu_t *menu, ui_input_t input)
 
     if (config_menu_is_active(menu) &&
         menu->usb0_sd_remote_active != 0U) {
+        if (menu->usb_save_failed) {
+            config_menu_usb_recovery_key(menu, input.key);
+            return 1U;
+        }
         if (input.key == UI_KEY_ENTER ||
             input.key == UI_KEY_BACK ||
             input.key == UI_KEY_ESC ||
@@ -10583,15 +10622,20 @@ static void config_menu_draw_cogs(uint16_t *fb, const config_menu_t *menu,
 }
 #endif
 
-static void config_menu_draw_usb0_sd_remote_modal(uint16_t *fb,
+static void config_menu_draw_usb0_sd_remote_modal(const config_menu_t *menu, uint16_t *fb,
                                                   const cmui_rect_t *body,
                                                   uint8_t usb_owned)
 {
-    static const char * const lines[] = {
+    const char *lines[] = {
         "USB0 is exposing the SD card to the host computer.",
         "Appletini is servicing the USB mass-storage bridge only.",
         "Eject the disk on the host before exiting this mode."
     };
+    if (menu->usb_save_failed) {
+        lines[0] = "USB0 detached. Reinsert the original SD card to retry.";
+        lines[1] = "Discard loses writes already accepted from the host.";
+        lines[2] = "This can corrupt the filesystem. Left/Right, then OK.";
+    }
     cmui_rect_t panel;
 
     if (fb == NULL || body == NULL) {
@@ -10606,7 +10650,7 @@ static void config_menu_draw_usb0_sd_remote_modal(uint16_t *fb,
     cmui_text(fb,
               panel.x + 28,
               panel.y + 28,
-              "SD Card Remote Mounting",
+              menu->usb_save_failed ? "USB0 write failure" : "SD Card Remote Mounting",
               CMUI_COLOR_WARN,
               CMUI_COLOR_PANEL,
               CMUI_TITLE_SCALE);
@@ -10620,9 +10664,17 @@ static void config_menu_draw_usb0_sd_remote_modal(uint16_t *fb,
                           CMUI_COLOR_PANEL,
                           CMUI_BODY_SCALE);
     }
-    // last line gives the response keys depending on whether USB is owned or not
-    char* keysRespond = (usb_owned != 0U) ? "Press USB OK, BACK or MENU to detach USB0." :
+    const char *keysRespond = (usb_owned != 0U) ? "Press USB OK, BACK or MENU to detach USB0." :
         "Press Enter, Esc, Back, or Menu to detach USB0.";
+    if (menu->usb_save_failed) {
+        if (menu->usb_discard_confirm) {
+            keysRespond = menu->usb_discard_selected ? " Cancel   [Discard USB writes]" :
+                                                      "[Cancel]   Discard USB writes";
+        } else {
+            keysRespond = menu->usb_discard_selected ? " Retry    [Discard...]" :
+                                                      "[Retry]    Discard...";
+        }
+    }
     cmui_text_clipped(fb,
                         panel.x + 28,
                         panel.y + 88 + ((int)(sizeof(lines) / sizeof(lines[0])) * 38),
@@ -10854,7 +10906,7 @@ void config_menu_draw(uint16_t *fb, const config_menu_t *menu, uint8_t usb_owned
         } else if (menu->ethernet_ftp_sd_remote_active != 0U) {
             config_menu_draw_ethernet_ftp_sd_modal(fb, &logical_body, usb_owned);
         } else if (menu->usb0_sd_remote_active != 0U) {
-            config_menu_draw_usb0_sd_remote_modal(fb, &logical_body, usb_owned);
+            config_menu_draw_usb0_sd_remote_modal(menu, fb, &logical_body, usb_owned);
 #ifdef APPLETINI_HTTP_SERVICE
         } else if (config_menu_cogs_active(menu) != 0U) {
             config_menu_draw_cogs(fb, menu, &logical_body);
@@ -10898,7 +10950,7 @@ void config_menu_draw(uint16_t *fb, const config_menu_t *menu, uint8_t usb_owned
     } else if (menu->ethernet_ftp_sd_remote_active != 0U) {
         config_menu_draw_ethernet_ftp_sd_modal(fb, &body, usb_owned);
     } else if (menu->usb0_sd_remote_active != 0U) {
-        config_menu_draw_usb0_sd_remote_modal(fb, &body, usb_owned);
+        config_menu_draw_usb0_sd_remote_modal(menu, fb, &body, usb_owned);
 #ifdef APPLETINI_HTTP_SERVICE
     } else if (config_menu_cogs_active(menu) != 0U) {
         config_menu_draw_cogs(fb, menu, &body);

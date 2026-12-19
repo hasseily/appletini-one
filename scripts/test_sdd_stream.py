@@ -197,7 +197,7 @@ def test_usb_tab_sdd_and_sd_remote_mount() -> None:
     require("control_set_sdd_stream_enabled" in fb and
             "control_set_usb0_sd_remote_mount" in fb and
             "usb_storage_service_connect();" in fb and
-            "usb_storage_service_disconnect();" in fb and
+            "usb_storage_service_disconnect() < 0" in fb and
             "usb_storage_service_consume_host_eject_request() != 0U" in fb,
             "frontend must attach USB0 storage only through the USB remote-mount platform op and close on host eject")
     require("if (!usb_sdd_service_active()) {\n        usb_storage_service_connect();"

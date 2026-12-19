@@ -63,6 +63,22 @@ static struct { u32 write_async_failures; } ClassStats;
 #define SENSE_CLEAR() ((void)0)
 #include "write.inc"
 
+enum { UI_KEY_LEFT, UI_KEY_RIGHT, UI_KEY_ENTER, UI_KEY_ESC, UI_KEY_BACK, UI_KEY_MENU,
+       CONFIG_USB_SD_DISCARD = 2 };
+typedef struct {
+    int sd_save_deferred, sd_share_verified, usb_save_failed, usb_discard_selected;
+    int usb_discard_confirm, usb0_sd_remote_active;
+    struct { void *ctx; int (*set_usb0_sd_remote_mount)(void *, int); } platform;
+} config_menu_t;
+static int saves;
+#define config_menu_set_status(m,fail,s) ((void)(s))
+#define config_menu_save_settings_to_path(m,p,s) (++saves)
+#include "recovery.inc"
+static int recover(void *ctx, int action)
+{
+    return XUsbPs_StorageRecover(action == CONFIG_USB_SD_DISCARD) ? -1 : 0;
+}
+
 int main(void)
 {
     u8 data[512] = {0};
@@ -97,7 +113,21 @@ int main(void)
     assert(WritePipeAllocSlot(0) == 0);
     WritePipeCommitActive(3, 1, 512);
     assert(XUsbPs_StorageFlushPending());
-    assert(!XUsbPs_StorageRecover(1) && !writePipeQueued && writes == 2);
+    config_menu_t menu = { .usb0_sd_remote_active=1, .usb_save_failed=1,
+                           .sd_save_deferred=1, .platform.set_usb0_sd_remote_mount=recover };
+    config_menu_usb_recovery_key(&menu, UI_KEY_RIGHT);
+    config_menu_usb_recovery_key(&menu, UI_KEY_ENTER);
+    config_menu_usb_recovery_key(&menu, UI_KEY_ENTER); /* default cancel */
+    assert(menu.usb_save_failed && writePipeQueued == 1);
+    for (int i=0; i<2; ++i) {
+        config_menu_usb_recovery_key(&menu, UI_KEY_RIGHT);
+        config_menu_usb_recovery_key(&menu, UI_KEY_ENTER);
+    }
+    assert(!menu.usb0_sd_remote_active && !writePipeQueued && writes == 2 && !saves);
+    menu.sd_save_deferred = 1;
+    assert(!config_menu_finish_sd_save(&menu) && !saves);
+    menu.sd_share_verified = menu.sd_save_deferred = 1;
+    assert(config_menu_finish_sd_save(&menu) && config_menu_finish_sd_save(&menu) && saves == 1);
     assert(!usb_storage_end_share());
     puts("USB card identity and mapping passed");
     return 0;

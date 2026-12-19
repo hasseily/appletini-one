@@ -15,7 +15,6 @@
 #include "card_control_regs.h"
 #include "imagewriter.h"
 #include "screenshot_service.h"
-#include "usb_storage_service.h"
 
 /* A print job closes after this much FIFO silence; a dirty partial page is
  * flushed to its own PNG first. */
@@ -182,7 +181,6 @@ static void printer_page_done(void *ctx,
     char path[PRINTER_SERVICE_PATH_LEN];
     FIL file;
     FRESULT fr;
-    uint8_t usb_storage_was_connected;
     int rc = -1;
 
     (void)ctx;
@@ -205,7 +203,10 @@ static void printer_page_done(void *ctx,
         return;
     }
 
-    usb_storage_was_connected = usb_storage_service_disconnect();
+    if (!sd_volume_local()) {
+        free(png);
+        return;
+    }
     fr = printer_ensure_dir();
     if (fr == FR_OK) {
         if (g_next_seq == 0U) {
@@ -222,9 +223,6 @@ static void printer_page_done(void *ctx,
         }
     }
     screenshot_service_note_local_sd_write_complete();
-    if (usb_storage_was_connected != 0U) {
-        usb_storage_service_connect();
-    }
     free(png);
 
     if (rc == 0) {

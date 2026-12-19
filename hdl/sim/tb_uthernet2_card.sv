@@ -15,6 +15,7 @@ module tb_uthernet2_card;
     logic eth_wr_n;
     logic eth_cs_n;
     logic eth_rst_n;
+    logic host_release = 1'b0;
     logic host_req = 1'b0;
     logic host_write = 1'b0;
     logic [15:0] host_addr = 16'h0080;
@@ -36,9 +37,7 @@ module tb_uthernet2_card;
     uthernet2_card #(
         .CLK_HZ(1_000_000),
         .RESET_HOLD_US(1),
-        .RESET_READY_WAIT_US(1),
-        .READ_STROBE_CYCLES(2),
-        .WRITE_STROBE_CYCLES(2)
+        .RESET_READY_WAIT_US(1)
     ) dut (
         .clk(clk),
         .rstn(rstn),
@@ -56,6 +55,7 @@ module tb_uthernet2_card;
         .eth_rst_n(eth_rst_n),
         .eth_int_n(1'b1),
         .host_req(host_req),
+        .host_release(host_release),
         .host_write(host_write),
         .host_addr(host_addr),
         .host_wdata(host_wdata),
@@ -68,7 +68,7 @@ module tb_uthernet2_card;
     task automatic wait_ready;
         for (int i = 0; i < 300; ++i) begin
             @(posedge clk);
-            if (host_ready) return;
+            if (host_ready && !dut.restore_pending_q && !dut.restoring_q) return;
         end
         $fatal(1, "host_ready timeout");
     endtask
@@ -173,7 +173,7 @@ module tb_uthernet2_card;
         pulse_apple_read(2'b11);
         // Wait for the W5100 data read to start, then close the Apple
         // cycle before the sampled data can become an Apple reply.
-        for (int i = 0; i < 50 && (eth_rd_n || eth_a != 2'b11); ++i)
+        for (int i = 0; i < 90 && (eth_rd_n || eth_a != 2'b11); ++i)
             @(negedge clk);
         if (eth_rd_n || eth_a != 2'b11)
             $fatal(1, "late-completion test did not start a W5100 data read");
@@ -181,14 +181,23 @@ module tb_uthernet2_card;
         ab_read.data_en = 1'b1;
         @(negedge clk);
         ab_read.data_en = 1'b0;
-        repeat (8) begin
+        repeat (21) begin
             if (ab_write.wr_data_en)
                 $fatal(1, "late W5100 completion reopened the Apple reply");
             @(negedge clk);
         end
-        wait_ready();
+        if (dut.data_addr_q != next_phys_addr - 1) $fatal(1, "late read skipped a byte");
         if (dut.phys_addr_q != next_phys_addr)
             $fatal(1, "late W5100 completion did not advance the physical pointer");
+    endtask
+
+    task automatic read_in_budget(input logic [15:0] expected);
+        pulse_apple_read(2'b11);
+        for (int i = 0; i < 50 && !(ab_write.wr_data_en && ab_write.wr_data == 8'ha5); ++i) @(negedge clk);
+        if (!ab_write.wr_data_en || ab_write.wr_data !== 8'ha5 || dut.access_addr_q !== expected)
+            $fatal(1, "missed Apple read window for %h", expected);
+        finish_apple_cycle(0);
+        repeat (65) @(negedge clk);
     endtask
 
     initial begin
@@ -305,7 +314,28 @@ module tb_uthernet2_card;
 
         check_expired_read(1'b0);
         check_expired_read(1'b1);
+        // Auto-increment wraps from the last RX byte to $6000.
+        start_apple_write(2'b00); finish_apple_cycle(8'h02);
+        repeat (90) @(negedge clk);
+        start_apple_write(2'b01); finish_apple_cycle(8'h7f); wait_ready();
+        start_apple_write(2'b10); finish_apple_cycle(8'hff); wait_ready();
+        read_in_budget(16'h7fff);
+        read_in_budget(16'h6000);
+        host_addr = 16'h0400; pulse_host_read(); wait_host_done(0);
+        repeat (80) @(negedge clk);
+        if (dut.phys_addr_q != 16'h0401) $fatal(1, "restore between host bytes");
+        host_addr = 16'h0401; pulse_host_read(); wait_host_done(0);
+        host_release = 1;
+        @(negedge clk); @(negedge clk);
+        host_release = 0;
+        repeat (65) begin
+            @(negedge clk);
+            if (dut.restoring_q && !host_ready) $fatal(1, "restore blocked READY");
+        end
+        read_in_budget(16'h6001);
         check_late_physical_read();
+        repeat (60) @(negedge clk);
+        read_in_budget(16'h6002);
 
         $display("UTHERNET2 ARBITRATION PASS");
         $finish;

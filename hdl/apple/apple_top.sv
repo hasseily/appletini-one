@@ -534,7 +534,7 @@ module apple_top(
     localparam logic [7:0] CARD_CTRL_REG_SS_SPR_FLAGS = 8'h45; // PS sprite status
     localparam logic [7:0] CARD_CTRL_REG_ETH_ADDR     = 8'h46; // W5100S host access address
     localparam logic [7:0] CARD_CTRL_REG_ETH_DATA     = 8'h47; // W5100S host access byte
-    localparam logic [7:0] CARD_CTRL_REG_ETH_CMD      = 8'h48; // bit0 go, bit1 write
+    localparam logic [7:0] CARD_CTRL_REG_ETH_CMD      = 8'h48; // bit0 go, bit1 write, bit2 release
     localparam logic [7:0] CARD_CTRL_REG_ETH_STATUS   = 8'h49; // ready/busy/done/error + read byte
     // Virtual SSC printer FIFO drain window (ssc_card in slot 1).
     localparam logic [7:0] CARD_CTRL_REG_SSC_STATUS   = 8'h4A; // [11:0] count, [16] overflow, [17] enabled
@@ -712,6 +712,7 @@ module apple_top(
     logic [7:0]  eth_host_wdata_q = 8'h00;
     logic [7:0]  eth_host_rdata_q = 8'h00;
     logic        eth_host_req_pulse = 1'b0;
+    logic        eth_host_release_pulse = 1'b0;
     logic        eth_host_write_q = 1'b0;
     logic        eth_host_busy_q = 1'b0;
     logic        eth_host_done_q = 1'b0;
@@ -2259,6 +2260,7 @@ module apple_top(
         .eth_rst_n(eth_rst_n),
         .eth_int_n(eth_int_n),
         .host_req(eth_host_req_pulse),
+        .host_release(eth_host_release_pulse),
         .host_write(eth_host_write_q),
         .host_addr(eth_host_addr_q),
         .host_wdata(eth_host_wdata_q),
@@ -3305,6 +3307,7 @@ module apple_top(
             eth_host_wdata_q <= 8'h00;
             eth_host_rdata_q <= 8'h00;
             eth_host_req_pulse <= 1'b0;
+            eth_host_release_pulse <= 1'b0;
             eth_host_write_q <= 1'b0;
             eth_host_busy_q <= 1'b0;
             eth_host_done_q <= 1'b0;
@@ -3373,6 +3376,7 @@ module apple_top(
             menu_chime_start_q <= 1'b0;
             disk2_menu_sound_event_q <= 4'd0;
             eth_host_req_pulse <= 1'b0;
+            eth_host_release_pulse <= 1'b0;
             ssc_tx_pop_pulse <= 1'b0;
             ssc_tx_clear_pulse <= 1'b0;
             ssc_tx_ovf_clear_pulse <= 1'b0;
@@ -3488,6 +3492,7 @@ module apple_top(
                         eth_host_wdata_q <= tmp[7:0];
                     end
                     CARD_CTRL_REG_ETH_CMD: begin
+                        eth_host_release_pulse <= as_common.wstrb[0] && as_common.wdata[2];
                         if ((as_common.wstrb[0] != 1'b0) &&
                             ((as_common.wdata & CARD_CTRL_ETH_CMD_GO) != 32'h0000_0000)) begin
                             /* The card latches the request even when it

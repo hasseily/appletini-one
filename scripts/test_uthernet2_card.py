@@ -251,7 +251,7 @@ def main():
             "Apple writes to the address-high register must mirror into W5100S immediately")
     require("U2_REG_ARL" in card and "BUS_KIND_ADDR_LO" in card,
             "Apple writes to the address-low register must mirror into W5100S immediately")
-    require("addr_synced_q && (phys_addr_q == data_phys_addr)" in card,
+    require("addr_synced_q && !phys_unknown_q && (phys_addr_q == data_phys_addr)" in card,
             "Synced W5100S data accesses must avoid an in-cycle pointer reload")
     require("ETH_ADDR_LO_THEN_READ" in card and
             "ETH_ADDR_LO_THEN_WRITE" in card and

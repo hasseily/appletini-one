@@ -168,6 +168,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C4-6, C4-7, C4-9 | Staged known split HID reports per slot. Cleared partials on failed or short transfers. Tracked new hat directions and widened axis math. Native and UBSan tests passed for 8+1, error/zero cancellation, diagonals and full int32 bounds. ONE//e input bridge simulation and synthesis passed. |
 | C4-4 | Root retries now wait 1, 2, 4 then 8 seconds from completion. Five failures suspend synthetic connections until physical change or host refresh. Real changes and other hub traffic still run. ARM compile, host retry and USB service tests passed. |
 | C1-7 | Consumed three bytes per four-digit LQ column and skipped downloads to Ctrl-D. The ImageWriter host test passed with form feeds and bold commands split across calls, then ordinary text. |
+| C1-4 | Only ?, colon and semicolon claim a timed monitor. Used 60 seconds from entry or the last recognized command completion. Simulated continuous noise, a long transfer and indefinite recovery. ARM, Golden update and serial parser checks passed. Requires a separate Golden installation to take effect. |
 
 ## Recovery rules
 

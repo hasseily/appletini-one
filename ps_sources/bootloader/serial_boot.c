@@ -660,10 +660,12 @@ static serial_boot_action_t select_firmware_command(int argc, char **argv)
 
 static serial_boot_action_t process_command(uint32_t uart_base,
                                             char *line,
-                                            const flash_layout_t *layout)
+                                            const flash_layout_t *layout,
+                                            uint8_t *recognized)
 {
     char *argv[SERIAL_BOOT_ARG_MAX];
     int argc = split_args(line, argv, SERIAL_BOOT_ARG_MAX);
+    *recognized = (argc > 0);
 
     if (argc == 0) {
         return SERIAL_BOOT_ACTION_NONE;
@@ -751,6 +753,7 @@ static serial_boot_action_t process_command(uint32_t uart_base,
         return SERIAL_BOOT_ACTION_NONE;
     }
 
+    *recognized = 0U;
     serial_puts_both("[SER] Unknown command. Use ? or :help\r\n");
     return SERIAL_BOOT_ACTION_NONE;
 }
@@ -784,7 +787,18 @@ serial_boot_action_t serial_boot_menu(const flash_layout_t *layout,
         char c;
         uint32_t base;
 
+        /* Noise, including empty lines, must not keep timed boot open. */
+        if (auto_timeout_seconds != 0U) {
+            XTime_GetTime(&now);
+            if (now - start >= timeout_ticks) return SERIAL_BOOT_ACTION_CONTINUE;
+        }
         if (poll_any_uart(&base, &c)) {
+            if (cmd_mode && base != cmd_uart) continue;
+            if (!cmd_mode && auto_timeout_seconds != 0U) {
+                if (c != '?' && c != ':' && c != ';') continue;
+                start = now;
+                timeout_ticks = (XTime)COUNTS_PER_SECOND * 60U;
+            }
             if (cmd_mode != 0U) {
                 if (cmd_len == 0U && (c == ':' || c == ';')) {
                     continue;
@@ -794,7 +808,10 @@ serial_boot_action_t serial_boot_menu(const flash_layout_t *layout,
                     uart_puts(cmd_uart, "\r\n");
                     cmd[cmd_len] = '\0';
                     cmd_mode = 0U;
-                    action = process_command(cmd_uart, cmd, layout);
+                    uint8_t recognized;
+                    action = process_command(cmd_uart, cmd, layout, &recognized);
+                    /* XMODEM runs synchronously with its own deadlines. */
+                    if (recognized && auto_timeout_seconds) XTime_GetTime(&start);
                     cmd_len = 0U;
                     if (action != SERIAL_BOOT_ACTION_NONE) {
                         return action;
@@ -841,13 +858,6 @@ serial_boot_action_t serial_boot_menu(const flash_layout_t *layout,
                 cmd[cmd_len++] = c;
                 uart_putc_one(cmd_uart, c);
                 continue;
-            }
-        }
-
-        if (auto_timeout_seconds != 0U && cmd_mode == 0U) {
-            XTime_GetTime(&now);
-            if ((now - start) >= timeout_ticks) {
-                return SERIAL_BOOT_ACTION_CONTINUE;
             }
         }
     }

@@ -64,7 +64,7 @@ def test_ftp_protocol_and_subnet_gate() -> None:
     peer_check = accept.index("memcmp(peer, s->control_peer")
     store_open = accept.index("ftp_open_store_file(s)", peer_check)
     require("FA_CREATE_ALWAYS" not in prepare and
-            "pending_stor_path" in prepare and
+            "reserved_path" in prepare and
             peer_check < store_open,
             "STOR must create its file only after the data peer is verified")
     reject = accept[peer_check:store_open]

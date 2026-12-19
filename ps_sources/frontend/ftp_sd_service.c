@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "ff.h"
+#include "sd_entry.h"
 #include "screenshot_service.h"
 #include "uthernet2_control.h"
 #include "http_seed.h"
@@ -68,7 +69,8 @@ typedef struct {
     uint64_t wait_note_ms;
     char cwd[FTP_PATH_LEN];
     char rename_from[FTP_PATH_LEN];
-    char pending_stor_path[FTP_FAT_PATH_LEN];
+    sd_entry_t entry;
+    char reserved_path[FTP_FAT_PATH_LEN];
     char control_rx[FTP_CONTROL_BUFFER_LEN];
     uint16_t control_rx_len;
     char control_out[FTP_CONTROL_OUT_LEN];
@@ -457,7 +459,7 @@ static uint8_t ftp_reset_transfer_state(ftp_session_t *s)
     s->passive_wait = 0U;
     s->transfer = FTP_TRANSFER_NONE;
     s->write_changed = 0U;
-    s->pending_stor_path[0] = '\0';
+    s->reserved_path[0] = '\0';
     return changed;
 }
 
@@ -587,6 +589,79 @@ static int make_fat_path(const ftp_session_t *s,
     return 0;
 }
 
+static int ftp_path_matches(const char *a, const char *b, int ancestors)
+{
+    while (*a) {
+        unsigned char x = *a++, y = *b++;
+        if (x >= 'a' && x <= 'z') x -= 'a' - 'A';
+        if (y >= 'a' && y <= 'z') y -= 'a' - 'A';
+        if (x != y) return 0;
+    }
+    return !*b || (ancestors && *b == '/');
+}
+
+/* Resolve each parent, including short directory aliases. Only the last
+ * component may be new. Keep the full FatFs name for replacement. */
+static int ftp_resolve(const char *input, char *path, sd_entry_t *key)
+{
+    FILINFO info;
+    *key = (sd_entry_t){0};
+    strcpy(path, "0:/");
+    if (!input[3]) return 0;
+    const char *p = input + 3;
+    size_t at = 3;
+    while (*p) {
+        const char *end = strchr(p, '/');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (!n || p[n-1] == '.' || p[n-1] == ' ' || at + n >= FTP_FAT_PATH_LEN) return -1;
+        memcpy(path + at, p, n);
+        path[at + n] = 0;
+        FRESULT fr = f_stat(path, &info);
+        if (!end && fr == FR_NO_FILE) return 0;
+        if (fr != FR_OK || !info.fname[0] || !strcmp(info.fname, "?")) return -1;
+        n = strlen(info.fname);
+        if (at + n >= FTP_FAT_PATH_LEN) return -1;
+        memcpy(path + at, info.fname, n + 1);
+        if (!end) return (info.fattrib & AM_DIR) ? 0 : sd_lookup_entry(path, key);
+        if (!(info.fattrib & AM_DIR)) return -1;
+        at += n;
+        path[at++] = '/';
+        p = end + 1;
+    }
+    return -1;
+}
+
+static int ftp_available(const char *input, const ftp_session_t *owner, int ancestors,
+                         char *path, sd_entry_t *key)
+{
+    if (ftp_resolve(input, path, key) || http_seed_path_private(path + 2) ||
+        ftp_path_matches("0:/D2D1.RDO", path, 0) || ftp_path_matches("0:/D2D2.RDO", path, 0))
+        return 0;
+    for (unsigned i = 0; i < FTP_SESSION_COUNT; ++i) {
+        ftp_session_t *other = &g_ftp.sessions[i];
+        if (owner == other || other->transfer == FTP_TRANSFER_NONE) continue;
+        if (sd_same_entry(*key, other->entry) ||
+            ftp_path_matches(path, other->reserved_path, ancestors)) return 0;
+    }
+    return 1;
+}
+
+static int ftp_can_mutate(const char *input)
+{
+    char path[FTP_FAT_PATH_LEN];
+    sd_entry_t key;
+    return ftp_available(input, NULL, 1, path, &key);
+}
+
+static int ftp_still_reserved(const ftp_session_t *s)
+{
+    char path[FTP_FAT_PATH_LEN];
+    sd_entry_t key;
+    return ftp_available(s->reserved_path, s, 0, path, &key) &&
+           ftp_path_matches(path, s->reserved_path, 0) &&
+           (s->entry.type ? sd_same_entry(s->entry, key) : !key.type);
+}
+
 static uint8_t data_socket_available(const ftp_session_t *s)
 {
     uint8_t status;
@@ -611,12 +686,13 @@ static int ftp_open_store_file(ftp_session_t *s)
     } else if (s->stor_offset != 0U) {
         mode = FA_OPEN_ALWAYS | FA_WRITE;
     }
-    if (s->pending_stor_path[0] == '\0' ||
-        f_open(&s->file, s->pending_stor_path, mode) != FR_OK) {
+    if (!ftp_still_reserved(s) ||
+        f_open(&s->file, s->reserved_path, mode) != FR_OK) {
         return -1;
     }
     s->file_open = 1U;
     s->write_changed = 1U;
+    s->entry = sd_entry(&s->file);
     if (s->stor_append == 0U && s->stor_offset != 0U &&
         (f_lseek(&s->file, s->stor_offset) != FR_OK ||
          f_truncate(&s->file) != FR_OK)) {
@@ -737,8 +813,9 @@ static int ftp_prepare_transfer(ftp_session_t *s,
         (void)ftp_reply(s, "425 Use PASV, EPSV or PORT first.\r\n");
         return -1;
     }
-    if (make_fat_path(s, argument, virtual_path, fat_path) != 0) {
-        (void)ftp_reply(s, "550 Invalid path.\r\n");
+    if (make_fat_path(s, argument, virtual_path, fat_path) != 0 ||
+        !ftp_available(fat_path, NULL, 0, s->reserved_path, &s->entry)) {
+        (void)ftp_reply(s, "550 Invalid or busy path.\r\n");
         return -1;
     }
     if (transfer == FTP_TRANSFER_LIST || transfer == FTP_TRANSFER_NLST) {
@@ -762,10 +839,6 @@ static int ftp_prepare_transfer(ftp_session_t *s,
             return -1;
         }
     } else if (transfer == FTP_TRANSFER_STOR) {
-        (void)snprintf(s->pending_stor_path,
-                       sizeof(s->pending_stor_path),
-                       "%s",
-                       fat_path);
         s->stor_offset = restart_offset;
         s->stor_append = append;
     }
@@ -773,7 +846,7 @@ static int ftp_prepare_transfer(ftp_session_t *s,
         s->active_mode = 0U;
         if (ftp_open_active(s) != 0) {
             (void)ftp_close_file_objects(s);
-            s->pending_stor_path[0] = '\0';
+            s->reserved_path[0] = '\0';
             (void)ftp_reply(s, "425 No data socket is free. Try again.\r\n");
             return -1;
         }
@@ -1001,7 +1074,7 @@ static void ftp_handle_command(ftp_session_t *s, char *line)
     } else if (strcmp(line, "DELE") == 0 || strcmp(line, "RMD") == 0 ||
                strcmp(line, "XRMD") == 0) {
         if (make_fat_path(s, argument, virtual_path, fat_path) != 0 ||
-            f_unlink(fat_path) != FR_OK) {
+            !ftp_can_mutate(fat_path) || f_unlink(fat_path) != FR_OK) {
             (void)ftp_reply(s, "550 Delete failed.\r\n");
         } else {
             screenshot_service_note_local_sd_write_complete();
@@ -1009,7 +1082,7 @@ static void ftp_handle_command(ftp_session_t *s, char *line)
         }
     } else if (strcmp(line, "MKD") == 0 || strcmp(line, "XMKD") == 0) {
         if (make_fat_path(s, argument, virtual_path, fat_path) != 0 ||
-            f_mkdir(fat_path) != FR_OK) {
+            !ftp_can_mutate(fat_path) || f_mkdir(fat_path) != FR_OK) {
             (void)ftp_reply(s, "550 Create directory failed.\r\n");
         } else {
             screenshot_service_note_local_sd_write_complete();
@@ -1017,7 +1090,7 @@ static void ftp_handle_command(ftp_session_t *s, char *line)
         }
     } else if (strcmp(line, "RNFR") == 0) {
         if (make_fat_path(s, argument, virtual_path, fat_path) != 0 ||
-            f_stat(fat_path, &info) != FR_OK) {
+            !ftp_can_mutate(fat_path) || f_stat(fat_path, &info) != FR_OK) {
             s->rename_from[0] = '\0';
             (void)ftp_reply(s, "550 Source unavailable.\r\n");
         } else {
@@ -1033,7 +1106,8 @@ static void ftp_handle_command(ftp_session_t *s, char *line)
             snprintf(old_fat, sizeof(old_fat), "0:%s", s->rename_from) < 0) {
             (void)ftp_reply(s, "503 Send RNFR first.\r\n");
         } else {
-            fr = f_rename(old_fat, fat_path);
+            fr = ftp_can_mutate(old_fat) && ftp_can_mutate(fat_path) ?
+                 f_rename(old_fat, fat_path) : FR_LOCKED;
             s->rename_from[0] = '\0';
             if (fr != FR_OK) {
                 (void)ftp_reply(s, "550 Rename failed.\r\n");

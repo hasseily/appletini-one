@@ -59,11 +59,39 @@ static void check_upload(void)
     assert(!f_close(&file));
 }
 
+static void test_reservation(void)
+{
+    FIL file;
+    FILINFO info;
+    const char *name = "0:/Long Directory/Long file name.bin";
+    assert(!f_mkdir("0:/Long Directory"));
+    assert(!f_open(&file, name, FA_CREATE_NEW | FA_WRITE) && !f_close(&file));
+    assert(!f_stat(name, &info) && *info.altname);
+    char alias[128];
+    snprintf(alias, sizeof(alias), "0:/Long Directory/%s", info.altname);
+    sd_entry_t saved, reloaded;
+    static FATFS other;
+    assert(!sd_lookup_entry(name, &saved));
+    assert(!f_mount(&other, "0:", 1) && !sd_lookup_entry(alias, &reloaded));
+    assert(sd_same_entry(saved, reloaded));
+    assert(!f_mount(&g_ftp.fs, "0:", 1));
+
+    ftp_session_t *s = &g_ftp.sessions[0];
+    s->used = s->data_connected = s->data_socket = 1;
+    state = W5100_SR_ESTABLISHED;
+    assert(!ftp_prepare_transfer(s, FTP_TRANSFER_STOR, name + 2, 0, 0));
+    assert(!ftp_can_mutate(alias) && !ftp_can_mutate("0:/Long Directory"));
+    assert(ftp_can_mutate("0:/Long Directory/other.bin"));
+    ftp_abort_transfer(s);
+    assert(ftp_can_mutate(alias) && ftp_can_mutate("0:/Long Directory"));
+}
+
 int main(void)
 {
     static BYTE work[4096];
     MKFS_PARM opts = { .fmt = FM_FAT | FM_SFD, .au_size = 4096 };
     assert(!f_mkfs("0:", &opts, work, sizeof(work)) && !f_mount(&g_ftp.fs, "0:", 1));
+    test_reservation();
     ftp_session_t *s = start();
     ftp_data_poll(s);
     state = W5100_SR_CLOSE_WAIT;

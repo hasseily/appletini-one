@@ -330,6 +330,7 @@ const ss_vdp_frame_t *supersprite_vdp_render(void)
     s_frame.changed = 0u;
 
     if (!s_frame.active) {
+        REG_WRITE(CARD_CTRL_SS_SPR_FLAGS_REG, 0x1fu);
         s_frame.pixels = NULL;
         return &s_frame;
     }
@@ -354,6 +355,7 @@ const ss_vdp_frame_t *supersprite_vdp_render(void)
      * blank transiently while updating VRAM, so clearing the overlay here
      * would make active graphics disappear intermittently. */
     if ((r[1] & 0x40u) == 0u) {
+        REG_WRITE(CARD_CTRL_SS_SPR_FLAGS_REG, 0x1fu);
         s_frame.pixels = s_have_rendered ? s_pixels : NULL;
         return &s_frame;
     }
@@ -369,6 +371,7 @@ const ss_vdp_frame_t *supersprite_vdp_render(void)
     int m3 = (r[0] & 0x02) != 0;  /* graphics II */
 
     if (m1) {
+        REG_WRITE(CARD_CTRL_SS_SPR_FLAGS_REG, 0x1fu);
         render_text(r, backdrop);          /* no sprites in text mode */
     } else {
         if (m2)       render_multicolor(r, backdrop);

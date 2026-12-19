@@ -39,6 +39,7 @@ module supersprite_card (
     input  logic                    vblank_tick,
 
     // Sprite-status bits maintained by the PS renderer: {5S, C, fifth_num[4:0]}.
+    input  logic                    ps_status_write,
     input  logic [6:0]              ps_status_flags,
 
     output globals::AppleBus_write  ab_write,
@@ -141,7 +142,24 @@ module supersprite_card (
 
     // ---- Status register (bit7 = F frame flag; 6:0 from the PS renderer) ----
     logic frame_flag_q;
-    assign ps_status      = {frame_flag_q, ps_status_flags};
+    logic [6:0] sprite_flags_q;
+    // A read consumes the old sample. A new event on that edge survives.
+    always_ff @(posedge clk) begin
+        if (vdp_reset) begin
+            sprite_flags_q <= 7'h1f;
+        end else begin
+            if (vdp_ctrl_rd)
+                sprite_flags_q <= 7'h1f;
+            if (ps_status_write && ps_status_flags[5])
+                sprite_flags_q[5] <= 1'b1;
+            if (ps_status_write && ps_status_flags[6] &&
+                (vdp_ctrl_rd || !sprite_flags_q[6])) begin
+                sprite_flags_q[6]   <= 1'b1;
+                sprite_flags_q[4:0] <= ps_status_flags[4:0];
+            end
+        end
+    end
+    assign ps_status      = {frame_flag_q, sprite_flags_q};
     assign ps_status_read = vdp_ctrl_rd;
     // INT is asserted while the frame flag is set and R1 bit5 (IE) is 1.
     assign irq_n = !(card_enabled && frame_flag_q && regs[1][5]);
@@ -305,7 +323,7 @@ module supersprite_card (
                     ab_write_q.wr_data    <= read_buffer_q;
                     ab_write_q.wr_data_en <= 1'b1;
                 end else if (vdp_ctrl_hit) begin
-                    ab_write_q.wr_data    <= {frame_flag_q, ps_status_flags};
+                    ab_write_q.wr_data    <= ps_status;
                     ab_write_q.wr_data_en <= 1'b1;
                 end else if (addr_psg && off[1]) begin  /* PSG data read $C0nE/F */
                     ab_write_q.wr_data    <= psg_dout;

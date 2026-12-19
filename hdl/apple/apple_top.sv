@@ -740,6 +740,7 @@ module apple_top(
     logic [31:0] nsc_write_seq_q = 32'h0000_0000;
     logic [7:0] apple_reset_seq_q = 8'h00;
     logic [13:0] ss_vram_addr_q = 14'd0;    // PS-set VRAM read address
+    logic        ss_status_write_q;
     logic [6:0]  ss_status_flags_q = 7'd0;  // PS-set sprite status flags
 
     /* The boot ROM reports machine and IIgs slot ownership straight to the
@@ -1065,6 +1066,7 @@ module apple_top(
         onee_slot7_cards_visible && card_slot7_bus_enable;
     wire supersprite_visible_desired =
         card_supersprite_enable && !onee_smartport_boot_owner &&
+        (onee_enable_effective || smartport_active) &&
         onee_slot7_cards_visible && card_slot7_bus_enable;
     /* LINTXT remains accessible when another slot boots. This grants only
      * selected C0F I/O, not SmartPort ROM/FIFO or boot-command ownership. */
@@ -2290,15 +2292,15 @@ module apple_top(
 
     // SuperSprite (TMS9918 VDP) -- PL front end for the PS software VDP.
     // Registers/VRAM/status live here; the PS renders the picture and the
-    // compositor overlays it. vblank_tick reuses the boot ROM's VBL command
-    // pulse (unchanged when the genlock heartbeat moved to the flywheel).
+    // compositor overlays it. Use the same frame tick as the mouse.
     supersprite_card supersprite_card_i (
         .clk(clk),
         .rstn(rstn[2]),
         .ab_read(gate_slot_ab(slot7_cycle_read, supersprite_bus_visible, 8'h80, iigs_bus_permissions)),
         .sss(sss),
-        .slot_assign(3'h7),
-        .vblank_tick(bm_vbl_cmd_pulse),
+        .slot_assign(supersprite_bus_visible ? 3'h7 : 3'h0),
+        .vblank_tick(mouse_vblank_start_pulse && supersprite_visible_q),
+        .ps_status_write(ss_status_write_q),
         .ps_status_flags(ss_status_flags_q),
         .ab_write(supersprite_ab_write),
         .irq_n(),                       // aggregated via ab_write.assert_irq
@@ -3316,6 +3318,7 @@ module apple_top(
             nsc_write_seq_q <= 32'h0000_0000;
             apple_reset_seq_q <= 8'h00;
             ss_vram_addr_q <= 14'd0;
+            ss_status_write_q <= 1'b0;
             ss_status_flags_q <= 7'd0;
             as_client_rdata_q <= 32'h0000_0000;
             egress_cfg_enable_q             <= 1'b0;
@@ -3361,6 +3364,7 @@ module apple_top(
         end else begin
             // Each writer latches its request until the last B response.
             egress_cfg_reset_pulse <= 1'b0;
+            ss_status_write_q <= 1'b0;
             sdd_cfg_reset_pulse <= 1'b0;
             psram_dcount_wr_pulse_q <= 1'b0;
             forensics_clear_pulse <= 1'b0;
@@ -3610,6 +3614,7 @@ module apple_top(
                     CARD_CTRL_REG_SS_SPR_FLAGS: begin
                         automatic logic [31:0] f = globals::apply_wstrb(
                             {25'b0, ss_status_flags_q}, as_common.wdata, as_common.wstrb);
+                        ss_status_write_q <= as_common.wstrb[0];
                         ss_status_flags_q <= f[6:0];
                     end
                     CARD_CTRL_REG_VTW_CTRL: begin

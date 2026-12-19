@@ -27,7 +27,6 @@ def check_integration() -> None:
     assert "apple_fb_reader_claim()" in service
     for token in (
         '#include "screenshot_service.h"', "screenshot_service_init();",
-        "screenshot_service_set_sd_write_hook(ui_screenshot_sd_write_complete, NULL);",
         "smartport_service_reset_media(SMARTPORT_SERVICE_ALL_DEVICES)",
         "screenshot_service_update_fattime_from_rtc(&g_rtc);",
         "screenshot_service_poll();", "screenshot_service_take_result(&screenshot_result)",

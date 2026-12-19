@@ -344,9 +344,6 @@ def test_profile_image_picker_and_normalization() -> None:
             "PROFILE_MANAGER_THUMB_H" in source and
             "PROFILE_MANAGER_THUMB_W" in source,
             "profile-image picker preview height must be sized to the thumbnail aspect")
-    require("config_menu_refresh_smartport_media_after_menu_sd(menu);" in source and
-            "profile_manager_load_thumb_bgra32(entry.path" in source,
-            "preview SD reads must refresh SmartPort media handles")
     require("profile_manager_normalize_thumb_png(path,\n"
             "                                            menu->profile_source_dir" in profiles,
             "Set image must write into the selected profile directory")

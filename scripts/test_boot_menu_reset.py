@@ -238,39 +238,6 @@ def test_boot_menu_close_does_not_reprobe_storage_after_handoff() -> None:
                 "ROM close must not reapply or reprobe storage after handoff begins")
 
 
-def test_menu_sd_access_refreshes_smartport_media_before_handoff() -> None:
-    source = read(CONFIG_MENU_C)
-
-    require("#define CONFIG_SMARTPORT_ALL_DEVICES 0xFFU" in source,
-            "config menu needs the SmartPort all-devices reset selector")
-    require("void config_menu_refresh_smartport_media_after_menu_sd(config_menu_t *menu)" in source and
-            "reset_smartport_media(menu->platform.ctx," in source and
-            "CONFIG_SMARTPORT_ALL_DEVICES);" in source,
-            "menu-time SD access must be able to refresh SmartPort media")
-    # Assert the shared post-I/O invariant across menu-time SD access sites.
-    require("config_menu_set_status(menu, 0U, success_status);\n"
-            "    }\n"
-            "    config_menu_refresh_smartport_media_after_menu_sd(menu);" in source,
-            "config save must leave SmartPort mounted after FatFs remounts")
-    require(source.count("config_menu_refresh_smartport_media_after_menu_sd(menu);") >= 3,
-            "browser/bezel menu-time SD access sites must refresh SmartPort media")
-
-    active_start = source.find("void config_menu_set_active")
-    active_end = source.find("void config_menu_toggle", active_start)
-    require(active_start >= 0 and active_end > active_start,
-            "config menu activation functions must be present")
-    active = source[active_start:active_end]
-    require("config_menu_retry_settings_if_needed(menu);" in active and
-            "config_menu_refresh_smartport_media_after_menu_sd(menu);" in active and
-            active.index("config_menu_retry_settings_if_needed(menu);") <
-            active.index("config_menu_refresh_smartport_media_after_menu_sd(menu);"),
-            "opening the menu must reclaim FatFs for SmartPort after all entry-time SD access")
-
-    toggle_end = source.find("void config_menu_set_usb_bindings_editable", active_end)
-    toggle = source[active_end:toggle_end]
-    require("config_menu_set_active(menu," in toggle,
-            "alternate menu toggles must use the same SmartPort recovery path")
-
 def test_boot_handoff_manufactures_target_slot_stack_frame() -> None:
     rom = read(BOOT_MENU_SLOT_A65)
     hdl = read(BOOT_MENU_CARD_SV)
@@ -761,7 +728,6 @@ TESTS = [
     test_boot_menu_uses_finite_default_until_config_is_published,
     test_frontend_publishes_boot_config_before_slow_services,
     test_boot_menu_close_does_not_reprobe_storage_after_handoff,
-    test_menu_sd_access_refreshes_smartport_media_before_handoff,
     test_boot_handoff_manufactures_target_slot_stack_frame,
     test_disk2_slot6_uses_boot_handoff_gate,
     test_disk2_handoff_timing_gate_phase_contract,

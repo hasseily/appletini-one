@@ -87,7 +87,7 @@ def main() -> int:
         typedef struct { unsigned unused; } FIL;
         static unsigned char data[256U * 1024U + 16U];
         static size_t data_size, data_pos;
-        static unsigned opens, reads, closes, mounts, refreshes, file_open;
+        static unsigned opens, reads, closes, mounts, file_open;
         static unsigned allocs, live_allocs, fail_alloc;
         static FRESULT first_open_result, mount_result, second_open_result;
         static FRESULT read_result, close_result;
@@ -141,8 +141,6 @@ def main() -> int:
         }
         static FRESULT config_menu_mount_sd(void)
         { CHECK(file_open == 0U); ++mounts; return mount_result; }
-        static void config_menu_refresh_smartport_media_after_menu_sd(config_menu_t *menu)
-        { CHECK(menu != NULL && file_open == 0U); ++refreshes; }
         static void cmui_screen_rects(cmui_rect_t *nav, cmui_rect_t *body, cmui_rect_t *footer)
         {
             (void)nav; (void)footer;
@@ -169,7 +167,7 @@ def main() -> int:
             data_size = strlen(contents);
             memcpy(data, contents, data_size);
             data_pos = 0U;
-            opens = reads = closes = mounts = refreshes = allocs = fail_alloc = drawn = 0U;
+            opens = reads = closes = mounts = allocs = fail_alloc = drawn = 0U;
             first_open_result = second_open_result = mount_result = FR_OK;
             read_result = close_result = FR_OK;
             menu.sentinel = 0x12345678U;
@@ -213,7 +211,7 @@ def main() -> int:
             CHECK(g_text_reader.page_rows == 27U);
             check_line(0U, "One"); check_line(1U, "Two"); check_line(2U, "Three");
             check_line(3U, ""); check_line(4U, "Four    X"); check_line(5U, "  indent");
-            CHECK(opens == 1U && closes == 1U && mounts == 0U && refreshes == 0U);
+            CHECK(opens == 1U && closes == 1U && mounts == 0U);
             draw(); CHECK(drawn_contains("Lines 1-6 of 6"));
         }
         static void test_wrap(void)
@@ -342,17 +340,15 @@ def main() -> int:
             CHECK(opens == 1U && mounts == 0U && closes == 0U && live_allocs == 0U);
             CHECK(strstr(g_text_reader.error, "Cannot open") != NULL);
             reset("abc"); first_open_result = FR_NOT_ENABLED; open_reader();
-            CHECK(opens == 2U && mounts == 1U && refreshes == 1U && closes == 1U);
+            CHECK(opens == 2U && mounts == 1U && closes == 1U);
             check_line(0U, "abc");
             reset("abc"); first_open_result = FR_NOT_READY; mount_result = FR_DISK_ERR;
-            open_reader(); CHECK(opens == 1U && refreshes == 1U && closes == 0U && live_allocs == 0U);
+            open_reader(); CHECK(opens == 1U && closes == 0U && live_allocs == 0U);
             reset("abc"); first_open_result = FR_INVALID_OBJECT; second_open_result = FR_NO_FILE;
-            open_reader(); CHECK(opens == 2U && refreshes == 1U && closes == 0U && live_allocs == 0U);
+            open_reader(); CHECK(opens == 1U && mounts == 0U && closes == 0U && live_allocs == 0U);
             reset("abc"); read_result = FR_DISK_ERR; open_reader();
-            CHECK(closes == 1U && refreshes == 0U && live_allocs == 0U);
+            CHECK(closes == 1U && live_allocs == 0U);
             CHECK(strstr(g_text_reader.error, "Cannot read") != NULL);
-            reset("abc"); first_open_result = FR_NOT_READY; read_result = FR_DISK_ERR;
-            open_reader(); CHECK(closes == 1U && refreshes == 1U && live_allocs == 0U);
             reset("abc"); close_result = FR_DISK_ERR; open_reader();
             CHECK(strstr(g_text_reader.error, "Cannot read") != NULL && live_allocs == 0U);
         }

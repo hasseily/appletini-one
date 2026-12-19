@@ -182,7 +182,6 @@ static void profile_refresh_carousel(config_menu_t *menu)
         menu->profile_selected = (menu->profile_count == 0U) ?
             0U : (uint16_t)(menu->profile_count - 1U);
     }
-    config_menu_refresh_smartport_media_after_menu_sd(menu);
 }
 
 void config_menu_profiles_init(config_menu_t *menu)
@@ -748,7 +747,6 @@ void config_menu_profiles_set_image_from_png(config_menu_t *menu, const char *pa
                        err);
         config_menu_set_status(menu, 1U, text);
     }
-    config_menu_refresh_smartport_media_after_menu_sd(menu);
 }
 
 static void profile_fit_text(char *dst, size_t dst_len, const char *src, uint32_t max_chars)

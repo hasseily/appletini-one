@@ -46,7 +46,6 @@ static XTime g_ethernet_dhcp_started;
 static unsigned nic_reads,nic_tests,nic_writes,dhcp_starts,dhcp_polls,dhcp_cancels,timing_logs;
 static unsigned writes_at_dhcp_start;
 static int dhcp_result;
-static config_menu_t *g_deferred_smartport_refresh;
 static uint32_t g_card_slot_enable_mask,g_card_slot_effective_mask,slot_register,filter_seen;
 static uint8_t onee_isolated,filter_hold;
 static uint8_t control_onee_isolated(void) { return onee_isolated; }
@@ -146,7 +145,6 @@ void config_menu_set_status(config_menu_t *menu, uint8_t warning, const char *te
 }
 void config_menu_refresh_golden_boot(config_menu_t *menu) { menu->golden_boot_update_allowed = allowed; }
 void config_menu_save_settings(config_menu_t *menu) { (void)menu; }
-void config_menu_refresh_smartport_media_after_menu_sd(config_menu_t *menu) { (void)menu; }
 static void config_menu_ethernet_set_status_ip(config_menu_t *menu,const char *prefix,
                                              uint8_t warning,const uthernet2_network_config_t *config)
 {

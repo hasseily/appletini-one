@@ -236,7 +236,6 @@ void config_menu_text_reader_open(config_menu_t *menu,
     FRESULT result;
     FRESULT close_result;
     uint32_t total = 0U;
-    uint8_t remounted = 0U;
     cmui_rect_t body;
 
     config_menu_text_reader_close();
@@ -283,19 +282,13 @@ void config_menu_text_reader_open(config_menu_t *menu,
         return;
     }
     result = f_open(&file, path, FA_READ);
-    if (result == FR_NOT_ENABLED || result == FR_NOT_READY ||
-        result == FR_INVALID_OBJECT) {
-        /* A remount invalidates SmartPort handles even if opening fails. */
-        remounted = 1U;
+    if (result == FR_NOT_ENABLED) {
         result = config_menu_mount_sd();
         if (result == FR_OK) {
             result = f_open(&file, path, FA_READ);
         }
     }
     if (result != FR_OK) {
-        if (remounted != 0U) {
-            config_menu_refresh_smartport_media_after_menu_sd(menu);
-        }
         text_reader_file_error("Cannot open text file", result);
         return;
     }
@@ -320,9 +313,6 @@ void config_menu_text_reader_open(config_menu_t *menu,
         g_text_reader.truncated = (got != 0U) ? 1U : 0U;
     }
     close_result = f_close(&file);
-    if (remounted != 0U) {
-        config_menu_refresh_smartport_media_after_menu_sd(menu);
-    }
     if (result != FR_OK || close_result != FR_OK) {
         text_reader_file_error("Cannot read text file",
                                (result != FR_OK) ? result : close_result);

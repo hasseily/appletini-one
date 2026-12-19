@@ -200,6 +200,7 @@ int main(void)
     unsigned saved_pal_writes, saved_ntsc_writes, before;
     char saved_pal[APPLETINI_CFG_MAX];
     memset(&menu, 0, sizeof(menu));
+    menu.vtw_65c02_speed.divider = menu.vtw_65816_speed.divider = 2;
     char dir[111];
     memset(dir, 'A', sizeof(dir));
     dir[109] = 0;
@@ -280,8 +281,16 @@ int main(void)
     verify_load(&menu, "0:/profiles/forged", 1);
     raw_profile("0:/profiles/forged", "onee.standalone.persisted=OFF\nonee.video.standard=not-a-standard\n");
     menu.onee_persisted_enabled = 1;
-    verify_load(&menu, "0:/profiles/forged", 0);
-    puts("PASS case-insensitive PAL, invalid fallback, forged enable ON/OFF ignored");
+    CHECK(!config_menu_load_profile_settings(&menu, "0:/profiles/forged"), "invalid legacy standard");
+    menu.ethernet_dhcp_pending = 1;
+    before = desired_calls;
+    char *standard = strstr(pal->bytes, "standard=PAL") + 9;
+    memcpy(standard, "BAD", 3);
+    CHECK(!config_menu_load_profile_settings(&menu, "0:/profiles/PAL") &&
+          menu.ethernet_dhcp_pending && desired_calls == before && menu.onee_video_50hz,
+          "reject invalid marked profile before cancelling DHCP");
+    memcpy(standard, "PAL", 3);
+    puts("PASS case-insensitive PAL, invalid settings rejected, forged enable ignored");
 
     menu.onee_video_50hz = 1;
     before = desired_calls;

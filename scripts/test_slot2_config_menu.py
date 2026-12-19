@@ -26,7 +26,7 @@ def main():
     assert "config_menu_apply_slot_cards(menu);" in function(menu, "config_menu_apply_runtime_internal")
     assert "config_menu_slot2_adjust(menu, 1)" in function(menu, "config_menu_activate_item")
     assert "config_menu_slot2_adjust(menu, delta)" in menu
-    serializer = function(menu, "config_menu_save_settings_to_path")
+    serializer = function(menu, "config_menu_build_settings")
     assert 'APPEND_CFG("slot2.card=%s\\n"' in serializer
     assert 'APPEND_CFG("slot2.player%u.device=%s\\n"' in serializer
     assert 'config_menu_on_off(menu->slot2_card == SLOT2_CARD_MOUSE)' in serializer
@@ -207,6 +207,7 @@ typedef struct { int unused; } FIL;
 static const char *cfg_contents;
 #define f_size(file) strlen(cfg_contents)
 #define config_menu_stage_settings(menu) (menu)
+#define config_menu_valid_profile(menu,raw,v) 1
 #define config_menu_accept_settings(live,next) 1
 static int cfg_read_result;
 static FRESULT config_menu_open_cfg(FIL *file,unsigned flags)

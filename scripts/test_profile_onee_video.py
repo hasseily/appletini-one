@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FRONT = ROOT / 'ps_sources/frontend'
 OUT = ROOT / 'build/profile_onee_video'
 CORE = (
+    'config_menu_build_settings', 'config_menu_valid_profile',
     'config_menu_cfg_sibling', 'config_menu_replace_cfg', 'config_menu_recover_cfg',
     'config_menu_save_settings_to_path', 'config_menu_save_profile_settings',
     'config_menu_load_profile_settings', 'config_menu_read_settings_from_path',
@@ -30,6 +31,7 @@ CORE = (
     'config_menu_apply_boot_runtime_internal', 'config_menu_onee_video_standard_text',
 )
 PURE = (
+    'config_menu_config_path_is_firmware_default', 'config_menu_parse_indexed_config_key',
     'config_menu_parse_config_line', 'config_menu_str_ieq', 'config_menu_bool_text',
     'config_menu_appendf', 'config_menu_copy_text', 'config_menu_basename',
     'config_menu_on_off', 'config_menu_format_mac', 'config_menu_format_ipv4',

@@ -48,9 +48,9 @@ def main() -> None:
     assert "usb_hid_service_set_joystick_preview" in function(main_c, "ui_sync_usb_menu_capture")
     assert "onee_input_service_set_joystick_config" in main_c[main_c.index("usb_hid_service_init();"):main_c.index("usb_hid_service_init();") + 500]
     assert "onee_input_service_get_joystick_snapshot" in function(tabs, "config_menu_gamepad_buttons_text") + function(tabs, "config_menu_draw_joystick")
-    assert "config_menu_joystick_config_line(menu" in function(menu, "config_menu_save_settings_to_path")
+    assert "config_menu_joystick_config_line(menu" in function(menu, "config_menu_build_settings")
     assert "config_menu_save_settings_to_path(menu" in function(menu, "config_menu_save_profile_settings")
-    assert "config_menu_read_settings_from_path(menu, cfg_path, 1U" in function(menu, "config_menu_load_profile_settings")
+    assert "config_menu_read_settings_from_path(next, cfg_path, 1U" in function(menu, "config_menu_load_profile_settings")
 
     OUT.mkdir(parents=True, exist_ok=True)
     compiler = find_native_c_compiler()
@@ -72,6 +72,8 @@ def main() -> None:
 #include "onee_input_service.h"
 #include "config_menu_ui.h"
 #include "config_menu_help.h"
+#define CARD_MACHINE_MODE_IIGS 3
+#define boot_menu_service_machine_mode() 0
 """
     # Keep the real tab IDs, row IDs, and mode enum without pulling in the
     # target-only hardware headers or the full config-menu state structure.

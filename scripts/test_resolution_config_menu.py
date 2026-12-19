@@ -43,8 +43,8 @@ def main():
         assert "menu->video_blending_horizontal_explicit = 0U;" in loader_body
         assert "menu->video_pixel_mask = CONFIG_DEFAULT_VIDEO_PIXEL_MASK;" in loader_body
         assert "config_menu_parse_key_value(menu, key, value);" in loader_body
-    assert '"video.blur=%s\\n"' in function(menu, "config_menu_save_settings_to_path")
-    assert '"video.dot.bleed=%s\\n"' in function(menu, "config_menu_save_settings_to_path")
+    assert '"video.blur=%s\\n"' in function(menu, "config_menu_build_settings")
+    assert '"video.dot.bleed=%s\\n"' in function(menu, "config_menu_build_settings")
     assert "cmui_compact_finish" in function(menu, "config_menu_draw")
     assert "k_compact_tab_labels, CONFIG_TAB_COUNT" in function(menu, "config_menu_draw")
     vblank = frontend.index("if (cur_vblank != last_seen_vblank)")
@@ -252,6 +252,7 @@ typedef struct { int unused; } FIL;
 static const char *cfg_contents;
 #define f_size(file) strlen(cfg_contents)
 #define config_menu_stage_settings(menu) (menu)
+#define config_menu_valid_profile(menu,raw,v) 1
 #define config_menu_accept_settings(live,next) 1
 static int cfg_read_result;
 static unsigned cfg_saves, cfg_saved_multiplier;
@@ -296,7 +297,7 @@ static const char *config_menu_quote_path(const char *path, char *scratch, unsig
     code += re.search(r"^#define APPLETINI_CFG_VERSION .*", menu, re.M).group(0) + "\n"
     code += loader
     code += function(menu, "config_menu_read_settings_from_path")
-    save = function(menu, "config_menu_save_settings_to_path")
+    save = function(menu, "config_menu_build_settings")
     save_start = save.index('    APPEND_CFG("appletini.config.version=')
     save_end = save.index('\n\n', save_start)
     code += r"""
@@ -506,10 +507,10 @@ int main(void)
     cfg_read_result=FR_OK;
     config_menu_load_settings(&m);
     assert(m.size_multiplier==0 && cfg_saves==1 && cfg_saved_multiplier==0);
-    cfg_contents="appletini.config.version=125\nvideo.size_multiplier=2\n";
+    cfg_contents="appletini.config.version=126\nvideo.size_multiplier=2\n";
     config_menu_load_settings(&m);
     assert(m.size_multiplier==2 && cfg_saves==1);
-    cfg_contents="appletini.config.version=125\nvideo.size_multiplier=invalid\n";
+    cfg_contents="appletini.config.version=126\nvideo.size_multiplier=invalid\n";
     config_menu_load_settings(&m);
     assert(m.size_multiplier==0 && cfg_saves==1);
     /* Compile real loaders and writer: explicit restored keys beat old axes
@@ -530,7 +531,7 @@ int main(void)
             "video.dot.bleed=%s\n",strength_tokens[dot]);
         snprintf(axes,sizeof(axes),"video.blending.horizontal=%s\nvideo.blending.vertical=%s\n",
                  strength_tokens[horizontal],strength_tokens[vertical]);
-        snprintf(contents,sizeof(contents),"appletini.config.version=125\nvideo.output=%s\n%s%s",
+        snprintf(contents,sizeof(contents),"appletini.config.version=126\nvideo.output=%s\n%s%s",
                  mono ? "MONOCHROME" : "COLOR",restored_last?axes:restored,restored_last?restored:axes);
         unsigned expected_blur=!mono && horizontal ? (horizontal==3 ? 3:1):0;
         if (vertical && expected_blur<2) expected_blur=2;
@@ -561,7 +562,7 @@ int main(void)
             ++migration_cases;
         }
     }
-    cfg_contents="appletini.config.version=125\n";
+    cfg_contents="appletini.config.version=126\n";
     config_menu_load_settings(&m);
     assert(!m.video_legacy_crt_blending && !m.video_legacy_crt_explicit);
     assert(m.video_blur_strength==APPLETINI_VIDEO_BLUR_OFF);
@@ -641,7 +642,7 @@ int main(void)
         char contents[300], mask_line[64]={0}, saved[2048], expected_line[64];
         if (mask>=0) snprintf(mask_line,sizeof(mask_line),"video.pixel_mask=%s\n",mask_tokens[mask]);
         else if (mask==-1) snprintf(mask_line,sizeof(mask_line),"video.pixel_mask=invalid\n");
-        snprintf(contents,sizeof(contents),"appletini.config.version=125\nvideo.dot.bleed=%s\nvideo.blur=%s\n%s",
+        snprintf(contents,sizeof(contents),"appletini.config.version=126\nvideo.dot.bleed=%s\nvideo.blur=%s\n%s",
                  strength_tokens[horizontal],strength_tokens[vertical],mask_line);
         cfg_contents=contents; m.video_pixel_mask=3;
         if (!loader) config_menu_load_settings(&m);

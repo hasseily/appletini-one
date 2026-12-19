@@ -40,7 +40,7 @@
 
 #define APPLETINI_CFG_PATH "0:/appletini_cfg.txt"
 #define APPLETINI_CFG_MAX 8192U
-#define APPLETINI_CFG_VERSION 125U
+#define APPLETINI_CFG_VERSION 126U
 #define ONEE_PERSIST_RETRY_POLL_LIMIT 4096U
 #define ETHERNET_CONTROL_SLOT 1U
 #define DISK2_CONTROL_SLOT 6U
@@ -4083,12 +4083,8 @@ static void config_menu_parse_key_value(config_menu_t *menu, const char *key, co
     }
 }
 
-uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
-                                           const char *path,
-                                           const char *success_status)
+static int config_menu_build_settings(config_menu_t *menu, int global_cfg, char *buffer)
 {
-    FRESULT fr;
-    char buffer[APPLETINI_CFG_MAX];
     int len = 0;
     uint8_t ok = 1U;
     char ethernet_mac[18];
@@ -4099,21 +4095,6 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
     /* Scratch for one quoted path value at a time (see config_menu_quote_path).
      * No single APPEND_CFG below passes two path args, so reuse is safe. */
     char path_val[CONFIG_MENU_PATH_LEN + 3U];
-    const uint8_t global_cfg =
-        (path != NULL && strcmp(path, APPLETINI_CFG_PATH) == 0) ? 1U : 0U;
-
-    if (menu == NULL || path == NULL || path[0] == '\0') {
-        return 0U;
-    }
-    if (menu->usb0_sd_remote_active || menu->ethernet_ftp_sd_remote_active ||
-        !sd_volume_local()) {
-        if (global_cfg) {
-            menu->sd_save_deferred = 1U;
-            menu->session_only = 1U;
-        }
-        return 0U;
-    }
-
     config_menu_format_mac(menu->ethernet_config.mac,
                            ethernet_mac,
                            sizeof(ethernet_mac));
@@ -4130,7 +4111,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
 
 #define APPEND_CFG(...) do { \
         if (ok != 0U) { \
-            ok = config_menu_appendf(buffer, sizeof(buffer), &len, __VA_ARGS__); \
+            ok = config_menu_appendf(buffer, APPLETINI_CFG_MAX, &len, __VA_ARGS__); \
         } \
     } while (0)
 
@@ -4195,7 +4176,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                    : "FIRMWARE");
 
     /* Physical installation and the standalone latch belong to the working config. */
-    if (strcmp(path, APPLETINI_CFG_PATH) == 0) {
+    if (global_cfg) {
 
         APPEND_CFG("onee.standalone.persisted=%s\n",
                    config_menu_on_off(menu->onee_persisted_enabled));
@@ -4328,7 +4309,7 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
     }
 
     if (ok != 0U) {
-        ok = config_menu_phasor_append_settings(menu, buffer, sizeof(buffer), &len);
+        ok = config_menu_phasor_append_settings(menu, buffer, APPLETINI_CFG_MAX, &len);
     }
 
     APPEND_CFG("smartport.ram32.enabled=%s\n"
@@ -4364,10 +4345,35 @@ uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
                config_menu_on_off(menu->ramworks_16mb),
                config_menu_on_off(menu->vtw_private_ram));
 
+    if (!global_cfg) APPEND_CFG("appletini.config.end=%u\n", APPLETINI_CFG_VERSION);
 #undef APPEND_CFG
+    return ok ? len : 0;
+}
 
-    if (ok == 0U || len <= 0) {
-        menu->session_only = 1U;
+uint8_t config_menu_save_settings_to_path(config_menu_t *menu,
+                                           const char *path,
+                                           const char *success_status)
+{
+    FRESULT fr;
+    char buffer[APPLETINI_CFG_MAX];
+    const uint8_t global_cfg =
+        (path != NULL && strcmp(path, APPLETINI_CFG_PATH) == 0) ? 1U : 0U;
+
+    if (menu == NULL || path == NULL || path[0] == '\0') {
+        return 0U;
+    }
+    if (menu->usb0_sd_remote_active || menu->ethernet_ftp_sd_remote_active ||
+        !sd_volume_local()) {
+        if (global_cfg) {
+            menu->sd_save_deferred = 1U;
+            menu->session_only = 1U;
+        }
+        return 0U;
+    }
+
+    int len = config_menu_build_settings(menu, global_cfg, buffer);
+    if (len <= 0) {
+        if (global_cfg) menu->session_only = 1U;
         config_menu_set_status(menu, 1U, "CONFIG BUFFER FULL: SETTINGS ACTIVE FOR THIS SESSION");
         return 0U;
     }
@@ -5189,6 +5195,49 @@ static void config_menu_reset_settings_only(config_menu_t *menu)
     menu->usb_binding_capture = CONFIG_MENU_USB_BIND_CAPTURE_NONE;
 }
 
+/* Check the parsed choices against the writer's spelling and ranges.
+ * Older profiles may omit keys. Keep unknown keys forward compatible. */
+static int config_menu_valid_profile(config_menu_t *menu, char *raw, uint32_t version)
+{
+    static char expected[APPLETINI_CFG_MAX];
+    char *keys[256], *values[256];
+    unsigned count = 0, matched = 0;
+    int ended = 0;
+    if (version > APPLETINI_CFG_VERSION ||
+        (menu->applicard_slot5_enabled && menu->slot5_processor == CONFIG_SLOT5_PROCESSOR_AD8088 &&
+         menu->vtw_enabled) || !config_menu_build_settings(menu, 0, expected)) return 0;
+
+    for (char *line = strtok(expected, "\r\n"); line; line = strtok(NULL, "\r\n")) {
+        if (count >= sizeof(keys) / sizeof(keys[0])) return 0;
+        keys[count] = config_menu_parse_config_line(line, &values[count]);
+        if (keys[count]) ++count;
+    }
+    for (char *line = strtok(raw, "\r\n"); line; line = strtok(NULL, "\r\n")) {
+        line = config_menu_trim(line);
+        if (!line || !*line || *line == '#') continue;
+        if (ended) return 0;
+        char *value;
+        char *key = config_menu_parse_config_line(line, &value);
+        if (!key) return 0;
+        for (unsigned i = 0; i < count; ++i) {
+            if (strcmp(key, keys[i])) continue;
+            if (!values[i]) return 0;
+            if (!strcmp(key, "appletini.config.version")) {
+                char *end;
+                if (!version || *value < '0' || *value > '9' ||
+                    strtoul(value, &end, 10) != version || *end) return 0;
+            } else if (!config_menu_str_ieq(value, values[i])) {
+                return 0;
+            }
+            if (!strcmp(key, "appletini.config.end")) ended = 1;
+            values[i] = NULL;
+            ++matched;
+            break;
+        }
+    }
+    return version == APPLETINI_CFG_VERSION ? ended && matched == count : !ended && matched;
+}
+
 static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
                                                    const char *path,
                                                    uint8_t reset_first,
@@ -5198,6 +5247,7 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
     FRESULT fr;
     UINT bytes_read = 0U;
     char buffer[APPLETINI_CFG_MAX];
+    static char original[APPLETINI_CFG_MAX];
     char *line;
     uint32_t cfg_version = 0U;
 
@@ -5248,6 +5298,7 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
     menu->video_pixel_mask = CONFIG_DEFAULT_VIDEO_PIXEL_MASK;
     menu->video_tone = VIDEO_TONE_DEFAULT;
     buffer[bytes_read] = '\0';
+    memcpy(original, buffer, bytes_read + 1U);
     line = strtok(buffer, "\r\n");
     while (line != NULL) {
         char *value = NULL;
@@ -5279,6 +5330,10 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
     config_menu_coerce_vtw_speed(menu);
     config_menu_migrate_vtw_slowdown_mask(menu);
     config_menu_usb_bindings_coerce(menu);
+    if (!config_menu_valid_profile(menu, original, cfg_version)) {
+        config_menu_set_status(menu, 1U, "INVALID PROFILE SETTINGS");
+        return 0U;
+    }
     menu->settings_loaded = 1U;
     menu->session_only = 0U;
     if (out_cfg_version != NULL) {

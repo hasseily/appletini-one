@@ -777,9 +777,8 @@ def test_shr_mode_self_heal() -> None:
             "CPU1 must feed the PL SHR state to the renderer each batch")
     main0 = (REPO_ROOT / "ps_sources" / "frontend" /
              "main.c").read_text(encoding="utf-8")
-    require("uart_control_dma_bus_write(0xC029U, 0x01U);" in main0,
-            "CPU0 must clear fake-SHR with a real C029 bus write on "
-            "Apple reset")
+    require("uart_control_dma_bus_write" not in main0 and "shr_capture_active_q <= 1'b0" in cap,
+            "PL reset clears fake SHR without the retired DMA probe")
     require("s_shr_sync_hold" in src and
             "s_shr_sync_hold = 1u;" in src,
             "the renderer must hold off SHR re-adoption after reset "

@@ -43,7 +43,7 @@ def main() -> int:
             "shadow [main|aux|a2li]",
             "disk2 verify",
             "dma dump <mcaddr24>",
-            "dma write <addr> [verify]",
+            "dma gs status",
             "bustail find <addr16>",
             "sswatch [on|off]",
             "rtc get | rtc set"):

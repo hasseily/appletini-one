@@ -37,6 +37,8 @@
 #define LTO_CTL_ARM_SLOT            (1U << 1)
 #define LTO_CTL_SHOW_DRAINED        (1U << 2)
 #define LTO_CTL_ACK_FRAME           (1U << 3)
+#define LTO_NUMBER_MASK             (0x7FFFFU << 13)
+#define LTO_CTL_RELEASE_WRAP        (1U << 7)
 #define LTO_CTL_MARK_STALE          (1U << 4)
 
 #define LTO_POLL_REFRESH            (1U << 0)
@@ -79,6 +81,6 @@ void linear_text_overlay_capture_poll(void);
 void linear_text_overlay_capture_on_gap(void);
 void linear_text_overlay_capture_on_write(uint32_t decoded_addr,
                                           uint8_t data);
-void linear_text_overlay_capture_on_command(uint8_t command);
+void linear_text_overlay_capture_on_command(uint8_t command, uint32_t number);
 
 #endif

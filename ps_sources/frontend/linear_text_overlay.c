@@ -36,6 +36,7 @@ static const uint16_t s_vga_palette[16] = {
 static linear_text_overlay_config_t s_active;
 static uint8_t s_visible;
 static uint8_t s_frame_ack_pending;
+static uint32_t s_frame_reply;
 
 static const volatile uint8_t *shadow_slot(uint8_t slot)
 {
@@ -98,6 +99,7 @@ static void process_frame_request(void)
     } else {
         s_visible = 0U;
     }
+    s_frame_reply = (state & LTO_NUMBER_MASK) | (command << 5);
     s_frame_ack_pending = 1U;
 }
 
@@ -114,11 +116,14 @@ uint8_t linear_text_overlay_poll_frame_latch(uint8_t prior_publish_latched)
 
     if (s_frame_ack_pending != 0U && prior_publish_latched != 0U) {
         __asm__ volatile ("dsb sy" ::: "memory");
-        REG_WRITE(LTO_R_CONTROL, LTO_CTL_ACK_FRAME);
+        REG_WRITE(LTO_R_CONTROL, LTO_CTL_ACK_FRAME | s_frame_reply);
         s_frame_ack_pending = 0U;
     }
 
     state = REG_READ(LTO_R_STATE);
+    if ((state & (LTO_NUMBER_MASK | LTO_STATE_FRAME_REQUEST)) == LTO_NUMBER_MASK &&
+        !s_frame_ack_pending)
+        REG_WRITE(LTO_R_CONTROL, LTO_CTL_RELEASE_WRAP);
     /* Apple reset clears the PL state at once. Drop any CPU-local frame
      * state as soon as no frame command remains to carry it to scanout. */
     if ((state & (LTO_STATE_VISIBLE | LTO_STATE_FRAME_REQUEST)) == 0U) {

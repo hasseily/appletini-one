@@ -16,7 +16,10 @@ module tb_linear_text_overlay;
     logic [31:0] ps_wdata = 32'd0;
     logic [7:0] ps_read_addr = 8'd0;
     logic [31:0] ps_rdata;
-    logic devsel_enabled;
+    logic devsel_enabled, show_accept;
+    logic [18:0] show_number, last_show;
+    logic [18:0] old_show;
+    always @(posedge clk) if (show_accept) last_show <= show_number;
     logic capture_armed;
     logic capture_bank_aux;
     logic [15:0] capture_base;
@@ -31,7 +34,8 @@ module tb_linear_text_overlay;
         .ps_read_addr(ps_read_addr), .ps_rdata(ps_rdata),
         .io_read_valid(overlay_io_read_valid),
         .io_read_data(overlay_io_read_data),
-        .devsel_enabled(devsel_enabled),
+        .devsel_enabled(devsel_enabled), .replies_drained(1'b1),
+        .show_accept(show_accept), .show_number(show_number),
         .capture_armed(capture_armed),
         .capture_bank_aux(capture_bank_aux),
         .capture_base(capture_base), .capture_limit(capture_limit)
@@ -140,6 +144,8 @@ module tb_linear_text_overlay;
         read_indexed(8'h13); if (rd !== 8'h03) $fatal(1, "SHR height hi");
         canvas_shr_active = 1'b0;
 
+        bus_write(16'hC0F3, 8'h02);
+        if (dut.frame_number_q != 0) $fatal(1, "unarmed SHOW accepted");
         // Default base is invalid.
         bus_write(16'hC0F3, 8'h01);
         expect_status(8'h20, 8'h20, "invalid ARM");
@@ -168,8 +174,8 @@ module tb_linear_text_overlay;
         expect_status(8'h13, 8'h12, "SHOW pending");
         bus_write(16'hC0F3, 8'h01);
         expect_status(8'h93, 8'h12, "ARM ignored while SHOW pending");
-        ps_write(8'h28, 32'h00000004);
-        ps_write(8'h28, 32'h00000008);
+        ps_write(8'h28, {last_show, 13'h004});
+        ps_write(8'h28, {dut.frame_number_q, 6'b0, dut.frame_command_q, 5'h08});
         expect_status(8'h13, 8'h03, "SHOW complete");
 
         // ROWS is limited to 127. A failed ARM keeps the shown and armed
@@ -202,16 +208,16 @@ module tb_linear_text_overlay;
         expect_status(8'hE3, 8'h03, "replacement ARM ack");
 
         bus_write(16'hC0F3, 8'h03);
-        ps_write(8'h28, 32'h00000008);
+        ps_write(8'h28, {dut.frame_number_q, 6'b0, dut.frame_command_q, 5'h08});
         expect_status(8'h03, 8'h02, "HIDE keeps armed");
 
         bus_write(16'hC0F3, 8'h02);
-        ps_write(8'h28, 32'h00000004);
-        ps_write(8'h28, 32'h00000008);
+        ps_write(8'h28, {last_show, 13'h004});
+        ps_write(8'h28, {dut.frame_number_q, 6'b0, dut.frame_command_q, 5'h08});
         capture_drop = 1'b1;
         repeat (2) @(posedge clk);
         expect_status(8'hD3, 8'h51, "drop makes stale and pending");
-        ps_write(8'h28, 32'h00000008);
+        ps_write(8'h28, {dut.frame_number_q, 6'b0, dut.frame_command_q, 5'h08});
         capture_drop = 1'b0;
         expect_status(8'hC3, 8'h40, "stale hide complete");
 
@@ -221,6 +227,30 @@ module tb_linear_text_overlay;
         ps_write(8'h28, 32'h00000001);
         expect_status(8'hC2, 8'h02, "re-ARM ack");
 
+        bus_write(16'hC0F3, 8'h02);
+        old_show = last_show;
+        ab_read.res = 0;
+        repeat (2) @(negedge clk);
+        ab_read.res = 1;
+        write_indexed(8'h01, 8'h60);
+        bus_write(16'hC0F3, 8'h01);
+        repeat (12) @(negedge clk);
+        ps_write(8'h28, 1);
+        bus_write(16'hC0F3, 8'h02);
+        if (last_show == old_show) $fatal(1, "SHOW number reused after reset");
+        ps_write(8'h28, {old_show, 13'h004});
+        if (dut.show_drained_q) $fatal(1, "old drain accepted");
+        ps_write(8'h28, {last_show, 13'h004});
+        fork
+            bus_write(16'hC0F3, 8'h03);
+            begin
+                @(negedge clk);
+                ps_write(8'h28, {last_show, 13'h028});
+            end
+        join
+        ps_write(8'h28, {last_show, 13'h028});
+        if (!dut.frame_pending_q || dut.frame_command_q != 2)
+            $fatal(1, "old frame ACK cleared replacing HIDE");
         $display("LINEAR TEXT OVERLAY PASS");
         $finish;
     end

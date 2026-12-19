@@ -118,7 +118,7 @@ static void linear_text_overlay_capture_on_gap(void) {}
 static unsigned overlay_writes;
 static void linear_text_overlay_capture_on_write(uint32_t a, uint8_t d)
 { (void)a; (void)d; ++overlay_writes; }
-static void linear_text_overlay_capture_on_command(uint8_t d) { (void)d; }
+static void linear_text_overlay_capture_on_command(uint8_t d, uint32_t n) { (void)d; (void)n; }
 static uint8_t post_wide;
 static void shr_update_post_wide(uint8_t want) { post_wide = want; }
 /* RENDERER */

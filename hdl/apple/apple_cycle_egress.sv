@@ -51,6 +51,7 @@ module apple_cycle_egress
     // The consumer is 8192 records (64 KiB) or more behind. A source that
     // can wait must stop, so the records that cannot wait keep their space.
     // Not set from 512 KiB until the level is below 64 KiB again.
+    output logic                        replies_drained,
     output logic                        ring_busy,
 
     // AXI3 HP0 write master
@@ -299,6 +300,13 @@ module apple_cycle_egress
 
     // ---------------- Status counter mirror ----------------
     assign stat_producer_ptr = producer_ptr_q;
+
+    // Only needed before reusing overlay frame numbers. The PS releases
+    // the consumer pointer after processing the records and posting ACKs.
+    always_ff @(posedge clk)
+        replies_drained <= resetn && !reset_wait && state_q == S_DRAIN &&
+                           !gap_pending_q && &idle_settle_q && cycle_capture_empty &&
+                           stage_count_q == 0 && producer_ptr_q == consumer_ptr_q;
 
     // ---------------- AXI output drives ----------------
     AppleCycleRecord stage_w_data;

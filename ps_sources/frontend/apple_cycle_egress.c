@@ -369,7 +369,7 @@ void apple_cycle_egress_poll(void)
                 case ACE_RECORD_KIND_IO_WRITE:
                     if (ace_io_addr(rec) == 0xC0F3U) {
                         linear_text_overlay_capture_on_command(
-                            ace_io_data(rec));
+                            ace_io_data(rec), (uint32_t)rec & 0x7FFFFU);
                     }
                     break;
                 case ACE_RECORD_KIND_SOFTSW_ACCESS:

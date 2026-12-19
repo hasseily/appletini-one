@@ -160,7 +160,7 @@ module tb_onee_video_path;
         .native_gs_active(1'b0), .native_gs_observe(1'b0), .native_gs_tick(1'b0),
         .native_gs_phase_locked(1'b0), .native_gs_c022(8'h00),
         .native_gs_c029(8'h00), .native_gs_c02b(8'h00), .native_gs_border(4'h0),
-        .overlay_devsel_enabled(1'b0),
+        .overlay_show_accept(1'b0), .overlay_show_number(19'd0),
         .overlay_capture_armed(1'b0),
         .overlay_capture_bank_aux(1'b0),
         .overlay_capture_base(16'h0000),

@@ -171,6 +171,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C1-4 | Only ?, colon and semicolon claim a timed monitor. Used 60 seconds from entry or the last recognized command completion. Simulated continuous noise, a long transfer and indefinite recovery. ARM, Golden update and serial parser checks passed. Requires a separate Golden installation to take effect. |
 | H4-7 | Registered the pixel reset hold and waited for assertion before clock changes. XSim passed all display presets, loss of lock, fallback and framebuffer restart with reset held through commit. |
 | H4-8 | Counted high clocks per 48 kHz interval and scaled with a constant before the DC filter. XSim passed equal averages at two pulse phases, static silence, clamp and mute checks. |
+| H5-5 | Numbered accepted frame commands. Only a real SHOW emits a numbered I/O record. Both CPUs echo it. Reuse waits for CPU0 and a drained capture queue. XSim passed ignored SHOW, stale ACK after RES#, simultaneous HIDE and ACK, capture and egress. ARM compile and IIgs raster tests passed. |
 
 ## Recovery rules
 

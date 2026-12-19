@@ -1098,7 +1098,7 @@ def test_usb0_storage_enumeration_diagnostics() -> None:
     require("usb_storage_debug_note_ep_send_failure(0," in ch9 and
             "(u32)ReplyLen" in ch9 and
             "usb_storage_debug_note_descriptor(" in ch9 and
-            "if (SetupData->wLength > XUSBPS_REQ_REPLY_LEN)" in ch9,
+            "SetupData->wLength > XUSBPS_REQ_REPLY_LEN" in ch9,
             "Chapter 9 must passively report descriptor/send failures")
     require("XUSBPS_CLASSREQ_GET_MAX_LUN" in class_storage and
             "usb_storage_debug_note_ch9_error(SetupData)" in class_storage,

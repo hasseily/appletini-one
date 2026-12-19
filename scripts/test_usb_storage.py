@@ -32,6 +32,13 @@ def main():
                   service.index("static void UsbNoteStorageOut(u32 BufferLen)\n{")]
         + "\n".join(function(service, name) for name in hooks)
         + "\n" + function(bot, "StorageValidCommand") + "\n" + function(bot, "StorageEp1Send"))
+    ch9 = (front / "xusbps_ch9.c").read_text()
+    vendor = (front / "xusbps_ch9_sddvendor.c").read_text()
+    (out / "control.inc").write_text(
+        function(ch9, "ValidEndpointRequest") + "\n" + function(ch9, "XUsbPs_Ep0GuardedSend")
+        + "\n" + function(ch9, "XUsbPs_HandleVendorReq") + "\n"
+        + vendor[vendor.index("#define SDDV_PROPERTY "):vendor.index("void XUsbPs_SetConfiguration_")]
+        + function(vendor, "usb_sdd_vendor_req"))
     menu = (front / "config_menu.c").read_text()
     (out / "recovery.inc").write_text("\n".join(function(menu, name) for name in (
         "config_menu_finish_sd_save", "config_menu_close_usb0_sd_remote",

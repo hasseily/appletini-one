@@ -95,7 +95,6 @@ extern void usb_storage_debug_note_ep_prime(u8 EpNum, u8 Direction,
 u32 g_sddv_vendor_in_count;
 u32 g_sddv_vendor_out_count;
 u32 g_sddv_msos_reads;
-volatile u8 g_sddv_vendor_out_ack_owed;
 
 u32 XUsbPs_Ch9SetupDevDescReply_SddVendor(u8 *BufPtr, u32 BufLen)
 {
@@ -223,11 +222,12 @@ u32 XUsbPs_Ch9SetupStrDescReply_SddVendor(u8 *BufPtr, u32 BufLen, u8 Index)
 /* BOS + MS OS 2.0 descriptor set (automatic WinUSB binding)           */
 /* ------------------------------------------------------------------ */
 
-/* MS OS 2.0 descriptor set:
- *   set header (10) + compatible ID "WINUSB" (20) +
- *   registry property DeviceInterfaceGUIDs (14 + 42 + 80 = 136)
- * total 166 bytes. */
-#define SDDV_MSOS_SET_LEN 166U
+#define SDDV_PROPERTY "DeviceInterfaceGUIDs"
+#define SDDV_GUID "{F5A31C8E-7D3B-4E1C-9A64-52AA35C10B71}"
+#define SDDV_NAME_LEN (2U * sizeof(SDDV_PROPERTY))
+#define SDDV_DATA_LEN (2U * (sizeof(SDDV_GUID) + 1U))
+#define SDDV_PROPERTY_LEN (10U + SDDV_NAME_LEN + SDDV_DATA_LEN)
+#define SDDV_MSOS_SET_LEN (10U + 20U + SDDV_PROPERTY_LEN)
 
 static void sddv_utf16(u8 *dst, const char *src)
 {
@@ -261,14 +261,14 @@ static u32 sddv_fill_msos_set(u8 *buf)
     p += 20;
 
     /* Registry property: DeviceInterfaceGUIDs (REG_MULTI_SZ) */
-    p[0] = 136; p[1] = 0;           /* wLength */
+    p[0] = SDDV_PROPERTY_LEN; p[1] = 0;           /* wLength */
     p[2] = 0x04; p[3] = 0x00;       /* MS_OS_20_FEATURE_REG_PROPERTY */
     p[4] = 0x07; p[5] = 0x00;       /* REG_MULTI_SZ */
-    p[6] = 42; p[7] = 0;            /* wPropertyNameLength */
-    sddv_utf16(&p[8], "DeviceInterfaceGUIDs");
-    p[8 + 42] = 80; p[9 + 42] = 0;  /* wPropertyDataLength */
-    /* MULTI_SZ: GUID string + double NUL (second NUL from memset) */
-    sddv_utf16(&p[8 + 42 + 2], "{F5A31C8E-7D3B-4E1C-9A64-52AA35C10B71}");
+    p[6] = SDDV_NAME_LEN;
+    sddv_utf16(&p[8], SDDV_PROPERTY);
+    p += 8 + SDDV_NAME_LEN;
+    p[0] = SDDV_DATA_LEN;
+    sddv_utf16(&p[2], SDDV_GUID); /* memset supplies the second NUL */
 
     return SDDV_MSOS_SET_LEN;
 }
@@ -340,43 +340,18 @@ int usb_sdd_vendor_req(XUsbPs *InstancePtr,
                        XUsbPs_SetupData *SetupData,
                        int *StatusOut)
 {
-    static u8 Reply[256] __attribute__((aligned(32)));
-    u32 ReplyLen = 0;
-    int Direction = SetupData->bmRequestType & (1 << 7);
-
-    /* No logging here: this runs in the USB ISR, and a UART print blocks
-     * interrupts for milliseconds per request. The g_sddv_* counters
-     * (printed by `sdd status`) are the diagnostic surface. */
-
-    if (Direction) {
-        g_sddv_vendor_in_count++;
-        memset(Reply, 0, sizeof(Reply));
-        if ((SetupData->bRequest == SDDV_MS_VENDOR_CODE) &&
-            (SetupData->wIndex == SDDV_MS_OS_20_DESC_SET)) {
-            g_sddv_msos_reads++;
-            ReplyLen = sddv_fill_msos_set(Reply);
-        } else {
-            ReplyLen = SetupData->wLength;
-            if (ReplyLen > sizeof(Reply)) {
-                ReplyLen = sizeof(Reply);
-            }
-        }
-        if (ReplyLen > SetupData->wLength) {
-            ReplyLen = SetupData->wLength;
-        }
-        *StatusOut = XUsbPs_EpBufferSend(InstancePtr, 0, Reply, ReplyLen);
+    static u8 reply[SDDV_MSOS_SET_LEN] __attribute__((aligned(32)));
+    if (SetupData->bmRequestType & 0x80) g_sddv_vendor_in_count++;
+    else g_sddv_vendor_out_count++;
+    if (SetupData->bmRequestType != 0xc0 || SetupData->bRequest != SDDV_MS_VENDOR_CODE ||
+        SetupData->wValue || SetupData->wIndex != SDDV_MS_OS_20_DESC_SET || !SetupData->wLength) {
+        XUsbPs_EpStall(InstancePtr, 0, XUSBPS_EP_DIRECTION_IN | XUSBPS_EP_DIRECTION_OUT);
+        *StatusOut = XST_FAILURE;
         return 1;
     }
-
-    g_sddv_vendor_out_count++;
-    /* Vendor OUT: never wait for the data stage in the ISR (see the
-     * FT601 postmortem); prime and let EP0 DATA_RX finish the ACK. */
-    if (SetupData->wLength > 0) {
-        g_sddv_vendor_out_ack_owed = 1U;
-        XUsbPs_EpPrime(InstancePtr, 0, XUSBPS_EP_DIRECTION_OUT);
-        *StatusOut = XST_SUCCESS;
-        return 1;
-    }
-    *StatusOut = XUsbPs_EpBufferSend(InstancePtr, 0, NULL, 0);
+    g_sddv_msos_reads++;
+    u32 len = sddv_fill_msos_set(reply);
+    if (len > SetupData->wLength) len = SetupData->wLength;
+    *StatusOut = XUsbPs_Ep0GuardedSend(InstancePtr, reply, len);
     return 1;
 }

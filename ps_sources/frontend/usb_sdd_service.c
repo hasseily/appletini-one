@@ -488,15 +488,6 @@ static void SddEp0EventHandler(void *CallBackRef, u8 EpNum,
             if (XUsbPs_EpBufferReceive(InstancePtr, EpNum, &BufferPtr,
                                        &BufferLen, &Handle) == XST_SUCCESS) {
                 XUsbPs_EpBufferRelease(Handle);
-                /* Complete a vendor OUT whose data stage just landed:
-                 * the payload is ignored (our chip config is fixed) and
-                 * the host gets its status-stage ZLP. The vendor handler
-                 * must not wait for this in the ISR (see
-                 * usb_ft60x_vendor_req). */
-                if (g_sddv_vendor_out_ack_owed) {
-                    g_sddv_vendor_out_ack_owed = 0U;
-                    (void)XUsbPs_EpBufferSend(InstancePtr, 0, NULL, 0);
-                }
             }
             break;
         default:

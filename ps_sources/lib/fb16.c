@@ -430,7 +430,8 @@ void fb16_fill_circle(uint16_t *fb, int cx, int cy, int r, uint16_t color)
 
 void fb16_char(uint16_t *fb, int x, int y, char c, uint16_t fg, uint16_t bg)
 {
-    int idx = (c >= 32) ? (c - 32) : 0;
+    const unsigned char uc = (unsigned char)c;
+    int idx = (uc >= 32U && uc <= 127U) ? (int)(uc - 32U) : 0;
     const uint8_t *glyph = font7x8[idx];
     for (int row = 0; row < FB16_BUILTIN_FONT_HEIGHT; row++) {
         uint8_t bits = glyph[row];

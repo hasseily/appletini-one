@@ -536,6 +536,26 @@ static int usbh_hub_disconnect(struct usbh_hubport *hport, uint8_t intf)
 }
 #endif
 
+/* Retry after 1, 2, 4 and 8 seconds, then wait for a physical change. */
+struct root_probe {
+    uint32_t completed_ms;
+    uint8_t failures;
+};
+static struct root_probe root_probe[CONFIG_USBHOST_MAX_BUS];
+
+static bool root_probe_due(const struct root_probe *probe, uint32_t now)
+{
+    return probe->failures < 5U &&
+           now - probe->completed_ms >= (probe->failures ? 500U << probe->failures : 1000U);
+}
+
+static void root_probe_done(struct root_probe *probe, uint32_t now, bool failed)
+{
+    probe->completed_ms = now;
+    if (!failed) probe->failures = 0;
+    else if (probe->failures < 5U) probe->failures++;
+}
+
 static void usbh_hub_events(struct usbh_hub *hub)
 {
     struct usbh_hubport *child;
@@ -550,6 +570,7 @@ static void usbh_hub_events(struct usbh_hub *hub)
     size_t flags;
     cherryusb_host_debug_t *debug = NULL;
 
+    bool root_attempt = false;
     (void)speed_table;
 
     if (!hub->connected) {
@@ -595,6 +616,7 @@ static void usbh_hub_events(struct usbh_hub *hub)
         }
 
         /* Read hub port status */
+        root_attempt = hub->is_roothub;
         ret = usbh_hub_get_portstatus(hub, port + 1, &port_status);
         if (debug != NULL) {
             debug->last_get_status_ret = ret;
@@ -614,7 +636,16 @@ static void usbh_hub_events(struct usbh_hub *hub)
         USB_LOG_DBG("port %u, status:0x%03x, change:0x%02x\r\n", port + 1, portstatus, portchange);
 
         child = &hub->child[port];
-        if ((portstatus & HUB_PORT_STATUS_CONNECTION) != 0U &&
+        if (hub->is_roothub) {
+            struct root_probe *probe = &root_probe[hub->bus->busid];
+            if (portchange & HUB_PORT_STATUS_C_CONNECTION) probe->failures = 0U;
+            root_attempt = (portstatus & HUB_PORT_STATUS_CONNECTION) != 0U;
+            if (root_attempt && !child->connected &&
+                !(portchange & HUB_PORT_STATUS_C_CONNECTION) &&
+                !root_probe_due(probe, cherryusb_baremetal_ms())) root_attempt = false;
+        }
+        if ((!hub->is_roothub || root_attempt) &&
+            (portstatus & HUB_PORT_STATUS_CONNECTION) != 0U &&
             child->connected == false &&
             (portchange & HUB_PORT_STATUS_C_CONNECTION) == 0U) {
             USB_LOG_INFO("Port %u already connected; synthesizing connect change\r\n", port + 1);
@@ -810,6 +841,10 @@ static void usbh_hub_events(struct usbh_hub *hub)
         }
     }
 
+    if (root_attempt)
+        root_probe_done(&root_probe[hub->bus->busid], cherryusb_baremetal_ms(),
+                        !hub->child[0].connected);
+
     /* Start next hub int transfer */
     if (!hub->is_roothub && hub->connected) {
         usb_osal_timer_start(hub->int_timer);
@@ -826,6 +861,7 @@ int usbh_hub_initialize(struct usbh_bus *bus)
     struct usbh_hub *hub;
 
     hub = &bus->hcd.roothub;
+    root_probe[bus->busid] = (struct root_probe){0};
     hub->connected = true;
     hub->index = 1;
     hub->is_roothub = true;
@@ -899,7 +935,6 @@ void cherryusb_host_poll(uint8_t busid)
     struct usbh_hub *hub;
     uint32_t portsc;
     uint32_t now_ms;
-    static uint32_t s_last_root_probe_ms[CONFIG_USBHOST_MAX_BUS];
 
     if (busid >= CONFIG_USBHOST_MAX_BUS) {
         return;
@@ -920,13 +955,13 @@ void cherryusb_host_poll(uint8_t busid)
     portsc = cherryusb_usb1_portsc();
     g_host_debug[busid].last_root_portsc = portsc;
     now_ms = cherryusb_baremetal_ms();
+    if (!(portsc & 1U) || hub->child[0].connected) root_probe[busid].failures = 0;
     if (hub->connected &&
         hub->nports > 0U &&
         hub->child[0].connected == false &&
         (portsc & 0x00000001U) != 0U) {
         g_host_debug[busid].root_probe_candidates++;
-        if ((now_ms - s_last_root_probe_ms[busid]) >= 1000U) {
-            s_last_root_probe_ms[busid] = now_ms;
+        if (root_probe_due(&root_probe[busid], now_ms)) {
             g_host_debug[busid].root_probe_attempts++;
             g_host_debug[busid].root_probe_synths++;
             hub->int_buffer[0] |= 0x02U;

@@ -14,7 +14,7 @@ from frontend_memory import audit_frontend_elf
 def addresses(stack=0x10000, stack_span=None, heap=0x04000000, heap_span=None):
     stack_span = stack if stack_span is None else stack_span
     heap_span = heap if heap_span is None else heap_span
-    return {"_STACK_SIZE": stack, "_stack": 0x05010000,
+    return {"__undef_stack": 0x05012400, "_STACK_SIZE": stack, "_stack": 0x05010000,
             "_stack_end": 0x05010000 - stack_span,
             "_HEAP_SIZE": heap, "_heap_start": 0x00B00000,
             "_heap_end": 0x00B00000 + heap_span}

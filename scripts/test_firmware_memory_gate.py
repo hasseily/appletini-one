@@ -16,10 +16,12 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGER = ROOT / "scripts/make_firmware_bin.bat"
 
 
-def frontend_elf(*, stack=65536, stack_span=None, omit=None, heap=67108864):
+def frontend_elf(*, stack=65536, stack_span=None, omit=None, heap=67108864, end=0x20000000, overrun=0):
     """Make an ELF32 ARM symbol table without needing a cross compiler."""
     stack_span = stack if stack_span is None else stack_span
     values = {
+        "__undef_stack": end,
+        "__irq_stack": 0x20000000 - 5120,
         "_STACK_SIZE": stack,
         "_stack_end": 0x05000000,
         "_stack": 0x05000000 + stack_span,
@@ -52,6 +54,8 @@ def frontend_elf(*, stack=65536, stack_span=None, omit=None, heap=67108864):
                                     len(data), link, 1 if kind == 2 else 0,
                                     alignment, entry_size))
     body.extend(bytes((-len(body)) % 4))
+    sections.append(struct.pack("<10I", 0, 8, 3, 0x20000000 - 5120, 0,
+                                5120 + overrun, 0, 0, 8, 0))
     section_offset = len(body)
     body.extend(b"".join(sections))
     body[:52] = struct.pack("<16sHHIIIIIHHHHHH", ident, 2, 40, 1,
@@ -101,6 +105,8 @@ class FirmwareMemoryGateTests(unittest.TestCase):
 
     def test_unsafe_selected_frontend_is_rejected_before_bootgen(self):
         for name, invalid in (
+            ("mode stack symbol", frontend_elf(end=0x20000001)),
+            ("NOLOAD past CPU1", frontend_elf(overrun=1)),
             ("old 8 KiB stack", frontend_elf(stack=8192)),
             ("mismatched stack span", frontend_elf(stack_span=8192)),
             ("missing stack symbol", frontend_elf(omit="_stack_end")),

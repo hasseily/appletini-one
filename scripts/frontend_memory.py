@@ -7,6 +7,8 @@ import struct
 import sys
 
 
+DDR_START = 0x00100000
+DDR_LIMIT = 0x20000000
 FRONTEND_STACK_BYTES = 0x00010000
 FRONTEND_HEAP_BYTES = 0x04000000
 # The NEON IRQ frame adds 264 bytes ahead of the BSP and USB call stacks.
@@ -18,7 +20,7 @@ FRONTEND_MEMORY_LINK_FLAGS = (
 )
 MEMORY_SYMBOLS = (
     "_STACK_SIZE", "_stack", "_stack_end",
-    "_HEAP_SIZE", "_heap_start", "_heap_end",
+    "_HEAP_SIZE", "_heap_start", "_heap_end", "__undef_stack",
 )
 IRQ_SYMBOLS = ("gic_irq_dispatch", "_IRQ_STACK_SIZE", "__irq_stack", "_irq_stack_end")
 
@@ -47,6 +49,10 @@ def _audit_addresses(addresses):
         )
     if addresses["_stack_end"] < addresses["_heap_end"]:
         raise RuntimeError("frontend stack overlaps the heap")
+    if not (DDR_START <= addresses["_heap_start"] and
+            addresses["_stack"] <= addresses.get("__irq_stack", addresses["_stack"]) <=
+            addresses["__undef_stack"] <= DDR_LIMIT):
+        raise RuntimeError("frontend heap or mode stacks outside CPU0 DDR")
     # Older images have no NEON wrapper and use the BSP's original stack.
     if "gic_irq_dispatch" in addresses:
         if not set(IRQ_SYMBOLS).issubset(addresses):
@@ -103,6 +109,11 @@ def _elf_memory_symbols(data):
 
     addresses = {}
     for section in sections:
+        # SHF_ALLOC covers the embedded CPU1 image and SHT_NOBITS reservations.
+        if section[2] & 2 and section[5]:
+            address, size = section[3], section[5]
+            if address < DDR_START or address + size > DDR_LIMIT:
+                raise RuntimeError(f"allocated section outside CPU0 DDR: {address:#x}+{size:#x}")
         if section[1] != 2:  # SHT_SYMTAB: require linked, unstripped symbols.
             continue
         if section[9] != 16 or section[5] % 16:

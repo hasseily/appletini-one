@@ -88,15 +88,19 @@ def configure_core1(config, linker, plan):
     set_config(config, "USER_COMPILE_OPTIMIZATION_LEVEL", [plan["optimization"]])
     set_config(config, "USER_COMPILE_OTHER_FLAGS", plan["compiler_flags"])
     set_config(config, "USER_LINK_LIBRARIES", plan["link_libraries"])
+    set_ddr_region(linker, plan["ddr_origin"], plan["ddr_length"])
+
+
+def set_ddr_region(linker, origin, length):
     text, count = re.subn(
         r"(ps7_ddr_0_memory_0\s*:\s*ORIGIN\s*=\s*)0x[0-9A-Fa-f]+"
         r"(\s*,\s*LENGTH\s*=\s*)0x[0-9A-Fa-f]+",
-        lambda match: f"{match.group(1)}0x{plan['ddr_origin']:08X}"
-                      f"{match.group(2)}0x{plan['ddr_length']:08X}",
+        lambda match: f"{match.group(1)}0x{origin:08X}"
+                      f"{match.group(2)}0x{length:08X}",
         linker.read_text(),
     )
     if count != 1:
-        raise RuntimeError(f"expected one CPU1 DDR region in {linker}, found {count}")
+        raise RuntimeError(f"expected one PS DDR region in {linker}, found {count}")
     linker.write_text(text)
 
 
@@ -609,6 +613,7 @@ def main():
                             'core1_blob_size:\n.word core1_blob_end-core1_blob_start\n')
             sources.append(stub)
             shutil.copy2(stub, records / "frontend-core1_blob.S")
+            set_ddr_region(src / "lscript.ld", 0x00100000, 0x1FF00000)
             keep_usb_classes(src / "lscript.ld")
         config = src / "UserConfig.cmake"
         set_config(config, "USER_COMPILE_SOURCES", [path.as_posix() for path in sources])

@@ -43,14 +43,10 @@
 #define MOUSE_REG_Y_MIN 3U
 #define MOUSE_REG_X_MAX 4U
 #define MOUSE_REG_Y_MAX 5U
-static uint32_t guest_mouse_x=2048U, guest_mouse_y=2048U;
 static uint32_t mock_pct_status, mock_pct_cga_state;
 static uint32_t mock_reg_read(uintptr_t address)
 {
     switch (address) {
-    case MOUSE_REG_X: return guest_mouse_x;
-    case MOUSE_REG_Y: return guest_mouse_y;
-    case MOUSE_REG_X_MAX: case MOUSE_REG_Y_MAX: return 65535U;
     case PCT_STATUS: return mock_pct_status;
     case PCT_CGA_STATE: return mock_pct_cga_state;
     default: return 0U;
@@ -108,7 +104,7 @@ static usb_hid_menu_source_t g_menu_ok_source = USB_HID_MENU_ACTION_SELECT;
 static usb_hid_menu_source_t g_menu_open_close_source = USB_HID_MENU_ACTION_SELECT;
 static usb_hid_menu_event_t g_menu_events[MOUSE_MENU_EVENT_DEPTH];
 static uint8_t g_menu_event_rd, g_menu_event_wr, g_menu_event_count;
-static int32_t g_x, g_y, g_x_residue, g_y_residue;
+static int32_t g_x_residue, g_y_residue;
 static XTime mock_time;
 static uint8_t mock_blocked;
 static uint32_t mock_report_calls, mock_mouse_writes, mock_release_keys;
@@ -235,10 +231,8 @@ static void mouse_publish_state(uint8_t connected, int32_t x, int32_t y,
                                 uint8_t buttons)
 {
     guest_mouse_connected = connected;
-    mock_mouse_dx = x - (int32_t)guest_mouse_x;
-    mock_mouse_dy = y - (int32_t)guest_mouse_y;
-    guest_mouse_x = (uint32_t)x;
-    guest_mouse_y = (uint32_t)y;
+    mock_mouse_dx = x;
+    mock_mouse_dy = y;
     mock_mouse_buttons = buttons;
     ++mock_mouse_writes;
 }

@@ -193,13 +193,36 @@ module tb_mouse_card;
         io_read(4'h0); check((rd & 8'h22) == 0, "second snapshot consumed");
         io_write(4'hE, 0);
 
+        // Older coordinates remain live until POSMOUSE writes Y-high.
+        io_write(4'hE, 8'h03);
+        io_write(4'h1, 8'hFF);
+        io_write(4'h2, 0);
+        io_write(4'h3, 1);
+        check(dut.mouse_x_q == 16'h0100, "partial POSMOUSE changed X");
+        axi_write(1, 1);
+        axi_write(2, -1);
+        fork
+            io_write(4'h4, 0);
+            axi_write(4, 32'h105);
+        join
+        repeat (4) @(negedge clk);
+        check(dut.mouse_x_q == 16'h0100 && dut.mouse_y_q == 0,
+              "one signed delta after simultaneous POSMOUSE");
+
         // --- 3. 16-bit clamps + AppleWin min>max normalization ----------
         io_write(4'h7, 8'h00);          // axis X
         io_write(4'h8, 8'hEC);          // min lo  ($FFEC)
         io_write(4'h9, 8'hFF);          // min hi
         io_write(4'hA, 8'h2B);          // max lo  ($012B)
         io_write(4'hB, 8'h01);          // max hi
-        io_write(4'hC, 8'h02);          // commit clamp
+        check(dut.clamp_x_max_q == 1023, "incomplete clamp changed the live window");
+        axi_write(2, 0);
+        fork
+            io_write(4'hC, 8'h02);
+            axi_write(4, 32'h106);
+        join
+        repeat (5) @(negedge clk);
+        check(dut.mouse_x_q == 16'h101, "one delta after clamp completion");
         io_read(4'h8); check(rd === 8'h00, $sformatf("norm min lo=%02X", rd));
         io_read(4'h9); check(rd === 8'h00, $sformatf("norm min hi=%02X", rd));
         io_read(4'hA); check(rd === 8'h17, $sformatf("norm max lo=%02X", rd));
@@ -210,6 +233,8 @@ module tb_mouse_card;
         // re-clamps the position into the window ($0117 = 279).
         io_write(4'h1, 8'h34);          // X lo
         io_write(4'h2, 8'h02);          // X hi -> $0234 = 564, stored raw
+        io_write(4'h3, 0);
+        io_write(4'h4, 0);
         io_read(4'h1); check(rd === 8'h34, $sformatf("raw X lo=%02X", rd));
         io_read(4'h2); check(rd === 8'h02, $sformatf("raw X hi=%02X", rd));
         // Drive this command explicitly to verify the timing split: the
@@ -254,6 +279,13 @@ module tb_mouse_card;
         io_write(4'hC, 8'h02);
         io_write(4'h1, 8'h00);          // position := 0,0 (below min)
         io_write(4'h2, 8'h00);
+        io_write(4'h3, 0);
+        io_write(4'h4, 0);
+        axi_write(1, 0);
+        axi_write(3, 1);
+        axi_write(4, 32'h107);
+        repeat (3) @(negedge clk);
+        check(dut.buttons_q == 1 && dut.mouse_y_q == 0, "button-only update");
         io_read(4'h1); check(rd === 8'h00, "CLEARMOUSE zero overridden by clamp min (lo)");
         io_read(4'h2); check(rd === 8'h00, "CLEARMOUSE zero overridden by clamp min (hi)");
         io_write(4'hC, 8'h03);          // restore defaults

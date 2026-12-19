@@ -57,8 +57,6 @@ def static_contract_checks() -> None:
         require(token in rtl, f"missing speaker-audio contract: {token}")
 
     require(
-        "target_sample = SPEAKER_AMPLITUDE;" in rtl and
-        "target_sample = -SPEAKER_AMPLITUDE;" in rtl and
         "dc_error_wide =" in rtl and
         "dc_next_wide =" in rtl and
         "highpass_wide =" in rtl and

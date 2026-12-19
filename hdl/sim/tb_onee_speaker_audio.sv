@@ -51,9 +51,25 @@ module tb_onee_speaker_audio;
     endtask
 
     task automatic sample_tick;
-        launch_sample_tick();
-        @(posedge clk);
+        repeat (2774) @(posedge clk);
         #1;
+        launch_sample_tick();
+        repeat (3) @(posedge clk);
+        #1;
+    endtask
+
+    task automatic quarter_duty(input int phase);
+        enabled = 0;
+        speaker_level = 0;
+        @(posedge clk); #1;
+        enabled = 1;
+        for (int i = 0; i < 2778; i++) begin
+            speaker_level = i >= phase && i < phase + 694;
+            audio_sample_tick = i == 2777;
+            @(posedge clk); #1;
+        end
+        audio_sample_tick = 0;
+        repeat (3) @(posedge clk); #1;
     endtask
 
     integer sample_index;
@@ -109,7 +125,7 @@ module tb_onee_speaker_audio;
         launch_sample_tick();
         check(audio_mono == held_sample,
               "speaker result changed before its pipeline clock");
-        @(posedge clk);
+        repeat (3) @(posedge clk);
         #1;
         check(audio_mono < 16'sd0,
               "speaker falling edge did not give a negative response");
@@ -166,6 +182,12 @@ module tb_onee_speaker_audio;
         check((sample_sum < 512) && (sample_sum > -512),
               "sustained square wave was not centered around zero");
 
+        quarter_duty(0);
+        held_sample = audio_mono;
+        quarter_duty(2084);
+        check(held_sample == audio_mono && audio_mono > 5200 && audio_mono < 5300,
+              "25 percent duty depends on pulse phase");
+
         // A menu pause can land while the two-stage sample path has a result
         // pending. Disabling must cancel that result, track speaker changes
         // during the pause, and resume at silence without leaking a tail.
@@ -204,7 +226,7 @@ module tb_onee_speaker_audio;
     end
 
     initial begin
-        #500000;
+        #20000000;
         $fatal(1, "ONEE SPEAKER AUDIO TIMEOUT");
     end
 

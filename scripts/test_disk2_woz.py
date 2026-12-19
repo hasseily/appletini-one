@@ -2220,55 +2220,6 @@ def test_pl_woz_io_access_requires_loaded_woz_track() -> None:
     )
 
 
-def _existing_branch(body: str) -> str:
-    """Extract the body of an `if (existing != 0U) { ... } else {` branch."""
-    match = re.search(r"if \(existing != 0U\) \{(.*?)\n    \} else \{",
-                      body, re.S)
-    require(match is not None, "existing-track branch not found")
-    return match.group(1)
-
-
-def test_woz2_writeback_does_not_silently_rewrite_bit_count() -> None:
-    """When the PS-staged byte length does not match (bit_count + 7) / 8 of
-    the existing on-disk WOZ2 descriptor, AppleWin's WOZ2 writer asserts and
-    refuses the write (DiskImageHelper.cpp:1380-1388: _ASSERT(0); return;).
-
-    The appletini WOZ2 writer must not silently override bit_count with
-    length * 8 in the existing-track branch, because that destroys the
-    original sub-byte bit_count metadata (e.g., for tracks authored by
-    Applesauce with non-byte-aligned bit counts). The new-track allocation
-    branch is allowed to set bit_count = length * 8 since there is no
-    pre-existing value to preserve.
-    """
-    source = DISK2_SERVICE_C.read_text(encoding="utf-8")
-    match = re.search(r"static int write_woz2_track\(.*?\n\}\n", source, re.S)
-    require(match is not None, "write_woz2_track not found")
-    branch = _existing_branch(match.group(0))
-    require(
-        "bit_count = length * 8U;" not in branch,
-        "WOZ2 existing-track writeback must reject mismatched length rather "
-        "than rewriting bit_count (matches AppleWin's "
-        "DiskImageHelper.cpp:1380-1388)"
-    )
-
-
-def test_woz1_writeback_does_not_silently_rewrite_bit_count() -> None:
-    """Same as test_woz2_writeback_does_not_silently_rewrite_bit_count, but
-    for the WOZ1 path. AppleWin's WOZ1 writer warns and continues
-    (DiskImageHelper.cpp:1252-1259); we take the safer route of refusing
-    the write so the on-disk metadata is never corrupted.
-    """
-    source = DISK2_SERVICE_C.read_text(encoding="utf-8")
-    match = re.search(r"static int write_woz1_track\(.*?\n\}\n", source, re.S)
-    require(match is not None, "write_woz1_track not found")
-    branch = _existing_branch(match.group(0))
-    require(
-        "bit_count = (uint16_t)(length * 8U);" not in branch,
-        "WOZ1 existing-track writeback must reject mismatched length rather "
-        "than rewriting bit_count silently"
-    )
-
-
 def test_load_track_freezes_lss_before_capturing_old_bit_offset() -> None:
     """For WOZ track switches, load_track must clear TRACK_INFO (which
     freezes the LSS in PL) before reading DISK2_REG_TRACK_BIT_OFFSET, so
@@ -2502,8 +2453,6 @@ TESTS = [
     test_applewin_shift_write_round_trips_through_lss,
     test_applewin_shift_write_is_bit_addressed_not_byte_aligned,
     test_load_track_same_tmap_retag_applies_woz_bit_offset_bump,
-    test_woz2_writeback_does_not_silently_rewrite_bit_count,
-    test_woz1_writeback_does_not_silently_rewrite_bit_count,
     test_load_track_freezes_lss_before_capturing_old_bit_offset,
     test_prepare_woz_track_stream_does_not_read_pl_track_state,
     test_flush_dirty_track_aborts_on_ddr_read_race,

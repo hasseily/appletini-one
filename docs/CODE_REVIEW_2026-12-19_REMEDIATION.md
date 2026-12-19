@@ -99,6 +99,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C3-3, C3-7, H3-5 (PS) | Retained one complete track per affected drive after a matched handoff. Blocked image changes and SD sharing until recovery. With BSP FatFs, a failed NIB save and retry left the other drive usable. A clone failed retry, the original recovered all 6,656 bytes and DDR discard issued no write. Discard of a RAM snapshot leaves the drive offline until reprobe. WOZ redo follows separately. |
 | C7-19 (Disk II) | Added recovery to Slot 6 using the mounted name and drive. The shared dialog offers retry only for a complete, retryable snapshot. USB handover tells the user how to cancel. The host exercised Retry, default Cancel and confirmed DDR discard. Menu, standard disk, SDD and handover checks passed. Display and keys still need hardware. |
 | C3-8 (CRC) | Added an equal-length CRC-32 replacement helper. Compared span updates at varying offsets with full CRCs in the FatFs harness. ARM syntax passed. |
+| C3-8, S2 | Added D2D1.RDO and D2D2.RDO. The FatFs test counted three syncs per overwrite, preserved partial-byte bit counts, replayed a torn CRC and a failed WOZ1 TMAP update, and restored every original WOZ2 byte after short appends on both write and replay. Disk II host tests and ARM syntax passed. Board power cuts remain open. |
 
 ## Recovery rules
 

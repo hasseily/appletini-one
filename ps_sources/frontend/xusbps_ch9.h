@@ -172,6 +172,7 @@ typedef struct {
 
 /************************** Function Prototypes ******************************/
 
+int XUsbPs_Ep0GuardedSend(XUsbPs *InstancePtr, const u8 *BufferPtr, u32 BufferLen);
 int XUsbPs_Ch9HandleSetupPacket(XUsbPs *InstancePtr,
 				XUsbPs_SetupData *SetupData);
 u8 XUsbPs_GetConfigDone(void *InstancePtr);

@@ -87,7 +87,7 @@ extern void XUsbPs_SetInterfaceHandler(XUsbPs *InstancePtr,
 * send to keep priming atomic. The restore only re-enables IRQ when it was
 * enabled on entry, so this is safe from ISR context (IRQ already masked).
 ******************************************************************************/
-static int XUsbPs_Ep0GuardedSend(XUsbPs *InstancePtr, const u8 *BufferPtr,
+int XUsbPs_Ep0GuardedSend(XUsbPs *InstancePtr, const u8 *BufferPtr,
 				 u32 BufferLen)
 {
 	u32 Cpsr = mfcpsr();
@@ -95,6 +95,22 @@ static int XUsbPs_Ep0GuardedSend(XUsbPs *InstancePtr, const u8 *BufferPtr,
 
 	Xil_ExceptionDisableMask(XIL_EXCEPTION_IRQ);
 	Status = XUsbPs_EpBufferSend(InstancePtr, 0U, (u8 *)BufferPtr, BufferLen);
+	if (Status != XST_SUCCESS) {
+		/* Reclaim the two IN descriptors only after DMA stops. A new
+		 * SETUP clears the control stall and starts a fresh transfer. */
+		u32 base = InstancePtr->Config.BaseAddress;
+		u32 in = 1U << 16;
+		XUsbPs_WriteReg(base, XUSBPS_EPFLUSH_OFFSET, in);
+		for (unsigned i = 0; i < 10000U; ++i) {
+			if (!(XUsbPs_ReadReg(base, XUSBPS_EPFLUSH_OFFSET) & in)) {
+				XUsbPs_WriteReg(base, XUSBPS_EPCOMPL_OFFSET, in);
+				(void)XUsbPs_ReconfigureEp(InstancePtr, &InstancePtr->DeviceConfig,
+							    0, XUSBPS_EP_DIRECTION_IN, 0);
+				break;
+			}
+		}
+		XUsbPs_EpStall(InstancePtr, 0, XUSBPS_EP_DIRECTION_IN | XUSBPS_EP_DIRECTION_OUT);
+	}
 	if ((Cpsr & XIL_EXCEPTION_IRQ) == 0U) {
 		Xil_ExceptionEnableMask(XIL_EXCEPTION_IRQ);
 	}
@@ -152,6 +168,24 @@ static u8 Response;
 #else
 static u8 Response ALIGNMENT_CACHELINE;
 #endif
+
+static int ValidEndpointRequest(const XUsbPs *usb, const XUsbPs_SetupData *setup)
+{
+	const u16 address = setup->wIndex;
+	if (address & ~0x008FU) return 0;
+	unsigned ep = address & 15U;
+	if (ep >= usb->DeviceConfig.NumEndpoints) return 0;
+	if (setup->bRequest == XUSBPS_REQ_GET_STATUS) {
+		if (setup->bmRequestType != 0x82 || setup->wLength != 2 || setup->wValue) return 0;
+	} else if (!ep || setup->bmRequestType != 0x02 || setup->wLength ||
+		   setup->wValue != XUSBPS_ENDPOINT_HALT) {
+		return 0;
+	}
+	const XUsbPs_Local *local = (const XUsbPs_Local *)usb->UserDataPtr;
+	if (ep && (!local || !local->CurrentConfig)) return 0;
+	const XUsbPs_EpConfig *cfg = &usb->DeviceConfig.EpCfg[ep];
+	return (address & 0x80) ? cfg->In.NumBufs != 0 : cfg->Out.NumBufs != 0;
+}
 
 /*****************************************************************************/
 /**
@@ -252,8 +286,17 @@ static void XUsbPs_StdDevReq(XUsbPs *InstancePtr,
 	/* Check that the requested reply length is not bigger than our reply
 	 * buffer. This should never happen...
 	 */
-	if (SetupData->wLength > XUSBPS_REQ_REPLY_LEN) {
-		return;
+	if (SetupData->wLength > XUSBPS_REQ_REPLY_LEN ||
+	    (SetupData->bRequest == XUSBPS_REQ_GET_STATUS &&
+	     (SetupData->wLength != 2 || SetupData->bmRequestType < 0x80 ||
+	      SetupData->bmRequestType > 0x82 || SetupData->wValue)) ||
+	    ((SetupData->bmRequestType & XUSBPS_STATUS_MASK) == XUSBPS_STATUS_ENDPOINT &&
+	     (SetupData->bRequest == XUSBPS_REQ_GET_STATUS ||
+	      SetupData->bRequest == XUSBPS_REQ_SET_FEATURE ||
+	      SetupData->bRequest == XUSBPS_REQ_CLEAR_FEATURE) &&
+	     !ValidEndpointRequest(InstancePtr, SetupData))) {
+		Error = 1;
+		goto done;
 	}
 
 	UsbLocalPtr = (XUsbPs_Local *) InstancePtr->UserDataPtr;
@@ -384,8 +427,7 @@ static void XUsbPs_StdDevReq(XUsbPs *InstancePtr,
 						usb_storage_debug_note_ep_send_failure(0,
 										       (u32)ReplyLen,
 										       Status);
-						/* Failure case needs to be handled */
-						for (;;);
+						return;
 					}
 					break;
 
@@ -413,8 +455,7 @@ static void XUsbPs_StdDevReq(XUsbPs *InstancePtr,
 						usb_storage_debug_note_ep_send_failure(0,
 										       (u32)ReplyLen,
 										       Status);
-						/* Failure case needs to be handled */
-						for (;;);
+						return;
 					}
 					break;
 
@@ -465,8 +506,7 @@ static void XUsbPs_StdDevReq(XUsbPs *InstancePtr,
 						usb_storage_debug_note_ep_send_failure(0,
 										       (u32)ReplyLen,
 										       Status);
-						/* Failure case needs to be handled */
-						for (;;);
+						return;
 					}
 					break;
 
@@ -485,8 +525,7 @@ static void XUsbPs_StdDevReq(XUsbPs *InstancePtr,
 					Status = XUsbPs_Ep0GuardedSend(InstancePtr,
 								     Reply, ReplyLen);
 					if (XST_SUCCESS != Status) {
-						/* Failure case needs to be handled */
-						for (;;);
+						return;
 					}
 					break;
 
@@ -507,8 +546,7 @@ static void XUsbPs_StdDevReq(XUsbPs *InstancePtr,
 					Status = XUsbPs_Ep0GuardedSend(InstancePtr,
 								     Reply, ReplyLen);
 					if (XST_SUCCESS != Status) {
-						/* Failure case needs to be handled */
-						for (;;);
+						return;
 					}
 					break;
 #endif /* MOUSE_SIMULATION */
@@ -713,6 +751,7 @@ static void XUsbPs_StdDevReq(XUsbPs *InstancePtr,
 	}
 
 	/* Set the send stall bit if there was an error */
+done:
 	if (Error) {
 #ifdef CH9_DEBUG
 		printf("std dev req %d/%d error, stall 0 in out\n",
@@ -726,106 +765,13 @@ static void XUsbPs_StdDevReq(XUsbPs *InstancePtr,
 }
 
 /*****************************************************************************/
-/**
-* This function handles a vendor request.
-*
-* @param	InstancePtr is a pointer to XUsbPs instance of the controller.
-* @param	SetupData is a pointer to the data structure containing the
-*		setup request.
-*
-* @return
-*		- XST_SUCCESS if successful.
-*		- XST_FAILURE if an Error occurred.
-*
-* @note
-*		This function is a template to handle vendor request for control
-*		IN and control OUT endpoints. The control OUT endpoint can
-*		receive only 64 bytes of data per dTD. For receiving more than
-*		64 bytes of vendor data on control OUT endpoint, change the
-*		buffer size of the control OUT endpoint. Otherwise the results
-*		are unexpected.
-*
-******************************************************************************/
-static int XUsbPs_HandleVendorReq(XUsbPs *InstancePtr,
-				  XUsbPs_SetupData *SetupData)
+static int XUsbPs_HandleVendorReq(XUsbPs *InstancePtr, XUsbPs_SetupData *SetupData)
 {
-	u8      *BufferPtr;
-	u32     BufferLen;
-	u32     Handle;
-	u32	Reg;
-#ifdef __ICCARM__
-#pragma data_alignment = 32
-	const static u8	Reply[8] = {0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17};
-#else
-	static const u8	Reply[8] ALIGNMENT_CACHELINE =
-	{0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17};
-#endif
-	u8	EpNum = 0;
-	int 	Status;
-	int 	Direction;
-	int 	Timeout;
-
-	/* Check the direction, USB 2.0 section 9.3 */
-	Direction = SetupData->bmRequestType & (1 << 7);
-
-	if (!Direction) {
-		/* Control OUT vendor request */
-		if (SetupData->wLength > 0) {
-			/* Re-Prime the endpoint to receive Setup DATA */
-			XUsbPs_EpPrime(InstancePtr, 0, XUSBPS_EP_DIRECTION_OUT);
-
-			/* Check whether EP prime is successful or not */
-			Timeout = XUSBPS_TIMEOUT_COUNTER;
-			do {
-				Reg = XUsbPs_ReadReg(InstancePtr->Config.BaseAddress,
-						     XUSBPS_EPPRIME_OFFSET);
-			} while (((Reg & (1 << EpNum)) == 1) && --Timeout);
-
-			if (!Timeout) {
-				return XST_FAILURE;
-			}
-
-			/* Get the Setup DATA, don't wait for the interrupt */
-			Timeout = XUSBPS_TIMEOUT_COUNTER;
-			do {
-				Status = XUsbPs_EpBufferReceive(InstancePtr,
-								EpNum, &BufferPtr, &BufferLen, &Handle);
-			} while ((Status != XST_SUCCESS) && --Timeout);
-
-			if (!Timeout) {
-				return XST_FAILURE;
-			}
-
-			Xil_DCacheInvalidateRange((unsigned int)BufferPtr,
-						  BufferLen);
-#ifdef CH9_DEBUG
-			int 	Len;
-			xil_printf("Vendor data:\r\n");
-			for (Len = 0; Len < BufferLen; Len++) {
-				xil_printf("%02x ", BufferPtr[Len]);
-			}
-#endif
-
-			if (Status == XST_SUCCESS) {
-				/* Zero length ACK */
-				Status = XUsbPs_EpBufferSend(InstancePtr, EpNum,
-							     NULL, 0);
-				if (Status != XST_SUCCESS) {
-					return XST_FAILURE;
-				}
-			}
-		}
-	} else {
-		if (SetupData->wLength > 0) {
-			/* Control IN vendor request */
-			Status = XUsbPs_EpBufferSend(InstancePtr, EpNum, Reply,
-						     SetupData->wLength);
-			if (Status != XST_SUCCESS) {
-				return XST_FAILURE;
-			}
-		}
-	}
-	return XST_SUCCESS;
+	/* Storage defines no vendor requests. */
+	usb_storage_debug_note_ch9_error(SetupData);
+	usb_storage_debug_note_ep0_stall();
+	XUsbPs_EpStall(InstancePtr, 0, XUSBPS_EP_DIRECTION_IN | XUSBPS_EP_DIRECTION_OUT);
+	return XST_FAILURE;
 }
 
 /****************************************************************************/

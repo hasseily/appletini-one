@@ -449,21 +449,6 @@ static int StorageEp1Send(XUsbPs *InstancePtr, const u8 *BufferPtr,
 	return Status;
 }
 
-/* IRQ-guarded EP0 (control) send. Same priming race as StorageEp1Send:
- * XUsbPs_EpBufferSend's dQH/ATDTW/ENDPTPRIME sequence is not interrupt-safe
- * and the poll-context EP0 re-prime path touches ENDPTPRIME concurrently. */
-static int StorageEp0Send(XUsbPs *InstancePtr, const u8 *BufferPtr,
-			  u32 BufferLen)
-{
-	int Status;
-	u32 Cpsr;
-
-	Cpsr = WritePipeIrqSave();
-	Status = XUsbPs_EpBufferSend(InstancePtr, 0, (u8 *)BufferPtr, BufferLen);
-	WritePipeIrqRestore(Cpsr);
-	return Status;
-}
-
 /* Poll-context EP1 IN drain.
  *
  * The deferred READ path primes EP1 IN from the main-loop poll context.
@@ -1562,7 +1547,7 @@ void XUsbPs_ClassReq_Storage(XUsbPs *InstancePtr, XUsbPs_SetupData *SetupData)
 			    SetupData->wValue || SetupData->wLength ||
 			    usb_storage_mass_reset() != XST_SUCCESS) goto invalid;
 			usb_storage_debug_note_msc_reset();
-			Status = StorageEp0Send(InstancePtr, NULL, 0);
+			Status = XUsbPs_Ep0GuardedSend(InstancePtr, NULL, 0);
 			if (Status != XST_SUCCESS) {
 				usb_storage_debug_note_ep_send_failure(0, 0, Status);
 			}
@@ -1571,7 +1556,7 @@ void XUsbPs_ClassReq_Storage(XUsbPs *InstancePtr, XUsbPs_SetupData *SetupData)
 		case XUSBPS_CLASSREQ_GET_MAX_LUN:
 			if (SetupData->bmRequestType != 0xa1 || SetupData->wIndex ||
 			    SetupData->wValue || SetupData->wLength != 1) goto invalid;
-			Status = StorageEp0Send(InstancePtr, &MaxLUN, 1);
+			Status = XUsbPs_Ep0GuardedSend(InstancePtr, &MaxLUN, 1);
 			if (Status != XST_SUCCESS) {
 				usb_storage_debug_note_ep_send_failure(0, 1, Status);
 			}

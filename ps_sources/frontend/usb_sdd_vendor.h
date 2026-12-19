@@ -55,9 +55,6 @@ extern u32 g_sddv_vendor_in_count;
 extern u32 g_sddv_vendor_out_count;
 extern u32 g_sddv_msos_reads;
 
-/* Vendor-OUT data stage pending; EP0 DATA_RX completes the ACK. */
-extern volatile u8 g_sddv_vendor_out_ack_owed;
-
 #ifdef __cplusplus
 }
 #endif

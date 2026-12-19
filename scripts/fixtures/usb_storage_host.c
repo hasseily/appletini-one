@@ -63,7 +63,14 @@ static struct { u32 write_async_failures, ep1_in_sends, last_ep1_send_len,
 #define stats_update_pending_slots() ((void)0)
 #define SENSE_CLEAR() ((void)0)
 #include "usb_storage_service.h"
-typedef struct { struct { u32 BaseAddress; } Config; } XUsbPs;
+typedef struct { u8 bmRequestType, bRequest; u16 wIndex, wValue, wLength; } XUsbPs_SetupData;
+typedef struct { u8 CurrentConfig; } XUsbPs_Local;
+typedef struct { struct { u8 NumBufs; } In, Out; } XUsbPs_EpConfig;
+typedef struct {
+    struct { u32 BaseAddress; } Config;
+    struct { u32 NumEndpoints; XUsbPs_EpConfig EpCfg[2]; } DeviceConfig;
+    XUsbPs_Local *UserDataPtr;
+} XUsbPs;
 static XUsbPs UsbInstance;
 static usb_storage_service_stats_t StorageStats;
 static int UsbLocallyDetached, stalls, sends;
@@ -134,9 +141,63 @@ static int recover(void *ctx, int action)
     return XUsbPs_StorageRecover(action == CONFIG_USB_SD_DISCARD) ? -1 : 0;
 }
 
+#undef XUsbPs_EpBufferSend
+#undef XUsbPs_ReconfigureEp
+static int ep0_full;
+static u8 reply_bytes[256];
+static u32 reply_len, g_sddv_vendor_in_count, g_sddv_vendor_out_count, g_sddv_msos_reads;
+static int send_control(const u8 *data, u32 len)
+{
+    if (ep0_full) return XST_FAILURE;
+    reply_len = len;
+    memcpy(reply_bytes, data, len);
+    return XST_SUCCESS;
+}
+#define XUsbPs_EpBufferSend(usb,ep,p,len) send_control(p,len)
+#define XUsbPs_ReconfigureEp(...) (ep0_full = 0)
+#define usb_storage_debug_note_ch9_error(s) ((void)0)
+#define usb_storage_debug_note_ep0_stall() ((void)0)
+enum { XUSBPS_REQ_GET_STATUS=0, XUSBPS_ENDPOINT_HALT=0, SDDV_MS_VENDOR_CODE=32,
+       SDDV_MS_OS_20_DESC_SET=7 };
+#include "control.inc"
+
+static void control_test(void)
+{
+    XUsbPs_Local config = {1};
+    XUsbPs usb = {.UserDataPtr=&config, .DeviceConfig.NumEndpoints=2};
+    XUsbPs_SetupData setup = {.bmRequestType=0x82, .wLength=2, .wIndex=0x82};
+    assert(!ValidEndpointRequest(&usb, &setup));
+    setup.wIndex = 0x181;
+    assert(!ValidEndpointRequest(&usb, &setup));
+    setup.wIndex = 0x81;
+    assert(!ValidEndpointRequest(&usb, &setup));
+    usb.DeviceConfig.EpCfg[1].In.NumBufs = 2;
+    assert(ValidEndpointRequest(&usb, &setup));
+
+    int status, initial = stalls;
+    setup = (XUsbPs_SetupData){0x40,32,7,0,256};
+    assert(XUsbPs_HandleVendorReq(&usb, &setup) == XST_FAILURE);
+    usb_sdd_vendor_req(&usb, &setup, &status);
+    setup.bmRequestType = 0xc0;
+    setup.wValue = 1;
+    usb_sdd_vendor_req(&usb, &setup, &status);
+    assert(stalls == initial + 3 && !reply_len);
+    setup.wValue = 0;
+    ep0_full = 1;
+    usb_sdd_vendor_req(&usb, &setup, &status);
+    assert(status == XST_FAILURE && !ep0_full);
+    usb_sdd_vendor_req(&usb, &setup, &status);
+    u8 bos[33];
+    assert(XUsbPs_Ch9SetupBosDescReply_SddVendor(bos, sizeof bos) == sizeof bos);
+    assert(!status && reply_len == 162 && bos[29] == reply_len && reply_bytes[8] == reply_len);
+    assert(reply_bytes[30] == 132 && reply_bytes[80] == 80 && reply_bytes[156] == '}');
+    assert(!memcmp(reply_bytes + 158, (u8[4]){0}, 4));
+}
+
 int main(void)
 {
     reset_test();
+    control_test();
     u8 data[512] = {0};
     assert(usb_storage_begin_share() == 0 && starts == 1);
     assert(usb_storage_block_count() == 64);

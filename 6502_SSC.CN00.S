@@ -169,6 +169,7 @@ RESTORHOOK PLA
         LDX MSLOT
         RTS
 
+.IF 1-SSC
         .RES $C7B9-*
 ; The Appletini builder redirects DISK here. Keep the Cn0D dispatcher,
 ; boot vector, overlay probe and board ID in their original locations.
@@ -192,6 +193,7 @@ PDFAST  LDX #$C0+SLOT
         STX CTRL
         JMP PDWAIT
 PDOTHER JMP PDDISP
+.ENDIF
         .RES $0100-$10-<*
 
 ;;;;;;;;;;;;;;;;;;

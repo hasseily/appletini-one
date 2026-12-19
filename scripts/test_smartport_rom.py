@@ -56,6 +56,25 @@ def test_generated_mem_files_are_current() -> None:
             "SmartPort C800 mem file must match build_smartport_rom.py output")
 
 
+def test_rom_layout() -> None:
+    import build_ssc_rom as ssc
+    slot, expansion, _, _ = ssc.build()
+    require(slot == read_mem(ssc.SLOT_MEM_PATH) and expansion == read_mem(ssc.CONT_MEM_PATH),
+            "SSC ROM differs from the shared source")
+    build = load_builder().assemble_source
+    table = ".org $C800\nPDCMD: .byte <TARGET-1\n"
+    for target in (0xC801, 0xC900):
+        build(f"TARGET = {target}\n" + table)
+    for source in (".org $C700\n.res 257", ".org $C800\n.res -1",
+                   ".org $C800\n.byte 0\n.org $C800",
+                   "TARGET = $C800\n" + table, "TARGET = $C901\n" + table):
+        try:
+            build(source)
+        except ValueError:
+            continue
+        raise TestFailure(f"invalid ROM layout accepted: {source}")
+
+
 def test_prodos_and_smartport_entries() -> None:
     slot = read_mem(SLOT_MEM)
 
@@ -428,6 +447,7 @@ def test_vivado_sources_include_active_smartport_roms() -> None:
             "Vivado source list must include the active SmartPort C800 ROM")
 TESTS = [
     test_generated_mem_files_are_current,
+    test_rom_layout,
     test_prodos_and_smartport_entries,
     test_empty_boot_drive_resumes_slot_scan,
     test_block_helpers_preserve_prodos_buffer_page,

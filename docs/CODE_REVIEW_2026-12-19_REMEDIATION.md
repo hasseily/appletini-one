@@ -127,6 +127,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C3-15, C2-3 | SDD accepts split 255-word messages in 4 KiB, releases each USB handle and runs register commands with IRQs restored. Overflow stalls OUT until clear-halt or reset. USB host tests passed the split, following command, blocked RAM block, overflow tail and clean restart. ARM checks passed. |
 | C4-2, C4-5 | ONE//e waits for digital releases even with a displaced stick. Boot mouse reports retain native buttons across menu and binding changes. USB HID and gamepad tests passed the held mouse, fresh click and displaced stick with key release. |
 | C4-3 | Rearmed empty and transient hub completions, bounded retries, and deferred endpoint halt clear until EP0 is free. The host fixture checked NOMEM, standard CLEAR_FEATURE for 0x81, DATA0, a later event and unplug. ARM syntax passed. |
+| C4-10 | One shutdown now shares one VBUS-off result across cleanup and EHCI deinit, including timeouts. UART reports failure. Fault and menu refresh stop on failure. The USB3300 fixture measured one 100 ms wait, no automatic restart and successful explicit recovery. HID and gamepad passed. Physical discharge remains unmeasured. |
 
 ## Recovery rules
 

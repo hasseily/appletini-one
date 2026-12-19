@@ -20,8 +20,9 @@ a failed check returns an error instead of reporting a working host.
 
 On stop or failed startup, the frontend clears the VBUS drive bits before
 suspending the PHY. If power-off cannot be verified, it keeps the PHY
-accessible for cleanup and reports the failure. This change does not alter
-USB0, the PHY reset pin, FPGA logic, or video timing.
+accessible and reports the failure. Shutdown waits once for up to 100 ms.
+If VBUS stays high, the host stays stopped. A later `usb1 start` or menu
+refresh checks power-off again before it starts the host.
 
 The setup follows the same-board fix in
 [Multitini commit c2b87fa](https://github.com/hasseily/multitini-one/commit/c2b87fad2913580de296eb9b06a9186b57deeefa).

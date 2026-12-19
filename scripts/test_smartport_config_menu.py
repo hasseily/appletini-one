@@ -111,22 +111,9 @@ def test_menu_applies_all_smartport_paths() -> None:
 
     require("for (uint8_t device = 1U; device <= SMARTPORT_DEVICE_COUNT; ++device)" in source,
             "runtime apply must iterate SmartPort devices 1..8")
-    require("if (menu->smartport_slots[index] != 0U &&\n"
-            "            config_menu_smartport_path_used_before(\n"
-            "                menu,\n"
-            "                device,\n"
-            "                menu->smartport_disk_paths[index]) != 0U) {\n"
-            "            menu->smartport_slots[index] = 0U;\n"
-            "            menu->smartport_disk_paths[index][0] = '\\0';\n"
-            "        }" in source,
-            "runtime apply must clear later duplicate SmartPort paths from menu state")
-    require("path = (menu->smartport_slots[index] != 0U) ?\n"
-            "            menu->smartport_disk_paths[index] : \"\";" in source,
-            "runtime apply must disable SmartPort devices without selected images")
-    require("menu->platform.set_smartport_image_path(menu->platform.ctx,\n"
-            "                                                      device,\n"
-            "                                                      path)" in source,
-            "runtime apply must publish each SmartPort path to the backend")
+    require("sd_check_images(paths, &first, &second)" in source and
+            "config_menu_set_sp_path(menu, device, path)" in source,
+            "check the final mount set and publish changed paths")
     require("static int menu_platform_set_smartport_image(void *ctx, uint8_t device, const char *path)" in frontend_main,
             "frontend platform callback must accept SmartPort device number")
     require("return smartport_service_set_image_path(device, path);" in frontend_main,
@@ -310,10 +297,6 @@ def test_menu_rejects_duplicate_smartport_paths() -> None:
             "                                                 uint8_t device,\n"
             "                                                 const char *path)" in source,
             "menu must check whether another SP unit already uses a selected path")
-    require("static uint8_t config_menu_smartport_path_used_before(const config_menu_t *menu,\n"
-            "                                                      uint8_t device,\n"
-            "                                                      const char *path)" in source,
-            "runtime apply must keep the first configured duplicate and suppress later ones")
     require("if (config_menu_smartport_path_in_use(menu, device, path) != 0U) {\n"
             "            (void)snprintf(text,\n"
             "                           sizeof(text),\n"
@@ -470,7 +453,7 @@ def test_settings_menu_controls_debug_overlay_and_bezel() -> None:
             "bezel browser must filter to PNG files")
     require("config_menu_open_browser(menu, CONFIG_BROWSER_TARGET_BEZEL);" in source,
             "video Bezel row must open the bezel picker")
-    require("if (config_menu_dir_accessible(menu->browser_last_dir[cat]) != 0U)" in source and
+    require("config_menu_dir_accessible(menu->browser_last_dir[cat]) != 0U" in source and
             "menu->browser_last_dir[cat]" in source and
             "config_menu_browser_default_dir(menu, target," in source and
             "config_menu_parent_path(menu->bezel_path, dst, dst_len);" in source,

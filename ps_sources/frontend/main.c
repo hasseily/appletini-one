@@ -4945,6 +4945,7 @@ int main(void)
         uart_puts(UART0_BASE, "\r\n");
     }
 
+    config_menu.media_live = 1U;
     config_menu_apply_runtime(&config_menu);
     boot_menu_service_refresh_machine_policy();
     control_refresh_machine_policy();

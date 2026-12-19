@@ -17,6 +17,16 @@
 #include "video_pixel_mask.h"
 
 /* CONSTANTS */
+#define SD_IMAGE_COUNT 10
+#define SD_SP_FIRST 2
+static int conflict;
+static int sd_check_images(const char *const paths[SD_IMAGE_COUNT], unsigned *first, unsigned *second)
+{
+    (void)paths;
+    *first = 0;
+    *second = SD_SP_FIRST;
+    return conflict;
+}
 static int sd_volume_local(void) { return 1; }
 static void boot_menu_service_set_gs_ram(uint8_t mode, uint8_t mirror)
 { (void)mode; (void)mirror; }
@@ -237,6 +247,10 @@ int main(void)
 
     menu.onee_persisted_enabled = 0;
     active = 0;
+    conflict = 1;
+    CHECK(!config_menu_load_profile_settings(&menu, "0:/profiles/PAL") &&
+          !menu.onee_video_50hz && !desired_calls, "image conflict preserves the current profile");
+    conflict = 0;
     verify_load(&menu, "0:/profiles/PAL", 1);
     CHECK(menu.vtw_cpu == VTW_CPU_65C02, "load 65C02 profile");
     CHECK(active == 0 && strcmp(config_menu_onee_video_standard_text(&menu), "PAL (pending reset)") == 0,

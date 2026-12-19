@@ -152,7 +152,7 @@ def test_profile_load_overrides_current_without_updating_source_profile() -> Non
     require("uint8_t config_menu_load_profile_settings(config_menu_t *menu,\n"
             "                                          const char *profile_dir)" in source,
             "profile load helper must exist")
-    require("config_menu_read_settings_from_path(menu, cfg_path, 1U, NULL)" in source,
+    require("config_menu_read_settings_from_path(next, cfg_path, 1U, NULL)" in source,
             "profile load must reset current settings before parsing profile config")
     require("config_menu_copy_text(menu->profile_source_dir," in source,
             "selected profile path must be remembered for explicit saves")

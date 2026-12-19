@@ -4790,6 +4790,7 @@ int main(void)
         menu_platform.get_smartport_image_path = smartport_service_get_image_path;
         menu_platform.set_smartport_image_path = menu_platform_set_smartport_image;
         menu_platform.reset_smartport_media = menu_platform_reset_smartport_media;
+        menu_platform.set_disk2_images = disk2_service_set_images;
         menu_platform.set_disk2_image_path = menu_platform_set_disk2_image;
         menu_platform.reset_disk2_media = control_disk2_reset_media;
         menu_platform.disk2_fault = disk2_service_fault;

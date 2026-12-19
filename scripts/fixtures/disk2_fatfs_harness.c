@@ -92,6 +92,13 @@ static void test_snapshot(void)
         assert(f_write(&file, image, sizeof(image), &n) == FR_OK && n == sizeof(image));
         assert(f_close(&file) == FR_OK && !disk2_service_set_image_path(d, path));
     }
+    /* A valid entry with invalid contents fails only at the second probe. */
+    assert(!f_open(&file, "0:/BAD.NIB", FA_CREATE_ALWAYS | FA_WRITE) && !f_close(&file));
+    assert(disk2_service_set_images("0:/B.NIB", "0:/BAD.NIB") != 0);
+    assert(!strcmp(disk2_open_path(0), "0:/A.NIB") && !strcmp(disk2_open_path(1), "0:/B.NIB"));
+    assert(!disk2_service_set_images(disk2_open_path(1), disk2_open_path(0)));
+    assert(!strcmp(disk2_open_path(1), "0:/A.NIB"));
+    assert(!disk2_service_set_images("0:/A.NIB", "0:/B.NIB"));
     regs[DISK2_REG_WRITE_INFO] = DISK2_WRITE_INFO_DIRTY_BIT;
     regs[DISK2_REG_TRACK_LENGTH] = DISK2_NIB_TRACK_BYTES;
     generation = 42;
@@ -169,7 +176,9 @@ static void test_woz(unsigned version)
     short_at = 8; /* Torn header CRC after a complete overwrite. */
     staging[5]++;
     assert(write_woz_physical_qtrack(0, 0, staging, 6400) && !short_at);
-    assert(woz_read_record(0, 0) == 1 && !probe_file(0) && !woz_read_record(0, 0));
+    assert(woz_read_record(0, 0) == 1);
+    assert(disk2_service_set_images("0:/B.NIB", path) == -4 && !strcmp(disk2_open_path(0), path));
+    assert(!probe_file(0) && !woz_read_record(0, 0));
     assert(!read_drive_bytes(0, size, g_scan_buf, 6400) && !memcmp(staging, g_scan_buf, 6400));
     assert(!disk2_service_set_image_path(0, ""));
 }

@@ -3333,29 +3333,63 @@ void disk2_service_poll(void)
     }
 }
 
+static int mount_changed_drives(const char *const paths[2], unsigned changed)
+{
+    for (unsigned d = 0; d < DISK2_DRIVE_COUNT; ++d) {
+        if (changed & (1U << d)) clear_drive_state(d);
+    }
+    for (unsigned d = 0; d < DISK2_DRIVE_COUNT; ++d) {
+        if (!(changed & (1U << d))) continue;
+        copy_path(g_disk2_paths[d], sizeof(g_disk2_paths[d]), paths[d]);
+        int rc = probe_file(d);
+        if (rc) return rc;
+    }
+    return 0;
+}
+
+int disk2_service_set_images(const char *first, const char *second)
+{
+    char requested[2][DISK2_IMAGE_PATH_MAX];
+    const char *paths[SD_IMAGE_COUNT] = {first, second};
+    char saved[2][DISK2_IMAGE_PATH_MAX];
+    const char *old[2] = {saved[0], saved[1]};
+    unsigned changed = 0, a, b;
+    for (unsigned d = 0; d < DISK2_DRIVE_COUNT; ++d) {
+        if (!paths[d] || strlen(paths[d]) >= sizeof(saved[d])) return -1;
+        copy_path(requested[d], sizeof(requested[d]), paths[d]);
+        paths[d] = requested[d];
+        if (strcmp(paths[d], g_disk2_paths[d])) changed |= 1U << d;
+    }
+    if (!changed) return 0;
+    if (sd_check_images(paths, &a, &b)) return -3;
+
+    /* A cold mount must still be able to replay an interrupted flush. */
+    if (changed == 3 && (g_disk2_info[0].present || g_disk2_info[1].present)) {
+        for (unsigned d = 0; d < DISK2_DRIVE_COUNT; ++d)
+            if (woz_read_record(d, 0) != 0) return -4;
+    }
+    for (unsigned d = 0; d < DISK2_DRIVE_COUNT; ++d) {
+        if ((changed & (1U << d)) && flush_drive_before_media_change(d)) return -4;
+    }
+    memcpy(saved, g_disk2_paths, sizeof(saved));
+    int rc = mount_changed_drives(paths, changed);
+    if (rc && mount_changed_drives(old, changed)) {
+        /* A failed rollback must never leave a writable mixed pair. */
+        memcpy(g_disk2_paths, saved, sizeof(saved));
+        for (unsigned d = 0; d < DISK2_DRIVE_COUNT; ++d)
+            if (changed & (1U << d)) clear_drive_state(d);
+        return -5;
+    }
+    return rc;
+}
+
 int disk2_service_set_image_path(uint8_t drive, const char *path)
 {
-    char new_path[DISK2_IMAGE_PATH_MAX];
-    uint8_t other;
-    int rc;
-
-    if (drive >= DISK2_DRIVE_COUNT) {
-        return -1;
-    }
-    copy_path(new_path, sizeof(new_path), path);
-    other = (uint8_t)(drive ^ 1U);
-    if (new_path[0] != '\0' &&
-        g_disk2_info[other].present != 0U &&
-        path_ieq(new_path, g_disk2_paths[other]) != 0U) {
-        /* Never open one writable image through two independent caches. */
-        return -3;
-    }
-    rc = flush_drive_before_media_change(drive);
-    if (rc != 0) {
-        return rc;
-    }
-    copy_path(g_disk2_paths[drive], sizeof(g_disk2_paths[drive]), new_path);
-    return probe_file(drive);
+    if (drive >= DISK2_DRIVE_COUNT) return -1;
+    if (!path) path = "";
+    if (!strcmp(path, g_disk2_paths[drive])) return disk2_service_reset_media(drive);
+    return disk2_service_set_images(drive ? g_disk2_paths[0] : path,
+                                    drive ? path : g_disk2_paths[1]);
 }
 
 const char *disk2_service_get_image_path(uint8_t drive)

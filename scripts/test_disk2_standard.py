@@ -536,16 +536,11 @@ def test_media_change_flush_duplicate_and_rotation_contract() -> None:
     hdl = DISK2_CARD_SV.read_text(encoding="utf-8")
     menu_source = CONFIG_MENU_C.read_text(encoding="utf-8")
 
-    setter = re.search(
-        r"int disk2_service_set_image_path\(.*?\n}\n",
-        source,
-        re.S)
-    require(setter is not None, "disk2_service_set_image_path not found")
-    setter_body = setter.group(0)
-    require(setter_body.find("flush_drive_before_media_change(drive)") <
-            setter_body.find("copy_path(g_disk2_paths[drive]") <
-            setter_body.find("return probe_file(drive);"),
-            "media replacement must flush the old resident track before changing its path")
+    setter_body = source[source.index("int disk2_service_set_images("):
+                         source.index("int disk2_service_set_image_path(")]
+    require(setter_body.index("flush_drive_before_media_change(d)") <
+            setter_body.index("mount_changed_drives(paths, changed)"),
+            "media replacement must flush both changed drives before the first probe")
     reset_media = re.search(
         r"int disk2_service_reset_media\(.*?\n}\n",
         source,
@@ -562,18 +557,13 @@ def test_media_change_flush_duplicate_and_rotation_contract() -> None:
     require("ack_dirty_track" not in clear_state.group(0) and
             "if (g_loaded_drive == drive)" in clear_state.group(0),
             "state clearing must not discard dirty media or unload the other drive")
-    require("path_ieq(new_path, g_disk2_paths[other])" in setter_body and
+    require("sd_check_images(paths, &a, &b)" in setter_body and
             "return -3;" in setter_body,
             "service must reject mounting one image through both drive caches")
     require("config_menu_disk2_path_in_use" in menu_source and
             "DISK II D%u DUPLICATE IMAGE" in menu_source and
             "config_menu_browser_entry_is_duplicate_image" in menu_source,
             "the menu must reject and visibly dim duplicate Disk II images")
-    require("menu->disk2_disk_paths[1][0] = '\\0';" in menu_source and
-            "menu->disk2_slots[1][0] = 0U;" in menu_source,
-            "startup must keep only the first duplicate Disk II mount and "
-            "make the menu model match the backend")
-
     require("logic [12:0] drive_stream_pos_q [0:1];" in hdl and
             "logic [16:0] drive_bit_offset_q [0:1];" in hdl and
             "logic [3:0] drive_woz_head_window_q [0:1];" in hdl,

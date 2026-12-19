@@ -3157,24 +3157,14 @@ static void config_menu_apply_smartport_paths(config_menu_t *menu)
     }
 }
 
-static void config_menu_apply_disk2_paths(config_menu_t *menu)
+static int config_menu_apply_disk2_paths(config_menu_t *menu)
 {
-    if (menu == NULL || menu->platform.set_disk2_image_path == NULL) {
-        return;
-    }
-    if (config_menu_path_ieq(menu->disk2_disk_paths[0],
-                             menu->disk2_disk_paths[1]) != 0U) {
-        /* Keep the first configured mount, matching SmartPort's duplicate
-         * cleanup, and keep the menu model consistent with the backend. */
-        menu->disk2_disk_paths[1][0] = '\0';
-        menu->disk2_slots[1][0] = 0U;
-    }
-    for (uint8_t drive = 0; drive < 2; ++drive) {
-        const char *current = menu->platform.disk2_path ? menu->platform.disk2_path(drive) : NULL;
-        if (current && !strcmp(current, menu->disk2_disk_paths[drive])) continue;
-        (void)menu->platform.set_disk2_image_path(menu->platform.ctx, drive,
-                                                  menu->disk2_disk_paths[drive]);
-    }
+    if (!menu->platform.set_disk2_images) return 0;
+    int rc = menu->platform.set_disk2_images(menu->disk2_disk_paths[0],
+                                             menu->disk2_disk_paths[1]);
+    if (rc) config_menu_set_status(menu, 1U, rc == -5 ?
+        "DISK II RESTORE FAILED. DRIVES OFFLINE" : "DISK II CHANGE FAILED");
+    return rc;
 }
 
 static void config_menu_apply_disk2_sound(config_menu_t *menu)

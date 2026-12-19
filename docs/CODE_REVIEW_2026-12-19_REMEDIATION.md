@@ -187,6 +187,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C1-8, C1-6, C2-7 | Bounded TX polling. Native checks passed for free on the last read and full throughout. X-1 already covers paddle sample and USB durations. One second converted to 1000000 us and the USB formatter printed 1.00 MiB/s for 1 MiB. |
 | C6-9, C6-12, C7-17 | Filled the transparent block cursor only while visible, limited the built-in font index and passed a blank cell for empty text lines. Native bounds checks passed for four character boundaries and both blink phases. Text reader tests passed with two consecutive blanks. |
 | C6-11, C7-11 | Shared the NTSC tint conversion with PAL Accurate. Checked amber and green at luminance 128 and ran mono and video settings tests. Updated the flood check for retained preferences. |
+| H2-2, C1-5, G11 | Rechecked physical IRQ release and documented per-slot slowdown. Kept the shared pin live, the accepted update stall and the existing HDL source lists. Left SSI-263 unchanged. |
 
 ## Recovery rules
 

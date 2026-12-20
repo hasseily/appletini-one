@@ -104,6 +104,21 @@ checks buffered replies against the live physical policy and applies
 reset, fault, and ONE//e isolation at the pad boundary. The private ONE//e
 arbiter stays separate.
 
+## IIgs reset from Boot Settings
+
+Both choices flush pending disk writes and stop a running GS guest.
+The FPGA accepts a reset request only on an identified IIgs with the
+GS bus engines idle and the probe disarmed. CPU0 verifies that RESET
+goes low, holds it for 10 ms, releases it and checks for high. It sends
+the release even if the low check fails. This uses the reset transistor
+without taking DMA or changing the warm vector.
+
+For **Computer reboot**, hold Open Apple on the IIgs keyboard through
+reset. The ROM checks the key. Appletini watches the first native slow
+read of `$C061` in the reset window without driving data. A pressed key
+restores the slot 7 boot menu. Plain reset keeps a completed storage
+handoff. Reset cancels a redirect that has yet to fetch its target.
+
 ## B1 IIgs 5.25-inch disk timing
 
 GS vTW watches slot 6 accesses from the guest. It does no DMA slot search.
@@ -1187,11 +1202,12 @@ Finder boot on a ROM 01 B1 remains the hardware acceptance test.
 | Word index | Address | Access | Fields |
 | --- | --- | --- | --- |
 | `0xC8` | `0x40000320` | Write | Bits 31:16 must be `0x65D3`. Bit 0 arms or disarms. A set bit takes effect only while the FPGA's own conditions hold. |
-| `0xC8` | `0x40000320` | Read | Bit 0 armed. Bit 1 confirmed IIgs. Bit 2 valid B1. Bit 3 identity fault. Bit 4 probe allowed. Bit 5 scratch support. Bit 6 extended tests. Bit 7 banked CPU support. At idle on a confirmed IIgs B1, expect `0x66` on dev17/dev18 or `0xE6` with the banked diagnostic. |
+| `0xC8` | `0x40000320` | Read | Bit 0 armed. Bit 1 confirmed IIgs. Bit 2 valid B1. Bit 3 identity fault. Bit 4 probe allowed. Bit 5 scratch support. Bit 6 extended tests. Bit 7 banked CPU support. Bit 8 enables the IIgs reset commands. A confirmed B1 IIgs reads `0x1E6` at idle with reset support and `0xE6` on dev47. |
 | `0xC9` | `0x40000324` | Write | For reads set bit 31 and clear bits 30:22. Bits 21:16 hold the count, 1 to 32. Bits 15:0 hold the first address. Exact diagnostic words are `0xED090340` scratch, `0xD11822F8` block, `0xD2090340` bank, `0xD31822F8` handoff, `0xD41822F8` CPU and `0xD51822F8` banked CPU. |
 | `0xC9` | `0x40000324` | Read | Bit 31 busy. Bit 30 done. Bit 29 write attempted (RAM store in banked CPU mode). Bits 26:24 give the error code. 0 none, 1 denied, 2 no grant, 3 aborted, 4 bad request, 5 guard failed, 6 verification failed, 7 CPU stopped. Bits 21:16 count result bytes. Bits 10:8 give the mode from 0 (read) through 6 (banked CPU) in command order. Bits 7:0 count CPU reads. |
 | `0xCA` | `0x40000328` | Write | Bits 4:0 select a sample. |
 | `0xCA` | `0x40000328` | Read | Bits 7:0 byte. Bit 8 `/M2SEL`. Bit 9 M2B0. Bits 20:16 the selected index. |
+| `0xCC` | `0x40000330` | Write | Boot Settings sends `0x47531902` to assert IIgs RESET and `0x47531903` to release it. |
 
 The 77 ps capture image adds three fields to the status word for CPU error
 7. Bits 28:27 give the reason (1 watchdog, 2 disallowed request, 3 failed

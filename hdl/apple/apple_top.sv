@@ -1040,6 +1040,8 @@ module apple_top(
             (no_slot_clock_configured_slots & iigs_rom_mask) :
             no_slot_clock_configured_slots;
     end
+    logic gs_reset_hold_q = 1'b0;
+    wire card_reset_request = ab_write_arb.assert_res || gs_reset_hold_q;
     wire apple_reset_release =
         (reset_release_ready_q & RESET_RELEASE_READY_MASK) == RESET_RELEASE_READY_MASK;
     /* A2CTRL.RESET is the sole card-generated RESET assertion path. Merge
@@ -1048,7 +1050,7 @@ module apple_top(
      * separate A2FPGA.RESET lane remains an input observer. */
     assign apple_reset_n_out = board_id_valid && !board_park_request &&
         (physical_bus_fault_isolate ||
-         (apple_reset_release && !ab_write_arb.assert_res));
+         (apple_reset_release && !card_reset_request));
     assign menu_chime_start = menu_chime_start_q;
     logic smartport_active;
     logic disk2_active;
@@ -1509,6 +1511,20 @@ module apple_top(
     wire gs_boot_start = gs_menu_start_q || (gs_boot_command && as_common.wdata == 32'h4753_1901 &&
                          !gs_sp_reserved && !gs_probe_busy && !gs_probe_go_q);
     wire gs_boot_stop = gs_boot_command && as_common.wdata == 32'h4753_1900;
+
+    // The IIgs ROM samples Open Apple on reset. Drive only RESET, with
+    // no legacy master grant and no DMA writes to a guessed RAM bank.
+    wire gs_reset_available = machine_identity_iigs && !physical_bus_output_isolate &&
+                              !onee_enable_effective && !machine_identity_fault;
+    always_ff @(posedge clk) begin
+        if (!gs_reset_available || (gs_boot_command && as_common.wdata == 32'h4753_1903))
+            gs_reset_hold_q <= 1'b0;
+        else if (gs_boot_command && as_common.wdata == 32'h4753_1902 &&
+                 !gs_probe_armed_q && !gs_probe_busy && !gs_probe_go_q &&
+                 !gs_boot_busy && !gs_sp_reserved && !gs_menu_trigger && !gs_menu_start_q)
+            gs_reset_hold_q <= 1'b1;
+    end
+
     always_ff @(posedge clk) begin
         gs_probe_go_q <= 1'b0;
         gs_menu_start_q <= 1'b0;
@@ -1947,7 +1963,7 @@ module apple_top(
                 res_seen_sticky <= 1'b1;
             end
             if (res_filtered_prev_q && !res_filtered_dbg) begin
-                if (ab_write_arb.assert_res) begin
+                if (card_reset_request) begin
                     res_internal_seen_sticky <= 1'b1;
                 end
                 else begin
@@ -2556,6 +2572,12 @@ module apple_top(
         // Include C6 so the selected Disk II can see its first handoff fetch.
         boot_menu_ab_read = gate_slot_ab(slot7_cycle_read,
                                      !onee_enable_effective, 8'hC0, iigs_bus_permissions);
+        // ROM 01 reads Open Apple at $C061 on reset. This is a motherboard
+        // read, so the slot filter above drops it. Observe only its data phase.
+        if (machine_identity_iigs && !iigs_bus_permissions.force_off &&
+            !onee_enable_effective && !gs_boot_busy && physical_ab_read.dma &&
+            physical_ab_read.rw && physical_ab_read.addr == 16'hC061)
+            boot_menu_ab_read.data_en = physical_ab_read.data_en && !physical_ab_read.m2sel;
         // An external master can run the boot ROM with /DMA held low.
         // Its qualified slot accesses use the same physical data phases.
         boot_menu_ab_read.data = physical_ab_read.data;
@@ -3680,7 +3702,7 @@ module apple_top(
             case (as_common.araddr)
                 8'hC6: as_client_rdata_q <= board_status;
                 CARD_CTRL_REG_GS_PROBE_CTRL: as_client_rdata_q <=
-                    {24'd0, 3'b111, gs_probe_allowed, machine_identity_fault,
+                    {23'd0, gs_reset_available, 3'b111, gs_probe_allowed, machine_identity_fault,
                      board_b1_valid, machine_identity_iigs, gs_probe_armed_q};
                 CARD_CTRL_REG_GS_PROBE_CMD: as_client_rdata_q <=
                     {gs_probe_busy || gs_probe_go_q, gs_probe_done && !gs_probe_go_q,

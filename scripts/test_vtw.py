@@ -474,7 +474,8 @@ def static_checks() -> None:
     require("assign apple_res_pin = 1'bz;" in wrapper and
             "assign apple_reset_n_out = board_id_valid && !board_park_request &&" in top and
             "(physical_bus_fault_isolate ||" in top and
-            "(apple_reset_release && !ab_write_arb.assert_res));" in top,
+            "card_reset_request = ab_write_arb.assert_res || gs_reset_hold_q;" in top and
+            "(apple_reset_release && !card_reset_request));" in top,
             "all internal RESET requests must use the dedicated A2CTRL "
             "transistor while A2FPGA.RESET remains observation-only and "
             "ONE//e isolation releases the transistor")

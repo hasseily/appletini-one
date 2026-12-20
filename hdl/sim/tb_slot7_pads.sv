@@ -32,7 +32,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     // The motherboard lets go of the address bus while a card owns it.
     assign addr = dir_a ? 16'hzzzz : address;
     assign bus_rw = dir_a ? 1'bz : rw;
-    assign data = !rw ? write_data : (address == 16'hC061 ? 8'h80 : 8'hzz);
+    logic open_apple = 1;
+    assign data = !rw ? write_data : (address == 16'hC061 ? {open_apple,7'd0} : 8'hzz);
     assign data = sp_ram && dir_a && bus_rw ? block_byte(addr) : 8'hzz;
     assign data = guest_fast && bus_rw && (!floppy_test || ram_ready) ?
         (addr == 16'hFFFC ? 8'h00 : addr == 16'hFFFD ? 8'hF8 :
@@ -161,6 +162,10 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         @(negedge clk);
         if (card.gs_probe_armed_q !== b1)
             $fatal(1, "IIgs probe arm state wrong B1=%b", b1);
+        if (b1) begin
+            control_write('hCC, 32'h4753_1902);
+            if (!reset_release) $fatal(1, "reset interrupted an armed GS probe");
+        end
         control_write('hC9, 32'h8002_0800);
         repeat (14) begin
             address = 16'h1234; rw = 1;
@@ -533,6 +538,9 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         if (card.boot_menu_machine_id !== (gs ? 4'd4 : 4'd2) ||
             (gs && card.machine_inh_allowed !== 1'b0))
             $fatal(1, "incorrect host policy after slot-7 boot B1=%b GS=%b", b1, gs);
+        common.araddr = 'hC8;
+        repeat (2) @(negedge clk);
+        if (ctrl.rdata[8] !== gs) $fatal(1, "wrong IIgs reset capability");
         if (gs) begin
             // A stale profile requests 65C02, RUN and takeover on a physical GS.
             control_write('h70, 'h403);
@@ -602,10 +610,32 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         host_reset = 1; repeat (5) cycle(0, 1, 0, 0);
         select_disk();
         host_reset = 0; repeat (5) cycle(0, 1, 0, 0);
-        if (gs) write_byte('hC02D, 'hC0);
+        if (gs) begin
+            write_byte('hC02D, 'hC0);
+            open_apple = 0;
+            cycle('hC061, 1, 0, 0);
+            open_apple = 1;
+            cycle('hC061, 1, 0, 0); // A later game poll must not rearm.
+        end
         read_byte('hC700, 'hC9); // ordinary warm reset preserves runtime SmartPort
         if (!gs) begin
+            control_write('hCC, 32'h4753_1902);
+            if (!reset_release) $fatal(1, "IIgs reset command accepted on IIe");
             cycle('hC061, 1, 0, 0); // enhanced IIe monitor sees Open-Apple
+        end else if (slot == 3 || slot == 7) begin
+            // The PS menu uses the reset pin only, even on a B1.
+            control_write('hCC, 32'h4753_1902);
+            repeat (5) cycle(0, 1, 0, 0);
+            if (reset_release !== 0 || card.physical_ab_read.res !== 0)
+                $fatal(1, "IIgs reset did not reach the connector");
+            control_write('hCC, 32'h4753_1903);
+            repeat (5) cycle(0, 1, 0, 0);
+            if (reset_release !== 1 || card.physical_ab_read.res !== 1)
+                $fatal(1, "IIgs reset stayed low");
+            pin39 = 1; cycle('hC061, 1, 0, 0);
+            if (!card.smartport_active) $fatal(1, "fast address rearmed menu");
+            pin39 = 0; cycle('hC061, 1, 0, 0);
+            write_byte('hC02D, 'hC0);
         end else begin
             // A card restart discards the old map and starts a fresh C7 session.
             config_write(32'hB01D0008); cycle('hC705, 1, 0, 0);

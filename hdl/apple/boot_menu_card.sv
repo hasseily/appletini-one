@@ -33,6 +33,7 @@ module boot_menu_card (
     output logic [2:0]              boot_slot,
     output logic                    boot_slot_valid,
     output logic                    apple_vblank_start_pulse,
+    output logic [1:0]              oa_sample, // {seen, pressed} since reset
     /* Direct boot-ROM facts used by the PL safety policy. These registers
      * survive Apple warm reset and can only clear with the fabric reset. */
     output logic [3:0]              machine_id,
@@ -79,14 +80,12 @@ module boot_menu_card (
     localparam int unsigned KEY_FIFO_DEPTH = 8;
     localparam logic [3:0] KEY_FIFO_DEPTH_COUNT = 4'd8;
 
-    // The //e and IIgs read $C061 (bit 7 = Open-Apple) right after a reset
-    // to choose cold vs warm boot. We snoop that read inside a short window after
-    // an Apple RESET to tell Open-Apple+Ctrl-Reset (cold boot -> return to the
-    // boot menu) from a plain Ctrl-Reset (warm -> keep the current handoff so
-    // DOS/ProDOS stay mapped). The window closes on the first $C061 read or this
-    // many fclk ticks, whichever comes first (~50 ms safety net).
-    localparam logic [15:0] OPENAPPLE_ADDR  = 16'hC061;
-    localparam logic [23:0] OA_WINDOW_TICKS = 24'd5_000_000;
+    // ROM 01 can take 242,768 CPU cycles to reach $FF/8538 after RESET.
+    // Allow ~500 ms even at slow speed. Keep the //e limit (~38 ms).
+    // Close either window on the first read so game polls cannot rearm.
+    localparam logic [15:0] OPENAPPLE_ADDR = 16'hC061;
+    localparam logic [25:0] OA_WINDOW_TICKS = 26'd5_000_000;
+    localparam logic [25:0] GS_OA_WINDOW_TICKS = 26'd66_500_000;
 
     logic [7:0] slot_rom [0:255];
     logic [7:0] slot_rom_reloc [0:255];
@@ -129,7 +128,7 @@ module boot_menu_card (
     logic [2:0] boot_slot_q;
     logic       boot_slot_valid_q;
     logic        oa_window_q;        // Open-Apple snoop window armed (post-reset)
-    logic [23:0] oa_window_timer_q;  // window timeout countdown (fclk ticks)
+    logic [25:0] oa_window_timer_q;  // window timeout countdown (fclk ticks)
     logic apple_res_prev_q;
     logic apple_reset_release;
     logic boot_eligible_q;
@@ -503,7 +502,8 @@ module boot_menu_card (
             apple_res_prev_q <= 1'b1;
             boot_eligible_q <= 1'b0;
             oa_window_q <= 1'b0;
-            oa_window_timer_q <= 24'd0;
+            oa_window_timer_q <= '0;
+            oa_sample <= '0;
             window_active_q <= 1'b0;
             menu_requested_q <= 1'b0;
             menu_close_requested_q <= 1'b0;
@@ -573,6 +573,7 @@ module boot_menu_card (
                 // redirect loses its slot below and cannot complete after RESET.
                 handoff_pending_q <= 1'b0;
                 oa_window_q <= 1'b0;
+                oa_sample <= '0;
                 boot_slot_q <= 3'h0;
                 boot_slot_valid_q <= 1'b0;
                 boot_eligible_q <= 1'b0;
@@ -609,7 +610,7 @@ module boot_menu_card (
                     // benignly, the first application button poll inside it
                     // would silently revoke the storage handoff mid-session.
                     oa_window_q <= 1'b1;
-                    oa_window_timer_q <= OA_WINDOW_TICKS;
+                    oa_window_timer_q <= machine_id_q == 4'd4 ? GS_OA_WINDOW_TICKS : OA_WINDOW_TICKS;
                 end
                 boot_slot_q <= 3'h0;
                 boot_slot_valid_q <= 1'b0;
@@ -651,15 +652,16 @@ module boot_menu_card (
                     if (ab_read.data_en && ab_read.rw &&
                         (ab_read.addr == OPENAPPLE_ADDR)) begin
                         oa_window_q <= 1'b0;
+                        oa_sample <= {1'b1, ab_read.data[7]};
                         if (ab_read.data[7]) begin
                             slot7_mode_q      <= SLOT_MODE_BOOTMENU;
                             handoff_pending_q <= 1'b0;
                             boot_eligible_q   <= 1'b1;
                         end
-                    end else if (oa_window_timer_q == 24'd0) begin
+                    end else if (oa_window_timer_q == '0) begin
                         oa_window_q <= 1'b0;
                     end else begin
-                        oa_window_timer_q <= oa_window_timer_q - 24'd1;
+                        oa_window_timer_q <= oa_window_timer_q - 1'b1;
                     end
                 end
 

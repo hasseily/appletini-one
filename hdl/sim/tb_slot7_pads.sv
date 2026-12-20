@@ -651,14 +651,25 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             repeat (5) cycle(0, 1, 0, 0);
             if (reset_release !== 0 || card.physical_ab_read.res !== 0)
                 $fatal(1, "IIgs reset did not reach the connector");
-            control_write('hCC, 32'h4753_1903);
+            if (b1 && slot == 7 && !dma_held) begin
+                // Skip to the last tick of the CPU0 watchdog.
+                force card.gs_reset_timer_q = 23'h7F_FFFF;
+                @(negedge clk);
+                release card.gs_reset_timer_q;
+                repeat (4) @(negedge clk);
+                if (!reset_release) $fatal(1, "RESET watchdog failed");
+            end else control_write('hCC, 32'h4753_1903);
             repeat (5) cycle(0, 1, 0, 0);
             if (reset_release !== 1 || card.physical_ab_read.res !== 1)
                 $fatal(1, "IIgs reset stayed low");
+            if (card.boot_menu_card_i.oa_window_timer_q < 32_000_000)
+                $fatal(1, "Open Apple window too short for ROM 01 at slow speed");
             pin39 = 1; cycle('hC061, 1, 0, 0);
             if (!card.smartport_active) $fatal(1, "fast address rearmed menu");
             pin39 = 0; cycle('hC061, 1, 0, 0);
             write_byte('hC02D, 'hC0);
+            if (card.boot_menu_oa_sample !== 2'b11)
+                $fatal(1, "Open Apple sample %b on B1=%b slot=%d",card.boot_menu_oa_sample,b1,slot);
         end else begin
             // A card restart discards the old map and starts a fresh C7 session.
             config_write(32'hB01D0008); cycle('hC705, 1, 0, 0);

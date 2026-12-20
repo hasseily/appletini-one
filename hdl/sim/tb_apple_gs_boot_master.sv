@@ -15,6 +15,9 @@ module tb_apple_gs_boot_master;
     wire [23:0] address, host_address;
     wire [7:0] wdata, rdata, write_data, host_wdata;
     wire [31:0] status, last_fetch, transfers;
+    logic [8:0] trace_index = 0;
+    wire [9:0] trace_count;
+    wire [63:0] trace_data;
     wire host_rw, host_vda, host_vpa;
     logic [7:0] main_ram[65536], aux_ram[65536], expansion[65536], slow_ram[65536];
     logic [7:0] rom_ff[65536], rom_fe[65536], cn[256], c8[2048], block0[512];
@@ -211,6 +214,7 @@ module tb_apple_gs_boot_master;
         .bus_out(bus_out), .write_cycle(write_cycle), .write_data(write_data),
         .valid(valid), .active(active), .rw(rw), .vpa(vpa), .vda(vda), .vector_n(vector_n),
         .address(address), .wdata(wdata), .run(run), .ack(ack), .busy(busy),
+        .trace_index, .trace_data, .trace_count,
         .finished(finished), .rdata(rdata), .status(status), .last_fetch(last_fetch), .transfers(transfers)
     );
     always @(posedge clk) begin
@@ -360,6 +364,32 @@ module tb_apple_gs_boot_master;
     // Count CPU completions, including the cycles that need no FIFO request.
     // Trace only valid bus cycles. The sample includes data and vector pulls.
     int trace_fd, guest_cycles, local_hits, internal_cycles;
+    // Check the frozen trace through its synchronous read port. Use the
+    // motherboard model's DMA bank, independent of the controller's copy.
+    logic [43:0] expected_row [0:511];
+    int trace_seen = 0;
+    always @(posedge clk) if (trace_fd && real_rom && valid && ack && active && (vpa || vda)) begin
+        if (trace_seen < 512)
+            expected_row[trace_seen] = {vector_n,vpa,vda,rw,dma_bank,address,rw ? rdata : wdata};
+        trace_seen++;
+    end
+
+    task automatic check_boot_trace;
+        int fd, count;
+        count = trace_seen > 512 ? 512 : trace_seen;
+        if (!count || trace_count !== count) $fatal(1,"trace count %d expected %d",trace_count,count);
+        fd = $fopen("boot.trace","w");
+        for (int i=0; i<count; i++) begin
+            @(negedge clk); trace_index=i;
+            @(negedge clk);
+            if (trace_data[43:0] !== expected_row[i] || $isunknown(trace_data))
+                $fatal(1,"trace %d got %h expected %h",i,trace_data,expected_row[i]);
+            $fdisplay(fd,"%016h",trace_data);
+        end
+        $fclose(fd);
+        $display("TIMING GS trace kept %0d of %0d bus requests",count,trace_seen);
+    endtask
+
     wire [23:0] guest_addr = vtw.acc_island_i.a;
     wire guest_opcode = vtw.acc_island_i.vpa && vtw.acc_island_i.vda && vtw.acc_island_i.rw;
     always @(posedge cclk) if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce) begin
@@ -579,8 +609,10 @@ module tb_apple_gs_boot_master;
                 @(negedge clk); stop=0;
                 wait(finished);
                 if (run || bus_out.assert_dma || write_cycle || status[7:5]) $fatal(1,"stop failed");
+                if (trace_seen) check_boot_trace();
                 pulse_start();
                 wait(bus_out.wr_addr_rw_en);
+                if (trace_count !== 0) $fatal(1,"guest restart did not clear trace");
                 @(negedge clk); revoke=1;
                 @(negedge clk);
                 if (busy || status[7:5]!=4 || bus_out.assert_dma || write_cycle) $fatal(1,"grant loss");

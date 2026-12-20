@@ -1434,6 +1434,10 @@ module apple_top(
     localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_DATA = 8'hCA;
     localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_FAIL = 8'hCB;
     localparam logic [7:0] GS_BOOT_CTRL = 8'hCC, GS_BOOT_FETCH = 8'hCD, GS_BOOT_COUNT = 8'hCE;
+    localparam logic [7:0] GS_TRACE_INDEX = 8'hCF, GS_TRACE_LO = 8'hD1, GS_TRACE_HI = 8'hD2;
+    logic [8:0] gs_trace_index_q;
+    wire [9:0] gs_trace_count;
+    wire [63:0] gs_trace_data;
     localparam logic [15:0] GS_PROBE_ARM_KEY = 16'h65D3;
     logic        gs_probe_armed_q;
     logic        gs_probe_go_q;
@@ -1555,6 +1559,8 @@ module apple_top(
         end
         if (gs_probe_ps_write && as_common.awaddr == CARD_CTRL_REG_GS_PROBE_DATA)
             gs_probe_index_q <= as_common.wdata[4:0];
+        if (gs_probe_ps_write && as_common.awaddr == GS_TRACE_INDEX)
+            gs_trace_index_q <= as_common.wdata[8:0];
     end
     apple_gs_smartport_dma gs_sp_dma_i (
         .clk(clk), .rstn(rstn[1] && rstn[2]), .allowed(gs_sp_available),
@@ -1595,6 +1601,7 @@ module apple_top(
         .vpa(gs_cpu_vpa), .vda(gs_cpu_vda), .vector_n(gs_vector_n),
         .address(gs_cpu_addr), .wdata(gs_cpu_wdata), .run(gs_boot_run),
         .ack(gs_boot_ack), .busy(gs_boot_busy), .finished(gs_boot_finished),
+        .trace_index(gs_trace_index_q), .trace_count(gs_trace_count), .trace_data(gs_trace_data),
         .rdata(gs_boot_rdata), .status(gs_boot_status),
         .last_fetch(gs_boot_fetch), .transfers(gs_boot_count)
     );
@@ -3712,6 +3719,9 @@ module apple_top(
                 GS_BOOT_CTRL: as_client_rdata_q <= gs_boot_status;
                 GS_BOOT_FETCH: as_client_rdata_q <= gs_boot_fetch;
                 GS_BOOT_COUNT: as_client_rdata_q <= gs_boot_count;
+                GS_TRACE_INDEX: as_client_rdata_q <= {16'h4754, 6'd0, gs_trace_count};
+                GS_TRACE_LO: as_client_rdata_q <= gs_trace_data[31:0];
+                GS_TRACE_HI: as_client_rdata_q <= gs_trace_data[63:32];
                 CARD_CTRL_REG_GS_PROBE_DATA: as_client_rdata_q <=
                     {11'd0, gs_probe_index_q, 6'd0, gs_probe_sample};
                 CARD_CTRL_REG_SLOT_ENABLE_MASK:   as_client_rdata_q <= card_slot_enable_mask_q;

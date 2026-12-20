@@ -37,6 +37,9 @@ module apple_gs_boot_master (
     input logic [7:0] wdata,
     output logic run, ack, busy, finished,
     output logic [7:0] rdata,
+    input logic [8:0] trace_index = 9'd0,
+    output logic [9:0] trace_count,
+    output logic [63:0] trace_data,
     output logic [31:0] status, last_fetch, transfers
 );
     typedef enum logic [3:0] {IDLE, FIND_HOST, GET_GRANT, PARK_IN, DISPATCH,
@@ -253,6 +256,43 @@ module apple_gs_boot_master (
         end
     end
     assign status = {8'h19, bank, driver_bank, error, state, run};
+    // Keep the first 512 bus completions, even after STOP or Apple RESET.
+    // The request FIFO still presents the retiring entry on the ACK edge.
+    // Stage the tap before the RAM so it never gates a request or response.
+    (* ram_style = "block" *) logic [63:0] boot_trace [0:511];
+    logic [63:0] trace_row_q;
+    logic trace_write_q, trace_transfer_q;
+    logic [2:0] trace_pins_q;
+    logic [7:0] trace_c037_q;
+    wire trace_start = state == IDLE && start && allowed && bus_in.res;
+
+    always_ff @(posedge clk) begin
+        trace_transfer_q <= transfers[0];
+        if (!rstn || trace_start)
+            trace_c037_q <= 0;
+        else if (data_tick && !bus_in.rw && bus_in.addr == 16'hC037)
+            trace_c037_q <= bus_in.data;
+        if (data_tick)
+            trace_pins_q <= {bus_in.rw, bus_in.m2b0, bus_in.m2sel};
+
+        // The transfer counter changes with ACK only for a physical transfer.
+        // Pin samples describe that transfer, not a controller cache hit.
+        trace_row_q <= {6'd0, bus_in.nmi, bus_in.irq, trace_c037_q,
+                        trace_pins_q, transfers[0] ^ trace_transfer_q,
+                        vector_n, vpa, vda, rw, bank, address, rw ? rdata : wdata};
+        trace_write_q <= rstn && ack && valid && bus_cycle;
+        if (!rstn || trace_start)
+            trace_count <= 0;
+        else if (trace_write_q && !trace_count[9])
+            trace_count <= trace_count + 1'b1;
+    end
+
+    always_ff @(posedge clk) begin
+        if (trace_write_q && !trace_count[9])
+            boot_trace[trace_count[8:0]] <= trace_row_q;
+        trace_data <= boot_trace[trace_index];
+    end
+
     // The first motor-on or Q7-high cycle itself uses the early reply.
     // This puts the following opcode on the very next PHI0, even if it
     // would normally execute entirely inside the CPU island.

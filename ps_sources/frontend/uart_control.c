@@ -747,12 +747,14 @@ static void gs_boot_trace(uint32_t uart_base, uint32_t first)
 {
     const uint32_t status = REG_READ(CARD_CTRL_GS_TRACE_INDEX_REG);
     const uint32_t count = status & 0x3FFU;
-    char line[48];
+    char line[64];
     if ((status >> 16) != 0x4754U || count > 512U) {
         uart_puts(uart_base, "GS boot trace unavailable\r\n");
         return;
     }
-    snprintf(line, sizeof(line), "GS trace count=%lu\r\n", (unsigned long)count);
+    snprintf(line, sizeof(line), "GS trace count=%lu skip=%lu fault=%08lX\r\n",
+             (unsigned long)count, (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_SKIP_REG),
+             (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_FAULT_REG));
     uart_puts(uart_base, line);
     for (uint32_t i = first; i < count && i < first + 32U; ++i) {
         REG_WRITE(CARD_CTRL_GS_TRACE_INDEX_REG, i);
@@ -1768,7 +1770,7 @@ void uart_control_print_help(const uart_control_t *control, const uart_control_o
         "DMA diagnostics:\r\n"
         "  dma dump <mcaddr24> [count<=56]\r\n"
         "  dma gs status | read <addr16> [count<=32] | scratch | block | bank | handoff | cpu | bankcpu\r\n"
-        "  dma gs boot start | status | stop | trace [first]\r\n"
+        "  dma gs boot start | status | stop | trace [first] | skip <count>\r\n"
         "  rtc get | rtc set YYYY-MM-DD HH:MM:SS\r\n");
 }
 
@@ -3506,6 +3508,16 @@ static uart_control_event_t process_command(
                     uart_puts(control->control_uart_base, "dev19 GS boot hardware required\r\n");
                     return event;
                 }
+                if (argc == 5 && str_ieq(argv[3], "skip")) {
+                    if (parse_u32(argv[4], &addr) != 0 || addr > 0xFFFFFFU) {
+                        uart_puts(control->control_uart_base, "usage: dma gs boot skip 0..16777215\r\n");
+                        return event;
+                    }
+                    REG_WRITE(CARD_CTRL_GS_TRACE_SKIP_REG, addr);
+                    snprintf(line, sizeof(line), "GS trace skip=%lu on next start\r\n", (unsigned long)addr);
+                    uart_puts(control->control_uart_base, line);
+                    return event;
+                }
                 if ((argc == 4 || argc == 5) && str_ieq(argv[3], "trace")) {
                     if (argc == 5 && (parse_u32(argv[4], &addr) != 0 || addr >= 512U))
                         uart_puts(control->control_uart_base, "usage: dma gs boot trace [0..511]\r\n");
@@ -3532,7 +3544,7 @@ static uart_control_event_t process_command(
                 } else if (argc == 4 && str_ieq(argv[3], "stop")) {
                     REG_WRITE(CARD_CTRL_GS_BOOT_REG, CARD_CTRL_GS_BOOT_STOP);
                 } else if (argc != 4 || !str_ieq(argv[3], "status")) {
-                    uart_puts(control->control_uart_base, "usage: dma gs boot start | status | stop | trace [first]\r\n");
+                    uart_puts(control->control_uart_base, "usage: dma gs boot start | status | stop | trace [first] | skip <count>\r\n");
                     return event;
                 }
                 boot = REG_READ(CARD_CTRL_GS_BOOT_REG);
@@ -3542,6 +3554,14 @@ static uart_control_event_t process_command(
                     (unsigned long)REG_READ(CARD_CTRL_GS_BOOT_FETCH_REG),
                     (unsigned long)REG_READ(CARD_CTRL_GS_BOOT_COUNT_REG));
                 uart_puts(control->control_uart_base, line);
+                const uint32_t sample = REG_READ(CARD_CTRL_GS_TRACE_INDEX_REG);
+                if ((sample >> 16) == 0x4754U) {
+                    snprintf(line, sizeof(line), "GS C061.7=%s trace skip=%lu fault=%08lX\r\n",
+                             !(sample & 0x800U) ? "unseen" : (sample & 0x400U) ? "1" : "0",
+                             (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_SKIP_REG),
+                             (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_FAULT_REG));
+                    uart_puts(control->control_uart_base, line);
+                }
                 return event;
             }
 

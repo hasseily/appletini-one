@@ -929,6 +929,7 @@ module apple_top(
         .iosel_n(sampled_iosel_n),
         .iostrb_n(sampled_iostrb_n),
         .devsel_n(sampled_devsel_n),
+        .host_unknown(!machine_identity_reported),
         .internal_cn(b1_internal_cn),
         .internal_c8(sss.sw_intcxrom || sss.c8_internal_rom),
         .virtual_slots(b1_virtual_slots),

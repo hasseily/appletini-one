@@ -748,6 +748,7 @@ module apple_top(
      * PL. These are safety facts, not PS policy: raw MMIO writes cannot make
      * an unknown host or an IIgs eligible for INH or bus mastering. */
     logic [3:0] boot_menu_machine_id;
+    wire [1:0] boot_menu_oa_sample;
     logic       boot_menu_machine_id_fault;
     logic       boot_menu_iigs_policy_fault;
     logic [2:0] boot_menu_slot;
@@ -1041,7 +1042,10 @@ module apple_top(
             (no_slot_clock_configured_slots & iigs_rom_mask) :
             no_slot_clock_configured_slots;
     end
-    logic gs_reset_hold_q = 1'b0;
+    // The PS normally releases RESET after 10 ms. The high bit drops
+    // on overflow after 2^22 fabric clocks (~31 ms) if CPU0 stalls.
+    logic [22:0] gs_reset_timer_q = '0;
+    wire gs_reset_hold_q = gs_reset_timer_q[22];
     wire card_reset_request = ab_write_arb.assert_res || gs_reset_hold_q;
     wire apple_reset_release =
         (reset_release_ready_q & RESET_RELEASE_READY_MASK) == RESET_RELEASE_READY_MASK;
@@ -1523,11 +1527,13 @@ module apple_top(
                               !onee_enable_effective && !machine_identity_fault;
     always_ff @(posedge clk) begin
         if (!gs_reset_available || (gs_boot_command && as_common.wdata == 32'h4753_1903))
-            gs_reset_hold_q <= 1'b0;
+            gs_reset_timer_q <= '0;
+        else if (gs_reset_hold_q)
+            gs_reset_timer_q <= gs_reset_timer_q + 1'b1;
         else if (gs_boot_command && as_common.wdata == 32'h4753_1902 &&
                  !gs_probe_armed_q && !gs_probe_busy && !gs_probe_go_q &&
                  !gs_boot_busy && !gs_sp_reserved && !gs_menu_trigger && !gs_menu_start_q)
-            gs_reset_hold_q <= 1'b1;
+            gs_reset_timer_q <= 23'h40_0000;
     end
 
     always_ff @(posedge clk) begin
@@ -2619,6 +2625,7 @@ module apple_top(
         .boot_slot_valid(boot_menu_slot_valid),
         .apple_vblank_start_pulse(bm_vbl_cmd_pulse),
         .machine_id(boot_menu_machine_id),
+        .oa_sample(boot_menu_oa_sample),
         .machine_id_fault(boot_menu_machine_id_fault),
         .iigs_external_slot_mask(boot_menu_iigs_external_slot_mask),
         .iigs_external_slot_mask_valid(
@@ -3720,7 +3727,7 @@ module apple_top(
                 GS_BOOT_CTRL: as_client_rdata_q <= gs_boot_status;
                 GS_BOOT_FETCH: as_client_rdata_q <= gs_boot_fetch;
                 GS_BOOT_COUNT: as_client_rdata_q <= gs_boot_count;
-                GS_TRACE_INDEX: as_client_rdata_q <= {16'h4754, 6'd0, gs_trace_count};
+                GS_TRACE_INDEX: as_client_rdata_q <= {16'h4754, 4'd0, boot_menu_oa_sample, gs_trace_count};
                 GS_TRACE_LO: as_client_rdata_q <= gs_trace_data[31:0];
                 GS_TRACE_HI: as_client_rdata_q <= gs_trace_data[63:32];
                 CARD_CTRL_REG_GS_PROBE_DATA: as_client_rdata_q <=

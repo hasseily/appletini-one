@@ -1814,7 +1814,7 @@ def test_pl_woz_track_commit_preserves_write_started() -> None:
     """
     source = DISK2_CARD_SV.read_text(encoding="utf-8")
     match = re.search(
-        r"D2_REG_TRACK_INFO: if \(!write_busy && !write_fault_q && !write_dirty_q && !new_write_v\) begin(.*?)endcase",
+        r"D2_REG_TRACK_INFO: if \(ps_track_info_hit && !new_write_v\) begin(.*?)endcase",
         source, re.S)
     require(match is not None, "TRACK_INFO register block not found")
     block = match.group(1)
@@ -1926,7 +1926,7 @@ def test_pl_clears_write_dirty_on_track_info_clear() -> None:
     """
     source = DISK2_CARD_SV.read_text(encoding="utf-8")
     match = re.search(
-        r"D2_REG_TRACK_INFO: if \(!write_busy && !write_fault_q && !write_dirty_q && !new_write_v\) begin\s*\n\s*if \(as_common\.wstrb\[0\] && "
+        r"D2_REG_TRACK_INFO: if \(ps_track_info_hit && !new_write_v\) begin\s*\n\s*if \(as_common\.wstrb\[0\] && "
         r"as_common\.wdata\[0\] == 1'b0\) begin(.*?)end else if",
         source, re.S)
     require(match is not None,

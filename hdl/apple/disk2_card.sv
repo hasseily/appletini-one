@@ -658,6 +658,27 @@ module disk2_card (
         woz_write_pending_q ||
         (write_fifo_count_q != 5'd0);
 
+    // Guarded PS writes. These terms use registers only, so they are
+    // ready early. new_write_v is the last signal of the sequencer:
+    // keep it out of these terms and join it in one final gate.
+    wire ps_write_idle = !write_busy && !write_fault_q && !write_dirty_q;
+    (* KEEP = "TRUE" *) wire ps_psram_base_hit = as_client.awvalid &&
+        as_common.awaddr == D2_REG_PSRAM_BASE && ps_write_idle;
+    (* KEEP = "TRUE" *) wire ps_track_info_hit = as_client.awvalid &&
+        as_common.awaddr == D2_REG_TRACK_INFO && ps_write_idle;
+    (* KEEP = "TRUE" *) wire ps_track_length_hit = as_client.awvalid &&
+        as_common.awaddr == D2_REG_TRACK_LENGTH && ps_write_idle;
+    (* KEEP = "TRUE" *) wire ps_stream_pos_hit = as_client.awvalid &&
+        as_common.awaddr == D2_REG_STREAM_POS && ps_write_idle;
+    (* KEEP = "TRUE" *) wire ps_write_ack_hit = as_client.awvalid &&
+        as_common.awaddr == D2_REG_WRITE_INFO &&
+        (&as_common.wstrb[2:0]) &&
+        (as_common.wdata[0] ^ as_common.wdata[3]) &&
+        write_dirty_q && !write_busy && !write_fault_q &&
+        write_snapshot_q == write_generation_q &&
+        as_common.wdata[16] == write_dirty_drive_q &&
+        as_common.wdata[15:8] == write_dirty_qtrack_q;
+
     function automatic logic [7:0] slot_rom_byte(input logic [7:0] addr);
         slot_rom_byte = slot_rom[addr];
     endfunction
@@ -1787,7 +1808,7 @@ module disk2_card (
                         control_q <= globals::apply_wstrb(
                             control_q, as_common.wdata, as_common.wstrb);
                     end
-                    D2_REG_PSRAM_BASE: if (!write_busy && !write_fault_q && !write_dirty_q && !new_write_v) begin
+                    D2_REG_PSRAM_BASE: if (ps_psram_base_hit && !new_write_v) begin
                         automatic logic [31:0] base_tmp = globals::apply_wstrb(
                             psram_base_q, as_common.wdata, as_common.wstrb);
                         psram_base_q <= {base_tmp[31:3], 3'b000};
@@ -1820,7 +1841,7 @@ module disk2_card (
                         io_access_count_q <= globals::apply_wstrb(
                             io_access_count_q, as_common.wdata, as_common.wstrb);
                     end
-                    D2_REG_TRACK_INFO: if (!write_busy && !write_fault_q && !write_dirty_q && !new_write_v) begin
+                    D2_REG_TRACK_INFO: if (ps_track_info_hit && !new_write_v) begin
                         if (as_common.wstrb[0] && as_common.wdata[0] == 1'b0) begin
                             track_loaded_q <= 1'b0;
                             track_woz_q <= 1'b0;
@@ -1923,7 +1944,7 @@ module disk2_card (
                             woz_cached_ready_q <= 1'b0;
                         end
                     end
-                    D2_REG_TRACK_LENGTH: if (!write_busy && !write_fault_q && !write_dirty_q && !new_write_v) begin
+                    D2_REG_TRACK_LENGTH: if (ps_track_length_hit && !new_write_v) begin
                         automatic logic [31:0] length_tmp = globals::apply_wstrb(
                             {18'h00000, track_length_q}, as_common.wdata, as_common.wstrb);
                         automatic logic [13:0] length_next = length_tmp[13:0];
@@ -2007,7 +2028,7 @@ module disk2_card (
                     D2_REG_TRACK_DATA: begin
                         track_write_index_q <= (track_write_index_q + 13'd4) & TRACK_STREAM_LAST;
                     end
-                    D2_REG_STREAM_POS: if (!write_busy && !write_fault_q && !write_dirty_q && !new_write_v) begin
+                    D2_REG_STREAM_POS: if (ps_stream_pos_hit && !new_write_v) begin
                         automatic logic [31:0] pos_tmp = globals::apply_wstrb(
                             {19'h00000, selected_stream_pos}, as_common.wdata, as_common.wstrb);
                         automatic logic [12:0] pos_next = pos_tmp[12:0] & TRACK_STREAM_LAST;
@@ -2047,12 +2068,7 @@ module disk2_card (
                             woz_write_pending_q <= 1'b0;
                             track_loaded_q <= 1'b0;
                             prefetch_valid_q <= '0;
-                        end else if (&as_common.wstrb[2:0] &&
-                            (as_common.wdata[0] ^ as_common.wdata[3]) &&
-                            write_dirty_q && !write_busy && !write_fault_q && !new_write_v &&
-                            write_snapshot_q == write_generation_q &&
-                            as_common.wdata[16] == write_dirty_drive_q &&
-                            as_common.wdata[15:8] == write_dirty_qtrack_q) begin
+                        end else if (ps_write_ack_hit && !new_write_v) begin
                             write_dirty_q <= 1'b0;
                             if (as_common.wdata[3]) begin
                                 // The PS holds a complete snapshot for retry.

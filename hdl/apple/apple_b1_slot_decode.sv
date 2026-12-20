@@ -70,9 +70,10 @@ module apple_b1_slot_decode (
             // instruction fetches never assert slot IOSEL and must leave
             // the peripheral latch intact when C006 restores slot ROM.
             expansion_owner <= cn_selected ? cn_slot_mask[7:1] : '0;
-            // An unselected slot may have latched C8. The global IOSTRB
-            // cannot identify that owner. Wait for CFFF before serving C8.
-            if (!cn_selected)
+            // A fast GS cycle can leave our own Cn address on the pins
+            // without IOSEL before host ID. Drop the owner until reselected.
+            // Only a different slot could have latched a competing C8 ROM.
+            if (!cn_selected && cn_slot != physical_slot)
                 foreign_claim <= 1'b1;
         end
     end

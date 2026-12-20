@@ -53,6 +53,7 @@ module tb_slot7_cpu_pads;
         endcase
     endfunction
 
+    bit inject_fast, after_release, injected;
     task automatic cpu_cycle;
         logic [15:0] addr;
         bit external_window, fast_register_read, saw_reply;
@@ -66,6 +67,16 @@ module tb_slot7_cpu_pads;
         host.rw = read_cycle; host.write_data = cpu_out; host.pin39 = fast_register_read;
         motherboard_data = host_byte(addr);
         motherboard_drives = read_cycle && !external_window && !fast_register_read;
+        if (addr == 'hCFFF) after_release = 1;
+        // A fast stack write after CFFF leaves the last slot address on
+        // the connector without asserting either M2SEL or IOSEL.
+        host.local_selects = 1;
+        if (inject_fast && after_release && !injected && !read_cycle && addr[15:8] == 1) begin
+            host.address = 16'hC713;
+            host.pin39 = 1;
+            host.local_selects = 0;
+            injected = 1;
+        end
         repeat (65) @(negedge host.clk);
         host.phi0 = 1; saw_reply = 0; cpu_in = motherboard_data;
         repeat (65) begin
@@ -106,7 +117,8 @@ module tb_slot7_cpu_pads;
         motherboard_drives = 0; cpu_reset = 0; host.reset_n = 0;
         host.connector = slot; host.phi0 = 0;
         // Exercise the real ROM under a foreign master as well as native cycles.
-        host.foreign_dma = (slot == 3);
+        host.foreign_dma = (slot == 3) && !inject_fast;
+        after_release = 0; injected = 0;
         host.incoming_grant = !host.foreign_dma;
         host.common = '0; host.ctrl.awvalid = 0; host.sp.awvalid = 0;
         host.menu.awvalid = 0; host.dma.awvalid = 0; host.mouse.awvalid = 0;
@@ -133,6 +145,7 @@ module tb_slot7_cpu_pads;
         step = 1; repeat (8) @(negedge host.clk); step = 0;
         cpu_reset = 1;
         while (cycles < 3000 && prompt_writes < 11) cpu_cycle();
+        if (inject_fast && !injected) $fatal(1, "Missing fast stack cycle");
         if (prompt_writes != 11 || !fingerprint_seen || !state_write_seen || !map_read_seen ||
             host.card.boot_menu_machine_id !== 4 || host.card.boot_menu_iigs_policy_fault ||
             !host.card.iigs_live_mask_valid || host.card.iigs_live_mask !== 'h80 ||
@@ -146,6 +159,8 @@ module tb_slot7_cpu_pads;
     endtask
     initial begin
         boot(0,3); boot(1,3); boot(0,7); boot(1,7);
+        inject_fast = 1;
+        boot(1,3); boot(1,7);
         $display("PASS P65C816 booted through physical A3 and B1 pads in slots 3 and 7");
         $finish;
     end

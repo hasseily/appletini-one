@@ -26,7 +26,7 @@ typedef struct {
 #define f_tell(f) ((f)->pos)
 #define f_size(f) ((f)->size)
 
-static unsigned seeks, reads, writes, syncs, barriers, published;
+static unsigned seeks, reads, writes, syncs, barriers;
 static DWORD stamp;
 static FATFS fs = { 3, 64 };
 enum fault { NONE, SEEK_ERROR, CLIPPED_SEEK, READ_ERROR, SHORT_READ,
@@ -80,12 +80,6 @@ static int disk_ioctl(uint8_t drive, unsigned op, void *ptr)
 }
 #endif
 
-static void sp_crclog_add2(uint8_t dev, uint32_t block, const uint8_t *buf, uint8_t wr)
-{
-    assert(dev < 8 && block < 1024 && buf && wr);
-    published++;
-}
-
 static uint8_t *cache_ptr_from_addr(uint32_t);
 #define TEST_RAM32
 #define SD_SP_FIRST 2U
@@ -131,7 +125,8 @@ static uint8_t *cache_ptr_from_addr(uint32_t addr)
 static sp_device_t *setup(unsigned base)
 {
     fault = NONE;
-    seeks = reads = writes = syncs = barriers = published = 0;
+    seeks = reads = writes = syncs = barriers = g_sp_crclog_idx = 0;
+    memset(g_sp_crclog, 0, sizeof(g_sp_crclog));
     g_fill_count = g_fill_blocks = g_write_error_count = 0;
     g_cache_hit_count = g_cache_miss_count = 0;
     g_prefetch_fills = g_prefetch_errors = 0;
@@ -392,7 +387,7 @@ static void test_writes(void)
         assert(syncs + barriers == i + 1);
         check_read(dev, i, 0);
     }
-    assert(!reads && !seeks && published == BLOCKS && writes == BLOCKS);
+    assert(!reads && !seeks && g_sp_crclog_idx == BLOCKS && writes == BLOCKS);
     assert(g_write_sync_count == syncs && g_write_data_sync_count == barriers);
     assert(syncs == (FF_MAX_SS == 512 ? 16U : BLOCKS));
     printf("FF_MAX_SS=%d: 1024 blocks, read calls native=129 vTW=128, "
@@ -443,10 +438,10 @@ static void test_failures(void)
         }
         check_read(dev, 8, 0);
         check_read(&g_devices[1], 8, 0);
-        unsigned prior = published;
+        unsigned prior = g_sp_crclog_idx;
         fault = faults[i];
         assert(sp_write_block_to_image(dev, 8, payload) != 0);
-        assert(published == prior && g_write_error_count == 1 && !dev->writes_since_sync);
+        assert(g_sp_crclog_idx == prior && g_write_error_count == 1 && !dev->writes_since_sync);
         fault = NONE;
         check_read(&g_devices[1], 8, 0);
         assert(reads == 2);
@@ -457,8 +452,33 @@ static void test_failures(void)
     }
 }
 
+static void test_verify_swap(void)
+{
+    sp_device_t *dev = setup(64);
+    sp_crclog_add(0, 0, disk[0] + 64);
+    sp_crclog_add(0, 100, disk[0] + 64 + 100 * SP_BLOCK_SIZE);
+    sp_crclog_add(1, 0, disk[1] + 64);
+    close_device(dev);
+    uint8_t replacement[64 + 2 * SP_BLOCK_SIZE] = {0};
+    dev->image_file = (FIL){ { &fs }, sizeof(replacement), 0, replacement };
+    dev->image_open = 1;
+    dev->image_blocks = 1; /* Trailing 2MG data is outside the image. */
+    disk[1][64] ^= 1;
+    assert(smartport_service_verify_crclog(0) == 1 && reads == 1);
+    assert(!dev->image_file.pos && dev->image_file.size == sizeof(replacement));
+    assert(!writes && !memcmp(replacement, (uint8_t[sizeof(replacement)]){0}, sizeof(replacement)));
+
+    close_device(&g_devices[1]);
+    sp_crclog_add(0, 1, replacement + 64);
+    assert(smartport_service_verify_crclog(0) == -1 && reads == 1);
+    dev->image_blocks = 2;
+    dev->image_file.size--;
+    assert(smartport_service_verify_crclog(0) == -1 && !dev->image_file.pos && reads == 1);
+}
+
 int main(void)
 {
+    test_verify_swap();
     test_ram32();
     test_2mg_layout();
     test_reads();

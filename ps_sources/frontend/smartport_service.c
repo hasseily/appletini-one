@@ -1489,7 +1489,8 @@ static int sp_seek_image_blocks(sp_device_t *dev, uint32_t block_num, uint32_t c
     FIL *file = &dev->image_file;
     const FSIZE_t base = dev->image_data_offset;
     const FSIZE_t size = f_size(file);
-    if (base > size || (size - base) / SP_BLOCK_SIZE < (FSIZE_t)block_num + count) {
+    if (block_num >= dev->image_blocks || count > dev->image_blocks - block_num ||
+        base > size || (size - base) / SP_BLOCK_SIZE < (FSIZE_t)block_num + count) {
         return -1;
     }
     const FSIZE_t offset = base + (FSIZE_t)block_num * SP_BLOCK_SIZE;
@@ -2085,6 +2086,11 @@ static void close_device(sp_device_t *dev)
 {
     if (dev == NULL || dev->image_open == 0U) {
         return;
+    }
+    /* Unit numbers survive image swaps and SD handover. Block CRCs do not. */
+    const uint8_t index = device_index_from_ptr(dev);
+    for (uint32_t i = 0; i < SP_CRCLOG_SIZE; ++i) {
+        if (g_sp_crclog[i].dev == index) g_sp_crclog[i].valid = 0U;
     }
     if (dev->is_ram != 0U) {
         memset(dev, 0, sizeof(*dev));
@@ -2978,6 +2984,7 @@ int smartport_service_verify_crclog(uint32_t uart_base)
     static uint8_t vbuf[SP_BLOCK_SIZE] __attribute__((aligned(64)));
     uint32_t checked = 0U;
     uint32_t bad = 0U;
+    uint32_t errors = 0U;
     uint32_t i;
     char line[112];
 
@@ -3024,11 +3031,10 @@ int smartport_service_verify_crclog(uint32_t uart_base)
         if (dev->image_open == 0U || dev->is_ram != 0U) {
             continue;
         }
-        if (f_lseek(&dev->image_file,
-                    (FSIZE_t)dev->image_data_offset +
-                    (FSIZE_t)e->block * SP_BLOCK_SIZE) != FR_OK ||
+        if (sp_seek_image_blocks(dev, e->block, 1U) != 0 ||
             f_read(&dev->image_file, vbuf, SP_BLOCK_SIZE, &br) != FR_OK ||
             br != SP_BLOCK_SIZE) {
+            errors++;
             (void)snprintf(line, sizeof(line),
                 "spverify: dev%u blk %lu READ ERROR\r\n",
                 e->dev, (unsigned long)e->block);
@@ -3050,9 +3056,9 @@ int smartport_service_verify_crclog(uint32_t uart_base)
         }
     }
     (void)snprintf(line, sizeof(line),
-        "spverify: %lu blocks checked, %lu mismatches (log writes %lu)\r\n",
-        (unsigned long)checked, (unsigned long)bad,
+        "spverify: %lu blocks checked, %lu mismatches, %lu read errors (log writes %lu)\r\n",
+        (unsigned long)checked, (unsigned long)bad, (unsigned long)errors,
         (unsigned long)g_sp_crclog_idx);
     uart_puts(uart_base, line);
-    return (int)bad;
+    return errors ? -1 : (int)bad;
 }

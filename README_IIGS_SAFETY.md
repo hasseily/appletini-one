@@ -111,13 +111,19 @@ The FPGA accepts a reset request only on an identified IIgs with the
 GS bus engines idle and the probe disarmed. CPU0 verifies that RESET
 goes low, holds it for 10 ms, releases it and checks for high. It sends
 the release even if the low check fails. This uses the reset transistor
-without taking DMA or changing the warm vector.
+without taking DMA or changing the warm vector. If CPU0 stops during
+the pulse, the FPGA releases RESET after about 31 ms.
 
 For **Computer reboot**, hold Open Apple on the IIgs keyboard through
 reset. The ROM checks the key. Appletini watches the first native slow
 read of `$C061` in the reset window without driving data. A pressed key
 restores the slot 7 boot menu. Plain reset keeps a completed storage
 handoff. Reset cancels a redirect that has yet to fetch its target.
+The IIgs window lasts up to 500 ms. The IIe keeps its 5,000,000 ticks
+(about 38 ms). After a warm or cold reset from storage, check
+`dma gs boot status` for `C061.7=0` or `C061.7=1`. If it says `unseen`,
+the boot card did not sample a qualifying read in the window. A known
+pressed and released pair tests whether the slot can see the button.
 
 ## B1 IIgs 5.25-inch disk timing
 
@@ -1205,6 +1211,18 @@ cycles and ROM hits inside the CPU island. It includes controller cache
 hits. Stop, grant loss and Apple RESET preserve the rows until another
 guest start or FPGA reset. A request that failed before ACK has no row.
 
+Start at zero. To inspect later completions, enter `dma gs boot skip 512`
+before starting the guest again. This skips 512 completed requests.
+The setting persists across guest starts. Set it back with
+`dma gs boot skip 0` or reset the FPGA. The trace header shows the
+offset used for that boot. Page offsets still start at zero.
+
+Error 3 leaves the failed request in a separate register, even after the
+trace fills. Save the `dma gs boot status` output with the trace. The
+Python reader prints the failing address, direction, path and reason
+when it reads the first page. A late failure can follow a much earlier
+wrong read. Other stop codes do not set this register.
+
 After the guest stops or the buffer fills, run `dma gs boot trace 0`
 over CPU0 UART. Use decimal offsets 32, 64 and so on for later pages.
 Each line gives the decimal index and a 64-bit hex word, high half first.
@@ -1221,7 +1239,9 @@ python scripts/gs_boot_trace.py --port COM3 --save board.trace --reference build
 Generate the local reference with
 `python scripts/test_gs_dma_probe.py --boot-only --phi975 --rom01 <chip-dump> --rom-opcodes 15000 --trace`.
 This uses a private 128 KiB ROM 01 dump in FF then FE order and motherboard
-RAM. Use `--input board.trace` instead of `--port COM3` to review saved
+RAM. For a later window add `--trace-skip 512` with the same count as
+the board. Keep the skip count with saved files. Raw files contain only
+the words. Use `--input board.trace` instead of `--port COM3` to review saved
 data. Keep dumps and traces local.
 
 | Bits | Meaning |
@@ -1234,8 +1254,10 @@ data. Keep dumps and traces local.
 | 55–48 | Last byte sampled on a write at address `$C037`. The connector does not report the full bank latched by the IIgs. |
 | 57–56 | Sampled /NMI and /IRQ at completion. |
 
-The comparison uses bits 44–0. Inspect the pin samples separately. The
-ROM 01 motherboard model reaches `$FF/A134` at row 231. It pushes `$A1`
+The comparison uses bits 43–40 and 31–0. Check the bank, physical
+transfer flag and pins separately since a yield can change them. A D3
+difference on a `$C022` or `$C033` read warrants a native latch check.
+The ROM 01 motherboard model reaches `$FF/A134` at row 231. It pushes `$A1`
 and `$36` at rows 234–235 and pulls `$36` and `$A1` at rows 246–247.
 
 ### Probe registers
@@ -1249,8 +1271,10 @@ and `$36` at rows 234–235 and pulls `$36` and `$A1` at rows 246–247.
 | `0xCA` | `0x40000328` | Write | Bits 4:0 select a sample. |
 | `0xCA` | `0x40000328` | Read | Bits 7:0 byte. Bit 8 `/M2SEL`. Bit 9 M2B0. Bits 20:16 the selected index. |
 | `0xCC` | `0x40000330` | Write | Boot Settings sends `0x47531902` to assert IIgs RESET and `0x47531903` to release it. |
-| `0xCF` | `0x4000033C` | Read/write | Read signature `0x4754` in bits 31–16 and count in bits 9–0. Write an index from 0 to count minus one. |
+| `0xCF` | `0x4000033C` | Read/write | Read signature `0x4754` in bits 31–16, Open Apple seen and pressed in bits 11 and 10, and count in bits 9–0. Write an index from 0 to count minus one. |
 | `0xD1`, `0xD2` | `0x40000344`, `0x40000348` | Read | Low and high words of the selected boot trace row. |
+| `0xD3` | `0x4000034C` | Read/write | Bits 23–0. Read the skip count for this capture. Write the count for future starts. |
+| `0xD4` | `0x40000350` | Read | Error 3. Bits 31–24 mark failure, early disk path, read, invalid at completion, missing tick, invalid at sample, address mismatch and R/W mismatch. Bits 23–0 give the guest address. The next guest start clears the register. |
 
 The 77 ps capture image adds three fields to the status word for CPU error
 7. Bits 28:27 give the reason (1 watchdog, 2 disallowed request, 3 failed

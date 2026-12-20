@@ -5,6 +5,15 @@ import re
 import sys
 
 
+def describe_fault(word):
+    flags = word >> 24
+    path = "disk" if flags & 64 else "normal"
+    direction = "R" if flags & 32 else "W"
+    reasons = ("wrong R/W", "wrong address", "invalid at sample", "missing tick", "invalid at completion")
+    cause = ", ".join(reason for i, reason in enumerate(reasons) if flags & (1 << i))
+    return f"Error 3 at {word & 0xffffff:06X} {direction} ({path}) {cause}"
+
+
 def capture(uart):
     from smartport_timing_board import serial_command
 
@@ -17,6 +26,12 @@ def capture(uart):
         if not header:
             raise RuntimeError(f"No trace header at row {first}. Check the port and firmware.")
         count = int(header[1])
+        info = re.search(r"skip=(\d+) fault=([0-9A-Fa-f]{8})", page)
+        if first == 0 and info:
+            print(f"Trace starts at completion {info[1]}", file=sys.stderr)
+            fault = int(info[2], 16)
+            if fault & 0x80000000:
+                print(describe_fault(fault), file=sys.stderr)
         if not 0 < count <= 512 or (total is not None and count != total):
             raise RuntimeError(f"Empty or changing trace ({count} rows). Read after boot stops or fills it.")
         total = count
@@ -65,14 +80,20 @@ def main():
         print(f"{i:03d} {describe(row)}")
     if args.reference:
         reference = read_trace(args.reference)
-        # Compare address, byte, bank, qualifiers and transfer type. M2 pins,
-        # IRQ/NMI and the raw $C037 sample can differ on a real motherboard.
+        # A yield can change the parked bank and whether the controller
+        # went to the bus. Compare the guest request and result first.
+        guest_mask = (15 << 40) | 0xffffffff
         for i, (board, model) in enumerate(zip(rows, reference)):
-            if (board ^ model) & ((1 << 45) - 1):
-                print(f"First bus difference at {i}\n  input {describe(board)}\n  model {describe(model)}",
+            diff = (board ^ model) & guest_mask
+            if diff:
+                print(f"First guest difference at {i}\n  input {describe(board)}\n  model {describe(model)}",
                       file=sys.stderr)
+                address = (board >> 8) & 0xffffff
+                if (diff == 8 and board & (1 << 40) and address >> 16 in (0, 1, 0xe0, 0xe1)
+                        and address & 0xffff in (0xc022, 0xc033)):
+                    print("D3 only on a VGC read. Check the native latch masks.", file=sys.stderr)
                 return 1
-        print(f"{min(len(rows), len(reference))} bus records match "
+        print(f"{min(len(rows), len(reference))} guest records match "
               f"(input {len(rows)}, model {len(reference)})", file=sys.stderr)
         return int(len(rows) != len(reference))
     return 0

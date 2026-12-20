@@ -432,6 +432,17 @@ module tb_boot_menu_iigs_policy;
         check(machine_id_fault && machine_id == 4'd0 && !dut.report_session_q,
               "unsupported IIc report faults only an active report session");
 
+        // RESET between WINDOW_END and the first target fetch loses the
+        // resolved slot. The next C700 entry must be able to start again.
+        fabric_reset();
+        open_boot_window();
+        apple_command(8'h24); apple_command(8'h27); apple_command(8'h80);
+        apple_command(8'h02);
+        check(dut.handoff_pending_q, "redirect awaits slot entry");
+        open_boot_window();
+        check(!dut.handoff_pending_q && dut.window_active_q,
+              "reset cancels a pending redirect");
+
         // A handoff closes an incomplete session and warm reset keeps the
         // storage mapping rather than reviving the boot command decoder.
         fabric_reset();

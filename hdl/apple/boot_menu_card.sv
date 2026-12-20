@@ -569,11 +569,10 @@ module boot_menu_card (
                 handoff_pending_q <= 1'b0;
             end
             if (!ab_read.res) begin
-                // Warm Apple RESET (Ctrl-Reset) held. A real Disk II / SmartPort
-                // is NOT unplugged by RESET, so DO NOT revert the handoff here:
-                // leave slot7_mode_q / handoff_pending_q intact so the storage
-                // cards stay mapped and DOS/ProDOS warm-start and keep reading.
-                // Only the transient boot-menu / key runtime state is cleared.
+                // Keep completed storage mappings in slot7_mode_q. A pending
+                // redirect loses its slot below and cannot complete after RESET.
+                handoff_pending_q <= 1'b0;
+                oa_window_q <= 1'b0;
                 boot_slot_q <= 3'h0;
                 boot_slot_valid_q <= 1'b0;
                 boot_eligible_q <= 1'b0;

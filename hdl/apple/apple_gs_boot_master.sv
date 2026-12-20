@@ -38,6 +38,9 @@ module apple_gs_boot_master (
     output logic run, ack, busy, finished,
     output logic [7:0] rdata,
     input logic [8:0] trace_index = 9'd0,
+    input logic [23:0] trace_skip = 24'd0,
+    output logic [23:0] trace_base,
+    output logic [31:0] trace_fault,
     output logic [9:0] trace_count,
     output logic [63:0] trace_data,
     output logic [31:0] status, last_fetch, transfers
@@ -256,13 +259,16 @@ module apple_gs_boot_master (
         end
     end
     assign status = {8'h19, bank, driver_bank, error, state, run};
-    // Keep the first 512 bus completions, even after STOP or Apple RESET.
+    // Keep a window of 512 completions, even after STOP or Apple RESET.
     // The request FIFO still presents the retiring entry on the ACK edge.
     // Stage the tap before the RAM so it never gates a request or response.
     (* ram_style = "block" *) logic [63:0] boot_trace [0:511];
     logic [63:0] trace_row_q;
     logic trace_write_q, trace_transfer_q;
     logic [2:0] trace_pins_q;
+    logic [23:0] trace_remaining_q;
+    logic [3:0] read_fault_q;
+    wire trace_store = trace_write_q && !trace_count[9] && trace_remaining_q == 0;
     logic [7:0] trace_c037_q;
     wire trace_start = state == IDLE && start && allowed && bus_in.res;
 
@@ -272,7 +278,7 @@ module apple_gs_boot_master (
             trace_c037_q <= 0;
         else if (data_tick && !bus_in.rw && bus_in.addr == 16'hC037)
             trace_c037_q <= bus_in.data;
-        if (data_tick)
+        if (data_tick || (disk_pending && disk_tick))
             trace_pins_q <= {bus_in.rw, bus_in.m2b0, bus_in.m2sel};
 
         // The transfer counter changes with ACK only for a physical transfer.
@@ -281,14 +287,18 @@ module apple_gs_boot_master (
                         trace_pins_q, transfers[0] ^ trace_transfer_q,
                         vector_n, vpa, vda, rw, bank, address, rw ? rdata : wdata};
         trace_write_q <= rstn && ack && valid && bus_cycle;
-        if (!rstn || trace_start)
+        if (!rstn || trace_start) begin
+            trace_base <= rstn ? trace_skip : 0;
+            trace_remaining_q <= rstn ? trace_skip : 0;
             trace_count <= 0;
-        else if (trace_write_q && !trace_count[9])
+        end else if (trace_store)
             trace_count <= trace_count + 1'b1;
+        else if (trace_write_q && trace_remaining_q != 0)
+            trace_remaining_q <= trace_remaining_q - 1'b1;
     end
 
     always_ff @(posedge clk) begin
-        if (trace_write_q && !trace_count[9])
+        if (trace_store)
             boot_trace[trace_count[8:0]] <= trace_row_q;
         trace_data <= boot_trace[trace_index];
     end
@@ -343,6 +353,7 @@ module apple_gs_boot_master (
             cpu_write <= 0;
             stopping <= 0;
             error <= 0;
+            trace_fault <= 0;
             bank <= 0;
             driver_bank <= 0;
             last_fetch <= 0;
@@ -370,6 +381,10 @@ module apple_gs_boot_master (
                     if (!disk_tick || !valid || bus_in.addr != bus_addr ||
                         bus_in.rw != !cpu_write) begin
                         error <= 3;
+                        // Keep the failed issue separately even when the trace is full.
+                        trace_fault <= {1'b1, 1'b1, issue_rw, !valid, !disk_tick, 1'b0,
+                                        disk_tick && bus_in.addr != bus_addr,
+                                        disk_tick && bus_in.rw != !cpu_write, issue_addr};
                         state <= STOP_BUS;
                     end else if (can_retire) begin
                         raw_data <= slot_reply && !bus_in.m2sel ? slot_data : disk_data;
@@ -392,6 +407,7 @@ module apple_gs_boot_master (
                     sound_seen <= 0;
                     driver_bank <= 0;
                     error <= 0;
+                    trace_fault <= 0;
                     last_fetch <= 0;
                     transfers <= 0;
                     stopping <= 0;
@@ -531,6 +547,7 @@ module apple_gs_boot_master (
                     end else begin
                         bus_addr <= issue_addr[15:0];
                         sampled_ok <= 0;
+                        read_fault_q <= 4'b1000; // Missing data tick.
                         if (issue_rw) state <= ACCESS_READ;
                         else begin
                             cpu_wdata <= issue_data;
@@ -568,6 +585,7 @@ module apple_gs_boot_master (
                         sampled_bus_data <= bus_in.data;
                         sampled_slot_reply <= slot_reply && !bus_in.m2sel;
                         sampled_ok <= live_ok && valid;
+                        read_fault_q <= {1'b0, !valid, bus_in.addr != bus_addr, !bus_in.rw};
                     end
                     if (state == ACCESS_READ && fall) begin
                         bus_addr <= PARK;
@@ -583,7 +601,10 @@ module apple_gs_boot_master (
                             if (vda && vpa) last_fetch <= {8'd0, address};
                             state <= DISPATCH;
                         end else begin
-                            if (!sampled_ok || !valid) error <= 3;
+                            if (!sampled_ok || !valid) begin
+                                error <= 3;
+                                trace_fault <= {1'b1, 1'b0, issue_rw, !valid, read_fault_q, issue_addr};
+                            end
                             state <= STOP_BUS;
                         end
                     end

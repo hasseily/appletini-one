@@ -16,6 +16,7 @@ module tb_apple_gs_boot_master;
     wire [7:0] wdata, rdata, write_data, host_wdata;
     wire [31:0] status, last_fetch, transfers;
     logic [8:0] trace_index = 0;
+    logic [23:0] trace_skip = 0;
     wire [9:0] trace_count;
     wire [63:0] trace_data;
     wire host_rw, host_vda, host_vpa;
@@ -214,7 +215,7 @@ module tb_apple_gs_boot_master;
         .bus_out(bus_out), .write_cycle(write_cycle), .write_data(write_data),
         .valid(valid), .active(active), .rw(rw), .vpa(vpa), .vda(vda), .vector_n(vector_n),
         .address(address), .wdata(wdata), .run(run), .ack(ack), .busy(busy),
-        .trace_index, .trace_data, .trace_count,
+        .trace_index, .trace_data, .trace_count, .trace_skip,
         .finished(finished), .rdata(rdata), .status(status), .last_fetch(last_fetch), .transfers(transfers)
     );
     always @(posedge clk) begin
@@ -369,14 +370,16 @@ module tb_apple_gs_boot_master;
     logic [43:0] expected_row [0:511];
     int trace_seen = 0;
     always @(posedge clk) if (trace_fd && real_rom && valid && ack && active && (vpa || vda)) begin
-        if (trace_seen < 512)
-            expected_row[trace_seen] = {vector_n,vpa,vda,rw,dma_bank,address,rw ? rdata : wdata};
+        if (trace_seen >= trace_skip && trace_seen - trace_skip < 512)
+            expected_row[trace_seen - trace_skip] = {vector_n,vpa,vda,rw,dma_bank,address,rw ? rdata : wdata};
         trace_seen++;
     end
 
     task automatic check_boot_trace;
         int fd, count;
-        count = trace_seen > 512 ? 512 : trace_seen;
+        if (trace_seen <= trace_skip) $fatal(1, "trace window beyond ROM run");
+        count = trace_seen - trace_skip;
+        if (count > 512) count = 512;
         if (!count || trace_count !== count) $fatal(1,"trace count %d expected %d",trace_count,count);
         fd = $fopen("boot.trace","w");
         for (int i=0; i<count; i++) begin
@@ -480,6 +483,7 @@ module tb_apple_gs_boot_master;
         if ($test$plusargs("PHI975")) period=130;
         if ($test$plusargs("GUEST_TRACE")) trace_fd=$fopen("guest.trace","w");
         void'($value$plusargs("OPCODES%d",rom_goal));
+        void'($value$plusargs("SKIP%d",trace_skip));
         foreach (main_ram[i]) begin
             main_ram[i]=0; aux_ram[i]=0; slow_ram[i]=0; expansion[i]=0;
             rom_ff[i]=8'hDB; rom_fe[i]=8'hDB;

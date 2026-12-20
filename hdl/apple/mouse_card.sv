@@ -62,13 +62,12 @@ module mouse_card (
         input logic [15:0] min_value,
         input logic [15:0] max_value
     );
-        logic [15:0] effective_max;
+        // Both the live and staged windows already passed clamp_norm.
         begin
-            effective_max = (max_value < min_value) ? min_value : max_value;
             if (value < min_value)
                 clamp16 = min_value;
-            else if (value > effective_max)
-                clamp16 = effective_max;
+            else if (value > max_value)
+                clamp16 = max_value;
             else
                 clamp16 = value;
         end
@@ -202,11 +201,14 @@ module mouse_card (
     wire ps_commit = as_client.awvalid && as_common.awaddr == AXI_REG_COMMIT && as_common.wstrb[0];
     wire relative = as_common.wstrb[1] && as_common.wdata[8];
     wire apply_delta = delta_pending_q && !position_busy && !position_changed_q;
-    wire ps_report = ((ps_commit && !relative) || apply_delta) && ps_connected_shadow_q && mouse_enabled;
-    wire [15:0] target_x = clamp16(apply_delta ? delta_x_q : ps_x_shadow_q[15:0], clamp_x_min_q, clamp_x_max_q);
-    wire [15:0] target_y = clamp16(apply_delta ? delta_y_q : ps_y_shadow_q[15:0], clamp_y_min_q, clamp_y_max_q);
-    wire move_x = !apply_delta || ps_x_shadow_q != 0;
-    wire move_y = !apply_delta || ps_y_shadow_q != 0;
+    // Choose the pending report before the comparisons. A simultaneous
+    // Apple write delays retirement without feeding the clamp carry chains.
+    wire ps_report = (delta_pending_q ? apply_delta : (ps_commit && !relative)) &&
+                     ps_connected_shadow_q && mouse_enabled;
+    wire [15:0] target_x = clamp16(delta_pending_q ? delta_x_q : ps_x_shadow_q[15:0], clamp_x_min_q, clamp_x_max_q);
+    wire [15:0] target_y = clamp16(delta_pending_q ? delta_y_q : ps_y_shadow_q[15:0], clamp_y_min_q, clamp_y_max_q);
+    wire move_x = !delta_pending_q || ps_x_shadow_q != 0;
+    wire move_y = !delta_pending_q || ps_y_shadow_q != 0;
     wire moved = ps_report && ((move_x && target_x != mouse_x_q) || (move_y && target_y != mouse_y_q));
     wire [3:0] causes = {moved, vblank_start_pulse && mode_q[MODE_VBL_IRQ_BIT],
                          ps_report && ps_buttons_shadow_q != buttons_q && mode_q[MODE_BUTTON_IRQ_BIT],

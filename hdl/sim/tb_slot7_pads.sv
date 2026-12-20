@@ -281,6 +281,29 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             card.gs_boot_status[7:5] || bursts != 8 || bytes != 512)
             $fatal(1,"guest block status=%h pc=%h bytes=%d bursts=%d DMA status=%h",
                 card.gs_boot_status,card.gs_boot_fetch,bytes,bursts,card.smartport_card_i.dma_status_q);
+        // Read the reset vector through the same registers as the UART dump.
+        common.araddr = 'hCF;
+        repeat (2) @(negedge clk);
+        if (ctrl.rdata[31:16] !== 16'h4754 || ctrl.rdata[9:0] < 8)
+            $fatal(1,"missing boot trace %h",ctrl.rdata);
+        begin
+            bit found;
+            found = 0;
+            for (int i=0; i<8; i++) begin
+                control_write('hCF, i);
+                common.araddr = 'hD1;
+                repeat (2) @(negedge clk);
+                if (ctrl.rdata === 32'h00FF_FDF8) begin
+                    common.araddr = 'hD2;
+                    repeat (2) @(negedge clk);
+                    if (ctrl.rdata[7:0] !== 'hFF || ctrl.rdata[11] !== 0 ||
+                        ctrl.rdata[8] !== 1 || ctrl.rdata[12] !== 1)
+                        $fatal(1,"wrong trace bank or flags %h",ctrl.rdata);
+                    found = 1;
+                end
+            end
+            if (!found) $fatal(1,"trace missed reset vector");
+        end
         $display("GS vTW SmartPort to_ram=%b bytes=%0d bursts=%0d cycles=%0d",to_ram,bytes,bursts,cycles);
     endtask
     // Same RAM loop as the branch case in gs_floppy_fixture.a65, here

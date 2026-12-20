@@ -79,7 +79,7 @@ module boot_menu_card (
     localparam int unsigned KEY_FIFO_DEPTH = 8;
     localparam logic [3:0] KEY_FIFO_DEPTH_COUNT = 4'd8;
 
-    // The //e reset handler reads $C061 (bit 7 = Open-Apple) right after a reset
+    // The //e and IIgs read $C061 (bit 7 = Open-Apple) right after a reset
     // to choose cold vs warm boot. We snoop that read inside a short window after
     // an Apple RESET to tell Open-Apple+Ctrl-Reset (cold boot -> return to the
     // boot menu) from a plain Ctrl-Reset (warm -> keep the current handoff so
@@ -642,8 +642,8 @@ module boot_menu_card (
                     iigs_slot_mask_escape_q <= 1'b0;
                     video_bytes_left_q <= 3'd0;
                 end
-                // Open-Apple (cold-boot) detection window. The //e reset handler
-                // reads $C061 (bit 7 = Open-Apple) just after reset; snoop it.
+                // Open-Apple (cold-boot) detection window. The //e and IIgs ROMs
+                // read $C061 (bit 7 = Open-Apple) just after reset; snoop it.
                 // Open-Apple held => cold boot => return to the boot menu. The
                 // window closes on the first $C061 read (or a timeout), so a
                 // later game read of $C061 can never trigger a spurious menu.

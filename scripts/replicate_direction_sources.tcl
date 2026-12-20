@@ -196,6 +196,40 @@ namespace eval appletini_dir_twins {
         return $made
     }
 
+    # A LUT copy keeps the input nets of its original. If the driver of
+    # such a net already had a copy when the LUT got its own, the LUT copy
+    # still loads the original driver, and that one stays with its other
+    # loads, far from the pads. Move each such input to the copy of its
+    # driver. That copy has the same function and the same inputs, so no
+    # value changes.
+    proc join_copies {gates} {
+        set moved 0
+        foreach gate $gates {
+            foreach pin [get_pins -of_objects $gate -filter {DIRECTION == IN}] {
+                set net [get_nets -quiet -of_objects $pin]
+                if {[llength $net] != 1} {continue}
+                set driver [get_pins -quiet -leaf -of_objects $net \
+                    -filter {DIRECTION == OUT}]
+                if {[llength $driver] != 1} {continue}
+                set source [get_cells -of_objects $driver]
+                set copy [get_cells -quiet "[get_property NAME $source]_dirlut"]
+                if {[llength $copy] != 1} {continue}
+                set copy_net [get_nets -of_objects \
+                    [get_pins [get_property NAME $copy]/O]]
+                disconnect_net -net $net -objects $pin
+                connect_net -hier -net $copy_net -objects $pin
+                puts "Direction LUT copy input moved: $pin now from $copy"
+                incr moved
+            }
+        }
+        foreach gate $gates {
+            if {![only_apple_pads [get_pins [get_property NAME $gate]/O]]} {
+                error "Direction LUT copy reaches internal logic: $gate"
+            }
+        }
+        puts "Direction LUT copy inputs moved to copies: $moved"
+    }
+
     proc run {} {
         variable ports
         variable suffix
@@ -217,6 +251,7 @@ namespace eval appletini_dir_twins {
             lappend gates {*}$copies
         }
         puts "Direction LUT copies made: [llength $gates]"
+        join_copies $gates
         set made [split_sources $pads Q $suffix]
         if {[llength $made] == 0} {
             error "No direction-source twin was made."

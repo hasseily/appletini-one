@@ -8265,7 +8265,13 @@ static void config_menu_activate_item(config_menu_t *menu)
             menu->computer_confirm = menu->item_focus == CONFIG_MENU_BOOT_RESET_COMPUTER_ITEM ?
                 CONFIG_COMPUTER_RESET : CONFIG_COMPUTER_REBOOT;
             menu->computer_accept = 0U;
-            config_menu_set_status(menu, 1U, "UNSAVED WORK MAY BE LOST. RIGHT THEN RETURN TO CONFIRM");
+            if (menu->computer_confirm == CONFIG_COMPUTER_REBOOT &&
+                menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
+                boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS)
+                config_menu_set_status(menu, 1U,
+                    "PRESS RIGHT, HOLD OPEN APPLE ON THE IIGS AND PRESS RETURN. UNSAVED WORK MAY BE LOST");
+            else
+                config_menu_set_status(menu, 1U, "UNSAVED WORK MAY BE LOST. RIGHT THEN RETURN TO CONFIRM");
             break;
         } else if (menu->item_focus == CONFIG_MENU_BOOT_GOLDEN_UPDATER_ITEM) {
             config_menu_reboot_golden_updater(menu);

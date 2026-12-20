@@ -168,9 +168,15 @@ Choose an action in the row below **Boot menu**. Press Right to select
 - **Computer reboot** starts a fresh boot like Ctrl-Open Apple-Reset.
   Appletini uses the boot device and prompt settings you selected.
 
-Both commands support an identified II+ or //e with TransWarp on or off.
-They also use the private reset controls in standalone ONE//e. The commands
-do not target a physical IIgs. Neither command needs a USB keypad.
+On a physical **IIgs**, select **Yes** for **Computer reboot**, then
+**hold Open Apple on the IIgs keyboard** as you press Return. Keep it
+down through reset. Without the key the IIgs handles a plain reset.
+Both choices stop a running IIgs TransWarp guest and reset the motherboard.
+Use Reboot to start again after running with Appletini RAM.
+
+Both commands also work on an identified II+ or //e with TransWarp on
+or off. Standalone ONE//e uses its private reset controls. Neither
+command needs a USB keypad.
 
 Host tests cover key mapping, lock changes, LED packets, saved profiles
 and reset commands. They replay the captured boot keyboard and composite

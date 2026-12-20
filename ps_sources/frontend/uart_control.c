@@ -741,6 +741,29 @@ static void uart_control_dump_bytes(uint32_t uart_base,
     }
 }
 
+/* Reading a page changes only the trace read pointer. No probe arm or
+ * bus ownership is needed, including after the boot controller stops. */
+static void gs_boot_trace(uint32_t uart_base, uint32_t first)
+{
+    const uint32_t status = REG_READ(CARD_CTRL_GS_TRACE_INDEX_REG);
+    const uint32_t count = status & 0x3FFU;
+    char line[48];
+    if ((status >> 16) != 0x4754U || count > 512U) {
+        uart_puts(uart_base, "GS boot trace unavailable\r\n");
+        return;
+    }
+    snprintf(line, sizeof(line), "GS trace count=%lu\r\n", (unsigned long)count);
+    uart_puts(uart_base, line);
+    for (uint32_t i = first; i < count && i < first + 32U; ++i) {
+        REG_WRITE(CARD_CTRL_GS_TRACE_INDEX_REG, i);
+        const uint32_t lo = REG_READ(CARD_CTRL_GS_TRACE_LO_REG);
+        const uint32_t hi = REG_READ(CARD_CTRL_GS_TRACE_HI_REG);
+        snprintf(line, sizeof(line), "GT %03lu %08lX%08lX\r\n",
+                 (unsigned long)i, (unsigned long)hi, (unsigned long)lo);
+        uart_puts(uart_base, line);
+    }
+}
+
 /* IIgs DMA probe, B1 only. The probe is armed for one transfer and
  * disarmed again, so the FPGA permission is closed between commands.
  * Returns the byte count, or a negative probe error code. */
@@ -1745,7 +1768,7 @@ void uart_control_print_help(const uart_control_t *control, const uart_control_o
         "DMA diagnostics:\r\n"
         "  dma dump <mcaddr24> [count<=56]\r\n"
         "  dma gs status | read <addr16> [count<=32] | scratch | block | bank | handoff | cpu | bankcpu\r\n"
-        "  dma gs boot start | status | stop\r\n"
+        "  dma gs boot start | status | stop | trace [first]\r\n"
         "  rtc get | rtc set YYYY-MM-DD HH:MM:SS\r\n");
 }
 
@@ -3483,6 +3506,13 @@ static uart_control_event_t process_command(
                     uart_puts(control->control_uart_base, "dev19 GS boot hardware required\r\n");
                     return event;
                 }
+                if ((argc == 4 || argc == 5) && str_ieq(argv[3], "trace")) {
+                    if (argc == 5 && (parse_u32(argv[4], &addr) != 0 || addr >= 512U))
+                        uart_puts(control->control_uart_base, "usage: dma gs boot trace [0..511]\r\n");
+                    else
+                        gs_boot_trace(control->control_uart_base, addr);
+                    return event;
+                }
                 if (argc == 4 && str_ieq(argv[3], "start")) {
                     if (boot_menu_service_gs_probe_allowed() == 0U || (boot & 0x1EU) ||
                         (REG_READ(CARD_CTRL_GS_PROBE_CMD_REG) & CARD_CTRL_GS_PROBE_BUSY_BIT) ||
@@ -3502,7 +3532,7 @@ static uart_control_event_t process_command(
                 } else if (argc == 4 && str_ieq(argv[3], "stop")) {
                     REG_WRITE(CARD_CTRL_GS_BOOT_REG, CARD_CTRL_GS_BOOT_STOP);
                 } else if (argc != 4 || !str_ieq(argv[3], "status")) {
-                    uart_puts(control->control_uart_base, "usage: dma gs boot start | status | stop\r\n");
+                    uart_puts(control->control_uart_base, "usage: dma gs boot start | status | stop | trace [first]\r\n");
                     return event;
                 }
                 boot = REG_READ(CARD_CTRL_GS_BOOT_REG);

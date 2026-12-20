@@ -1197,6 +1197,47 @@ Each stopped the guest without a second physical write. The model
 checks register access order and pointer behavior. The System 6.0.4
 Finder boot on a ROM 01 B1 remains the hardware acceptance test.
 
+### IIgs boot trace from dev48
+
+Each accepted GS vTW start clears the count. The recorder keeps up to
+512 completed bus requests at the boot controller. It ignores internal
+cycles and ROM hits inside the CPU island. It includes controller cache
+hits. Stop, grant loss and Apple RESET preserve the rows until another
+guest start or FPGA reset. A request that failed before ACK has no row.
+
+After the guest stops or the buffer fills, run `dma gs boot trace 0`
+over CPU0 UART. Use decimal offsets 32, 64 and so on for later pages.
+Each line gives the decimal index and a 64-bit hex word, high half first.
+The command only sets the RAM read index. It neither arms DMA nor
+restarts the guest.
+
+To collect all pages and compare the first differing bus request, use
+the CPU0 port in place of COM3. Use a matching ROM and RAM mode.
+
+```powershell
+python scripts/gs_boot_trace.py --port COM3 --save board.trace --reference build/gs_dma_probe/boot.trace
+```
+
+Generate the local reference with
+`python scripts/test_gs_dma_probe.py --boot-only --phi975 --rom01 <chip-dump> --rom-opcodes 15000 --trace`.
+This uses a private 128 KiB ROM 01 dump in FF then FE order and motherboard
+RAM. Use `--input board.trace` instead of `--port COM3` to review saved
+data. Keep dumps and traces local.
+
+| Bits | Meaning |
+|---|---|
+| 31–8, 7–0 | Guest address and byte returned to the CPU or sent by it. |
+| 39–32 | DMA bank tracked by the controller. For a local hit this is the parked bank. |
+| 40, 41, 42, 43 | Read, VDA, VPA, vector pull inactive. VPA and VDA together mark an opcode fetch. |
+| 44 | The physical transfer counter advanced for this request. |
+| 47–45 | Sampled R/W, M2B0 and /M2SEL. The reader hides these on local completions. |
+| 55–48 | Last byte sampled on a write at address `$C037`. The connector does not report the full bank latched by the IIgs. |
+| 57–56 | Sampled /NMI and /IRQ at completion. |
+
+The comparison uses bits 44–0. Inspect the pin samples separately. The
+ROM 01 motherboard model reaches `$FF/A134` at row 231. It pushes `$A1`
+and `$36` at rows 234–235 and pulls `$36` and `$A1` at rows 246–247.
+
 ### Probe registers
 
 | Word index | Address | Access | Fields |
@@ -1208,6 +1249,8 @@ Finder boot on a ROM 01 B1 remains the hardware acceptance test.
 | `0xCA` | `0x40000328` | Write | Bits 4:0 select a sample. |
 | `0xCA` | `0x40000328` | Read | Bits 7:0 byte. Bit 8 `/M2SEL`. Bit 9 M2B0. Bits 20:16 the selected index. |
 | `0xCC` | `0x40000330` | Write | Boot Settings sends `0x47531902` to assert IIgs RESET and `0x47531903` to release it. |
+| `0xCF` | `0x4000033C` | Read/write | Read signature `0x4754` in bits 31–16 and count in bits 9–0. Write an index from 0 to count minus one. |
+| `0xD1`, `0xD2` | `0x40000344`, `0x40000348` | Read | Low and high words of the selected boot trace row. |
 
 The 77 ps capture image adds three fields to the status word for CPU error
 7. Bits 28:27 give the reason (1 watchdog, 2 disallowed request, 3 failed

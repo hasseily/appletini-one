@@ -68,10 +68,11 @@ module tb_slot7_cpu_pads;
         motherboard_data = host_byte(addr);
         motherboard_drives = read_cycle && !external_window && !fast_register_read;
         if (addr == 'hCFFF) after_release = 1;
-        // A fast stack write after CFFF leaves the last slot address on
+        // Fast stack writes before host ID leave the last slot address on
         // the connector without asserting either M2SEL or IOSEL.
         host.local_selects = 1;
-        if (inject_fast && after_release && !injected && !read_cycle && addr[15:8] == 1) begin
+        if (inject_fast && after_release && !host.card.machine_identity_reported &&
+            !read_cycle && addr[15:8] == 1) begin
             host.address = 16'hC713;
             host.pin39 = 1;
             host.local_selects = 0;

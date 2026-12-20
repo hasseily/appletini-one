@@ -10,6 +10,7 @@ module apple_b1_slot_decode (
     input  logic iosel_n,
     input  logic iostrb_n,
     input  logic devsel_n,
+    input  logic host_unknown = 1'b0,
     input  logic internal_cn,
     input  logic internal_c8,
     input  logic [7:1] virtual_slots,
@@ -69,10 +70,13 @@ module apple_b1_slot_decode (
             // C007 temporarily maps motherboard firmware into Cn. Its
             // instruction fetches never assert slot IOSEL and must leave
             // the peripheral latch intact when C006 restores slot ROM.
-            expansion_owner <= cn_selected ? cn_slot_mask[7:1] : '0;
-            // A fast GS cycle can leave our own Cn address on the pins
-            // without IOSEL before host ID. Drop the owner until reselected.
-            // Only a different slot could have latched a competing C8 ROM.
+            // Before host ID we cannot qualify fast GS cycles with M2SEL.
+            // Stack writes can leave our Cn address without IOSEL just
+            // before the first C8 fetch. Never reply on that Cn cycle.
+            if (cn_selected)
+                expansion_owner <= cn_slot_mask[7:1];
+            else if (!host_unknown || cn_slot != physical_slot)
+                expansion_owner <= '0;
             if (!cn_selected && cn_slot != physical_slot)
                 foreign_claim <= 1'b1;
         end

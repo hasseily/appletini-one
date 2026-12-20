@@ -15,6 +15,7 @@ module tb_apple_b1_bus;
         .abort_request(abort_request)
     );
 
+    logic host_unknown = 1;
     logic apple_reset_n = 1, serve_en = 0;
     logic [15:0] address = 16'h0000;
     logic iosel_n = 1, iostrb_n = 1, devsel_n = 1, internal_cn = 0, internal_c8 = 0;
@@ -26,7 +27,7 @@ module tb_apple_b1_bus;
         .clk(clk), .board_b1(b1), .enabled(b1), .apple_reset_n(apple_reset_n),
         .sample_en(serve_en), .address(address), .iosel_n(iosel_n),
         .iostrb_n(iostrb_n), .devsel_n(devsel_n), .internal_cn(internal_cn),
-        .internal_c8(internal_c8),
+        .host_unknown, .internal_c8(internal_c8),
         .virtual_slots(virtual_slots), .expansion_claim(expansion_claim),
         .slot_expansion_claim(selected_claim), .selected(selected)
     );
@@ -152,6 +153,10 @@ module tb_apple_b1_bus;
         access(16'hC800, 0); // Ownership alone cannot grant a reply.
         iostrb_n = 0;
         access(16'hC800, 1);
+        access(16'hC713, 0); // No IOSEL during two fast stack pushes.
+        access(16'hC713, 0);
+        access(16'hC800, 1); // No intervening slot fetch.
+        host_unknown = 0;
         access(16'hC700, 0); // Learned physical slot still needs /IOSEL.
         access(16'hC800, 0);
         access(16'hCFFF, 0);

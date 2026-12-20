@@ -1079,8 +1079,9 @@ module apple_top(
     logic supersprite_visible_q;
     wire vtw_smartport_visible = ab_read.addr_en
         ? vtw_smartport_visible_desired : vtw_smartport_visible_q;
-    wire supersprite_bus_visible = ab_read.addr_en
-        ? supersprite_visible_desired : supersprite_visible_q;
+    // SuperSprite first uses the bus at serve_en. The address latch
+    // already holds this cycle's owner by then, on either bus.
+    wire supersprite_bus_visible = supersprite_visible_q;
 
     always_ff @(posedge clk) begin
         if (!rstn[1]) begin

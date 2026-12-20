@@ -89,10 +89,7 @@ void smartport_service_get_cache_stats(smartport_cache_stats_t *out);
 #define SMARTPORT_DMA_LOG_DEPTH 64U
 
 
-/* Diagnostic readback of an Apple-addressed range through the same
- * soft-switch decoder used for SmartPort DMA. decode_rw_is_read must match
- * the destination transfer direction; use 1 for READBLOCK destinations. */
+/* Return mismatch count, or -1 if any block could not be read. */
+int smartport_service_verify_crclog(uint32_t uart_base);
 
 #endif
-
-int smartport_service_verify_crclog(uint32_t uart_base);

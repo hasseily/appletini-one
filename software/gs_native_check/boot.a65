@@ -1,0 +1,177 @@
+; Stock Apple IIgs, one block at $0800. Run on the motherboard CPU.
+; No ROM calls, disk commands, slot selection or RTC control strobes.
+.setcpu "65816"
+.a8
+.i8
+.code
+screen = $e00400
+result = $40
+.byte 1
+    sei
+    cld
+    sec
+    xce
+    ldx #$ff
+    txs
+    phk
+    plb
+    pea $0000
+    pld
+
+    ; Sample before changing the display. vTW can keep the current DMA
+    ; bank for these I/O reads. Compare all four native bank aliases.
+    lda f:$fffb59
+    sta result
+    lda $c02d
+    sta result+1
+    ldx #0
+aliases:
+    lda banks,x
+    sta state+3
+    sta shadow+3
+state:
+    lda f:$00c068
+    sta result+2,x
+shadow:
+    lda f:$00c035
+    sta result+6,x
+    inx
+    cpx #4
+    bne aliases
+    lda $c036
+    sta result+10
+    lda $c037
+    sta result+11
+    ldx #5
+bank_test:
+    lda banks,x
+    sta f:$e0c037
+    lda $c037
+    sta result+12,x
+    dex
+    bpl bank_test
+    lda result+11
+    sta $c037
+
+    ; Save both latches. $C033 alone does not clock battery RAM.
+    lda $c022
+    pha
+    lda $c033
+    pha
+    stz result+18
+    stz result+19
+    ldx #0
+latches:
+    txa
+    sta $c022
+    eor $c022
+    ora result+18
+    sta result+18
+    txa
+    sta $c033
+    eor $c033
+    ora result+19
+    sta result+19
+    inx
+    bne latches
+    pla
+    sta $c033
+    pla
+    sta $c022
+    lda f:$fffffc
+    sta result+20
+    lda f:$fffffd
+    sta result+21
+    ldx #3
+entry:
+    lda f:$e10010,x
+    sta result+22,x
+    dex
+    bpl entry
+
+    stz $c000
+    stz $c00c
+    stz $c00e
+    bit $c051
+    bit $c054
+    lda #1
+    sta $c029
+    lda #$a0
+    ldx #0
+clear:
+    sta screen,x
+    sta screen+$100,x
+    sta screen+$200,x
+    sta screen+$300,x
+    inx
+    bne clear
+    ldy #0
+next:
+    lda labels,y
+    beq button
+    iny
+    cmp #13
+    beq new_line
+    cmp #'#'
+    beq number
+    ora #$80
+    jsr put
+    bra next
+number:
+    lda result
+    inc number+1
+    jsr hex
+    bra next
+new_line:
+    ldx #0
+    inc put+2
+    lda put+2
+    cmp #8
+    bne next
+    lda #4
+    sta put+2
+    lda put+1
+    clc
+    adc #40
+    sta put+1
+    bra next
+button:
+    phx
+    lda $c061
+    and #$80
+    jsr hex
+    plx
+    bra button
+hex:
+    pha
+    lsr
+    lsr
+    lsr
+    lsr
+    jsr digit
+    pla
+digit:
+    and #15
+    cmp #10
+    bcc decimal
+    adc #6
+decimal:
+    clc
+    adc #$b0
+put:
+    sta screen,x
+    inx
+    rts
+banks: .byte $00,$01,$e0,$e1,$fe,$ff
+labels:
+    .byte "GSCHECK 1   ROM #  SLOTS #",13
+    .byte "BANK  00 01 E0 E1",13
+    .byte "C068  # # # #",13
+    .byte "C035  # # # #",13
+    .byte "C036 #  C037 #",13
+    .byte "WRITE 00 01 E0 E1 FE FF",13
+    .byte "C037  # # # # # #",13
+    .byte "MASK  C022 #  C033 #",13
+    .byte "FF/FFFC # #  E1/0010 # # # #",13
+    .byte "HOLD OPEN APPLE  C061.7 ",0
+.assert *-labels <= 256, error, "label index wraps"

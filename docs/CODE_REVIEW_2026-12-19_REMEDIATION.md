@@ -195,6 +195,19 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | H5-1 (timing) | SuperSprite consumes data after the address latch. Used the latched owner and masked a pending IRQ immediately when hidden. XSim passed the hide edge, status and visibility cases. ONE//e joined bus and SuperSprite tests passed. |
 | V2 (dev46 boot failure) | JTAG showed that the new PNG header check cleared CPU0's saved return address during bezel loading. The loader reserved 428 bytes for a 492-byte LodePNGState. Removed its private build options and added a compile check for both layout options. The check rejected the old loader. The real loader and library decoded the embedded bezel and a 1920x1080 image on the host and rejected a short header and width 1921. Verify a cold ONE//e boot with the same bezel on dev47. |
 
+### Follow-up from dev47 hardware testing
+
+These checks supplement the original 150 rows. See the [ROM 01 results and retest steps](../README_IIGS_VALIDATION.md#f140dev47-on-a-b1-and-a-rom-01-iigs-20-december-2026). The FPGA changes need a new bitstream, timing checks and board tests.
+
+| Priority | Finding | Change and regression |
+|---|---|---|
+| P0 | SmartPort verification could extend a replacement image. | Clear that unit's CRC entries on close, including SD handover. Check the block range, data offset and file length before seeking. Report read errors separately. The large-to-small swap preserved the new file and the same-mount test caught a real mismatch. SmartPort tests passed with host and BSP FatFs. |
+| P1 | B1 in connector 7 stayed unknown. | An unselected address for the learned connector no longer locks out C8 after reselection. A different card still blocks C8 through `$CFFF`. B1 bus and CPU pad simulations passed with the stray `$C713` cycle and a competing slot. Confirm the cause on the physical GS. |
+| P1 | Reset could strand a pending redirect. | Cancel the incomplete handoff and keep completed storage mappings. The IIgs policy bench reset between the request and target fetch and opened the next window. |
+| P1 | Open Apple skipped the boot menu. Boot Settings refused both IIgs reset actions. | Observe the first native slow `$C061` read during the reset window. Stop the guest and pulse RESET without DMA. Prompt for physical Open Apple on Reboot. The pad bench checked warm storage access and cold reentry. Host tests checked guest stop, timeout and release without legacy RAM writes. |
+| P2 | Startup test assumed USB always precedes storage. | Check vTW takeover before both paths and USB before SmartPort on the normal path. The startup harness passed. |
+| P1 open | vTW still stops before the first disk read. | Direct guest start also failed with motherboard RAM. Find the first bad access before changing cache, RAM or IRQ handling. Keep H2-2 as decided. |
+
 ## Recovery rules
 
 Apply the [owner decisions](#owner-decisions) throughout. Pull the identity and ownership checks in C3-14, C3-10 and C5-8 into the P0 fixes that depend on them.

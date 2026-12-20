@@ -1,5 +1,51 @@
 # Apple IIgs support validation
 
+## F1.4.0dev47 on a B1 and a ROM 01 IIgs, 20 December 2026
+
+### Physical results
+
+- The host stayed unknown in connector 7. In connector 3 the B1 reported
+  machine ID 4. Keep the B1 in connector 3 for ROM 01 native video.
+- The physical cold boot shortcut skipped the Appletini menu after
+  storage handoff. Both Boot Settings reset choices reported an error.
+- Native System 6.0.1 reached Finder without Shift after fitting both
+  expansion jumpers and swapping UB3 and UB4. RAMMAP then passed all 48
+  checks. The earlier D3 error in banks `$04-07` did not follow either
+  chip. Repeat RAMMAP if it returns.
+- The IIgs kept only slot 7 external. A temporary change of `$C02D`
+  from `$80` to `$84` let native code enable the USB MouseCard in slot 2
+  and read changing coordinates. VGCTEST found a bit 3 mismatch at both
+  `$C022` and `$C033`. Check the damaged VGC connection at pin 27 and
+  retest slot retention before diagnosing the clock or mouse driver.
+- vTW stopped before the first SmartPort read with motherboard RAM,
+  Appletini 8 MB with both video choices, and 14 MB with private video.
+  ROMPEEK matched all 608 bytes and BANKCPU passed. Starting the guest
+  via UART with the resident helper and motherboard RAM also failed.
+  The first unexpected sample was `$FF/B7E5`. Error 3 at `$FF/BACD`
+  came much later. These samples leave the first bad access unknown.
+  Compare the early bank and stack accesses on a healthy ROM 01. Guest
+  RAM sizing and accelerated Finder startup still need a hardware test.
+
+### Checks for the next image
+
+1. Boot natively in connectors 3 and 7. Check ID 4 and the first
+   SmartPort block. Use UART for connector 7.
+2. After boot, compare Ctrl-Reset with **Computer reset**. Both should
+   leave SmartPort mapped. Compare Ctrl-Open Apple-Reset with **Computer
+   reboot** while holding Open Apple on the IIgs keyboard. Both should
+   restore the configured boot prompt. Repeat after selecting Disk II.
+3. On a disposable SP1 image, log a block beyond the end of a smaller
+   image. Switch to the smaller image and run `spverify`. Check its size
+   and contents. Avoid this test on dev47, where the verifier extended
+   the SD copy of VGCTEST.po from 1,600 to 6,437 blocks.
+
+The slot pad simulation passed 28 host, connector and revision cases
+plus eight with external DMA. It checked the IIgs reset capability and
+rejected reset during an armed probe. The firmware harness checked that
+a stuck guest prevents reset and that a missing reset signal still
+triggers release. The dev47 bitstream lacks these reset commands and
+the new bus decode. Physical results for the fixes remain open.
+
 ## F1.4.0dev28, 14 December 2026
 
 ### FPGA timing

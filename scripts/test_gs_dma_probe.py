@@ -78,7 +78,10 @@ if __name__ == "__main__":
     parser.add_argument("--rom-opcodes", type=int, default=100, help="opcode fetches to observe on ROM 01")
     parser.add_argument("--phi975", action="store_true", help="use 975 ns PHI0 for the boot, SmartPort and ROM 01 tests")
     parser.add_argument("--trace", action="store_true", help="save ROM 01 memory cycles in build/gs_dma_probe/guest.trace")
+    parser.add_argument("--trace-skip", type=int, default=0, help="skip controller completions before boot.trace")
     args = parser.parse_args()
+    if args.trace_skip and (not args.rom01 or not args.trace or not 0 <= args.trace_skip < 1 << 24):
+        parser.error("--trace-skip needs --rom01 --trace and a 24-bit count")
     if args.compare_rom01 and (not args.sizing_rom01 or args.rom01):
         parser.error("--compare-rom01 uses --sizing-rom01 in FE/FF order, without --rom01")
     if args.fast_only:
@@ -184,7 +187,7 @@ if __name__ == "__main__":
         if args.rom01 and bench == "tb_apple_gs_boot_master":
             output = run("xsim", bench + "_snap", "--testplusarg", "ROM01",
                          "--testplusarg", f"OPCODES{args.rom_opcodes}",
-                         *phi,
+                         *phi, "--testplusarg", f"SKIP{args.trace_skip}",
                          *(["--testplusarg", "GUEST_TRACE"] if args.trace else []), "--runall")
             if expected not in output or "Fatal:" in output:
                 raise RuntimeError(output)

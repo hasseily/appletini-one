@@ -35,6 +35,7 @@ module tb_gs_boot_read_reply;
         if (sampling && fault == BAD_ADDRESS) bus_in.addr = bus_in.addr ^ 16'h0001;
         bus_in.rw = !(sampling && fault == BAD_RW);
         bus_in.m2sel = reading && (sampling ? m2sel_n : !m2sel_n);
+        bus_in.m2b0 = sampling;
         bus_in.data = sampling ? board_byte : ~board_byte;
     end
     apple_gs_boot_master dut (
@@ -53,6 +54,16 @@ module tb_gs_boot_read_reply;
         if (reading && phase == 0) physical_reads++;
         if (dut.cache_fill) fills++;
     end
+
+    task automatic check_fault(input bit disk, input fault_t inject);
+        logic [31:0] expected;
+        expected = 0;
+        if (inject == MISS_TICK || inject == BAD_ADDRESS || inject == BAD_RW)
+            expected = {1'b1, disk, 1'b1, 1'b0, inject == MISS_TICK, 1'b0,
+                        inject == BAD_ADDRESS, inject == BAD_RW, address};
+        if (dut.trace_fault !== expected)
+            $fatal(1, "failed request %h expected %h", dut.trace_fault, expected);
+    endtask
 
     task automatic start_master;
         @(negedge clk);
@@ -114,6 +125,7 @@ module tb_gs_boot_read_reply;
         if (inject != GOOD) begin
             valid = 0;
             wait (finished);
+            check_fault(0, inject);
             #1;
             if (ack !== 0 || bus_out.assert_dma !== 0 || transfers !== count_before ||
                 fills != fills_before || physical_reads != reads_before + 1 ||
@@ -160,12 +172,16 @@ module tb_gs_boot_read_reply;
             if (!ack || rdata !== (claimed ? slot_byte : board_byte) ||
                 transfers != count_before + 1 || !dut.disk_timing)
                 $fatal(1,"wrong early disk reply %h",rdata);
+            @(posedge clk); #1;
+            if (!dut.trace_write_q || dut.trace_row_q[47:44] !== 4'b1101)
+                $fatal(1, "wrong disk pin sample %h",dut.trace_row_q);
             valid = 0;
             do @(negedge clk); while (phase != 0);
             if (!reading || ack) $fatal(1,"early disk release or duplicate ack");
         end else begin
             if (ack) $fatal(1,"bad disk reply accepted");
             wait (finished); #1;
+            check_fault(1, inject);
             valid = 0;
             if (ack || bus_out.assert_dma || transfers != count_before ||
                 status[7:5] !== (inject == REVOKE ? 3'd4 : inject == STOP ? 3'd0 : 3'd3))

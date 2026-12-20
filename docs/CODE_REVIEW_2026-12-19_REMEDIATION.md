@@ -191,6 +191,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 | C7-19, C7-11, C7-5 | Aligned menu fixtures with recovery flags, the global serializer and flood display gating. Native fixed gamepad, ONE//e and SmartPort menu suites passed. |
 | C5-19 | No W5100S and delayed-ACK peer measurements yet. Kept the HTTP SEND limit unchanged pending a measured benefit. Started the F1.4.0dev46 test build after the code pass. Golden version unchanged. |
 | C5-6, C1-2 | Used the current Ethernet owner stubs only in the current update fixture. Both benchmark variants passed four modeled transfers. All 68 scripts in the final regression batch and 13 follow-ups passed after fixture updates and XSim reruns. No NIC throughput claim. |
+| H5-3 (timing) | The first route sent slot decode through both a clamp and a movement comparison. Select from the registered pending bit and use Apple priority only at retirement. Both windows enter the clamp normalized. Mouse ROM and XSim passed the concurrent write and clamp cases. |
 
 ## Recovery rules
 

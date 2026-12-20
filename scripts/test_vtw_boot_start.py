@@ -894,7 +894,12 @@ def main_tests():
     loop = start[start.index("while (1) {"):]
     gate = loop.index("if (vtw_service_boot_start_pending() != 0U)")
     assert gate < loop.index("config_menu_poll_ethernet(&config_menu);")
-    assert gate < loop.index("usb_hid_service_poll();") < loop.index("smartport_service_poll();")
+    shared = loop.index("if (g_shared_sd_active || g_usb0_sd_handover_pending)")
+    modal = loop.index("if (config_menu_ethernet_ftp_sd_remote_active(&config_menu)", shared)
+    assert gate < shared < loop.index("smartport_service_poll();") < modal
+    assert gate < loop.index("usb_hid_service_poll();")
+    normal = loop.index("boot_menu_service_refresh_machine_policy();", modal)
+    assert normal < loop.index("usb_hid_service_poll();", normal) < loop.index("smartport_service_poll();", normal)
     handoff = loop.index("if (vtw_service_boot_handoff_pending() != 0U)")
     assert gate < handoff < loop.index("config_menu_poll_ethernet(&config_menu);")
     speed_branch = loop[handoff:loop.index("config_menu_poll_ethernet(&config_menu);")]

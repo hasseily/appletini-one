@@ -5,6 +5,11 @@
 #include <stdlib.h>
 #include "../lib/lodepng.h"
 
+/* These fields must match the full LodePNGState built in lib/lodepng.c. */
+#if !defined(LODEPNG_COMPILE_ENCODER) || !defined(LODEPNG_COMPILE_ANCILLARY_CHUNKS)
+#error "Use the same LodePNG state layout as lib/lodepng.c"
+#endif
+
 #define MENU_PNG_MAX_BYTES (16U * 1024U * 1024U)
 
 /* Inspect IHDR before LodePNG allocates the decompressed image. */

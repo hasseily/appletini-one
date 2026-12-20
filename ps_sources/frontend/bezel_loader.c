@@ -7,11 +7,6 @@
 
 #include "sd_volume.h"
 #include "diskio.h"
-
-#define LODEPNG_NO_COMPILE_CPP
-#define LODEPNG_NO_COMPILE_ENCODER
-#define LODEPNG_NO_COMPILE_DISK
-
 #include "menu_png.h"
 
 static void set_error(char *errbuf, size_t errbuf_size, const char *fmt, ...)

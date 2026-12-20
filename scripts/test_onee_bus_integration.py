@@ -160,7 +160,9 @@ def static_checks() -> None:
     require(
         "wire onee_smartport_boot_owner =\n"
         "        onee_enable_effective && !onee_boot_target_disk2;" in top and
+        "wire supersprite_bus_visible = supersprite_visible_q;" in top and
         "card_supersprite_enable && !onee_smartport_boot_owner &&\n"
+        "        (onee_enable_effective || smartport_active) &&\n"
         "        onee_slot7_cards_visible && card_slot7_bus_enable;" in top and
         "(!card_supersprite_enable || onee_smartport_boot_owner) &&\n"
         "        (onee_enable_effective || smartport_active)" in top and

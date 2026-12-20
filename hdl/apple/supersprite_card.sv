@@ -295,7 +295,11 @@ module supersprite_card (
     // ---- Apple bus read data presentation ----
     // Present VDP data-port -> read_buffer, control-port -> status.
     globals::AppleBus_write ab_write_q;
-    assign ab_write = ab_write_q;
+    // The address edge can hide the card while its old IRQ is pending.
+    always_comb begin
+        ab_write = ab_write_q;
+        ab_write.assert_irq = card_enabled && ab_write_q.assert_irq;
+    end
 
     always_ff @(posedge clk) begin
         if (!rstn) begin

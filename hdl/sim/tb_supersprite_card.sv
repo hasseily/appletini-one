@@ -52,6 +52,8 @@ module tb_supersprite_card;
         step();
         if (reply.assert_irq !== 1 || frames !== 1) $fatal(1, "no IRQ");
         visible = 0;
+        #1;
+        if (reply.assert_irq !== 0) $fatal(1, "IRQ survived hide");
         step();
         visible = 1;
         step();

@@ -1,5 +1,41 @@
 # Apple IIgs support validation
 
+## F1.4.0dev48
+
+### Reproductions and tests
+
+- Two fast stack pushes with `$C713` on the pins and IOSEL high left
+  the B1 unable to answer `$C874` before host ID. Keeping the learned
+  slot's C8 owner through those pushes let the P65C816 run the menu
+  on connectors 3 and 7. The competing card still blocked C8.
+- On a warm reset after disk boot, GSSquared ROM 01 took 242,768 CPU
+  cycles from `$00/FA62` to the first `$E1/C061` read at `$FF/8538`.
+  The old 5,000,000 fabric clocks gave about 38 ms. The IIgs now gets
+  up to 500 ms. XSim passed 28 slot, host and board combinations and
+  eight more with external DMA. The bench also checked that RESET
+  releases on timeout when CPU0 omits the release command.
+- The 15,000-opcode ROM 01 simulation produced 7,992 controller
+  completions. Moving the trace start to 499 reproduced rows 499-511
+  exactly and left all 36,827 guest cycles unchanged. Injected address,
+  direction and missing tick faults set separate flags. A bank and
+  transfer flag change alone passed the comparison. A changed byte
+  at `$00/01EA` failed at row 246.
+
+### On the board
+
+1. Repeat the connector and reset checks below. Log `dma gs boot status`
+   after each reset from storage. Look for `C061.7=0` with Open Apple up
+   and `C061.7=1` with it down. The bench supplies the read byte. Only
+   the physical test checks what the IIgs drives at the slot.
+2. In connector 3, try System 6.0.1 with vTW and motherboard RAM.
+   Leave power on. Save the [trace and error flags](README_IIGS_SAFETY.md#iigs-boot-trace-from-dev48)
+   before another guest launch. If the first 512 rows match, move
+   the start past those rows and repeat the same boot.
+3. For a stock IIgs comparison, build [GSCHECK](software/gs_native_check/README.txt)
+   with `python software/gs_native_check/build.py`. A photo shows the
+   native register values, latch masks and button state. This disk
+   cannot measure Appletini DMA or the slot's copy of the button read.
+
 ## F1.4.0dev47 on a B1 and a ROM 01 IIgs, 20 December 2026
 
 ### Physical results

@@ -159,6 +159,9 @@ module tb_apple_b1_bus;
         access(16'hC701, 1);
         iosel_n = 1;
         access(16'hC600, 0); // Foreign slot may own C8.
+        iosel_n = 0;
+        access(16'hC701, 1); // Reselecting ourselves cannot evict that card.
+        iosel_n = 1;
         access(16'hC800, 0);
         access(16'hCFFF, 0);
         virtual_slots[6] = 1;

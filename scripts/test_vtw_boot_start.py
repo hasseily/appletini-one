@@ -404,6 +404,7 @@ int apple_fb_abort_get(apple_fb_abort_t *fault) {
 static uint32_t card_regs[256], boot_regs[9];
 static uint8_t c8_rom[512], gs_rom[128];
 static unsigned reset_test, sync_count, sync_fail, rearm_count;
+static unsigned gs_hold, gs_ignore_reset, gs_stop_stuck;
 static uint32_t sync_addr[4];
 static XTime now_ticks, enabled_at;
 static unsigned ctrl_sticks,core_echo,core_writes,reset_writes,shadow_writes;
@@ -417,7 +418,8 @@ static uint32_t test_reg_read(uint32_t address) {
         return BOOT_MENU_REBOOT_KEY | (rearm_count &&
             (card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)] & CARD_CTRL_VTW_CTRL_APPLE_RES_BIT));
     if(address==CARD_CTRL_APPLE_RESET_STATUS_REG)
-        return (card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)] & CARD_CTRL_VTW_CTRL_APPLE_RES_BIT) ?
+        return (gs_hold && !gs_ignore_reset) ||
+               (card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)] & CARD_CTRL_VTW_CTRL_APPLE_RES_BIT) ?
                0 : CARD_CTRL_APPLE_RESET_RES_BIT;
     if(address>=BOOT_MENU_MMIO_BASE&&address<=BOOT_MENU_REG_GS_VTW)
         return boot_regs[(address-BOOT_MENU_MMIO_BASE)/4U];
@@ -479,6 +481,22 @@ static void test_reg_write(uint32_t address,uint32_t value) {
         return;
     }
     assert(reg_index(address)<256U);
+    if(address==CARD_CTRL_GS_BOOT_REG && reset_test) {
+        if(value==CARD_CTRL_GS_BOOT_STOP) {
+            if(gs_stop_stuck) return;
+            card_regs[reg_index(address)]=0x19000000U;
+            card_regs[reg_index(CARD_CTRL_GS_PROBE_CTRL_REG)]&=~CARD_CTRL_GS_PROBE_ARM_BIT;
+        } else if(value==CARD_CTRL_GS_RESET_HOLD) {
+            assert(!gs_hold && !(card_regs[reg_index(address)]&0x1FU));
+            assert(!(card_regs[reg_index(CARD_CTRL_GS_PROBE_CTRL_REG)]&CARD_CTRL_GS_PROBE_ARM_BIT));
+            gs_hold=1;
+            ++reset_writes;
+        } else {
+            assert(value==CARD_CTRL_GS_RESET_RELEASE && gs_hold);
+            gs_hold=0;
+        }
+        return;
+    }
     if(address==CARD_CTRL_AUX_PROVIDE_REG && !aux_write_sticks) return;
     if(address==CARD_CTRL_AUX_PROBE_REG) {
         card_regs[reg_index(address)] &= ~2U;
@@ -842,7 +860,21 @@ static void computer_reset(void) {
     assert(!card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)]);
     sync_fail=0;
     fixture(1);report(4,0);
+    sync_count=0;
     assert(!vtw_service_reset_host(1)&&!vtw_service_reset_host(0)&&!reset_writes);
+    card_regs[reg_index(CARD_CTRL_GS_PROBE_CTRL_REG)]=CARD_CTRL_GS_RESET_AVAILABLE_BIT;
+    assert(vtw_service_reset_host(0) && reset_writes==1 && !gs_hold);
+    card_regs[reg_index(CARD_CTRL_GS_BOOT_REG)]=0x19000009U;
+    card_regs[reg_index(CARD_CTRL_GS_PROBE_CTRL_REG)]|=CARD_CTRL_GS_PROBE_ARM_BIT;
+    gs_stop_stuck=1;
+    assert(!vtw_service_reset_host(1) && reset_writes==1);
+    gs_stop_stuck=0;
+    assert(vtw_service_reset_host(1) && reset_writes==2 && !gs_hold);
+    gs_ignore_reset=1;
+    assert(!vtw_service_reset_host(0) && reset_writes==3 && !gs_hold);
+    gs_ignore_reset=0;
+    assert(!rearm_count && !sync_count && !core_writes && g_intent_enabled);
+    puts("PASS IIgs reset and Open Apple reboot: stop guest, skip legacy writes, release on timeout");
     reset_test=0;
     fixture(1);report(3,0);reach_load();vtw_service_poll();
     uint32_t ctrl=card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)];

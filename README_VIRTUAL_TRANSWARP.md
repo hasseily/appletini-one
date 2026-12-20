@@ -11,6 +11,11 @@ and $03F4. It then asserts RESET, gives the bus back, restores the slot
 7 boot ROM, and releases RESET. The saved acceleration setting controls
 the next boot. A native II+ needs no running TransWarp CPU for this.
 
+On a physical IIgs both actions stop the guest and pulse motherboard
+RESET. For **Computer reboot**, hold **Open Apple** on the IIgs keyboard
+from confirmation through reset. The IIgs ROM chooses the cold boot.
+The card leaves the DMA bank and warm vector alone.
+
 The fastest fixed preset is **33 MHz** for the 65C02 and **44.4 MHz** for
 the 65816. Enabling **TURBO** adds one more choice after the fixed presets.
 See [README_TURBO.md](README_TURBO.md) for the cache design, compatibility

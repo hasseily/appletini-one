@@ -196,7 +196,7 @@ HELP(boot_reset_computer,
     "Computer reset sends Ctrl-Reset. The running program controls what happens next.",
     "You may lose unsaved work. Choose Right and press Return to confirm.");
 HELP(boot_reboot_computer,
-    "Computer reboot starts a fresh boot, like Ctrl-Open Apple-Reset.",
+    "Computer reboot starts a fresh boot. On a IIgs, hold Open Apple through reset.",
     "You may lose unsaved work. Choose Right and press Return to confirm.");
 
 /* Startup firmware is in flash, outside profiles. ONE//e shares its standard

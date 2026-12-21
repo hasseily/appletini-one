@@ -1213,12 +1213,25 @@ cycles and ROM hits inside the CPU island. It includes controller cache
 hits. Stop, grant loss and Apple RESET preserve the rows until another
 guest start or FPGA reset. A request that failed before ACK has no row.
 
-Dev49 starts in rolling mode. The first native COP or BRK vector read
+The recorder starts in rolling mode. The first native COP or BRK vector read
 (`$00/FFE4` or `$00/FFE6`) or opcode fetch in banks `$02–DF` marks one
 row. After 31 more requests the recorder freezes. A full capture then
 has 480 requests before the trigger. An early trigger gives fewer.
 If the guest stops before a trigger, read the last 512 requests or as
 many as it completed. Code in expansion RAM can be valid after startup.
+
+Dev50 also keeps the first completed data read and write at `$00/C068`
+in a separate register. It ignores the earlier `$E1/C068` read. Later
+writes, including the ROM's restore, leave the first write intact. This
+works through ring wrap and while skipping requests before a fixed
+window. Both records stop at the end of the capture and clear together
+on the next guest start.
+
+`:dma gs boot status` and each trace page show a line such as
+`GS boot=1 00/C068 R=0D W=0C`. A missing byte shows as `--`. The boot
+number counts accepted guest starts modulo 256 since FPGA reset.
+These bytes show what the CPU received and sent. They cannot prove
+that the motherboard latched the write.
 
 Use `:dma gs boot skip 0` on CPU0 UART to capture the first 512 requests
 as on dev48. Substitute a decimal count up to 16777215 to skip requests.
@@ -1254,9 +1267,10 @@ Generate the local reference with
 `python scripts/test_gs_dma_probe.py --boot-only --phi975 --rom01 <chip-dump> --rom-opcodes 15000 --trace`.
 This uses a private 128 KiB ROM 01 dump in FF then FE order and motherboard
 RAM. For a later window add `--trace-skip 512` with the same count as
-the board. Keep the skip count with saved files. Raw files contain only
-the words. Use `--input board.trace` instead of `--port COM3` to review saved
-data. Keep dumps and traces local.
+the board. Keep the skip count with saved files. The reader rejects a
+boot change during download. On dev50, `--save` prefixes the words with
+one `# GS boot=...` line. Use `--input board.trace` to review either this
+format or an older file containing only words. Keep dumps and traces local.
 
 | Bits | Meaning |
 |---|---|
@@ -1297,6 +1311,7 @@ and `$36` at rows 234–235 and pulls `$36` and `$A1` at rows 246–247.
 | `0xD1`, `0xD2` | `0x40000344`, `0x40000348` | Read | Low and high words of the selected boot trace row. |
 | `0xD3` | `0x4000034C` | Read/write | Read the oldest offset in bits 23–0. Write bit 24 set for automatic capture or clear for a fixed skip in bits 23–0 on future starts. |
 | `0xD4` | `0x40000350` | Read | Error 3. Bits 31–24 mark failure, early disk path, read, invalid at completion, missing tick, invalid at sample, address mismatch and R/W mismatch. Bits 23–0 give the guest address. The next guest start clears the register. |
+| `0xD5` | `0x40000354` | Read | Guest start number in bits 31–24. Bits 17 and 16 mark the first valid write and read to `$00/C068`. Bits 15–8 hold the write byte and bits 7–0 hold the read byte. |
 
 The 77 ps capture image adds three fields to the status word for CPU error
 7. Bits 28:27 give the reason (1 watchdog, 2 disallowed request, 3 failed

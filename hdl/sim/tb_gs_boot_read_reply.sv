@@ -21,7 +21,7 @@ module tb_gs_boot_read_reply;
     wire reading = run && bus_out.wr_addr_rw_en && bus_out.wr_rw && bus_out.wr_addr == address[15:0];
     wire data_tick = reading ? (fault != MISS_TICK && phase == (on_fall ? 0 : 14)) : phase == 14;
     wire disk_tick = phase == 12 && fault != MISS_TICK;
-    wire sampling = reading && (address[15:4] == 12'hC0E ? disk_tick : data_tick);
+    wire sampling = reading && (dut.disk_pending ? disk_tick : data_tick);
 
     // Both sources and their qualifiers change at the sample and again
     // immediately afterwards. Only values from the same tick may be used.
@@ -33,7 +33,7 @@ module tb_gs_boot_read_reply;
         bus_in.serve_en = phase == 10;
         bus_in.addr = bus_out.wr_addr_rw_en ? bus_out.wr_addr : (second_poll ? 16'hBFD5 : 16'hBFD4);
         if (sampling && fault == BAD_ADDRESS) bus_in.addr = bus_in.addr ^ 16'h0001;
-        bus_in.rw = !(sampling && fault == BAD_RW);
+        bus_in.rw = bus_out.wr_rw && !(sampling && fault == BAD_RW);
         bus_in.m2sel = reading && (sampling ? m2sel_n : !m2sel_n);
         bus_in.m2b0 = sampling;
         bus_in.data = sampling ? board_byte : ~board_byte;
@@ -209,6 +209,33 @@ module tb_gs_boot_read_reply;
         @(negedge clk);
     endtask
 
+    // For stores compare the byte driven on the slot. For reads supply
+    // the motherboard byte and compare the guest's reply.
+    task automatic check_access(input logic [23:0] addr, input bit is_read,
+                                input logic [7:0] data, expected);
+        @(negedge clk);
+        address = addr;
+        program_cycle = 0;
+        rw = is_read;
+        wdata = data;
+        board_byte = data;
+        on_fall = 1;
+        claim = 0;
+        m2sel_n = 1;
+        valid = 1;
+        wait (ack); #1;
+        if (is_read ? rdata !== expected : dut.write_data !== expected)
+            $fatal(1,"wrong byte at %h rw=%b: slot=%h guest=%h expected=%h",
+                   addr,rw,dut.write_data,rdata,expected);
+        @(posedge clk);
+        @(negedge clk);
+        valid = 0;
+        rw = 1;
+        program_cycle = 1;
+        wait (!dut.disk_hold);
+        @(negedge clk);
+    endtask
+
     task automatic check_trace;
         // Neither an expansion data read nor a normal LC read is a trigger.
         program_cycle = 0;
@@ -285,11 +312,22 @@ module tb_gs_boot_read_reply;
             if (f != STOP) start_master();
         end
         start_master();
+        check_access(24'h00C036, 0, 8'h8C, 8'h0C);
+        check_access(24'hE1C036, 1, 8'h14, 8'h94);
+        check_access(24'h00C035, 0, 8'h40, 8'h40);
+        check_access(24'h00C036, 0, 8'h81, 8'h81); // flat RAM
+        check_access(24'h00C036, 1, 8'h01, 8'h01);
+        check_access(24'hE0C035, 0, 8'h00, 8'h00);
         check_disk(0, GOOD);
+        check_access(24'h01C036, 0, 8'h0C, 8'h0C);
+        check_access(24'hE0C036, 1, 8'h04, 8'h04);
+        check_access(24'hE1C036, 0, 8'h94, 8'h14);
+        check_access(24'h00C036, 1, 8'h14, 8'h94);
         check_disk(1, GOOD);
         for (fault_t f = MISS_TICK; f != GOOD; f = f.next()) begin
             check_disk(0, f);
             if (f != STOP) start_master();
+            if (f == MISS_TICK) check_access(24'h00C036, 1, 8'h0C, 8'h0C);
         end
         $display("TIMING early disk reply: motherboard, slot, hold and cancellation passed");
         $display("PASS GS read reply: missing tick, wrong address/RW, revocation and stop suppress completion");

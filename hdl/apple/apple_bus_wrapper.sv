@@ -545,22 +545,17 @@ module apple_bus_wrapper #(
                              addr_rw_requested && (!board_b1 || b1_client_owned) &&
                              !ab_write.wr_rw;
 
-    /* At 133.333 MHz, the IOB + two synchronizer flops make phi0_clean_rise
-     * visible 22.5..30 ns after the slot edge. Eighteen more clocks plus the
-     * output path put data at the slot about 159..174 ns after PH0 rises:
-     * later than the 155 ns bus-turnaround floor and before the 210 ns CAS
-     * setup deadline. The II+/IIe release at clock 40 lands around 333..345 ns,
-     * after CAS+55 ns and before PH0 falls. IIgs Table 8-11 allows the
-     * same start (100 ns minimum) but requires 10 ns hold after PH0 falls.
-     * On IIgs, stop the counter at 40 and release on the filtered fall,
-     * including on stretched cycles. The raw grant still kills the pads.
+    /* II+/IIe: drive in the 155..210 ns window and release at clock 40.
+     * IIgs: drive on the filtered rise. At 133.333 MHz this advances
+     * data by 105 ns to reach the B1 connector before 90 ns. Hold
+     * through the filtered fall, even on stretched cycles. The raw
+     * grant still kills the pads.
      *
      * The same final-LUT input retains the established II+ saved-byte read
      * hold. The two uses cannot overlap: a DMA write owns address/R-W while a
      * slot read response is generated only for the motherboard CPU. */
     // Use one accepted edge for IIgs DMA. A dip on the pin must neither
-    // end a store nor restart its timer. The majority filter adds four
-    // clocks to a clean rise. Count those toward the same drive deadline.
+    // end a store nor restart its timer.
     wire dma_start = gs_m2_qualify ? phi0_rise : phi0_clean_rise && !phi0_lockout_active;
     wire dma_at_end = dma_elapsed_q == 6'(DMA_WRITE_END_CLKS);
     always_ff @(posedge clk) begin
@@ -578,7 +573,7 @@ module apple_bus_wrapper #(
 
     // Only the qualifying rise can start a transaction. Loss of the
     // request cancels it for the rest of the phase, even on a stretched
-    // GS cycle. Keep the final override registered on its original edge.
+    // GS cycle.
     wire dma_continue = dma_write_valid_q && !dma_start &&
                         (!dma_at_end || (gs_scratch_cycle && gs_phi0));
     // A new DMA request suppresses the read hold on this same edge.
@@ -586,8 +581,8 @@ module apple_bus_wrapper #(
     wire save_read = host_is_iiplus && !phi0_fall && read_response_live && phi0_filt;
     // Compute both outcomes while the arbiter and GS target check settle.
     // A cancelled write cannot turn into a saved read on the same edge.
-    (* keep = "true" *) wire override_for_write = dma_continue &&
-        (data_override_q || dma_elapsed_q == 6'(DMA_WRITE_START_CLKS));
+    (* keep = "true" *) wire override_for_write = (gs_m2_qualify && phi0_rise) ||
+        (dma_continue && (data_override_q || dma_elapsed_q == 6'(DMA_WRITE_START_CLKS)));
     (* keep = "true" *) wire override_for_read = !dma_write_valid_q &&
         host_is_iiplus && !phi0_fall && (data_override_q || save_read);
     always_ff @(posedge clk) begin
@@ -605,9 +600,7 @@ module apple_bus_wrapper #(
         end else begin
             dma_write_valid_q <= dma_write_request && (dma_start || dma_continue);
             data_override_q <= dma_write_request ? override_for_write : override_for_read;
-            // The source flag matters only when data_override_q is set.
-            // A write needs dma_write_valid_q, which excludes a read hold.
-            // A new request with no prior write cannot drive either byte.
+            // The IIgs start and the II+ saved read are mutually exclusive.
             data_override_saved_q <= override_for_read;
             if (!override_for_read)
                 iiplus_read_inh_dependent_q <= 1'b0;

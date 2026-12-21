@@ -38,14 +38,17 @@ module tb_gs_boot_read_reply;
         bus_in.m2b0 = sampling;
         bus_in.data = sampling ? board_byte : ~board_byte;
     end
+    logic [8:0] trace_index = 0;
+    logic vector_n = 1, program_cycle = 1;
     apple_gs_boot_master dut (
+        .trace_auto(1'b1), .trace_index,
         .clk, .rstn, .start, .stop, .allowed(1'b1), .bus_in, .data_tick,
         .disk_tick, .disk_data(sampling ? board_byte : ~board_byte), .external_disk(1'b0), .disk_timing(),
         .slot_reply(sampling ? claim : !claim), .slot_data(sampling ? slot_byte : ~slot_byte),
         .sp_request(1'b0), .sp_copy(1'b0), .sp_finished(1'b0), .sp_write(1'b0),
         .sp_addr(16'd0), .sp_wdata(8'd0), .sp_zero(), .sp_grant(),
         .bus_out, .write_cycle(), .write_data(), .valid, .active(1'b1), .rw(1'b1),
-        .vpa(1'b1), .vda(1'b1), .vector_n(1'b1), .address, .wdata(8'd0),
+        .vpa(program_cycle), .vda(1'b1), .vector_n, .address, .wdata(8'd0),
         .run, .ack, .busy(), .finished, .rdata, .status, .last_fetch(), .transfers
     );
 
@@ -136,6 +139,8 @@ module tb_gs_boot_read_reply;
         if (ack !== 1 || rdata !== expected || transfers !== count_before + 1 ||
             fills != fills_before + int'(cacheable))
             $fatal(1,"bad read at %h: got %h expected %h (on fall %b)",addr,rdata,expected,late);
+        // The request FIFO holds its head through the edge that sees ACK.
+        @(posedge clk);
         @(negedge clk); valid = 0;
         @(negedge clk);
         if (ack !== 0) $fatal(1,"duplicate read acknowledgment");
@@ -189,10 +194,48 @@ module tb_gs_boot_read_reply;
         end
     endtask
 
+    task automatic check_trace;
+        // Neither an expansion data read nor a normal LC read is a trigger.
+        program_cycle = 0;
+        check_read(24'hAAAF40, 0, 0, 0, 0);
+        check_read(24'h00FFE6, 0, 0, 0, 0);
+        program_cycle = 1;
+        for (int i=0; i<520; i++) check_read(24'hE10000+i, 0, 0, 0, 0);
+        // Repeated hits must not extend the tail. Read back across wrap.
+        for (int i=0; i<35; i++) check_read(24'hAAAF40+i, 0, 0, 0, 0);
+        if (!dut.trace_frozen || dut.trace_count!=512 || dut.trace_base!=42)
+            $fatal(1, "wrong rolling window: count=%d base=%d tail=%d", dut.trace_count, dut.trace_base, dut.trace_tail_q);
+        for (int i=0; i<512; i++) begin
+            trace_index = (42+i) % 512;
+            @(negedge clk);
+            if (dut.trace_data[58] !== (i==480) ||
+                dut.trace_data[31:8] !== (i<480 ? 24'hE10028+i : 24'hAAAF40+i-480))
+                $fatal(1, "wrong trace row %d: %h", i, dut.trace_data);
+        end
+        check_read(24'h00C068, 0, 0, 0, 0, MISS_TICK);
+        if (!dut.trace_frozen || dut.trace_base!=42) $fatal(1,"lost trace on fault");
+
+        start_master();
+        program_cycle = 0;
+        vector_n = 0;
+        check_read(24'h00FFFC, 0, 0, 0, 0);
+        check_read(24'h00FFE6, 0, 0, 0, 0);
+        check_read(24'h00FFE4, 0, 0, 0, 0);
+        vector_n = 1;
+        program_cycle = 1;
+        for (int i=0; i<31; i++) check_read(24'hE00000+i, 0, 0, 0, 0);
+        trace_index = 1;
+        @(negedge clk);
+        if (dut.trace_count!=33 || !dut.trace_frozen || !dut.trace_data[58] ||
+            dut.trace_data[31:8]!==24'h00FFE6) $fatal(1,"wrong first vector");
+        $display("PASS rolling GS trace: wrap, first opcode/vector, tail, fault and restart");
+    endtask
+
     initial begin
         repeat (4) @(negedge clk);
         rstn = 1;
         start_master();
+        check_trace();
         for (int late = 0; late <= 1; late++) begin
             check_read(24'hE0C700, late, 1, 0, 0); // slot
             check_read(24'hE0C701, late, 0, 0, 0); // no card claimed the read
@@ -231,7 +274,7 @@ module tb_gs_boot_read_reply;
     end
     initial begin
         // Each fault restarts the master and clears 2048 ROM tags.
-        repeat (50000) @(posedge clk);
+        repeat (80000) @(posedge clk);
         $fatal(1,"timeout status=%h address=%h bus=%h",status,address,bus_out.wr_addr);
     end
 endmodule

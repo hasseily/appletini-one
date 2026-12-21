@@ -39,6 +39,8 @@ module apple_gs_boot_master (
     output logic [7:0] rdata,
     input logic [8:0] trace_index = 9'd0,
     input logic [23:0] trace_skip = 24'd0,
+    input logic trace_auto = 1'b0,
+    output logic trace_rolling, trace_frozen,
     output logic [23:0] trace_base,
     output logic [31:0] trace_fault,
     output logic [9:0] trace_count,
@@ -268,7 +270,20 @@ module apple_gs_boot_master (
     logic [2:0] trace_pins_q;
     logic [23:0] trace_remaining_q;
     logic [3:0] read_fault_q;
-    wire trace_store = trace_write_q && !trace_count[9] && trace_remaining_q == 0;
+    // In rolling mode keep the first trigger and 31 following requests.
+    // Decode only the registered trace copy. A data read in expansion
+    // RAM or an ordinary language-card read must not trigger a capture.
+    logic [5:0] trace_tail_q;
+    wire trace_vector = trace_row_q[43:40] == 4'h3 &&
+                        (trace_row_q[31:8] == 24'h00FFE4 || trace_row_q[31:8] == 24'h00FFE6);
+    wire trace_opcode = trace_row_q[43:40] == 4'hF &&
+                        trace_row_q[31:24] >= 8'h02 && trace_row_q[31:24] < 8'hE0;
+    wire trace_hit = trace_rolling && trace_tail_q == 0 && (trace_vector || trace_opcode);
+    assign trace_frozen = trace_tail_q[5];
+    wire trace_store = trace_write_q && !trace_frozen && trace_remaining_q == 0 &&
+                       (trace_rolling || !trace_count[9]);
+    // Once full, the oldest row doubles as the next write position.
+    wire [8:0] trace_slot = trace_count[9] ? trace_base[8:0] : trace_count[8:0];
     logic [7:0] trace_c037_q;
     wire trace_start = state == IDLE && start && allowed && bus_in.res;
 
@@ -288,18 +303,22 @@ module apple_gs_boot_master (
                         vector_n, vpa, vda, rw, bank, address, rw ? rdata : wdata};
         trace_write_q <= rstn && ack && valid && bus_cycle;
         if (!rstn || trace_start) begin
-            trace_base <= rstn ? trace_skip : 0;
-            trace_remaining_q <= rstn ? trace_skip : 0;
+            trace_rolling <= rstn && trace_auto;
+            trace_base <= rstn && !trace_auto ? trace_skip : 0;
+            trace_remaining_q <= rstn && !trace_auto ? trace_skip : 0;
             trace_count <= 0;
-        end else if (trace_store)
-            trace_count <= trace_count + 1'b1;
-        else if (trace_write_q && trace_remaining_q != 0)
+            trace_tail_q <= 0;
+        end else if (trace_store) begin
+            if (trace_count[9]) trace_base <= trace_base + 1'b1;
+            else trace_count <= trace_count + 1'b1;
+            if (trace_hit || trace_tail_q != 0) trace_tail_q <= trace_tail_q + 1'b1;
+        end else if (trace_write_q && trace_remaining_q != 0)
             trace_remaining_q <= trace_remaining_q - 1'b1;
     end
 
     always_ff @(posedge clk) begin
         if (trace_store)
-            boot_trace[trace_count[8:0]] <= trace_row_q;
+            boot_trace[trace_slot] <= {5'd0, trace_hit, trace_row_q[57:0]};
         trace_data <= boot_trace[trace_index];
     end
 

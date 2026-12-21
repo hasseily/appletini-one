@@ -741,6 +741,12 @@ static void uart_control_dump_bytes(uint32_t uart_base,
     }
 }
 
+static const char *gs_trace_mode(uint32_t status)
+{
+    if (!(status & CARD_CTRL_GS_TRACE_ROLLING)) return "fixed";
+    return (status & CARD_CTRL_GS_TRACE_FROZEN) ? "triggered" : "rolling";
+}
+
 /* Reading a page changes only the trace read pointer. No probe arm or
  * bus ownership is needed, including after the boot controller stops. */
 static void gs_boot_trace(uint32_t uart_base, uint32_t first)
@@ -752,12 +758,19 @@ static void gs_boot_trace(uint32_t uart_base, uint32_t first)
         uart_puts(uart_base, "GS boot trace unavailable\r\n");
         return;
     }
-    snprintf(line, sizeof(line), "GS trace count=%lu skip=%lu fault=%08lX\r\n",
-             (unsigned long)count, (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_SKIP_REG),
-             (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_FAULT_REG));
+    if ((status & CARD_CTRL_GS_TRACE_ROLLING) && !(status & CARD_CTRL_GS_TRACE_FROZEN) &&
+        (REG_READ(CARD_CTRL_GS_BOOT_REG) & 0x1EU)) {
+        uart_puts(uart_base, "GS trace still rolling\r\n");
+        return;
+    }
+    const uint32_t base = REG_READ(CARD_CTRL_GS_TRACE_SKIP_REG);
+    const uint32_t oldest = (status & CARD_CTRL_GS_TRACE_ROLLING) ? base : 0U;
+    snprintf(line, sizeof(line), "GS trace count=%lu skip=%lu fault=%08lX %s\r\n",
+             (unsigned long)count, (unsigned long)base,
+             (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_FAULT_REG), gs_trace_mode(status));
     uart_puts(uart_base, line);
     for (uint32_t i = first; i < count && i < first + 32U; ++i) {
-        REG_WRITE(CARD_CTRL_GS_TRACE_INDEX_REG, i);
+        REG_WRITE(CARD_CTRL_GS_TRACE_INDEX_REG, (oldest + i) & 511U);
         const uint32_t lo = REG_READ(CARD_CTRL_GS_TRACE_LO_REG);
         const uint32_t hi = REG_READ(CARD_CTRL_GS_TRACE_HI_REG);
         snprintf(line, sizeof(line), "GT %03lu %08lX%08lX\r\n",
@@ -1770,7 +1783,7 @@ void uart_control_print_help(const uart_control_t *control, const uart_control_o
         "DMA diagnostics:\r\n"
         "  dma dump <mcaddr24> [count<=56]\r\n"
         "  dma gs status | read <addr16> [count<=32] | scratch | block | bank | handoff | cpu | bankcpu\r\n"
-        "  dma gs boot start | status | stop | trace [first] | skip <count>\r\n"
+        "  dma gs boot start | status | stop | trace [first] | trigger | skip <count>\r\n"
         "  rtc get | rtc set YYYY-MM-DD HH:MM:SS\r\n");
 }
 
@@ -3508,6 +3521,11 @@ static uart_control_event_t process_command(
                     uart_puts(control->control_uart_base, "dev19 GS boot hardware required\r\n");
                     return event;
                 }
+                if (argc == 4 && str_ieq(argv[3], "trigger")) {
+                    REG_WRITE(CARD_CTRL_GS_TRACE_SKIP_REG, CARD_CTRL_GS_TRACE_AUTO);
+                    uart_puts(control->control_uart_base, "GS trace trigger on next start\r\n");
+                    return event;
+                }
                 if (argc == 5 && str_ieq(argv[3], "skip")) {
                     if (parse_u32(argv[4], &addr) != 0 || addr > 0xFFFFFFU) {
                         uart_puts(control->control_uart_base, "usage: dma gs boot skip 0..16777215\r\n");
@@ -3544,7 +3562,7 @@ static uart_control_event_t process_command(
                 } else if (argc == 4 && str_ieq(argv[3], "stop")) {
                     REG_WRITE(CARD_CTRL_GS_BOOT_REG, CARD_CTRL_GS_BOOT_STOP);
                 } else if (argc != 4 || !str_ieq(argv[3], "status")) {
-                    uart_puts(control->control_uart_base, "usage: dma gs boot start | status | stop | trace [first] | skip <count>\r\n");
+                    uart_puts(control->control_uart_base, "usage: dma gs boot start | status | stop | trace [first] | trigger | skip <count>\r\n");
                     return event;
                 }
                 boot = REG_READ(CARD_CTRL_GS_BOOT_REG);
@@ -3556,10 +3574,10 @@ static uart_control_event_t process_command(
                 uart_puts(control->control_uart_base, line);
                 const uint32_t sample = REG_READ(CARD_CTRL_GS_TRACE_INDEX_REG);
                 if ((sample >> 16) == 0x4754U) {
-                    snprintf(line, sizeof(line), "GS C061.7=%s trace skip=%lu fault=%08lX\r\n",
+                    snprintf(line, sizeof(line), "GS C061.7=%s trace skip=%lu fault=%08lX %s\r\n",
                              !(sample & 0x800U) ? "unseen" : (sample & 0x400U) ? "1" : "0",
                              (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_SKIP_REG),
-                             (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_FAULT_REG));
+                             (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_FAULT_REG), gs_trace_mode(sample));
                     uart_puts(control->control_uart_base, line);
                 }
                 return event;

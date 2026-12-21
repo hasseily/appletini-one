@@ -1499,7 +1499,12 @@ module apple_top(
     globals::AppleBus_write gs_nonboot_bus;
     assign gs_nonboot_bus = gs_sp_busy ? gs_sp_bus : gs_probe_ab_write;
     logic physical_data_tick;
-    wire gs_reply_tick, gs_disk_timing;
+    wire gs_phi0, gs_reply_tick, gs_disk_timing;
+    globals::AppleBus_read gs_dma_read;
+    always_comb begin
+        gs_dma_read = physical_ab_read;
+        gs_dma_read.phi0 = gs_phi0;
+    end
     wire [7:0] gs_reply_data;
     wire gs_probe_host_ok = machine_identity_iigs && !machine_identity_fault &&
                             board_b1_valid && !onee_enable_effective &&
@@ -1579,7 +1584,7 @@ module apple_top(
     end
     apple_gs_smartport_dma gs_sp_dma_i (
         .clk(clk), .rstn(rstn[1] && rstn[2]), .allowed(gs_sp_available),
-        .bus_in(physical_ab_read), .data_tick(physical_data_tick),
+        .bus_in(gs_dma_read), .data_tick(physical_data_tick),
         .guest(gs_boot_busy), .guest_zero(gs_sp_guest_zero), .guest_grant(gs_sp_guest_grant),
         .guest_local(gs_fast_owner), .guest_byte(vtw_sh_rdata),
         .guest_private_video(gs_video_local),
@@ -1602,7 +1607,7 @@ module apple_top(
         .line_wdata(gs_line_wdata), .line_accept(vtw_rw_req_ready),
         .line_done(vtw_rw_resp_valid), .line_rdata(vtw_rw_resp_rline),
         .clk(clk), .rstn(rstn[1]), .start(gs_boot_start), .stop(gs_boot_stop),
-        .allowed(gs_probe_allowed && !vtw_enable_eff), .bus_in(physical_ab_read),
+        .allowed(gs_probe_allowed && !vtw_enable_eff), .bus_in(gs_dma_read),
         .data_tick(physical_data_tick),
         .disk_tick(gs_reply_tick), .disk_data(gs_reply_data),
         .external_disk(iigs_io_mask[6]), .disk_timing(gs_disk_timing),
@@ -1624,7 +1629,7 @@ module apple_top(
     apple_gs_dma_probe apple_gs_dma_probe_i (
         .clk(clk), .rstn(rstn[1]), .allowed(gs_probe_allowed),
         .virtual_disk_spinning(disk2_sound_spinning),
-        .ab_read(physical_ab_read), .data_tick(physical_data_tick),
+        .ab_read(gs_dma_read), .data_tick(physical_data_tick),
         .ab_write(gs_probe_ab_write),
         .go(gs_probe_go_q), .start_addr(gs_probe_addr_q), .count(gs_probe_count_q),
         .mode(gs_probe_mode_q), .active_mode(gs_active_mode),
@@ -1809,7 +1814,7 @@ module apple_top(
         .LOCAL_PAD_ISOLATION(1'b1)
     ) apple_bus_wrapper_i (
         .res_filtered_out(res_filtered_dbg),
-        .data_tick_out(physical_data_tick),
+        .data_tick_out(physical_data_tick), .gs_phi0(gs_phi0),
         .gs_reply_tick(gs_reply_tick), .gs_reply_data(gs_reply_data),
         .dbg_lost_cycle_count(dbg_lost_cycle_count),
         .dbg_bus_quality(busdbg_quality),

@@ -30,6 +30,8 @@ module apple_bus_wrapper #(
     output logic                  res_filtered_out,
     // Same phase as data_en, including cycles unselected by /M2SEL.
     output logic                  data_tick_out,
+    // The IIgs DMA clients must see the same accepted PHI0 as the sample taps.
+    output wire                   gs_phi0,
     // Dedicated reply tap for consecutive IIgs DMA cycles.
     output wire                   gs_reply_tick,
     output wire [7:0]             gs_reply_data,
@@ -379,6 +381,7 @@ module apple_bus_wrapper #(
     wire data_phase_emit         = data_pipe[TAP_DATA_EMIT];
     wire addr_phase_snap_late    = data_pipe[TAP_ADDR_SNAP_LATE];
     wire data_phase_snap_bus     = data_pipe[TAP_DATA_SNAP];
+    assign gs_phi0 = phi0_filt;
     assign gs_reply_tick = data_pipe[TAP_GS_REPLY];
     assign gs_reply_data = data_clean;
     wire addr_phase_drive        = addr_pipe[TAP_DRIVE_ADDR];
@@ -547,16 +550,16 @@ module apple_bus_wrapper #(
      * setup deadline. The II+/IIe release at clock 40 lands around 333..345 ns,
      * after CAS+55 ns and before PH0 falls. IIgs Table 8-11 allows the
      * same start (100 ns minimum) but requires 10 ns hold after PH0 falls.
-     * On IIgs, stop the counter at 40 and release on synchronized fall,
+     * On IIgs, stop the counter at 40 and release on the filtered fall,
      * including on stretched cycles. The raw grant still kills the pads.
      *
      * The same final-LUT input retains the established II+ saved-byte read
      * hold. The two uses cannot overlap: a DMA write owns address/R-W while a
      * slot read response is generated only for the motherboard CPU. */
-    // Measure PHI0 locally. No client, address decode or permission net
-    // reaches the six counter bits. Ignore ringing inside the lockout,
-    // even if an address drive produces another raw rise.
-    wire dma_start = phi0_clean_rise && !phi0_lockout_active;
+    // Use one accepted edge for IIgs DMA. A dip on the pin must neither
+    // end a store nor restart its timer. The majority filter adds four
+    // clocks to a clean rise. Count those toward the same drive deadline.
+    wire dma_start = gs_m2_qualify ? phi0_rise : phi0_clean_rise && !phi0_lockout_active;
     wire dma_at_end = dma_elapsed_q == 6'(DMA_WRITE_END_CLKS);
     always_ff @(posedge clk) begin
         if (!rstn) begin
@@ -565,7 +568,7 @@ module apple_bus_wrapper #(
         end else begin
             phi0_clean_q <= phi0_clean;
             if (dma_start)
-                dma_elapsed_q <= 6'd1;
+                dma_elapsed_q <= gs_m2_qualify ? 6'd5 : 6'd1;
             else if (dma_elapsed_q != 0 && !dma_at_end)
                 dma_elapsed_q <= dma_elapsed_q + 6'd1;
         end
@@ -575,7 +578,7 @@ module apple_bus_wrapper #(
     // request cancels it for the rest of the phase, even on a stretched
     // GS cycle. Keep the final override registered on its original edge.
     wire dma_continue = dma_write_valid_q && !dma_start &&
-                        (!dma_at_end || (gs_scratch_cycle && phi0_clean));
+                        (!dma_at_end || (gs_scratch_cycle && gs_phi0));
     // A DMA request cancels the saved-read flag on this same edge. In
     // that case the byte is unused. Keep the GS address and target checks
     // off the eight byte enables without changing who may drive the bus.
@@ -627,7 +630,7 @@ module apple_bus_wrapper #(
         host_is_iiplus && data_override_q && data_override_saved_q &&
         iiplus_read_hold_allowed;
     wire gs_write_enable = gs_scratch_cycle && gs_master_allowed &&
-                           board_b1 && rstn && phi0_clean;
+                           board_b1 && rstn && gs_phi0;
     wire data_override_safe = data_override_q &&
         (data_override_saved_q ? iiplus_read_hold_allowed : (inh_allowed || gs_write_enable));
 

@@ -1,4 +1,5 @@
 """Build an 800 KiB ProDOS-order IIgs test disk with ca65 and ld65."""
+import argparse
 from pathlib import Path
 import subprocess
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -8,15 +9,22 @@ OUT = HERE.parents[1] / "build/gs_native_check"
 
 
 def main():
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "boot.cfg").write_text(
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--e1watch", action="store_true",
+                        help="build the B1 ROM 01 observer instead of the stock IIgs check")
+    args = parser.parse_args()
+    name = "E1WATCH" if args.e1watch else "GSCHECK"
+    source = HERE.parent / "gs_dma_probe/e1watch.a65" if args.e1watch else HERE / "boot.a65"
+    out = OUT.with_name("gs_e1watch") if args.e1watch else OUT
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "boot.cfg").write_text(
         "MEMORY { RAM: start=$0800, size=$200, file=%O, fill=yes; }\n"
         "SEGMENTS { CODE: load=RAM, type=ro; }\n")
-    subprocess.run(["ca65", HERE / "boot.a65", "-o", "boot.o", "-l", "boot.lst"],
-                   cwd=OUT, check=True)
+    subprocess.run(["ca65", source, "-o", "boot.o", "-l", "boot.lst"],
+                   cwd=out, check=True)
     subprocess.run(["ld65", "-C", "boot.cfg", "boot.o", "-o", "boot.bin"],
-                   cwd=OUT, check=True)
-    boot = (OUT / "boot.bin").read_bytes()
+                   cwd=out, check=True)
+    boot = (out / "boot.bin").read_bytes()
     if len(boot) != 512 or boot[:2] != b"\x01\x78":
         raise ValueError("Expected one boot block starting with SEI")
     disk = bytearray(1600 * 512)
@@ -28,10 +36,14 @@ def main():
             disk[block * 512] = block - 1
         if block < 5:
             disk[block * 512 + 2] = block + 1
-    disk[1028:1036] = b"\xf7GSCHECK"
+    disk[1028:1036] = b"\xf7" + name.encode("ascii")
     disk[1058:1067] = bytes.fromhex("C3 27 0D 00 00 06 00 40 06")
     disk[3072:3272] = b"\x01" + b"\xff" * 199
-    (OUT / "GSCHECK.po").write_bytes(disk)
+    image = out / f"{name}.po"
+    image.write_bytes(disk)
+    print(image)
+    if args.e1watch:
+        return
     with ZipFile(OUT / "GSCHECK-1.zip", "w", ZIP_DEFLATED) as archive:
         archive.writestr("GSCHECK.po", disk)
         archive.write(HERE / "README.txt", "README.txt")

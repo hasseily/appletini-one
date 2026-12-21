@@ -93,6 +93,53 @@ from a saved trace and rejected a changed boot number at the same
 offset. The 15,000-opcode ROM 01 reset trace matched dev49. These tests
 do not establish which value the physical IIgs latched.
 
+### E1WATCH on a B1 and ROM 01
+
+The dev50 cold boot with 14 MB and private video recorded the normal
+`0D / 0C` pair. The later slot scan read and restored `0D`. At rows
+389–390 the B1 issued writes of `5C AF` to `$E1/0000–0001`. At rows
+474–475 it read `00 AF`. BRK pulled the correct `71 C0` vector. The
+jump at `$E1/0010` read `5C CC B7 01` and went to `$01/B7CC`. The
+trace records the guest write byte. It cannot show what RAM stored.
+
+Build with `python software/gs_native_check/build.py --e1watch`.
+This disk needs dev50, a B1 and the motherboard 65816. Save any work
+before starting. It uses RAM and issues no disk writes.
+
+1. Mount `build/gs_e1watch/E1WATCH.po` on SP1. Keep 14 MB and mirroring
+   off, then turn vTW off. Save and boot SP1 on the motherboard CPU.
+   Leave the IIgs at **E1WATCH WAIT**. If it shows **SAVED** on a
+   repeat native boot, Space arms a new capture and discards the old one.
+2. On the host, check `python scripts/gs_e1watch.py --port COM3` at
+   921600 baud. Expect an empty log. Close other serial clients first.
+   Use CPU0 UART commands `:dma gs boot trigger` and `:vtw on`. The
+   latter saves the boot setting and reapplies the RAM options. Verify
+   `0x40040020` reads `47000075` over JTAG before `:dma gs boot start`.
+   The observer runs in physical bank 01 below the usual handoff code.
+   Motherboard RAM mode could let the guest overwrite it.
+3. Check `:dma gs boot status`. After the trigger, save the B1 trace
+   with `python scripts/gs_boot_trace.py --port COM3 --save board.trace`.
+   If the capture keeps rolling after a hang, stop first. Use
+   `:dma gs boot stop`, confirm state 0 and run 0, then read the
+   native log with `python scripts/gs_e1watch.py --port COM3` before
+   resetting. Restore the original SP1 disk before the next normal boot.
+
+After the first handback from bank FE, the motherboard CPU samples
+`$E1/0000–0001` and `$E1/0010–0013` at up to 64 non-E0 handbacks.
+It reads `$C037` before selecting E0 again. The log uses `$E0/BC00–BDFF`
+with a signature and count at `$E0/BE00`. The reader checks each row's
+XOR against its index. Align by bank changes, not by row number.
+If no FE handback occurs, an empty log tells us nothing about E1.
+
+In a short ROM 01 XSim replay the assembled boot block ran on the
+motherboard core. A bad guest read left `5C AF` in the native log.
+Dropping the store into initially zero RAM left `00 AF`. With the
+same bad guest read of `01` at `$E1/0013`, both runs matched all 170
+guest requests at rows 342–511. The native CPU saw `5C CC B7 FF` in
+both. The control reached `$FE/00AF`. A bad first opcode alone reached
+the correct BRK handler. The extra native reads change handoff timing.
+Board confirmation remains open.
+
 ## F1.4.0dev49
 
 ### Dev49 test image, 21 December 2026

@@ -13,7 +13,9 @@ module tb_apple_gs_dma_probe;
     logic phi0 = 0;
     tri1 rw;
     logic stretch_write = 0;
-
+    logic dip = 0;
+    int dip_ns = 0;
+    wire gs_phi0;
     logic rstn = 0, b1_valid = 1, gs_allowed = 0, inh_allowed = 0;
     logic grant = 1;
     logic go = 0;
@@ -65,6 +67,13 @@ module tb_apple_gs_dma_probe;
     wire pin_inh, pin_res, pin_irq, pin_rdy, pin_dma, pin_nmi;
     pullup (pin_res);
 
+    // Only the B1 sees the disturbance. The memory model and all pad
+    // setup/hold checks still use the real motherboard clock.
+    always @(posedge phi0) if (dip_ns != 0 && addr_dir) begin
+        #(dip_ns) dip = 1;
+        #7.5 dip = 0;
+    end
+
     // /DMA: open collector with a pull-up. Fast fall, slow rise.
     logic dma_n = 1;
     always @(dma_low) if (dma_low) dma_n <= #5 1'b0; else dma_n <= #40 1'b1;
@@ -88,7 +97,11 @@ module tb_apple_gs_dma_probe;
     assign data = data_drive ? mem_byte : 8'hzz;
     wire m2sel_n = !slow_bank && !(addr[15:12] == 4'hC);
 
-    globals::AppleBus_read ab_read;
+    globals::AppleBus_read ab_read, dma_read;
+    always_comb begin
+        dma_read = ab_read;
+        dma_read.phi0 = gs_phi0;
+    end
     globals::AppleBus_write normal_write;
     vtw_core_top accelerator (
         .clk(clk), .rstn(rstn), .cpu_clock_source(cclk),
@@ -117,7 +130,7 @@ module tb_apple_gs_dma_probe;
         if (inject_float) test_write.assert_dma = 1;
     end
     apple_gs_dma_probe probe (
-        .clk(clk), .rstn(rstn), .allowed(gs_allowed), .ab_read(ab_read),
+        .clk(clk), .rstn(rstn), .allowed(gs_allowed), .ab_read(dma_read),
         .virtual_disk_spinning,
         .data_tick(data_tick && !(skip_sample && addr == 16'h0347)),
         .ab_write(probe_write), .go(go), .mode(scratch ? 3'd1 : diag),
@@ -155,7 +168,7 @@ module tb_apple_gs_dma_probe;
         .apple_dma_drive_low(a3_dma_low), .apple_inh_drive_low(inh_low),
         .b1_dma_pin_drive_low(dma_low), .b1_dmao_enable(dmao_en),
         .apple_data_pin(data), .apple_addr_pin(addr), .apple_rw_pin(rw),
-        .apple_phi0_pin(phi0), .apple_m2sel_pin(m2sel_n), .apple_m2b0_pin(1'b1),
+        .apple_phi0_pin(phi0 ^ dip), .gs_phi0(gs_phi0), .apple_m2sel_pin(m2sel_n), .apple_m2b0_pin(1'b1),
         .apple_devsel_n_pin(1'b1), .apple_inh_pin(pin_inh), .apple_res_pin(pin_res),
         .apple_irq_pin(pin_irq), .apple_rdy_pin(pin_rdy), .apple_dma_pin(pin_dma),
         .apple_nmi_pin(pin_nmi), .tini_5v_pin(1'b0),
@@ -225,8 +238,10 @@ module tb_apple_gs_dma_probe;
         if ($realtime - t_rise < earliest_drive) earliest_drive = $realtime - t_rise;
         windows++;
     end
+    // Allow seven fabric clocks from the slot edge through the input
+    // synchronizer and majority filter. Keep the 10 ns hold check.
     always @(negedge data_dir) if (rstn && !expect_abort) begin
-        if (phi0 || $realtime - t_fall < 10 || $realtime - t_fall > 30)
+        if (phi0 || $realtime - t_fall < 10 || $realtime - t_fall > 52.5)
             $fatal(1, "write hold %0.1f ns", $realtime - t_fall);
         if ($realtime - t_fall < shortest_hold) shortest_hold = $realtime - t_fall;
         if ($realtime - t_fall > longest_hold) longest_hold = $realtime - t_fall;
@@ -569,6 +584,15 @@ module tb_apple_gs_dma_probe;
             repeat (i % 3) @(posedge phi0);
             scratch_test(0, 1);
         end
+        // A pulse before drive or during the hold must not complete
+        // a read early, restart a write or release the data pins.
+        for (int i = 0; i < 2; i++) begin
+            stretch_write = i[0];
+            dip_ns = i ? 450 : 112;
+            marker[4] = 8'h5A;
+            scratch_test(0, 1);
+        end
+        dip_ns = 0;
         stretch_write = 0;
         marker[4] = 8'h5A;
         // Lose the grant or permission during the active write window.
@@ -644,7 +668,7 @@ module tb_apple_gs_dma_probe;
         begin
             bit saw_bad_coincident;
             saw_bad_coincident = 0;
-            for (int h=474; h<=486; h+=2) begin
+            for (int h=452; h<=466; h+=2) begin
                 timed_cpu_read(0, h);
                 saw_bad_coincident |= sampled_on_fall;
             end

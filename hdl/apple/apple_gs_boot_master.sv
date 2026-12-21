@@ -126,6 +126,14 @@ module apple_gs_boot_master (
     wire issue_low = issue_addr[23:17] == 0;
     wire io_bank = issue_mapped || issue_addr[23:17] == 7'h70;
     wire mapped_io = issue_io;
+    // GSBOOT starts the motherboard at 1.024 MHz. Keep it there for DMA,
+    // but let the guest read back its own Fast bit across bank handoffs.
+    logic guest_fast;
+    wire speed_access = mapped_io && issue_addr[7:0] == 8'h36;
+    wire [7:0] physical_wdata = {issue_data[7] && !speed_access, issue_data[6:0]};
+    function automatic logic [7:0] guest_read(input logic [7:0] data);
+        return {speed_access ? guest_fast : data[7], data[6:0]};
+    endfunction
     // The internal IWM and an external slot 6 controller use the same
     // switches. DISKREG.6 selects 3.5-inch drives on the IWM only.
     wire disk_switch = mapped_io && issue_addr[7:4] == 4'hE &&
@@ -351,6 +359,10 @@ module apple_gs_boot_master (
     wire io_store = mapped_io && (state == ACCESS_WRITE && fall ||
                     (disk_pending && disk_tick && cpu_write));
     always_ff @(posedge clk) begin
+        if (!rstn || !run) guest_fast <= 0;
+        else if (io_store && speed_access) guest_fast <= issue_data[7];
+    end
+    always_ff @(posedge clk) begin
         if (!rstn || !run || !bus_in.res) begin
             disk_motor <= 0;
             disk_write <= 0;
@@ -427,7 +439,7 @@ module apple_gs_boot_master (
                                         disk_tick && bus_in.rw != !cpu_write, issue_addr};
                         state <= STOP_BUS;
                     end else if (can_retire) begin
-                        raw_data <= slot_reply && !bus_in.m2sel ? slot_data : disk_data;
+                        raw_data <= guest_read(slot_reply && !bus_in.m2sel ? slot_data : disk_data);
                         ack <= 1;
                         if (bus_cycle) transfers <= transfers + 1'b1;
                         if (vda && vpa) last_fetch <= {8'd0, address};
@@ -580,7 +592,7 @@ module apple_gs_boot_master (
                     end else if (disk_timing || disk_begin) begin
                         bus_addr <= issue_addr[15:0];
                         cpu_write <= !issue_rw;
-                        cpu_wdata <= issue_data;
+                        cpu_wdata <= physical_wdata;
                         disk_hold <= 1;
                         disk_pending <= 1;
                         state <= DISPATCH;
@@ -590,7 +602,7 @@ module apple_gs_boot_master (
                         read_fault_q <= 4'b1000; // Missing data tick.
                         if (issue_rw) state <= ACCESS_READ;
                         else begin
-                            cpu_wdata <= issue_data;
+                            cpu_wdata <= physical_wdata;
                             cpu_write <= 1;
                             state <= ACCESS_WRITE;
                         end
@@ -635,7 +647,7 @@ module apple_gs_boot_master (
                     end
                     if (read_due) begin
                         if (accept_read) begin
-                            raw_data <= read_byte;
+                            raw_data <= guest_read(read_byte);
                             ack <= 1;
                             transfers <= transfers + 1'b1;
                             if (vda && vpa) last_fetch <= {8'd0, address};

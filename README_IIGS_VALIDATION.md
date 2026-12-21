@@ -53,7 +53,7 @@ is a register value, independent of the latch tests.
   match dev49.
 - The firmware audit verified all four partitions, both ARM cores and
   the bitstream in the XSA. The image passed the recovery check.
-  The ROM 01 board test remains open.
+  The ROM 01 board still fails to boot with vTW. See the captures below.
 - `FIRMWARE.BIN` SHA-256
   `7734686f673b1d5b475c2817c8e851e19e09b40b424a029ca706fa0682181f5c`.
 
@@ -154,7 +154,49 @@ guest requests at rows 342–511. The native CPU saw `5C CC B7 FF` in
 both. The control reached `$FE/00AF`. In a separate test, forcing a
 guest BRK at `$E1/006C` without any FE fetch left `5C DE B5 FF` in the
 E1WATCH 2 native log. The extra native reads change handoff timing.
-The revised disk still needs a board test.
+
+### E1WATCH 2 on a B1 and ROM 01
+
+For each run, the motherboard booted E1WATCH 2 with vTW off. JTAG
+read `47000075` before the UART start (14 MB, private video). Each
+native log matched on two reads and passed the row checksums.
+
+- **Boot 14** went wrong at a different entry. The call at `$FF/841C`
+  reached `$E1/004C`, where vTW read `5D DD BD FF`. The disk does
+  not watch that entry. All 115 bank FF reads matched ROM 01,
+  including the BRK at `$FF/C000`. The jump at `$E1/0010` was intact.
+- **Boot 15** took the call at `$FF/A05D` to `$E1/006C`. The B1 read
+  `5D DF 3D FF` there (rows 332–336). The `5D` made the CPU execute
+  EOR instead of JML. BRK at `$E1/00D9` pulled the correct `71 C0`
+  vector, then the B1 read `5D 1D BF 1D` at `$E1/0010` (rows 490–494).
+  The motherboard CPU recorded both bad entries. Its samples below
+  show the interrupt entry changing in the same descending byte order
+  as the ROM 01 copy loop at `$FF/A1C9`. All 24 B1 reads in the range
+  `$E1/00A8–00BF` returned `1D` where the ROM normally writes zeros.
+
+| Native sample on boot 15 | `$E1/0010` | `$E1/006C` | `$E1/0136` |
+| --- | --- | --- | --- |
+| 0 | `5C CC B7 FF` | `5C DE B5 FF` | `00` |
+| 478 | `5C CC B7 1D` | `5C DE B5 FF` | `1D` |
+| 479 | `5C CC BF 1D` | `5C DE B5 FF` | `1D` |
+| 480 | `5C 1D BF 1D` | `5C DE B5 FF` | `1D` |
+| 481 | `5D 1D BF 1D` | `5C DE B5 FF` | `1D` |
+| 488 and 15560 | `5D 1D BF 1D` | `5D DF 3D FF` | `1D` |
+
+**Boot 16** used `:dma gs boot skip 0`. Rows 0–328 matched the dev50
+ROM 01 simulation. All 43 writes to E1 RAM in the first 512 rows
+matched its addresses and data. Each had the physical transfer flag,
+DMA bank E1 and a sampled `$C037` of E1. At row 152, `STZ $0136` at
+`$FF/A0FA` issued `00` to `$E1/0136`. The native baseline was `00`.
+After a UART stop at 7,115 physical transfers, native sample 217
+showed `1D` with all three jumps still intact. The trace ends before
+that sample, so it cannot exclude a later write.
+
+Both CPUs see the damage. A vTW fetch error alone cannot explain it.
+Check the E1 DMA write path first. Compare the guest byte, the slot
+data during the write and the first native read after it. The trace
+does not measure the slot data on writes. The two broken VGC pins
+carry D3 and D4. The `00` to `1D` change also affects D0 and D2.
 
 ## F1.4.0dev49
 

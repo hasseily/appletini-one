@@ -700,8 +700,9 @@ def static_checks() -> None:
             "DMA_WRITE_START_CLKS = 18" in wrapper and
             "DMA_WRITE_END_CLKS   = 40" in wrapper and
             "ab_write.wr_dma_data_en" in wrapper and
-            "else if (phi0_fall)" in wrapper and
-            "else if (read_response_live && phi0_filt)" in wrapper and
+            "dma_write_request ? override_for_write : override_for_read" in wrapper and
+            "dma_write_request || dma_write_valid_q || !host_is_iiplus || phi0_fall" in wrapper and
+            "else if (save_read)" in wrapper and
             "save_read = host_is_iiplus && !phi0_fall && read_response_live && phi0_filt;" in wrapper and
             "data_override_q && data_override_saved_q" in wrapper and
             "iiplus_read_hold_active ? iiplus_read_data_q : physical_data_q" in wrapper,

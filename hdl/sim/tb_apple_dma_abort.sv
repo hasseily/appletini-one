@@ -84,13 +84,14 @@ module tb_apple_dma_abort;
         axi_read.rvalid = 1'b0;
     endtask
 
-    // The longest register command starts one byte into a PSRAM line.
-    // Cross a page after one DDR beat, then check both partial-line guards.
-    task automatic boundary_copy;
-        logic [63:0] line [0:127];
+    // Cross a page after one DDR beat, with and without a trailing
+    // partial PSRAM line that reuses the last DDR beat.
+    task automatic boundary_copy(input int offset);
+        logic [63:0] line [0:128];
         logic [63:0] data;
-        int beat, count;
-        req_mc_addr = 1;
+        int beat, count, lines;
+        lines = (offset + 1023 + 7) / 8;
+        req_mc_addr = offset;
         req_ddr_addr = 32'h30000ff8;
         dma_ready = 0;
         for (int reverse = 0; reverse < 2; reverse++) begin
@@ -117,7 +118,7 @@ module tb_apple_dma_abort;
                 dma_rvalid = dma_ready;
                 dma_ready = dma_valid && !dma_ready;
                 if (dma_ready) begin
-                    check(dma_line_addr < 128, "PSRAM end guard");
+                    check(dma_line_addr < lines, "PSRAM end guard");
                     if (dma_rw)
                         dma_rdata = reverse ? line[dma_line_addr] : '1;
                     else
@@ -137,9 +138,10 @@ module tb_apple_dma_abort;
                 end
             end
             check(beat == 128 && count == 0, "1023-byte copy");
-            check(line[0][7:0] == 8'hff, "PSRAM leading guard");
-            for (int i = 1; i <= 1023; i++)
-                check(line[i/8][(i%8)*8 +: 8] == 8'(i-1), "PSRAM byte");
+            for (int i = 0; i < lines * 8; i++)
+                check(line[i/8][(i%8)*8 +: 8] ==
+                      ((i < offset || i >= offset + 1023) ? 8'hff : 8'(i-offset)),
+                      "PSRAM byte or partial-line guard");
         end
     endtask
 
@@ -273,7 +275,8 @@ module tb_apple_dma_abort;
         axi_write.bvalid = 0;
         check(req_abort_done && !req_done, "abort wins over success");
         req_abort = 0;
-        boundary_copy();
+        boundary_copy(1);
+        boundary_copy(7);
         if (fails == 0) $display("APPLE DMA ABORT PASS");
         else            $display("APPLE DMA ABORT FAILED: %0d checks", fails);
         $finish;

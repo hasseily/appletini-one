@@ -194,11 +194,14 @@ module apple_dma_engine #(
                    mc_lo_q[byte_in_line*8 +: 8];
     endfunction
 
+    // Align the DDR bytes at line begin, before either a full write or
+    // a partial-line read. Only the latter needs the returning PSRAM data.
+    logic [63:0] aligned_ddr_q;
     logic [63:0] merged_mc_line;
     always_comb begin
         for (int b = 0; b < 8; b++) begin
             if ((b[3:0] >= cur_line_byte_lo) && (b[3:0] < cur_line_byte_hi))
-                merged_mc_line[b*8 +: 8] = ddr_byte_for(b[3:0]);
+                merged_mc_line[b*8 +: 8] = aligned_ddr_q[b*8 +: 8];
             else
                 merged_mc_line[b*8 +: 8] = mc_old_q[b*8 +: 8];
         end
@@ -351,6 +354,7 @@ module apple_dma_engine #(
             ar_beat_addr_q            <= '0;
             aw_beat_addr_q            <= '0;
             beat_ddr_data_q           <= '0;
+            aligned_ddr_q             <= '0;
 
             mc_offset_q               <= '0;
             first_mc_line_q           <= '0;
@@ -493,10 +497,11 @@ module apple_dma_engine #(
                             state_q <= S_W_DDR_R;
                         else
                             state_q <= S_W_DDR_AR;
-                    end else if (cur_line_is_partial_q)
-                        state_q <= S_W_RMW_REQ;
-                    else
-                        state_q <= S_W_MC_WRITE;
+                    end else begin
+                        for (int b = 0; b < 8; b++)
+                            aligned_ddr_q[b*8 +: 8] <= ddr_byte_for(b[3:0]);
+                        state_q <= cur_line_is_partial_q ? S_W_RMW_REQ : S_W_MC_WRITE;
+                    end
                 end
 
                 S_W_DDR_AR: begin

@@ -102,16 +102,29 @@ The dev50 cold boot with 14 MB and private video recorded the normal
 jump at `$E1/0010` read `5C CC B7 01` and went to `$01/B7CC`. The
 trace records the guest write byte. It cannot show what RAM stored.
 
-Build with `python software/gs_native_check/build.py --e1watch`.
+On the first E1WATCH run the B1 failed before the monitor's FE trigger.
+Boot 10 called `$E1/006C` from `$FF/A05D`. Rows 332–336 read `5D DD 1D FF`
+where the ROM 01 control had installed `5C DE B5 FF`. The first byte
+changed JML to EOR. All 38 reads at `$E1/0000–007F` had bits 0, 2,
+3 and 4 set. The previous boot showed the same mask on all 37 reads.
+BRK at `$E1/00D9` pulled the right vector. All 230 checked ROM reads
+on boot 10 matched. The early `$C068` pair was `0D / 0D`. The trace
+does not show the instructions around that pair. A second start without
+a motherboard reset looped at `$00/C074` before the first bank-zero
+`$C068` access. Neither run logged a native sample. A subsequent
+reset (boot 12) showed `5D DF 1D FF` at `$E1/006C` and the same four
+bits high on all 37 reads in the range.
+
+Build E1WATCH 2 with `python software/gs_native_check/build.py --e1watch`.
 This disk needs dev50, a B1 and the motherboard 65816. Save any work
 before starting. It uses RAM and issues no disk writes.
 
-1. Mount `build/gs_e1watch/E1WATCH.po` on SP1. Keep 14 MB and mirroring
-   off, then turn vTW off. Save and boot SP1 on the motherboard CPU.
-   Leave the IIgs at **E1WATCH WAIT**. If it shows **SAVED** on a
+1. Mount `build/gs_e1watch/E1WATCH2.po` on SP1. Keep 14 MB and mirroring
+   off, then turn vTW off. Save and cold boot SP1 on the motherboard CPU.
+   Leave the IIgs at **E1WATCH 2 WAIT**. If it shows **SAVED** on a
    repeat native boot, Space arms a new capture and discards the old one.
 2. On the host, check `python scripts/gs_e1watch.py --port COM3` at
-   921600 baud. Expect an empty log. Close other serial clients first.
+   921600 baud. Expect only sample 0. Close other serial clients first.
    Use CPU0 UART commands `:dma gs boot trigger` and `:vtw on`. The
    latter saves the boot setting and reapplies the RAM options. Verify
    `0x40040020` reads `47000075` over JTAG before `:dma gs boot start`.
@@ -124,21 +137,24 @@ before starting. It uses RAM and issues no disk writes.
    native log with `python scripts/gs_e1watch.py --port COM3` before
    resetting. Restore the original SP1 disk before the next normal boot.
 
-After the first handback from bank FE, the motherboard CPU samples
-`$E1/0000–0001` and `$E1/0010–0013` at up to 64 non-E0 handbacks.
-It reads `$C037` before selecting E0 again. The log uses `$E0/BC00–BDFF`
-with a signature and count at `$E0/BE00`. The reader checks each row's
-XOR against its index. Align by bank changes, not by row number.
-If no FE handback occurs, an empty log tells us nothing about E1.
+E1WATCH 2 takes a baseline before the first poll. When the native
+CPU sees E1 at `$C037` after a grant, it samples `$E1/0000–0001`,
+`$E1/0010–0013`, `$E1/006C–006F` and `$E1/0136–0137`. It keeps
+changes to the first three entries and the latest sample until 32
+rows fill. Sample numbers count E1 handbacks modulo 65536. The log
+uses `$E0/BC00–BDFF` with a signature and count at `$E0/BE00`.
+The reader checks the XOR of each row's words against its byte offset
+in a column. A baseline alone cannot tell us what vTW wrote.
 
 In a short ROM 01 XSim replay the assembled boot block ran on the
 motherboard core. A bad guest read left `5C AF` in the native log.
 Dropping the store into initially zero RAM left `00 AF`. With the
 same bad guest read of `01` at `$E1/0013`, both runs matched all 170
 guest requests at rows 342–511. The native CPU saw `5C CC B7 FF` in
-both. The control reached `$FE/00AF`. A bad first opcode alone reached
-the correct BRK handler. The extra native reads change handoff timing.
-Board confirmation remains open.
+both. The control reached `$FE/00AF`. In a separate test, forcing a
+guest BRK at `$E1/006C` without any FE fetch left `5C DE B5 FF` in the
+E1WATCH 2 native log. The extra native reads change handoff timing.
+The revised disk still needs a board test.
 
 ## F1.4.0dev49
 

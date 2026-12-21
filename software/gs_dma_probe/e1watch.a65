@@ -1,5 +1,5 @@
 ; ROM 01, B1 dev50. Boot on the motherboard CPU, then start the guest
-; from UART with Appletini RAM. Never write to either E1 jump table.
+; from UART with Appletini RAM. Never write to the E1 jump tables.
 .setcpu "65816"
 .a8
 .i8
@@ -7,7 +7,7 @@
 screen = $e00400
 header = $be00
 log = $bc00
-rows = 64
+stride = 64                     ; 32 samples per word
 .byte 1
     sei
     sec
@@ -69,10 +69,10 @@ show_ready:
     bpl show_ready
 
     ; Copy the observer just below the normal bank handoff loop.
-    ldx #end_code-observe-1
+    ldx #end_code-sample-1
 copy:
-    lda f:observe,x
-    sta f:$01bfe0-(poll-observe),x
+    lda f:sample,x
+    sta f:$01bfe0-(poll-sample),x
     dex
     cpx #$ff
     bne copy
@@ -90,6 +90,8 @@ copy:
     ldy #0
     tya
     sta f:$e00000+header+8
+    sta f:$e00000+header+9
+    sta f:$e00000+header+10
     ldx #7
 mark:
     lda signature,x
@@ -99,43 +101,74 @@ mark:
     lda #$e0
     pha
     plb
-    jml $01bfe0
-signature: .byte "E1WATCH1"
-ready:     .byte "E1WATCH  WAIT                "
+    jml $01bfe0-(poll-sample)
+signature: .byte "E1WATCH2"
+ready:     .byte "E1WATCH 2  WAIT            "
 ready_end:
-held:      .byte "E1WATCH  SAVED  SPACE TO ARM"
+held:      .byte "E1WATCH 2  SAVED  SPACE"
 held_end:
 
-; At handback C037 still holds the last physical DMA bank. The first
-; FE handback precedes the table copy at FE/0009. Ignore the idle E0
-; poll. Preserve the first 64 samples even if the guest keeps trapping.
-observe:
-    cpy #rows
-    beq poll
-    lda a:$c037
-    cmp #$e0
-    beq poll
-    cpy #0
-    bne sample
-    cmp #$fe
-    bne poll
+; Read the native baseline before the first poll. On each E1 handback
+; keep changes plus the most recent sample. Y is the byte offset into
+; each column. The slow RAM log is also the source for the UART probe.
 sample:
+    clc
+    xce
+    rep #$20
+    .a16
+    lda f:$e10000
     sta a:log,y
-    .repeat 6, i
-        .if i < 2
-            lda f:$e10000+i
-        .else
-            lda f:$e10010+i-2
-        .endif
-        sta a:log+(i+1)*rows,y
-    .endrepeat
+    lda f:$e10010
+    sta a:log+stride,y
+    lda f:$e10012
+    sta a:log+2*stride,y
+    lda f:$e1006c
+    sta a:log+3*stride,y
+    lda f:$e1006e
+    sta a:log+4*stride,y
+    lda f:$e10136
+    sta a:log+5*stride,y
+    lda a:header+9
+    sta a:log+6*stride,y
+    inc a:header+9
     tya
     .repeat 7, i
-        eor a:log+i*rows,y
+        eor a:log+i*stride,y
     .endrepeat
-    sta a:log+7*rows,y
+    sta a:log+7*stride,y
+    cpy #0
+    beq advance
+    ; Compare the three jump entries. The last word at 0136 is context.
+    .repeat 5, i
+        lda a:log+i*stride,y
+        cmp a:log+i*stride-2,y
+        bne advance
+    .endrepeat
+    ; Publish this row but reuse it until a jump entry changes.
+    sep #$20
+    .a8
+    tya
+    lsr
+    inc
+    bra publish
+advance:
+    sep #$20
     iny
-    sty a:header+8
+    iny
+    tya
+    lsr
+publish:
+    sta a:header+8
+    sec
+    xce
+    bra poll
+observe:
+    cpy #stride
+    beq poll
+    lda a:$c037
+    cmp #$e1
+    bne poll
+    brl sample
 
 ; Match GSBOOT's poll and the two operands the FPGA edits in bank 01.
 ; Branch through the observer after every grant, including sound writes.
@@ -159,4 +192,4 @@ end_code:
 .assert command-poll = 12, error, "Sound GLU command moved"
 .assert payload-poll = 19, error, "Sound GLU data moved"
 .assert end_code-poll = 32, error, "poll must end at 01/BFFF"
-.assert end_code-observe <= 128, error, "observer branch out of reach"
+.assert end_code-sample <= 256, error, "resident copy too long"

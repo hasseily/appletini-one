@@ -1,0 +1,162 @@
+; ROM 01, B1 dev50. Boot on the motherboard CPU, then start the guest
+; from UART with Appletini RAM. Never write to either E1 jump table.
+.setcpu "65816"
+.a8
+.i8
+.code
+screen = $e00400
+header = $be00
+log = $bc00
+rows = 64
+.byte 1
+    sei
+    sec
+    xce
+    cld
+    ldx #$ff
+    txs
+    phk
+    plb
+    stz $c000
+    stz $c002
+    stz $c004
+    stz $c008
+    stz $c00c
+    stz $c00e
+    bit $c051
+    bit $c054
+    lda #1
+    sta $c029
+    lda #$a0
+    ldx #0
+clear:
+    sta screen,x
+    sta screen+$100,x
+    sta screen+$200,x
+    sta screen+$300,x
+    inx
+    bne clear
+
+    ; If the guest reaches SP1, leave the native log intact. A user can
+    ; re-arm on a warm native boot by pressing Space on the IIgs.
+    ldx #7
+check:
+    lda f:$e00000+header,x
+    cmp signature,x
+    bne prepare
+    dex
+    bpl check
+    ldx #held_end-held-1
+show_held:
+    lda held,x
+    ora #$80
+    sta screen,x
+    dex
+    bpl show_held
+    bit $c010
+wait_key:
+    lda $c000
+    cmp #$a0
+    bne wait_key
+    bit $c010
+prepare:
+    ldx #ready_end-ready-1
+show_ready:
+    lda ready,x
+    ora #$80
+    sta screen,x
+    dex
+    bpl show_ready
+
+    ; Copy the observer just below the normal bank handoff loop.
+    ldx #end_code-observe-1
+copy:
+    lda f:observe,x
+    sta f:$01bfe0-(poll-observe),x
+    dex
+    cpx #$ff
+    bne copy
+    lda f:$e0c036
+    and #$6f
+    sta f:$e0c036
+    lda f:$e0c035
+    and #$bf
+    sta f:$e0c035
+    sta f:$e0c007
+    lda f:$e0c082
+    lda f:$fffb59
+    tax
+    lda f:$e0bfd6,x
+    ldy #0
+    tya
+    sta f:$e00000+header+8
+    ldx #7
+mark:
+    lda signature,x
+    sta f:$e00000+header,x
+    dex
+    bpl mark
+    lda #$e0
+    pha
+    plb
+    jml $01bfe0
+signature: .byte "E1WATCH1"
+ready:     .byte "E1WATCH  WAIT                "
+ready_end:
+held:      .byte "E1WATCH  SAVED  SPACE TO ARM"
+held_end:
+
+; At handback C037 still holds the last physical DMA bank. The first
+; FE handback precedes the table copy at FE/0009. Ignore the idle E0
+; poll. Preserve the first 64 samples even if the guest keeps trapping.
+observe:
+    cpy #rows
+    beq poll
+    lda a:$c037
+    cmp #$e0
+    beq poll
+    cpy #0
+    bne sample
+    cmp #$fe
+    bne poll
+sample:
+    sta a:log,y
+    .repeat 6, i
+        .if i < 2
+            lda f:$e10000+i
+        .else
+            lda f:$e10010+i-2
+        .endif
+        sta a:log+(i+1)*rows,y
+    .endrepeat
+    tya
+    .repeat 7, i
+        eor a:log+i*rows,y
+    .endrepeat
+    sta a:log+7*rows,y
+    iny
+    sty a:header+8
+
+; Match GSBOOT's poll and the two operands the FPGA edits in bank 01.
+; Branch through the observer after every grant, including sound writes.
+poll:
+    lda #$e0
+    sta a:$c037
+    lda a:$bfd4
+    lda a:$bfd5
+    ldx #0
+command = *-1
+    dex
+    cpx #4
+    bcs observe
+    lda #0
+payload = *-1
+    sta f:$e0c03c,x
+    lda #0
+    sta f:$01bfec
+    bra observe
+end_code:
+.assert command-poll = 12, error, "Sound GLU command moved"
+.assert payload-poll = 19, error, "Sound GLU data moved"
+.assert end_code-poll = 32, error, "poll must end at 01/BFFF"
+.assert end_code-observe <= 128, error, "observer branch out of reach"

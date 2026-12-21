@@ -46,7 +46,7 @@ at `$C035` above is a register value, independent of the latch tests.
   skew and constraint checks passed. This meets the positive slack
   target for testing. It falls short of the 50 ps promotion threshold.
 - The firmware audit checked all four partitions, the XSA bitstream
-  and both ARM cores. The board checks below remain open.
+  and both ARM cores.
 - `FIRMWARE.BIN` SHA-256
   `94b02df3738667e44c344d2c14cbf8fa75099a4b184aca7e94d4435c88d4eb5a`.
 
@@ -69,20 +69,39 @@ at `$C035` above is a register value, independent of the latch tests.
   transfer flag change alone passed the comparison. A changed byte
   at `$00/01EA` failed at row 246.
 
-### On the board
+### Physical ROM 01 with B1, 21 December 2026
 
-1. Repeat the connector and reset checks below. Log `dma gs boot status`
-   after each reset from storage. Look for `C061.7=0` with Open Apple up
-   and `C061.7=1` with it down. The bench supplies the read byte. Only
-   the physical test checks what the IIgs drives at the slot.
-2. In connector 3, try System 6.0.1 with vTW and motherboard RAM.
-   Leave power on. Save the [trace and error flags](README_IIGS_SAFETY.md#iigs-boot-trace-from-dev48)
-   before another guest launch. If the first 512 rows match, move
-   the start past those rows and repeat the same boot.
-3. For a stock IIgs comparison, build [GSCHECK](software/gs_native_check/README.txt)
-   with `python software/gs_native_check/build.py`. A photo shows the
-   native register values, latch masks and button state. This disk
-   cannot measure Appletini DMA or the slot's copy of the button read.
+UART confirmed dev48, host ID 4 and System Software 6.0.1 on SP1.
+Ctrl–Open Apple–Reset returned to the menu. The B1 reported both
+`C061.7=0` and `C061.7=1` across resets. The connector 7 identification
+test and the two Boot Settings reset actions still need separate checks.
+
+- **Cold start, first 512 completions.** The stack returned `36 A1` at
+  rows 246–247. Row 266 read `$08` at `$E1/C035`, matching the volunteer's
+  ROM 01. The first address mismatch at row 457 was another clock busy
+  poll. Excluding 38 reads of `$E1/C034` with bit 7 set, all 474 remaining
+  addresses, cycle flags and instruction bytes matched the start of
+  the model trace. Some I/O data and values derived from it differed.
+- **14 MB, private video, skip 750000.** The user saw a low-resolution
+  image. All 512 requests stayed local. The CPU alternated between
+  `BRK` at `$00/C500` and `COP` at `$00/0006`. Each trap pushed four bytes.
+  The physical transfer count stopped at 310,274.
+- **Motherboard RAM, skip 750000.** The screen showed garbage. Four
+  times, `BRK` at `$00/077C` led through `$00/C071` to `$E1/0010`.
+  There the CPU read `5C 00 07 00` and jumped into text page 1 at
+  `$00/0700`, executing `$A0` screen bytes. Native ROMPEEK had read
+  `5C CC B7 FF` at the same interrupt entry.
+
+Both late captures show the CPU looping before the user stopped it.
+The controller reported no error while running. Error 4 appeared after
+the stops. Neither capture identifies the first bad instruction.
+The next [trace](README_IIGS_SAFETY.md#iigs-boot-trace-from-dev48)
+should establish when the guest installs or changes `$E1/0010–0013`
+and when it switches the low banks to RAM via `$C035` bit 6.
+Bit 5 accounts for the `$08` versus `$28` difference in GSCHECK.
+It controls text page 2 shadowing on the 1 MB board
+([Apple IIgs Hardware Reference, Table 2-1](https://www.applelogic.org/files/GSHARDWAREREF.pdf#page=22)).
+None of the three windows touched text page 2.
 
 ## F1.4.0dev47 on a B1 and a ROM 01 IIgs, 20 December 2026
 

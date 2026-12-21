@@ -197,16 +197,16 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 
 ### Follow-up from dev47 hardware testing
 
-These checks supplement the original 150 rows. See the [ROM 01 results and retest steps](../README_IIGS_VALIDATION.md#f140dev47-on-a-b1-and-a-rom-01-iigs-20-december-2026). The [dev48 test image](../README_IIGS_VALIDATION.md#f140dev48) passed the firmware audit and met timing with +26 ps setup and +55 ps hold. The physical connector, reset and vTW checks remain open.
+These checks supplement the original 150 rows. See the [ROM 01 results and retest steps](../README_IIGS_VALIDATION.md#f140dev47-on-a-b1-and-a-rom-01-iigs-20-december-2026). The [dev48 test image](../README_IIGS_VALIDATION.md#f140dev48) passed the firmware audit and met timing with +26 ps setup and +55 ps hold. Connector 7 identification, the Boot Settings reset actions and vTW startup remain open.
 
 | Priority | Finding | Change and regression |
 |---|---|---|
 | P0 | SmartPort verification could extend a replacement image. | Clear that unit's CRC entries on close, including SD handover. Check the block range, data offset and file length before seeking. Report read errors separately. The large-to-small swap preserved the new file and the same-mount test caught a real mismatch. SmartPort tests passed with host and BSP FatFs. |
 | P1 | B1 in connector 7 stayed unknown. | Before host ID, keep the C8 owner when the learned slot appears without IOSEL. Two fast stack writes showing `$C713` reproduced a missing `$C874` fetch. The revised decoder passed the same CPU test. A competing slot still blocks C8 through `$CFFF`. Check ID 4 on the physical GS. |
 | P1 | Reset could strand a pending redirect. | Cancel the incomplete handoff and keep completed storage mappings. The IIgs policy bench reset between the request and target fetch and opened the next window. |
-| P1 | Open Apple skipped the boot menu. Boot Settings refused both IIgs reset actions. | Stop the guest and pulse RESET without DMA. Prompt for physical Open Apple on Reboot. The ROM 01 model took 242,768 CPU cycles to read `$C061`. Allow 500 ms on the IIgs and close on the first native slow read. Release RESET after 31 ms if CPU0 stalls. The pad bench checked warm storage access, cold reentry and timeout. Verify the sample at the connector with the key up and down. |
+| P1 | Open Apple skipped the boot menu. Boot Settings refused both IIgs reset actions. | Stop the guest and pulse RESET without DMA. Prompt for physical Open Apple on Reboot. The ROM 01 model took 242,768 CPU cycles to read `$C061`. Allow 500 ms on the IIgs and close on the first native slow read. Release RESET after 31 ms if CPU0 stalls. The pad bench checked warm storage access, cold reentry and timeout. On dev48 the B1 saw both values of `$C061.7` and Ctrl–Open Apple–Reset reopened the menu. Check the two Boot Settings actions separately. |
 | P2 | Startup test assumed USB always precedes storage. | Check vTW takeover before both paths and USB before SmartPort on the normal path. The startup harness passed. |
-| P1 open | vTW still stops before the first disk read. | Direct guest start also failed with motherboard RAM. Capture 512 completions and record error 3 separately. XSim verified the shifted window, disk sample and fault reasons. Compare guest cycles on a physical ROM 01 with motherboard RAM. Check any VGC D3 mismatch against the native test. Keep H2-2 as decided. |
+| P1 open | vTW fails to boot on ROM 01. | Dev47 failed before the first disk read. Dev48 captured a BRK/COP loop with private 14 MB RAM and a jump from `$E1/0010` into screen memory with motherboard RAM. Both loops preceded the manual stop. [Trace the interrupt entry and low-bank mapping](../README_IIGS_VALIDATION.md#physical-rom-01-with-b1-21-december-2026) before the loop. Check any VGC D3 mismatch against the native test. Keep H2-2 as decided. |
 
 ## Recovery rules
 

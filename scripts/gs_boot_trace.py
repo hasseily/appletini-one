@@ -14,16 +14,22 @@ def describe_fault(word):
     return f"Error 3 at {word & 0xffffff:06X} {direction} ({path}) {cause}"
 
 
-def capture(uart):
+def capture(uart, save=None):
     from smartport_timing_board import serial_command
 
     rows = []
-    total = base = None
+    total = base = state = None
     while total is None or len(rows) < total:
         first = len(rows)
         page = serial_command(uart, f"dma gs boot trace {first}", timeout=0.4)
         if "GS trace still rolling" in page:
             raise RuntimeError("Trace still rolling. Wait for a trigger or guest stop.")
+        # Dev49 and older pages have no boot number or C068 record.
+        label = re.search(r"GS boot=\d+ 00/C068 R=(?:[0-9A-F]{2}|--) W=(?:[0-9A-F]{2}|--)", page)
+        current = label[0] if label else None
+        if "GS boot changed" in page or (first and current != state):
+            raise RuntimeError("GS boot changed during readout")
+        state = current
         header = re.search(r"GS trace count=(\d+)", page)
         if not header:
             raise RuntimeError(f"No trace header at row {first}. Check the port and firmware.")
@@ -46,11 +52,18 @@ def capture(uart):
             rows.append(int(value, 16))
         if len(rows) != min(first + 32, total):
             raise RuntimeError(f"Incomplete trace page at {first}")
+    if state:
+        print(state, file=sys.stderr)
+    if save:
+        prefix = f"# {state}\n" if state else ""
+        save.write_text(prefix + "".join(f"{word:016x}\n" for word in rows))
     return rows
 
 
 def read_trace(path):
     lines = path.read_text().splitlines()
+    if lines and lines[0].startswith("# GS boot="):
+        print(lines.pop(0)[2:], file=sys.stderr)
     if not 0 < len(lines) <= 512 or any(not re.fullmatch(r"[0-9a-fA-F]{16}", s) for s in lines):
         raise ValueError(f"Expected 1-512 trace words in {path}")
     return [int(s, 16) for s in lines]
@@ -70,17 +83,17 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--port", help="CPU0 UART at 921600 baud")
     source.add_argument("--input", type=Path, help="raw trace from XSim or a previous capture")
-    parser.add_argument("--save", type=Path, help="save raw words in XSim format")
+    parser.add_argument("--save", type=Path, help="save UART trace words and the boot header if available")
     parser.add_argument("--reference", type=Path, help="compare requests with a matching boot.trace")
     args = parser.parse_args()
     if args.port:
         import serial
         with serial.Serial(args.port, 921600, timeout=0.02) as uart:
-            rows = capture(uart)
+            rows = capture(uart, args.save)
     else:
         rows = read_trace(args.input)
-    if args.save:
-        args.save.write_text("".join(f"{word:016x}\n" for word in rows))
+        if args.save:
+            args.save.write_text(args.input.read_text())
     print("row guest  R/W   cycle  DMA C037 pins N/I")
     for i, row in enumerate(rows):
         print(f"{i:03d} {describe(row)}")

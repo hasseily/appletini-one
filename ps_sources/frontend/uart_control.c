@@ -747,10 +747,23 @@ static const char *gs_trace_mode(uint32_t status)
     return (status & CARD_CTRL_GS_TRACE_FROZEN) ? "triggered" : "rolling";
 }
 
+static void gs_trace_state(uint32_t uart_base, uint32_t state)
+{
+    char line[48], rd[3] = "--", wr[3] = "--";
+    if (state & CARD_CTRL_GS_TRACE_C068_READ)
+        snprintf(rd, sizeof(rd), "%02X", (unsigned int)(state & 0xFFU));
+    if (state & CARD_CTRL_GS_TRACE_C068_WRITE)
+        snprintf(wr, sizeof(wr), "%02X", (unsigned int)((state >> 8) & 0xFFU));
+    snprintf(line, sizeof(line), "GS boot=%u 00/C068 R=%s W=%s\r\n",
+             (unsigned int)(state >> 24), rd, wr);
+    uart_puts(uart_base, line);
+}
+
 /* Reading a page changes only the trace read pointer. No probe arm or
  * bus ownership is needed, including after the boot controller stops. */
 static void gs_boot_trace(uint32_t uart_base, uint32_t first)
 {
+    const uint32_t state = REG_READ(CARD_CTRL_GS_TRACE_C068_REG);
     const uint32_t status = REG_READ(CARD_CTRL_GS_TRACE_INDEX_REG);
     const uint32_t count = status & 0x3FFU;
     char line[64];
@@ -769,6 +782,7 @@ static void gs_boot_trace(uint32_t uart_base, uint32_t first)
              (unsigned long)count, (unsigned long)base,
              (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_FAULT_REG), gs_trace_mode(status));
     uart_puts(uart_base, line);
+    gs_trace_state(uart_base, state);
     for (uint32_t i = first; i < count && i < first + 32U; ++i) {
         REG_WRITE(CARD_CTRL_GS_TRACE_INDEX_REG, (oldest + i) & 511U);
         const uint32_t lo = REG_READ(CARD_CTRL_GS_TRACE_LO_REG);
@@ -777,6 +791,8 @@ static void gs_boot_trace(uint32_t uart_base, uint32_t first)
                  (unsigned long)i, (unsigned long)hi, (unsigned long)lo);
         uart_puts(uart_base, line);
     }
+    if (REG_READ(CARD_CTRL_GS_TRACE_C068_REG) != state)
+        uart_puts(uart_base, "GS boot changed during readout\r\n");
 }
 
 /* IIgs DMA probe, B1 only. The probe is armed for one transfer and
@@ -3579,6 +3595,7 @@ static uart_control_event_t process_command(
                              (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_SKIP_REG),
                              (unsigned long)REG_READ(CARD_CTRL_GS_TRACE_FAULT_REG), gs_trace_mode(sample));
                     uart_puts(control->control_uart_base, line);
+                    gs_trace_state(control->control_uart_base, REG_READ(CARD_CTRL_GS_TRACE_C068_REG));
                 }
                 return event;
             }

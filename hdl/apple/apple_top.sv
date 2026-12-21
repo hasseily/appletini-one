@@ -1441,11 +1441,12 @@ module apple_top(
     localparam logic [7:0] GS_BOOT_CTRL = 8'hCC, GS_BOOT_FETCH = 8'hCD, GS_BOOT_COUNT = 8'hCE;
     localparam logic [7:0] GS_TRACE_INDEX = 8'hCF, GS_TRACE_LO = 8'hD1, GS_TRACE_HI = 8'hD2;
     localparam logic [7:0] GS_TRACE_SKIP = 8'hD3, GS_TRACE_FAULT = 8'hD4;
+    localparam logic [7:0] GS_TRACE_C068 = 8'hD5;
     logic [23:0] gs_trace_skip_q = '0;
     logic gs_trace_auto_q = 1;
     wire gs_trace_rolling, gs_trace_frozen;
     wire [23:0] gs_trace_base;
-    wire [31:0] gs_trace_fault;
+    wire [31:0] gs_trace_fault, gs_trace_c068;
     logic [8:0] gs_trace_index_q;
     wire [9:0] gs_trace_count;
     wire [63:0] gs_trace_data;
@@ -1628,6 +1629,7 @@ module apple_top(
         .ack(gs_boot_ack), .busy(gs_boot_busy), .finished(gs_boot_finished),
         .trace_auto(gs_trace_auto_q), .trace_rolling(gs_trace_rolling), .trace_frozen(gs_trace_frozen),
         .trace_skip(gs_trace_skip_q), .trace_base(gs_trace_base), .trace_fault(gs_trace_fault),
+        .trace_c068(gs_trace_c068),
         .trace_index(gs_trace_index_q), .trace_count(gs_trace_count), .trace_data(gs_trace_data),
         .rdata(gs_boot_rdata), .status(gs_boot_status),
         .last_fetch(gs_boot_fetch), .transfers(gs_boot_count)
@@ -3753,6 +3755,7 @@ module apple_top(
                 GS_TRACE_HI: as_client_rdata_q <= gs_trace_data[63:32];
                 GS_TRACE_SKIP: as_client_rdata_q <= {8'd0, gs_trace_base};
                 GS_TRACE_FAULT: as_client_rdata_q <= gs_trace_fault;
+                GS_TRACE_C068: as_client_rdata_q <= gs_trace_c068;
                 CARD_CTRL_REG_GS_PROBE_DATA: as_client_rdata_q <=
                     {11'd0, gs_probe_index_q, 6'd0, gs_probe_sample};
                 CARD_CTRL_REG_SLOT_ENABLE_MASK:   as_client_rdata_q <= card_slot_enable_mask_q;

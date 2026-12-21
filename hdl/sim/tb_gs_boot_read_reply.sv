@@ -39,7 +39,8 @@ module tb_gs_boot_read_reply;
         bus_in.data = sampling ? board_byte : ~board_byte;
     end
     logic [8:0] trace_index = 0;
-    logic vector_n = 1, program_cycle = 1;
+    logic vector_n = 1, program_cycle = 1, rw = 1;
+    logic [7:0] wdata;
     apple_gs_boot_master dut (
         .trace_auto(1'b1), .trace_index,
         .clk, .rstn, .start, .stop, .allowed(1'b1), .bus_in, .data_tick,
@@ -47,8 +48,8 @@ module tb_gs_boot_read_reply;
         .slot_reply(sampling ? claim : !claim), .slot_data(sampling ? slot_byte : ~slot_byte),
         .sp_request(1'b0), .sp_copy(1'b0), .sp_finished(1'b0), .sp_write(1'b0),
         .sp_addr(16'd0), .sp_wdata(8'd0), .sp_zero(), .sp_grant(),
-        .bus_out, .write_cycle(), .write_data(), .valid, .active(1'b1), .rw(1'b1),
-        .vpa(program_cycle), .vda(1'b1), .vector_n, .address, .wdata(8'd0),
+        .bus_out, .write_cycle(), .write_data(), .valid, .active(1'b1), .rw,
+        .vpa(program_cycle), .vda(1'b1), .vector_n, .address, .wdata,
         .run, .ack, .busy(), .finished, .rdata, .status, .last_fetch(), .transfers
     );
 
@@ -194,13 +195,33 @@ module tb_gs_boot_read_reply;
         end
     endtask
 
+    task automatic write_state(input logic [7:0] data);
+        @(negedge clk);
+        address = 24'h00C068;
+        wdata = data;
+        rw = 0;
+        valid = 1;
+        wait (ack);
+        @(posedge clk);
+        @(negedge clk);
+        valid = 0;
+        rw = 1;
+        @(negedge clk);
+    endtask
+
     task automatic check_trace;
         // Neither an expansion data read nor a normal LC read is a trigger.
         program_cycle = 0;
         check_read(24'hAAAF40, 0, 0, 0, 0);
         check_read(24'h00FFE6, 0, 0, 0, 0);
+        check_read(24'hE1C068, 0, 1, 0, 0);
+        if (dut.trace_c068 !== 32'h01000000) $fatal(1,"captured the E1 alias");
+        check_read(24'h00C068, 0, 0, 0, 0);
+        write_state(8'h0C);
+        check_read(24'h00C068, 0, 1, 0, 0);
+        write_state(8'h0D);
         program_cycle = 1;
-        for (int i=0; i<520; i++) check_read(24'hE10000+i, 0, 0, 0, 0);
+        for (int i=5; i<520; i++) check_read(24'hE10000+i, 0, 0, 0, 0);
         // Repeated hits must not extend the tail. Read back across wrap.
         for (int i=0; i<35; i++) check_read(24'hAAAF40+i, 0, 0, 0, 0);
         if (!dut.trace_frozen || dut.trace_count!=512 || dut.trace_base!=42)
@@ -214,8 +235,10 @@ module tb_gs_boot_read_reply;
         end
         check_read(24'h00C068, 0, 0, 0, 0, MISS_TICK);
         if (!dut.trace_frozen || dut.trace_base!=42) $fatal(1,"lost trace on fault");
+        if (dut.trace_c068 !== 32'h01030C51) $fatal(1,"lost first C068 pair: %h",dut.trace_c068);
 
         start_master();
+        if (dut.trace_c068 !== 32'h02000000) $fatal(1,"stale C068 pair on restart");
         program_cycle = 0;
         vector_n = 0;
         check_read(24'h00FFFC, 0, 0, 0, 0);

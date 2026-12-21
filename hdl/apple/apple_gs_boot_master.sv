@@ -42,7 +42,7 @@ module apple_gs_boot_master (
     input logic trace_auto = 1'b0,
     output logic trace_rolling, trace_frozen,
     output logic [23:0] trace_base,
-    output logic [31:0] trace_fault,
+    output logic [31:0] trace_fault, trace_c068,
     output logic [9:0] trace_count,
     output logic [63:0] trace_data,
     output logic [31:0] status, last_fetch, transfers
@@ -286,6 +286,27 @@ module apple_gs_boot_master (
     wire [8:0] trace_slot = trace_count[9] ? trace_base[8:0] : trace_count[8:0];
     logic [7:0] trace_c037_q;
     wire trace_start = state == IDLE && start && allowed && bus_in.res;
+
+    // ROM 01 reads $E1/C068 first. Keep the first bank-zero data read
+    // and write even after the ring wraps and the ROM restores the byte.
+    // Only observe ACKed rows, including those before a fixed window.
+    always_ff @(posedge clk) begin
+        if (!rstn)
+            trace_c068 <= 0;
+        else if (trace_start)
+            trace_c068 <= {trace_c068[31:24] + 8'd1, 24'd0};
+        else if (trace_write_q && !trace_frozen && (trace_rolling || !trace_count[9]) &&
+                 trace_row_q[43:41] == 3'b101 && trace_row_q[31:8] == 24'h00C068) begin
+            if (trace_row_q[40] && !trace_c068[16]) begin
+                trace_c068[16] <= 1;
+                trace_c068[7:0] <= trace_row_q[7:0];
+            end
+            if (!trace_row_q[40] && !trace_c068[17]) begin
+                trace_c068[17] <= 1;
+                trace_c068[15:8] <= trace_row_q[7:0];
+            end
+        end
+    end
 
     always_ff @(posedge clk) begin
         trace_transfer_q <= transfers[0];

@@ -198,6 +198,43 @@ data during the write and the first native read after it. The trace
 does not measure the slot data on writes. The two broken VGC pins
 carry D3 and D4. The `00` to `1D` change also affects D0 and D2.
 
+### E1SPEED and DMA write timing, 21 December 2026
+
+Two short runs on the same ROM 01 and dev50 B1 used 14 MB with
+mirroring off. The native helper read `$E1/0136` and `$C036` before
+the first grant and after each return with `$C037 = E1`. It then
+rewrote `$C036` before each grant. A kept the value and B cleared
+bit 7. The guest wrote `8C` to `$C036` at row 61 in both runs.
+
+| Boot | Native `$E1/0136` at start | After first E1 return | After second E1 return | `$C036` at second return |
+| --- | --- | --- | --- | --- |
+| 17 (A) | `00` | `00` | `1D` | `8C` |
+| 18 (B) | `00` | `00` | `1D` | `0C` |
+
+The first E1 store wrote `FF` to `$0134` at row 140. The second
+issued `00` to `$0136` at row 152. All 43 E1 RAM stores in the
+first 512 requests match across boots 16–18 by row, address and
+data. Both native logs gave the same bytes on two reads. Clearing
+the speed bit before each grant did not prevent the change. Losing
+the zero write alone would leave the original zero in place.
+
+In XSim the first 360 guest requests matched each hardware run.
+The ROM 01 model kept `$0136` at `00` in both modes. A separate
+test replayed boot 16 through the B1 bus wrapper and added 32
+stores from the ROM copy and clear loops. All 75 E1 writes passed
+with clean PHI0 across phase shifts and short and stretched cycles.
+This model samples the bus at PHI0 fall. It does not model the
+motherboard DRAM strobes or electrical contention.
+
+With estimated pad and buffer delays, the first park address
+(`$BFD2`) took up to 134 ns after PHI0 fell. That exceeds the
+120 ns target in [IIgs Technical Note 68, p. 5](https://mirrors.apple2.org.za/Apple%20II%20Documentation%20Project/Computers/Apple%20II/Apple%20IIGS/Documentation/Apple%20IIGS%20Technical%20Notes%2065-79.pdf#page=13).
+The park read precedes the bank select and RAM write. An injected
+22.5 ns low pulse on the B1 PHI0 input 399 ns after the rise made
+the RTL release the bus 39 ns before the true fall. Neither test
+reproduced `1D`. Check PHI0, R/W, data and bus direction at the
+slot against the slow RAM write strobe during the `$0136` write.
+
 ## F1.4.0dev49
 
 ### Dev49 test image, 21 December 2026

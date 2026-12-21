@@ -41,6 +41,7 @@ module tb_apple_gs_dma_probe;
     logic [7:0] marker [0:8];
     int writes = 0, windows = 0;
     realtime earliest_drive = 1000, shortest_hold = 1000, longest_hold = 0;
+    realtime latest_write = 0;
     logic [15:0] start_addr = 16'hBFFE;
     logic [5:0] count = 6'd4;
     logic [4:0] read_index = '0;
@@ -230,12 +231,27 @@ module tb_apple_gs_dma_probe;
     always @(a3_dma_low or inh_low)
         if (a3_dma_low === 1'b1 || inh_low === 1'b1)
             $fatal(1, "A3 /DMA or INH driver enabled");
+    // Budget 7 ns for PHI0 in and 17 ns for the B1 data path out.
+    // Sample at an early /CAS deadline, independent of PHI0 stretching.
+    localparam realtime B1_DELAY = 24.0;
+    wire #(B1_DELAY) slot_drive = data_dir;
+    wire [7:0] #(B1_DELAY) slot_data = data;
+    logic [7:0] cas_byte;
+    always @(posedge phi0) if (addr_dir && !rw) begin
+        #100;
+        if (!expect_abort) begin
+            if (slot_drive !== 1'b1 || $isunknown(slot_data) || slot_data !== scratch_data)
+                $fatal(1, "missed early /CAS at %h: expected %h got %h", addr, scratch_data, slot_data);
+            cas_byte = slot_data;
+        end
+    end
     always @(posedge data_dir) begin
         if (!legal_write() || !scratch_cycle || !phi0 || !addr_dir || !dma_low ||
             rw !== 0 || data_drive ||
-            $realtime - t_rise < 155 || $realtime - t_rise > 210)
+            $realtime - t_rise < 30)
             $fatal(1, "unsafe data drive at %h", addr);
         if ($realtime - t_rise < earliest_drive) earliest_drive = $realtime - t_rise;
+        if ($realtime - t_rise + B1_DELAY > latest_write) latest_write = $realtime - t_rise + B1_DELAY;
         windows++;
     end
     // Allow seven fabric clocks from the slot edge through the input
@@ -248,8 +264,8 @@ module tb_apple_gs_dma_probe;
     end
     always @(negedge phi0) if (addr_dir && !rw) begin
         logic [7:0] held;
-        held = data;
-        if (!legal_write() || !data_dir || $isunknown(data))
+        held = cas_byte;
+        if (!legal_write() || !data_dir || $isunknown(data) || data !== held)
             $fatal(1, "bad write %h=%h", addr, data);
         writes++;
         if (diag == 3 || (diag == 6 && addr == 16'hC037)) begin
@@ -588,7 +604,7 @@ module tb_apple_gs_dma_probe;
         // a read early, restart a write or release the data pins.
         for (int i = 0; i < 2; i++) begin
             stretch_write = i[0];
-            dip_ns = i ? 450 : 112;
+            dip_ns = i ? 450 : 45;
             marker[4] = 8'h5A;
             scratch_test(0, 1);
         end
@@ -763,8 +779,9 @@ module tb_apple_gs_dma_probe;
 
         $display("TIMING dma_low=%0.1f dma_high=%0.1f addr_on=%0.1f addr_setup=%0.1f",
                  worst_dma_low, worst_dma_high, worst_addr_on, least_setup);
-        $display("TIMING write_on_min=%0.1f write_hold_min=%0.1f write_hold_max=%0.1f",
-                 earliest_drive, shortest_hold, longest_hold);
+        $display("TIMING write_on_min=%0.1f slot_on_max=%0.1f write_hold_min=%0.1f write_hold_max=%0.1f",
+                 earliest_drive, latest_write, shortest_hold, longest_hold);
+        if (latest_write > 90) $fatal(1, "B1 write missed 90 ns connector target");
         $display("PASS IIgs DMA probe");
         $finish;
     end

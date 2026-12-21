@@ -1,5 +1,31 @@
 # Apple IIgs support validation
 
+## GSCHECK 1 on a physical ROM 3
+
+The tester reported a Grappler+ in slot 1, a ZipGSX in slot 4, an
+Xdrive in slot 7 and an OctoRAM with 4 MB. The photo does not establish
+whether the ZipGSX was active.
+
+| Check | Photo |
+|---|---|
+| ROM and slot selection | ROM `03`, `$C02D = $80` |
+| Banks `00 01 E0 E1` | All four read `$0C` at `$C068` and `$28` at `$C035` |
+| Initial registers | `$C036 = $84`, `$C037 = $00` |
+| Write `$E0/C037`, read `$00/C037` | All six values matched (`00 01 E0 E1 FE FF`) |
+| Readback masks over all 256 values | `$C022 = $00`, `$C033 = $00` |
+| Reset and interrupt entries | `$FF/FFFC = 62 FA` (reset to `$00/FA62`), `$E1/0010 = 5C 6C BC FF` (`JML $FF/BC6C`) |
+| Open Apple | `$C061 & $80 = $80` in the photo. No released sample. |
+
+The four banks agree for both registers tested. The six bank values
+check register readback only. A DMA transfer and the button byte on the
+slot pins still need a card. The slot mask selects only slot 7 even with
+three cards installed. A single `$80` sample cannot show whether settings
+survive a reboot.
+
+The [ROM 01 machine](#f140dev47-on-a-b1-and-a-rom-01-iigs-20-december-2026)
+gave `$08` on both latch tests. Its interrupt entry jumps to `$FF/B7CC`.
+Use a matching ROM for trace comparisons.
+
 ## F1.4.0dev48
 
 ### Test image, 21 December 2026

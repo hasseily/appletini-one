@@ -34,6 +34,65 @@ shows BD3 on pin 27 and BD4 on pin 28. The `$08` mismatch masks caught
 D3 only. They do not establish that D4 works. The `$08` at `$C035` above
 is a register value, independent of the latch tests.
 
+## F1.4.0dev50
+
+### Dev50 test image, 21 December 2026
+
+- Vivado 2025.2 could not reuse the dev49 placement. Full build
+  `v50w215` used commit `7e3997e0` and a 215 ps setup margin at logic
+  optimization. The first route missed the IRQ limit by 65 ps.
+  A second route from the pre-route checkpoint with extra physical
+  optimization missed only IRQ by 55 ps. One more physical optimization
+  pass targeted 9.8 ns on IRQ. Vivado restored the 10 ns limit and
+  measured **+106 ps** there. IRQ behavior stays unchanged.
+- Vivado reopened the final checkpoint with normal constraints. Setup
+  slack reached **+30 ps** from `onee_run_q` to IIgs `raw_data[7]`,
+  hold **+47 ps** and pulse width **+265 ps**. Routing, bus skew and
+  constraint checks passed. This meets the test target and falls short
+  of the 50 ps setup promotion threshold. The external I/O warnings
+  match dev49.
+- The firmware audit verified all four partitions, both ARM cores and
+  the bitstream in the XSA. The image passed the recovery check.
+  The ROM 01 board test remains open.
+- `FIRMWARE.BIN` SHA-256
+  `7734686f673b1d5b475c2817c8e851e19e09b40b424a029ca706fa0682181f5c`.
+
+Two paths kept missing timing across placements. DMA now aligns DDR
+bytes at the existing line start before merging a partial PSRAM write.
+The bus logic computes the address and direction in parallel with
+the grant and keeps the board inhibit live. Neither change adds a bus
+cycle. The final PSRAM write registers had at least 474 ps of setup
+slack, the data direction register 45 ps and the new recorder 610 ps.
+
+XSim checked 1,023-byte DMA copies at offsets 1 and 7, untouched end
+bytes, aborts, all 16,384 bus request masks and immediate board
+isolation. The A3 and B1 Appli-Card benches each ran over 6,000 bus
+sessions without a stray write.
+
+### ROM 01 trace checks
+
+The [boot recorder](README_IIGS_SAFETY.md#iigs-boot-trace) keeps the
+first bank-zero `$C068` data read and write alongside the failure trace.
+Leave automatic capture on. For the board check, cold boot System
+Software 6.0.1 with vTW on, 14 MB and mirroring off. Leave vTW running
+and save the trace before restarting. Compare the first pair with the
+later restore from `$01EB` and the opcode bytes at `$00/F8B0`.
+
+An isolated ROM 01 simulation with 14 MB and private video ran 221,820
+opcodes in each case. Both guest logs and both 512-row windows matched
+dev49 byte for byte.
+
+| Case | First read / write | Later restore | Trigger |
+|---|---|---|---|
+| Control | `0D / 0C` | `0D` | None in 51,129 requests |
+| Inject bit 1 on the read at `$FF/B6F6` | `0F / 0E` | `0F` | COP vector at request 50,836, row 480 |
+
+The reply bench checked the `$E1` alias, repeated accesses, ring wrap,
+a later read fault and restart. The UART page test recovered the pair
+from a saved trace and rejected a changed boot number at the same
+offset. The 15,000-opcode ROM 01 reset trace matched dev49. These tests
+do not establish which value the physical IIgs latched.
+
 ## F1.4.0dev49
 
 ### Dev49 test image, 21 December 2026
@@ -113,6 +172,21 @@ The trace does not cover the earlier `$C068` read. Capture it and the
 write at `$FF/B6FE` before deciding whether the latch changed or the
 DMA read returned a bad byte. No change to vector handling follows
 from this capture.
+
+### ROM 01 warm boot, 21 December 2026
+
+On a different boot, requests 60,256–60,767 caught the second call to
+`$FF/B53E`. The return address `B54B` occupied `$01E1–01E2`, eight bytes
+below the first call's stack location. The routine had saved the
+accumulator after the store to `$C068`. Row 47 pulled `0C` from `$01E0`
+at `$FF/B655` and row 53 wrote `0C` to `$E1/C033`. The control simulation
+gave `0C` there and the injected fault gave `0E`. This suggests the
+guest wrote `0C` on this boot. The window missed the actual store.
+
+Row 79 read `F7` from `$E1/C033`. The ROM compared this first parameter
+byte with `02` and loaded defaults. All 256 writes to `$E1/02C0–03BF`
+matched that path. The guest later stalled again. These observations
+do not tie the clock data or Open Apple release time to the failure.
 
 ## F1.4.0dev48
 

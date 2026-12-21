@@ -1,30 +1,36 @@
 # Apple IIgs support validation
 
-## GSCHECK 1 on a physical ROM 3
+## GSCHECK 1 on physical ROM 01 and ROM 3 machines
 
-The tester reported a Grappler+ in slot 1, a ZipGSX in slot 4, an
-Xdrive in slot 7 and an OctoRAM with 4 MB. The photo does not establish
-whether the ZipGSX was active.
+- **ROM 01** had a TransWarp in slot 3, a LiteSound drawing only power
+  from slot 6, an Apple High-Speed SCSI card in slot 7 and a 4/8 MB
+  memory card set to 4 MB.
+- **ROM 3** had a Grappler+ in slot 1, a ZipGSX in slot 4, an Xdrive
+  in slot 7 and an OctoRAM with 4 MB.
 
-| Check | Photo |
-|---|---|
-| ROM and slot selection | ROM `03`, `$C02D = $80` |
-| Banks `00 01 E0 E1` | All four read `$0C` at `$C068` and `$28` at `$C035` |
-| Initial registers | `$C036 = $84`, `$C037 = $00` |
-| Write `$E0/C037`, read `$00/C037` | All six values matched (`00 01 E0 E1 FE FF`) |
-| Readback masks over all 256 values | `$C022 = $00`, `$C033 = $00` |
-| Reset and interrupt entries | `$FF/FFFC = 62 FA` (reset to `$00/FA62`), `$E1/0010 = 5C 6C BC FF` (`JML $FF/BC6C`) |
-| Open Apple | `$C061 & $80 = $80` in the photo. No released sample. |
+Neither tester specified whether the accelerator was active.
 
-The four banks agree for both registers tested. The six bank values
-check register readback only. A DMA transfer and the button byte on the
-slot pins still need a card. The slot mask selects only slot 7 even with
-three cards installed. A single `$80` sample cannot show whether settings
-survive a reboot.
+| Check | ROM 01 | ROM 3 |
+|---|---|---|
+| Slot selection `$C02D` | `80` | `80` |
+| `$C068` in banks `00 01 E0 E1` | `0C 0C 0C 0C` | `0C 0C 0C 0C` |
+| `$C035` in banks `00 01 E0 E1` | `08 08 08 08` | `28 28 28 28` |
+| Initial `$C036` and `$C037` | `84 00` | `84 00` |
+| Write `$E0/C037`, read `$00/C037` | `00 01 E0 E1 FE FF` | `00 01 E0 E1 FE FF` |
+| `$C022` and `$C033` mismatch masks over all 256 values | `00 00` | `00 00` |
+| Reset vector at `$FF/FFFC` | `62 FA` | `62 FA` |
+| Interrupt entry at `$E1/0010` | `5C CC B7 FF` (`JML $FF/B7CC`) | `5C 6C BC FF` (`JML $FF/BC6C`) |
+| Open Apple (`$C061 & $80`) | `00` released, `80` held per tester | `80` in photo, no released sample |
 
-The [ROM 01 machine](#f140dev47-on-a-b1-and-a-rom-01-iigs-20-december-2026)
-gave `$08` on both latch tests. Its interrupt entry jumps to `$FF/B7CC`.
-Use a matching ROM for trace comparisons.
+All four banks agree on each machine. The ROM 01 button reading matches
+dev48's polarity. GSCHECK cannot show what reaches the slot pins during
+reset or verify a DMA transfer. Both slot masks select only slot 7.
+A single sample cannot show whether settings survive a reboot.
+
+The [ROM 01 used for dev47 testing](#f140dev47-on-a-b1-and-a-rom-01-iigs-20-december-2026)
+has the same interrupt entry as the volunteer's ROM 01. Its `$08` masks
+on both latches point to a D3 fault specific to that machine. The `$08`
+at `$C035` above is a register value, independent of the latch tests.
 
 ## F1.4.0dev48
 

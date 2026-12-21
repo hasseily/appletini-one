@@ -1257,6 +1257,13 @@ data. Keep dumps and traces local.
 The comparison uses bits 43–40 and 31–0. Check the bank, physical
 transfer flag and pins separately since a yield can change them. A D3
 difference on a `$C022` or `$C033` read warrants a native latch check.
+
+Check the initial speed register before attributing a mismatch to DMA.
+The ROM 01 model returns `$00` at `$C036` on row 53. On the physical
+ROM 01, ROMPEEK read `$0C` after applying the same `AND #$6F` as GSBOOT.
+If row 53 reads `$0C`, expect a push of `$0C` to `$01F6` at row 55 and
+a write of `$8C` to `$C036` at row 61. Keep the raw values for comparison.
+
 The ROM 01 motherboard model reaches `$FF/A134` at row 231. It pushes `$A1`
 and `$36` at rows 234–235 and pulls `$36` and `$A1` at rows 246–247.
 

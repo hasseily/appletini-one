@@ -13,7 +13,7 @@ def main():
     parser.add_argument("--e1watch", action="store_true",
                         help="build the B1 ROM 01 observer instead of the stock IIgs check")
     args = parser.parse_args()
-    name = "E1WATCH" if args.e1watch else "GSCHECK"
+    name = "E1WATCH2" if args.e1watch else "GSCHECK"
     source = HERE.parent / "gs_dma_probe/e1watch.a65" if args.e1watch else HERE / "boot.a65"
     out = OUT.with_name("gs_e1watch") if args.e1watch else OUT
     out.mkdir(parents=True, exist_ok=True)
@@ -36,7 +36,7 @@ def main():
             disk[block * 512] = block - 1
         if block < 5:
             disk[block * 512 + 2] = block + 1
-    disk[1028:1036] = b"\xf7" + name.encode("ascii")
+    disk[1028:1029+len(name)] = bytes([0xF0 | len(name)]) + name.encode("ascii")
     disk[1058:1067] = bytes.fromhex("C3 27 0D 00 00 06 00 40 06")
     disk[3072:3272] = b"\x01" + b"\xff" * 199
     image = out / f"{name}.po"

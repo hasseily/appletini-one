@@ -20,9 +20,10 @@ def read_log(uart):
     if "GS boot state=0 run=0 " not in status:
         raise RuntimeError("Check the port and stop the guest before reading the native log.")
     header = read_block(uart, 0xBE00, 9)
-    if header[:8] != b"E1WATCH1" or header[8] > 64:
+    width = {b"E1WATCH1": 1, b"E1WATCH2": 2}.get(header[:8])
+    if not width or header[8] * width > 64 or (width == 2 and not header[8]):
         raise RuntimeError(f"Invalid E1WATCH header {header.hex()}")
-    count = header[8]
+    count = header[8] * width
     if not count:
         return []
     columns = [b"".join(read_block(uart, base + i, min(32, count - i))
@@ -30,11 +31,13 @@ def read_log(uart):
                for base in range(0xBC00, 0xBE00, 64)]
     if read_block(uart, 0xBE00, 9) != header:
         raise RuntimeError("The log changed during readout. Read it again.")
-    rows = list(zip(*columns))
+    rows = [tuple(int.from_bytes(col[j:j+width], "little") for col in columns)
+            for j in range(0, count, width)]
     for i, row in enumerate(rows):
-        if reduce(xor, row) != i or row[0] == 0xE0 or (i == 0 and row[0] != 0xFE):
+        bad_bank = width == 1 and (row[0] == 0xE0 or (i == 0 and row[0] != 0xFE))
+        if reduce(xor, row) != i * width or bad_bank or (width == 2 and not i and row[6]):
             raise RuntimeError(f"Invalid sample {i}. Read the log again before resetting.")
-    return rows
+    return [b"".join(value.to_bytes(width, "little") for value in row) for row in rows]
 
 
 def main():
@@ -46,6 +49,14 @@ def main():
         rows = read_log(uart)
     if not rows:
         print("E1WATCH ready. No FE handback recorded.")
+        return
+    if len(rows[0]) == 16:
+        print("E1WATCH 2")
+        print("sample  E1/0000  E1/0010      E1/006C      E1/0136")
+        for row in rows:
+            seq = int.from_bytes(row[12:14], "little")
+            print(f"{seq:6}  {row[:2].hex(' ')}    {row[2:6].hex(' ')}  "
+                  f"{row[6:10].hex(' ')}  {row[10:12].hex(' ')}")
         return
     print(" #  C037  E1/0000  E1/0010")
     for i, row in enumerate(rows):

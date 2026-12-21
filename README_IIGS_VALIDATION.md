@@ -28,9 +28,11 @@ reset or verify a DMA transfer. Both slot masks select only slot 7.
 A single sample cannot show whether settings survive a reboot.
 
 The [ROM 01 used for dev47 testing](#f140dev47-on-a-b1-and-a-rom-01-iigs-20-december-2026)
-has the same interrupt entry as the volunteer's ROM 01. Its `$08` masks
-on both latches point to a D3 fault specific to that machine. The `$08`
-at `$C035` above is a register value, independent of the latch tests.
+has the same interrupt entry as the volunteer's ROM 01. Its VGC has two
+broken pins. The [256K board schematic, sheet 3](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/schematics/Apple_IIgs_256K_Schematic.pdf#page=3)
+shows BD3 on pin 27 and BD4 on pin 28. The `$08` mismatch masks caught
+D3 only. They do not establish that D4 works. The `$08` at `$C035` above
+is a register value, independent of the latch tests.
 
 ## F1.4.0dev48
 
@@ -91,17 +93,106 @@ test and the two Boot Settings reset actions still need separate checks.
   There the CPU read `5C 00 07 00` and jumped into text page 1 at
   `$00/0700`, executing `$A0` screen bytes. Native ROMPEEK had read
   `5C CC B7 FF` at the same interrupt entry.
+- **8 MB, private video, skip 436064.** JTAG read `$4700006F`.
+  The B1 still pulled `71 C0` from ROM. The jump at `$E1/0010` read
+  `5C 00 B7 00`. `$00/B700` held another BRK. The stack descended from
+  `$C141` through `$C0DC` in this window. It had yet to cross `$C035`
+  on this pass. IRQ and NMI stayed high at all 512 samples.
 
-Both late captures show the CPU looping before the user stopped it.
+The 750000 captures show the CPU looping before the user stopped it.
 The controller reported no error while running. Error 4 appeared after
-the stops. Neither capture identifies the first bad instruction.
-The next [trace](README_IIGS_SAFETY.md#iigs-boot-trace-from-dev48)
-should establish when the guest installs or changes `$E1/0010–0013`
-and when it switches the low banks to RAM via `$C035` bit 6.
+the stops. These captures do not identify the first bad instruction.
 Bit 5 accounts for the `$08` versus `$28` difference in GSCHECK.
 It controls text page 2 shadowing on the 1 MB board
 ([Apple IIgs Hardware Reference, Table 2-1](https://www.applelogic.org/files/GSHARDWAREREF.pdf#page=22)).
-None of the three windows touched text page 2.
+None of these windows touched text page 2.
+
+### ROM 01 interrupt diagnosis
+
+With `$C035` bit 6 clear, a native BRK pulls `71 C0` from ROM at
+`$00/FFE6–FFE7`. The code at
+`$00/C071` sets V and jumps to slow RAM at `$E1/0010`. ROM 01 normally
+puts `5C CC B7 FF` there. Both the motherboard and 8 MB captures show
+a correct ROM vector and stub, then zeros at `$E1/0011` and `$E1/0013`.
+D3 and D4 alone cannot turn `CC` and `FF` into zeros. XSim reproduced
+all 512 requests in each loop when given the bad jump operands, CPU
+state and relevant memory contents.
+
+- GSSquared ROM 01 and XSim both ran the copy at `$FF/A1C9` from
+  `$FF/BBC2`. It writes `FF B7 CC 5C` to `$E1/0013` down to `$E1/0010`.
+  GSSquared wrote `$08` at `$FF/B35F` to `$00/C035` and preserved the
+  interrupt entry through sound initialization and the slot scan.
+- In XSim with motherboard, 8 MB and private 14 MB RAM, an ordinary
+  language-card read returned the test vector `$0600`. Five native
+  BRKs with SHADOW set to `08 48 28 68 08` pulled `C071 0600 C071 0600 C071`.
+  With bit 6 set, writes to `$00/C035` and `$01/C035` changed RAM only.
+  Both `$E0/C035` and `$E1/C035` could restore I/O.
+  The normal handler at `$FF/B7E5` masks bit 6 off on entry.
+- A separate XSim test started a native BRK with S=`$C048`, A=`$C500`,
+  carry set and a blank `$E1/0010`. It left the RAM vectors blank.
+  Repeated BRKs pushed `$C5` into `$00/C035`. The next pull used RAM.
+  The descending stack wrapped, wrote `$0002` and later `$0006` to the
+  BRK vector, and wrote `$C500` to the COP vector. At simulated row 313,771, both
+  private RAM sizes matched all 512 requests from the 14 MB capture.
+  This explains how repeated traps can change the mapping and both
+  vectors. The board trace starts too late to confirm that sequence.
+
+### ROM 01 reset experiments
+
+An isolated copy of the XSim bench ran the dev48 controller, CPU and
+RAM logic with a private ROM 01 image. The model supplied clock and ADB
+replies, separate slow RAM banks and the ROM stub at `$C071`. It used
+a short bus period for long runs and omitted slot electrical timing,
+floating pins and a complete IWM. Comparisons cover address, data,
+R/W, VPA, VDA and VPB.
+
+- With motherboard and private 14 MB RAM, the original ROM ran for
+  950,000 opcodes. Both runs installed `5C CC B7 FF`, wrote only `$08`
+  to SHADOW, issued 65,272 sound RAM fill writes and reached the
+  model's IWM status loop at `$FF/6A5F`. Neither reached disk boot or
+  executed BRK or COP.
+- Forcing D3/D4 to `$00` or `$10` on selected VGC reads in 14 MB mode
+  also reached that loop. With a shortened sound clear, `$08` and `$18`
+  did too. The masks covered `$C022/23`, `$C029`, `$C02E/2F` and
+  `$C033/34` subject to the model's register masks. Open pins need not
+  return fixed values.
+- A separate fault test returned zero on odd reads in `$E1/0000–007F`
+  and left all writes intact. The call at `$FE/0043` then reads
+  `5C 00 00 00` instead of `5C AF 00 FE` at `$E1/0000`. It jumps to
+  `$00/0000`, which contains BRK. The correct ROM stub then reads
+  `5C 00 B7 00` at `$E1/0010`. This explains the 8 MB target under the
+  injected condition. It does not explain the extra change from `B7` to
+  `07` in the motherboard capture.
+- In the motherboard and 14 MB tests the first 974,068 guest accesses
+  matched the respective controls before the injected read of `$E1/0001`.
+  These runs stopped later when the stack hit the testbench's unqualified
+  SmartPort command check at `$CFF5`. The 8 MB rerun checks this address
+  only when the slot owns it.
+- With 8 MB and private video, that single read fault reproduced
+  **all 512 logical requests** at model offset 417,930 versus 436,064
+  on the board. The model ran from reset without seeding a trap, stack
+  contents or bad vectors. The first BRK used S=`$01E9`. The model
+  later pushed the program bank `$00` onto `$C035` at request 419,280.
+  Bit 6 stayed clear. That differs from the stack alignment in the
+  separate 14 MB replay. The match identifies a sufficient fault, but
+  cannot separate a lost store, an overwrite or a bad read on the B1.
+
+### Next hardware trace
+
+The 8 MB trace shows a 20-request loop. Its first stack write is at
+request 436,074 with S=`$C141`. Starting at S=`$01E9` as in the model
+would put the first push 4,138 traps earlier, at 353,314. With
+`dma gs boot skip 353248`, look around row 60 for the four bytes at
+`$E1/0000`. Boot timing and the number of stack wraps can shift the
+window. If the operands differ, compare the guest writes with the reads
+and repeat on a healthy ROM 01 before changing the vector logic.
+
+The physical cold trace shows the guest writing `$8C` to `$C036` at
+row 61. The launch helper had cleared bit 7. The controller forwards
+guest speed writes. Check the handoff timing if slow RAM fails. [Apple
+Technical Note 68](https://apple2.gs/technotes/tn-iigs-068/) says a DMA
+grant started during a slow cycle stays slow. The helper polls in bank
+`$E0`, so the speed byte alone does not prove a bad grant.
 
 ## F1.4.0dev47 on a B1 and a ROM 01 IIgs, 20 December 2026
 
@@ -118,8 +209,8 @@ None of the three windows touched text page 2.
 - The IIgs kept only slot 7 external. A temporary change of `$C02D`
   from `$80` to `$84` let native code enable the USB MouseCard in slot 2
   and read changing coordinates. VGCTEST found a bit 3 mismatch at both
-  `$C022` and `$C033`. Check the damaged VGC connection at pin 27 and
-  retest slot retention before diagnosing the clock or mouse driver.
+  `$C022` and `$C033`. Check both VGC connections (pins 27 and 28)
+  and retest slot retention before diagnosing the clock or mouse driver.
 - vTW stopped before the first SmartPort read with motherboard RAM,
   Appletini 8 MB with both video choices, and 14 MB with private video.
   ROMPEEK matched all 608 bytes and BANKCPU passed. Starting the guest

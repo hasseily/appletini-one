@@ -1,4 +1,4 @@
-"""Read the dev48 IIgs boot trace or decode an XSim boot.trace file."""
+"""Read the IIgs boot trace or decode an XSim boot.trace file."""
 import argparse
 from pathlib import Path
 import re
@@ -18,17 +18,22 @@ def capture(uart):
     from smartport_timing_board import serial_command
 
     rows = []
-    total = None
+    total = base = None
     while total is None or len(rows) < total:
         first = len(rows)
         page = serial_command(uart, f"dma gs boot trace {first}", timeout=0.4)
+        if "GS trace still rolling" in page:
+            raise RuntimeError("Trace still rolling. Wait for a trigger or guest stop.")
         header = re.search(r"GS trace count=(\d+)", page)
         if not header:
             raise RuntimeError(f"No trace header at row {first}. Check the port and firmware.")
         count = int(header[1])
         info = re.search(r"skip=(\d+) fault=([0-9A-Fa-f]{8})", page)
-        if first == 0 and info:
-            print(f"Trace starts at completion {info[1]}", file=sys.stderr)
+        if first and (info[1] if info else None) != base:
+            raise RuntimeError("The trace start changed during readout")
+        if not first and info:
+            base = info[1]
+            print(f"Trace starts at completion {base}", file=sys.stderr)
             fault = int(info[2], 16)
             if fault & 0x80000000:
                 print(describe_fault(fault), file=sys.stderr)
@@ -55,8 +60,9 @@ def describe(row):
     flags = (row >> 40) & 255
     kind = "VECTOR" if not flags & 8 else ("IDLE", "DATA", "ARG", "OPCODE")[(flags >> 1) & 3]
     pins = f"{flags >> 5:03b}" if flags & 16 else "---"
+    marker = " TRIGGER" if row & (1 << 58) else ""
     return (f"{(row >> 8) & 0xffffff:06X} {'R' if flags & 1 else 'W'} {row & 255:02X} "
-            f"{kind:6} {(row >> 32) & 255:02X} {(row >> 48) & 255:02X} {pins} {(row >> 56) & 3:02b}")
+            f"{kind:6} {(row >> 32) & 255:02X} {(row >> 48) & 255:02X} {pins} {(row >> 56) & 3:02b}{marker}")
 
 
 def main():

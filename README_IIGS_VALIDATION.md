@@ -98,6 +98,20 @@ test and the two Boot Settings reset actions still need separate checks.
   `5C 00 B7 00`. `$00/B700` held another BRK. The stack descended from
   `$C141` through `$C0DC` in this window. It had yet to cross `$C035`
   on this pass. IRQ and NMI stayed high at all 512 samples.
+- **14 MB, private video, skip 353248, two successive starts.** On
+  the first start, the controller stopped after 57,430 physical
+  transfers. The last opcode at `$FF/B6F6` was `LDA $C068`. Fault
+  `A800C068` means the controller saw no data tick for that read.
+  The trace window had yet to open.
+- After reset JTAG read `$47000077`. vTW ran with no reported error.
+  All 32 BRKs in the new window pulled `71 C0` from ROM and jumped via
+  `$00/C071` to `$E1/0010`. There, each physical read pair returned
+  `00 00`. The first byte caused another BRK. The controller and the
+  snooped `$C037` both indicated bank `E1`. Private video covers the
+  display ranges only. The jump table still uses motherboard RAM.
+  Later the fetch address kept changing with the physical transfer
+  count fixed at 297,140. Both starts reported `C061.7=unseen`.
+  Neither reading tells us how long the user held Open Apple.
 
 The 750000 captures show the CPU looping before the user stopped it.
 The controller reported no error while running. Error 4 appeared after
@@ -136,6 +150,15 @@ state and relevant memory contents.
   private RAM sizes matched all 512 requests from the 14 MB capture.
   This explains how repeated traps can change the mapping and both
   vectors. The board trace starts too late to confirm that sequence.
+- In a separate 14 MB replay, XSim started with a blank jump table,
+  S=`$FC40` and a BRK at `$E1/0010`. Beginning at model request 40,
+  all 512 guest requests matched the 353248 capture. The first stack
+  write in the capture used `$FC3C`. The model continued the 16-request
+  loop down to `$C038`. It pushed `E1 00 12 45` through `$C035` and
+  immediately pulled `00 00` from the RAM BRK vector. This projects to
+  request 414,711 for the SHADOW write on that run. The board did
+  not capture that write. The earlier 436,320 estimate used a different
+  trace and starting state.
 
 ### ROM 01 reset experiments
 
@@ -177,7 +200,43 @@ R/W, VPA, VDA and VPB.
   separate 14 MB replay. The match identifies a sufficient fault, but
   cannot separate a lost store, an overwrite or a bad read on the B1.
 
+### PHI0 and missed DMA cycles
+
+The GS boot master uses the synchronized PHI0 pin to end a transfer.
+The bus wrapper schedules the data tick from a filtered rise. A short
+low pulse can reach the master while the filter ignores it. JTAG
+showed 35 ring events after the first run and 39 during the second.
+The filtered short-edge count stayed at zero. Neither counter records
+the address or time of an event.
+
+An isolated XSim test connected the dev48 master and B1 pad wrapper
+to a 975 ns bus model. Each pulse below affected only the FPGA's
+PHI0 input for one 7.5 ns fabric clock.
+
+- A clean `$00/C068` read with 65 or 64 high samples returned `$09`.
+  An isolated 63-sample high phase or a dip at sample 20 of 65 gave
+  the board's exact `A800C068` fault. Neither completed the read.
+- A clean `$E1/0010` write drove `$5C` for 43 samples during PHI0 high.
+  A dip at sample 15 left the data pins undriven for the entire write.
+  The master still acknowledged it and counted one transfer with no
+  error. A trace row alone cannot prove a write reached RAM.
+- Feeding filtered PHI0 to the master alone fixed the early case.
+  Dips at samples 50 and 60 still cut the pad drive short. A second
+  experiment used the filtered level for the GS write hold too and
+  blocked a second start while that level stayed high. Clean and
+  disturbed writes held the byte through the fall at all seven tested
+  positions (15, 25, 50, 60–63). The simulated hold was 41–49 ns.
+
+These tests show a way to lose a write. They cannot identify the first
+failure on this board. The experiment used a copy of the RTL. Check grant
+loss, handback and stretched cycles before adopting a fix.
+
 ### Next hardware trace
+
+For 14 MB with mirroring off, try `dma gs boot skip 347200`.
+Working back from request 353,252 at S=`$FC3C` by 363 traps puts
+S=`$01E8` at 347,444 if the same loop ran without a break. Check what
+first sent the guest to the BRK vector. The stack at entry is unknown.
 
 The 8 MB trace shows a 20-request loop. Its first stack write is at
 request 436,074 with S=`$C141`. Starting at S=`$01E9` as in the model

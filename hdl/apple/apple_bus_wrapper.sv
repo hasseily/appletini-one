@@ -21,6 +21,7 @@ module apple_bus_wrapper #(
      * registered INH or data response remains armed. */
     input  logic                  physical_bus_isolate,
     input  logic                  pad_addr_isolate = 1'b1,
+    input  logic                  pad_addr_board_isolate = 1'b1,
     input  logic                  pad_data_isolate = 1'b1,
     input  logic                  pad_dma_isolate = 1'b1,
     input  logic                  pad_legacy_request = 1'b0,
@@ -419,13 +420,14 @@ module apple_bus_wrapper #(
     wire addr_grant = !board_b1 || (res_clean && b1_dma_owned);
     wire apple_addr_rw_enable;
     if (SEPARATE_ADDR_REQUESTS) begin : physical_addr_gate
-        // (legacy || GS) && permitted && !isolate && grant. The raw
-        // grant inhibit and isolation both reach the last gate at U17.
+        // Combine board and policy isolation at U17. Board reset, park
+        // and ID validity then bypass the policy LUT.
         (* LOC = "SLICE_X112Y23", BEL = "A6LUT", DONT_TOUCH = "TRUE" *)
-        LUT5 #(.INIT(32'h00E0_0000)) apple_addr_enable_lut (
+        LUT6 #(.INIT(64'h0000_0000_00E0_0000)) apple_addr_enable_lut (
             .I0(pad_legacy_request), .I1(pad_gs_request),
             .I2(inh_allowed || (gs_master_allowed && board_b1)),
             .I3(addr_isolate), .I4(addr_grant),
+            .I5(LOCAL_PAD_ISOLATION && pad_addr_board_isolate),
             .O(apple_addr_rw_enable)
         );
 `ifndef SYNTHESIS
@@ -579,9 +581,8 @@ module apple_bus_wrapper #(
     // GS cycle. Keep the final override registered on its original edge.
     wire dma_continue = dma_write_valid_q && !dma_start &&
                         (!dma_at_end || (gs_scratch_cycle && gs_phi0));
-    // A DMA request cancels the saved-read flag on this same edge. In
-    // that case the byte is unused. Keep the GS address and target checks
-    // off the eight byte enables without changing who may drive the bus.
+    // A new DMA request suppresses the read hold on this same edge.
+    // Keep the GS address and target checks off the eight byte enables.
     wire save_read = host_is_iiplus && !phi0_fall && read_response_live && phi0_filt;
     // Compute both outcomes while the arbiter and GS target check settle.
     // A cancelled write cannot turn into a saved read on the same edge.
@@ -604,14 +605,15 @@ module apple_bus_wrapper #(
         end else begin
             dma_write_valid_q <= dma_write_request && (dma_start || dma_continue);
             data_override_q <= dma_write_request ? override_for_write : override_for_read;
-            if (dma_write_request || dma_write_valid_q || !host_is_iiplus || phi0_fall) begin
-                data_override_saved_q <= 1'b0;
+            // The source flag matters only when data_override_q is set.
+            // A write needs dma_write_valid_q, which excludes a read hold.
+            // A new request with no prior write cannot drive either byte.
+            data_override_saved_q <= override_for_read;
+            if (!override_for_read)
                 iiplus_read_inh_dependent_q <= 1'b0;
-            end else if (save_read) begin
-                data_override_saved_q <= 1'b1;
+            else if (save_read)
                 iiplus_read_inh_dependent_q <=
                     physical_ownership_dependent_q;
-            end
         end
     end
     wire iiplus_read_hold_allowed =

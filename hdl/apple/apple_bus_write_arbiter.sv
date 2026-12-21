@@ -170,10 +170,19 @@ module apple_bus_pad_requests (
     input  logic legacy, vtw_drive, slot5_drive, slot5_enabled, slot5_visible, force_off,
     input  logic iigs, identity_fault, b1, onee, armed,
     input  logic boot_busy, boot_drive, probe_drive,
+    input  logic [15:0] slot5_addr, vtw_addr, boot_addr, probe_addr,
+    output logic [15:0] pad_addr,
     output logic legacy_request, gs_request
 );
     wire slot5_request = slot5_drive && slot5_enabled && slot5_visible && !force_off;
     assign legacy_request = legacy && (vtw_drive || slot5_request);
     assign gs_request = iigs && !identity_fault && b1 && !onee && armed &&
                         (boot_busy ? boot_drive : probe_drive);
+
+    // Same priority as physical clients 7, 11 and 13. The address has
+    // no effect with the drivers off. Check the GS address in parallel
+    // with permission and isolation instead of masking it at each gate.
+    assign pad_addr = legacy && slot5_request ? slot5_addr :
+                      legacy && vtw_drive     ? vtw_addr :
+                      boot_busy               ? boot_addr : probe_addr;
 endmodule

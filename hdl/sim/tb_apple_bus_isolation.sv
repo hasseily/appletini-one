@@ -10,6 +10,7 @@ module tb_apple_bus_isolation;
 
     logic rstn = 1'b0;
     logic physical_bus_isolate = 1'b0;
+    logic board_isolate = 1'b0;
     logic inh_allowed = 1'b1;
     logic physical_slave_select_ok = 1'b1;
     logic physical_irq_allowed = 1'b1;
@@ -43,10 +44,15 @@ module tb_apple_bus_isolation;
     globals::AppleBus_read ab_read;
     globals::AppleBus_write ab_write = '0;
 
-    apple_bus_wrapper dut (
+    apple_bus_wrapper #(.LOCAL_PAD_ISOLATION(1'b1), .SEPARATE_ADDR_REQUESTS(1'b1)) dut (
         .clk(clk),
         .rstn(rstn),
-        .physical_bus_isolate(physical_bus_isolate),
+        .physical_bus_isolate(physical_bus_isolate || board_isolate),
+        .pad_addr_isolate(physical_bus_isolate),
+        .pad_addr_board_isolate(board_isolate),
+        .pad_data_isolate(physical_bus_isolate || board_isolate),
+        .pad_dma_isolate(physical_bus_isolate || board_isolate),
+        .pad_legacy_request(ab_write.wr_addr_rw_en),
         .res_filtered_out(),
         .dbg_lost_cycle_count(),
         .dbg_bus_quality(),
@@ -152,6 +158,11 @@ module tb_apple_bus_isolation;
         check(apple_inh_pin === 1'b0, "host INH drive");
 
         // Isolation must take effect without a fabric or Apple clock edge.
+        board_isolate = 1'b1;
+        #1;
+        check(!tini_addr_dir_pin && apple_addr_pin === 16'hzzzz && apple_rw_pin === 1'bz,
+              "board park alone must release address and R/W");
+        board_isolate = 1'b0;
         physical_bus_isolate = 1'b1;
         #1;
         check(tini_oe_pin == 1'b0,

@@ -583,6 +583,12 @@ module apple_bus_wrapper #(
     // that case the byte is unused. Keep the GS address and target checks
     // off the eight byte enables without changing who may drive the bus.
     wire save_read = host_is_iiplus && !phi0_fall && read_response_live && phi0_filt;
+    // Compute both outcomes while the arbiter and GS target check settle.
+    // A cancelled write cannot turn into a saved read on the same edge.
+    (* keep = "true" *) wire override_for_write = dma_continue &&
+        (data_override_q || dma_elapsed_q == 6'(DMA_WRITE_START_CLKS));
+    (* keep = "true" *) wire override_for_read = !dma_write_valid_q &&
+        host_is_iiplus && !phi0_fall && (data_override_q || save_read);
     always_ff @(posedge clk) begin
         if (!rstn)
             iiplus_read_data_q <= 8'h00;
@@ -597,26 +603,11 @@ module apple_bus_wrapper #(
             iiplus_read_inh_dependent_q <= 1'b0;
         end else begin
             dma_write_valid_q <= dma_write_request && (dma_start || dma_continue);
-            if (dma_write_request) begin
-                data_override_q <= dma_continue &&
-                    (data_override_q || dma_elapsed_q == 6'(DMA_WRITE_START_CLKS));
+            data_override_q <= dma_write_request ? override_for_write : override_for_read;
+            if (dma_write_request || dma_write_valid_q || !host_is_iiplus || phi0_fall) begin
                 data_override_saved_q <= 1'b0;
                 iiplus_read_inh_dependent_q <= 1'b0;
-            end else if (dma_write_valid_q) begin
-                // Cancellation or reset of the client request is fail-safe.
-                data_override_q       <= 1'b0;
-                data_override_saved_q <= 1'b0;
-                iiplus_read_inh_dependent_q <= 1'b0;
-            end else if (!host_is_iiplus) begin
-                data_override_q       <= 1'b0;
-                data_override_saved_q <= 1'b0;
-                iiplus_read_inh_dependent_q <= 1'b0;
-            end else if (phi0_fall) begin
-                data_override_q       <= 1'b0;
-                data_override_saved_q <= 1'b0;
-                iiplus_read_inh_dependent_q <= 1'b0;
-            end else if (read_response_live && phi0_filt) begin
-                data_override_q       <= 1'b1;
+            end else if (save_read) begin
                 data_override_saved_q <= 1'b1;
                 iiplus_read_inh_dependent_q <=
                     physical_ownership_dependent_q;

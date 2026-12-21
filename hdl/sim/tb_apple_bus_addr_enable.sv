@@ -15,6 +15,9 @@ module tb_apple_bus_addr_enable;
     logic legacy, vtw_drive, slot5_drive, slot5_enabled, slot5_visible, force_off;
     logic iigs, identity_fault, b1, onee, armed, boot_busy, boot_drive, probe_drive;
     wire legacy_request, gs_request;
+    wire [15:0] slot5_addr = 16'h1234, vtw_addr = 16'h5678;
+    wire [15:0] boot_addr = 16'h9ABC, probe_addr = 16'hDEF0;
+    wire [15:0] pad_addr;
     apple_bus_pad_requests pads (.*);
     wire gs_allowed = iigs && !identity_fault && b1 && !onee && armed;
     globals::AppleBus_write [13:0] requests;
@@ -24,6 +27,9 @@ module tb_apple_bus_addr_enable;
         requests[7].wr_addr_rw_en = slot5_enabled && slot5_visible && !force_off && slot5_drive;
         requests[11].wr_addr_rw_en = (legacy || onee) && vtw_drive;
         requests[13].wr_addr_rw_en = gs_allowed && (boot_busy ? boot_drive : probe_drive);
+        requests[7].wr_addr = slot5_addr;
+        requests[11].wr_addr = vtw_addr;
+        requests[13].wr_addr = boot_busy ? boot_addr : probe_addr;
     end
     apple_bus_write_arbiter #(
         .NUM_CLIENTS(14), .FAST_ADDR_CLIENT(11), .GS_MASTER_CLIENT(13)
@@ -69,6 +75,8 @@ module tb_apple_bus_addr_enable;
             #1;
             check((legacy_request || gs_request) === physical.wr_addr_rw_en,
                   $sformatf("physical pad request mask %04h", mask));
+            if (physical.wr_addr_rw_en)
+                check(pad_addr === physical.wr_addr, $sformatf("pad address mask %04h", mask));
         end
         inh_allowed = 1'b1;
         clear_clients();

@@ -205,7 +205,8 @@ def static_checks() -> None:
             ".SEPARATE_ADDR_REQUESTS(1'b1)" in top and
             "legacy && (vtw_drive || slot5_request)" in arbiter and
             "iigs && !identity_fault && b1 && !onee && armed" in arbiter and
-            "LUT5 #(.INIT(32'h00E0_0000)) apple_addr_enable_lut" in wrapper and
+            "LUT6 #(.INIT(64'h0000_0000_00E0_0000)) apple_addr_enable_lut" in wrapper and
+            ".I5(LOCAL_PAD_ISOLATION && pad_addr_board_isolate)" in wrapper and
             'LOC = "SLICE_X112Y23"' in wrapper and
             'BEL = "A6LUT"' in wrapper and
             ".I0(pad_legacy_request), .I1(pad_gs_request)" in wrapper and
@@ -701,7 +702,9 @@ def static_checks() -> None:
             "DMA_WRITE_END_CLKS   = 40" in wrapper and
             "ab_write.wr_dma_data_en" in wrapper and
             "dma_write_request ? override_for_write : override_for_read" in wrapper and
-            "dma_write_request || dma_write_valid_q || !host_is_iiplus || phi0_fall" in wrapper and
+            "override_for_read = !dma_write_valid_q &&" in wrapper and
+            "host_is_iiplus && !phi0_fall && (data_override_q || save_read)" in wrapper and
+            "data_override_saved_q <= override_for_read;" in wrapper and
             "else if (save_read)" in wrapper and
             "save_read = host_is_iiplus && !phi0_fall && read_response_live && phi0_filt;" in wrapper and
             "data_override_q && data_override_saved_q" in wrapper and

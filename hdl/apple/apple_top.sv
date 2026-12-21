@@ -851,10 +851,12 @@ module apple_top(
     end
 
     // Keep every fault, reset and board inhibit live between clock edges.
-    wire pad_inhibit = boot_menu_machine_id_fault || boot_menu_iigs_policy_fault ||
-        !rstn[1] || !rstn[2] || board_pad_isolate;
+    wire policy_inhibit = boot_menu_machine_id_fault || boot_menu_iigs_policy_fault ||
+        !rstn[1] || !rstn[2];
+    wire pad_inhibit = policy_inhibit || board_pad_isolate;
     wire physical_bus_output_isolate = onee_bus_q || pad_inhibit;
-    wire addr_isolate = onee_addr_q || pad_inhibit;
+    // The address LUT takes the board inhibit on its own input.
+    wire addr_isolate = onee_addr_q || policy_inhibit;
     wire data_isolate = onee_data_q || pad_inhibit;
     wire dma_isolate  = onee_dma_q  || pad_inhibit;
     wire rdy_isolate  = onee_rdy_q  || pad_inhibit;
@@ -1817,6 +1819,17 @@ module apple_top(
     logic        busdbg_clear_pulse;
     logic        vtw_iiplus_dma_refresh_active;
     wire pad_legacy_request, pad_gs_request;
+    wire [15:0] pad_addr;
+    globals::AppleBus_write pad_write;
+    always_comb begin
+        pad_write = ab_write;
+        pad_write.wr_addr = pad_addr;
+    end
+`ifndef SYNTHESIS
+    always @(posedge clk) if (rstn[1] && ab_write.wr_addr_rw_en)
+        assert (pad_addr === ab_write.wr_addr)
+            else $fatal(1, "Physical address disagrees with arbitration");
+`endif
     apple_bus_wrapper #(
         .EXTERNAL_BOARD_PADS(1'b1), .SEPARATE_ADDR_REQUESTS(1'b1),
         .LOCAL_PAD_ISOLATION(1'b1)
@@ -1835,6 +1848,7 @@ module apple_top(
         .rstn(rstn[1]),
         .physical_bus_isolate(physical_bus_output_isolate),
         .pad_addr_isolate(addr_isolate),
+        .pad_addr_board_isolate(board_pad_isolate),
         .pad_data_isolate(data_isolate),
         .pad_dma_isolate(dma_isolate),
         .pad_legacy_request(pad_legacy_request),
@@ -1888,7 +1902,7 @@ module apple_top(
         .tini_addr_dir_pin(tini_addr_dir_pin),
         .tini_data_dir_pin(tini_data_dir_pin),
         .ab_read(physical_ab_read),
-        .ab_write(ab_write),
+        .ab_write(pad_write),
         .sample_addr(physical_sample_addr),
         .sample_early_en(physical_sample_early_en),
         .sample_late_en(physical_sample_late_en)
@@ -3245,6 +3259,9 @@ module apple_top(
         .b1(board_b1_valid), .onee(onee_enable_effective), .armed(gs_master_armed),
         .boot_busy(gs_boot_busy), .boot_drive(gs_boot_bus.wr_addr_rw_en),
         .probe_drive(gs_nonboot_bus.wr_addr_rw_en),
+        .slot5_addr(applicard_ab_write.wr_addr), .vtw_addr(vtw_ab_write.wr_addr),
+        .boot_addr(gs_boot_bus.wr_addr), .probe_addr(gs_nonboot_bus.wr_addr),
+        .pad_addr(pad_addr),
         .legacy_request(pad_legacy_request), .gs_request(pad_gs_request)
     );
 

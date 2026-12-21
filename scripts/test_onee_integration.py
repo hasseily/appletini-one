@@ -73,8 +73,11 @@ def static_checks() -> None:
     require(
         "onee_pad_next = onee_request_next || onee_isolation_state_next;" in apple_top and
         ".isolation_state_next   (onee_isolation_state_next)" in apple_top and
-        "pad_inhibit = boot_menu_machine_id_fault || boot_menu_iigs_policy_fault ||\n"
-        "        !rstn[1] || !rstn[2] || board_pad_isolate;" in apple_top and
+        "policy_inhibit = boot_menu_machine_id_fault || boot_menu_iigs_policy_fault ||\n"
+        "        !rstn[1] || !rstn[2];" in apple_top and
+        "pad_inhibit = policy_inhibit || board_pad_isolate;" in apple_top and
+        ".pad_addr_board_isolate(board_pad_isolate)" in apple_top and
+        ".I5(LOCAL_PAD_ISOLATION && pad_addr_board_isolate)" in wrapper and
         ".LOCAL_PAD_ISOLATION(1'b1)" in apple_top,
         "pad copies must take next state on the same edge and keep immediate inhibits",
     )
@@ -89,8 +92,9 @@ def static_checks() -> None:
             f"missing same-edge isolation register for {dest}",
         )
     for pad in ("addr", "data", "dma", "rdy"):
+        inhibit = "policy_inhibit" if pad == "addr" else "pad_inhibit"
         require(
-            re.search(rf"{pad}_isolate\s*= onee_{pad}_q\s*\|\| pad_inhibit;", apple_top) and
+            re.search(rf"{pad}_isolate\s*= onee_{pad}_q\s*\|\| {inhibit};", apple_top) and
             (pad == "rdy" or (f".pad_{pad}_isolate({pad}_isolate)" in apple_top and
                                f"LOCAL_PAD_ISOLATION ? pad_{pad}_isolate" in wrapper)),
             f"missing same-edge isolation copy for {pad}",

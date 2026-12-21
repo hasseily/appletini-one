@@ -34,6 +34,58 @@ shows BD3 on pin 27 and BD4 on pin 28. The `$08` mismatch masks caught
 D3 only. They do not establish that D4 works. The `$08` at `$C035` above
 is a register value, independent of the latch tests.
 
+## F1.4.0dev49
+
+### Dev49 test image, 21 December 2026
+
+- Vivado 2025.2 built commit `4ce89c47` from scratch. Run `v49c245`
+  used a 245 ps setup margin at logic optimization. Its first route
+  passed after physical optimization. Vivado restored the normal
+  clock and bus limits before signoff.
+- Setup slack reached **+23 ps** on the address direction output
+  `a2fpga_dir_a`. Hold slack reached **+5 ps** from address bit 11 to
+  `dbg_tap_last_q[27]`. Pulse width slack reached **+265 ps**.
+  Routing, bus skew and constraint checks passed. This meets the
+  test target and falls short of the 50 ps setup promotion threshold.
+- The firmware audit verified all four partitions, both ARM cores
+  and the bitstream in the XSA. The image passed the recovery check.
+- `FIRMWARE.BIN` SHA-256
+  `2ff0d021a9c43d2fc28d5a54f5468c88ab41a07fd7ffe2594a0897b8f16b41d5`.
+
+### PHI0 and boot trace tests
+
+- In the B1 pad model a one-clock dip on the PHI0 pin no longer cut
+  short the `$00/C068` read or the `$E1/0010` write. At all seven dip
+  positions in the write test, the B1 drove `$5C` through the real fall
+  and acknowledged the write once. The probe bench also passed stretched
+  cycles, grant loss and handback. It measured a 157.8 ns earliest
+  drive and 45.2–52.2 ns hold at the FPGA pads.
+- The [boot trace](README_IIGS_SAFETY.md#iigs-boot-trace) kept the
+  first trigger through repeated hits, buffer wrap and a later fault.
+  A new guest start cleared it. A host test read all 512 rows through
+  the UART page code and Python reader in order. The fixed windows at
+  0 and 499 shared 13 identical requests. All 36,827 guest accesses
+  matched across the two 15,000-opcode runs.
+- With 8 MB, private video and the same injected odd-address read
+  fault as on the dev48 model, the recorder marked the first native
+  BRK vector at request 335,184. Row 471 caught the zero at `$E1/0001`,
+  row 480 marked the vector and rows 490–493 showed `5C 00 B7 00`.
+  All 512 rows matched the simulated bus. All 1,058,592 guest accesses
+  matched the dev48 fault run. This test forced bad reads independently
+  of PHI0.
+- The 14 MB private-video control reached the model's IWM loop.
+  Across 950,000 opcodes, all 2,280,730 guest accesses matched the
+  dev48 control. The recorder kept requests 511,142 through 511,653
+  without a trigger. This run did not boot GS/OS.
+
+### Retest on ROM 01
+
+Cold boot System Software 6.0.1 from the same SP1 with vTW on, 14 MB
+and video mirroring off. Leave the default trigger active. If the guest
+freezes, leave vTW running and save the status and trace before any
+restart. Check the accesses just before the first trigger. The board's
+two broken VGC pins still matter on reads of VGC registers.
+
 ## F1.4.0dev48
 
 ### Test image, 21 December 2026
@@ -211,9 +263,9 @@ R/W, VPA, VDA and VPB.
 
 ### PHI0 and missed DMA cycles
 
-The GS boot master uses the synchronized PHI0 pin to end a transfer.
-The bus wrapper schedules the data tick from a filtered rise. A short
-low pulse can reach the master while the filter ignores it. JTAG
+In dev48 the GS boot master used the synchronized PHI0 pin to end a
+transfer. The wrapper scheduled the data tick from a filtered rise.
+A short low pulse could reach the master while the filter ignored it. JTAG
 showed 35 ring events after the first run and 39 during the second.
 The filtered short-edge count stayed at zero. Neither counter records
 the address or time of an event.
@@ -237,8 +289,8 @@ PHI0 input for one 7.5 ns fabric clock.
   positions (15, 25, 50, 60–63). The simulated hold was 41–49 ns.
 
 These tests show a way to lose a write. They cannot identify the first
-failure on this board. The experiment used a copy of the RTL. Check grant
-loss, handback and stretched cycles before adopting a fix.
+failure on this board. The [dev49 tests](#phi0-and-boot-trace-tests)
+repeat both cases with the filter in the production RTL.
 
 ### Next hardware trace
 
@@ -250,12 +302,8 @@ into `$C035`. Bit 6 stayed clear. This can explain the later guest bank
 setting. Neither replay explains how execution reached bank `$AA` or
 later moved to bank `$22`.
 
-A fixed request count cannot reliably catch the first failure across
-these boots. For the next diagnostic image, keep recent requests in
-the existing 512-row buffer. During ROM startup, trigger on the first
-native BRK or COP vector pull (`$00/FFE6` or `$00/FFE4`) or the first
-opcode fetch in banks `$02–DF`. Record a few more rows to see where
-the CPU goes next.
+A fixed request count missed the first failure across these boots.
+Dev49 [keeps the lead-up to the first trap or expansion RAM opcode](README_IIGS_SAFETY.md#iigs-boot-trace).
 Compare the preceding instructions and slow RAM reads with a healthy
 ROM 01 before changing the vector logic.
 

@@ -257,12 +257,12 @@ the IIgs side. Limits are those of Technical Note 68 and the Hardware
 Reference, Table 8-11. Times are at the FPGA pads; the level shifters add
 to them.
 
-| Event, from PHI0 falling | Simulated | Limit |
+| Event | Simulated on dev49 | Limit |
 | --- | --- | --- |
-| `/DMA` driver on | 59 ns | 100 ns |
-| First address on | 96 ns | 120 ns |
-| Later address changes | 44 ns | 120 ns |
-| `/DMA` and address released | 44 ns | 100 ns, and at least 10 ns |
+| `/DMA` driver on after fall | 59.8 ns maximum | 100 ns |
+| First address on after fall | 97.2 ns maximum | 120 ns |
+| Address setup before next rise | 392.8 ns minimum | 370 ns for a 490 ns low phase |
+| `/DMA` release after fall | 67.2 ns maximum | 100 ns |
 
 The grant is blocked at least 30 ns before `/DMA` asserts. The first
 address comes on about 32 ns after the `/DMA` line reads low; the
@@ -483,26 +483,28 @@ GS master. The final gate checks permission, isolation and grant. The
 arbiter still selects the address and data and the wrapper still checks
 the selected target before allowing a diagnostic write.
 
-The local PHI0 counter starts on a synchronized rise outside the ringing
-lockout. A separate valid bit admits a write on that edge only. The RAM
-write window opens 18 clocks later. Cancellation blocks a new write
-until the next qualified rise. The legacy window ends at clock 40.
-The GS can hold it through a stretched PHI0 until synchronized fall.
-The dev20 simulation gave the same results before and after the split. All times
-below come from RTL simulation at the FPGA pads. Check the translator
-delays, timing and contention at the connector before broader use.
+On II+ and IIe, the local write counter starts on a synchronized rise
+outside the ringing lockout. The window opens 18 clocks later and
+closes at clock 40. On the IIgs, dev49 uses the same filtered PHI0 for
+the boot controller, SmartPort DMA, probe and write window. The counter
+includes the four clocks the filter adds to a clean rise. A short dip
+cannot release the data or restart the window. A stretched write lasts
+through the filtered fall. Grant loss still cuts off the drivers directly.
+
+These times come from RTL simulation at the FPGA pads. Check the
+translator delays, timing and contention at the connector.
 
 | Host | Apple requirement | Simulated data drive |
 | --- | --- | --- |
-| II+ and IIe | Start 155–210 ns after rise. Hold until 55 ns after CAS falls, about 265 ns after rise. | 158.8–323.8 ns after rise on A3 and B1 |
-| IIgs | Start at least 100 ns after rise. Hold at least 10 ns after fall. | Earliest start 157.8 ns after rise. Hold 15.2–21.8 ns after fall, including stretched cycles. |
+| II+ and IIe | Start 155–210 ns after rise. Hold until 55 ns after CAS falls, about 265 ns after rise. | 158.8–323.8 ns after rise on A3, 163.8–328.8 ns on B1 |
+| IIgs | Start at least 100 ns after rise. Hold at least 10 ns after fall. | Earliest start 157.8 ns after rise. Hold 45.2–52.2 ns after fall, including stretched cycles. |
 
 See [Apple IIe Technical Note 2](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/misc/Apple%20IIe%20Technical%20Notes.pdf#page=10)
 and [IIgs Hardware Reference, Table 8-11](https://downloads.reactivemicro.com/Apple%20II%20Items/Documentation/Manuals/IIgs/IIgs%20Hardware%20Reference.pdf#page=112).
 `python scripts/test_gs_dma_probe.py` checks both release rules. It also
 checks each guard, a missing sample, a slow-bank read, a dropped write,
 replay, and loss of grant or permission during the write. The legacy
-models completed 6,197 A3 and 6,196 B1 sessions with zero ghost writes.
+models completed 6,197 A3 and 6,199 B1 sessions with zero ghost writes.
 
 #### Dev16 build result
 
@@ -1203,7 +1205,7 @@ Each stopped the guest without a second physical write. The model
 checks register access order and pointer behavior. The System 6.0.4
 Finder boot on a ROM 01 B1 remains the hardware acceptance test.
 
-### IIgs boot trace from dev48
+### IIgs boot trace
 
 Each accepted GS vTW start clears the count. The recorder keeps up to
 512 completed bus requests at the boot controller. It ignores internal
@@ -1211,21 +1213,33 @@ cycles and ROM hits inside the CPU island. It includes controller cache
 hits. Stop, grant loss and Apple RESET preserve the rows until another
 guest start or FPGA reset. A request that failed before ACK has no row.
 
-Start at zero. To inspect later completions, enter `dma gs boot skip 512`
-before starting the guest again. This skips 512 completed requests.
-The setting persists across guest starts. Set it back with
-`dma gs boot skip 0` or reset the FPGA. The trace header shows the
-offset used for that boot. Page offsets still start at zero.
+Dev49 starts in rolling mode. The first native COP or BRK vector read
+(`$00/FFE4` or `$00/FFE6`) or opcode fetch in banks `$02–DF` marks one
+row. After 31 more requests the recorder freezes. A full capture then
+has 480 requests before the trigger. An early trigger gives fewer.
+If the guest stops before a trigger, read the last 512 requests or as
+many as it completed. Code in expansion RAM can be valid after startup.
+
+Use `:dma gs boot skip 0` on CPU0 UART to capture the first 512 requests
+as on dev48. Substitute a decimal count up to 16777215 to skip requests.
+Use `:dma gs boot trigger` to restore automatic capture. Each setting
+takes effect at the next guest start and persists until changed or FPGA
+reset. The header describes the current capture. It shows `fixed`,
+`rolling` or `triggered` and the offset of the oldest row modulo 2²⁴ in
+`skip`. UART refuses to read a rolling trace while the guest runs. A
+trigger freezes only the recorder. The CPU keeps running.
 
 Error 3 leaves the failed request in a separate register, even after the
-trace fills. Save the `dma gs boot status` output with the trace. The
+trace fills. Save the `:dma gs boot status` output with the trace. The
 Python reader prints the failing address, direction, path and reason
 when it reads the first page. A late failure can follow a much earlier
 wrong read. Other stop codes do not set this register.
 
-After the guest stops or the buffer fills, run `dma gs boot trace 0`
-over CPU0 UART. Use decimal offsets 32, 64 and so on for later pages.
-Each line gives the decimal index and a 64-bit hex word, high half first.
+When the guest stops or the recorder finishes a capture,
+run `:dma gs boot trace 0` over CPU0 UART. Use decimal offsets 32, 64
+and so on for later pages.
+Row zero always gives the oldest request. Each line gives the decimal
+index and a 64-bit hex word, high half first.
 The command only sets the RAM read index. It neither arms DMA nor
 restarts the guest.
 
@@ -1253,6 +1267,7 @@ data. Keep dumps and traces local.
 | 47–45 | Sampled R/W, M2B0 and /M2SEL. The reader hides these on local completions. |
 | 55–48 | Last byte sampled on a write at address `$C037`. The connector does not report the full bank latched by the IIgs. |
 | 57–56 | Sampled /NMI and /IRQ at completion. |
+| 58 | First trigger. The Python reader prints `TRIGGER` on this row. |
 
 The comparison uses bits 43–40 and 31–0. Check the bank, physical
 transfer flag and pins separately since a yield can change them. A D3
@@ -1278,9 +1293,9 @@ and `$36` at rows 234–235 and pulls `$36` and `$A1` at rows 246–247.
 | `0xCA` | `0x40000328` | Write | Bits 4:0 select a sample. |
 | `0xCA` | `0x40000328` | Read | Bits 7:0 byte. Bit 8 `/M2SEL`. Bit 9 M2B0. Bits 20:16 the selected index. |
 | `0xCC` | `0x40000330` | Write | Boot Settings sends `0x47531902` to assert IIgs RESET and `0x47531903` to release it. |
-| `0xCF` | `0x4000033C` | Read/write | Read signature `0x4754` in bits 31–16, Open Apple seen and pressed in bits 11 and 10, and count in bits 9–0. Write an index from 0 to count minus one. |
+| `0xCF` | `0x4000033C` | Read/write | Read signature `0x4754` in bits 31–16, frozen in bit 13, rolling mode in bit 12, Open Apple seen and pressed in bits 11 and 10, and count in bits 9–0. Write a physical row index. In rolling mode add the oldest offset to the logical row modulo 512. |
 | `0xD1`, `0xD2` | `0x40000344`, `0x40000348` | Read | Low and high words of the selected boot trace row. |
-| `0xD3` | `0x4000034C` | Read/write | Bits 23–0. Read the skip count for this capture. Write the count for future starts. |
+| `0xD3` | `0x4000034C` | Read/write | Read the oldest offset in bits 23–0. Write bit 24 set for automatic capture or clear for a fixed skip in bits 23–0 on future starts. |
 | `0xD4` | `0x40000350` | Read | Error 3. Bits 31–24 mark failure, early disk path, read, invalid at completion, missing tick, invalid at sample, address mismatch and R/W mismatch. Bits 23–0 give the guest address. The next guest start clears the register. |
 
 The 77 ps capture image adds three fields to the status word for CPU error

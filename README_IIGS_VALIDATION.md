@@ -112,6 +112,15 @@ test and the two Boot Settings reset actions still need separate checks.
   Later the fetch address kept changing with the physical transfer
   count fixed at 297,140. Both starts reported `C061.7=unseen`.
   Neither reading tells us how long the user held Open Apple.
+- **14 MB, private video, skip 347200.** JTAG again read `$47000077`.
+  All 512 requests stayed local. The CPU ran 14 complete iterations of
+  a 36-request loop from `$AA/AF40` through `$AA/AF5D`. The `PHX` at
+  `$AA/AF48` pushed `04 00` each time. Stack writes descended from
+  `$00/00DB` to `$00/00C0`. No vector pulls or I/O appeared. IRQ and
+  NMI stayed high at every sample. Later fetches included `$22/55FC`
+  and `$22/5595`. The physical transfer count held at 311,068 with no
+  controller error. The guest's virtual `$C037` held `$04`. JTAG showed
+  41 ring events, up from 39.
 
 The 750000 captures show the CPU looping before the user stopped it.
 The controller reported no error while running. Error 4 appeared after
@@ -233,18 +242,28 @@ loss, handback and stretched cycles before adopting a fix.
 
 ### Next hardware trace
 
-For 14 MB with mirroring off, try `dma gs boot skip 347200`.
-Working back from request 353,252 at S=`$FC3C` by 363 traps puts
-S=`$01E8` at 347,444 if the same loop ran without a break. Check what
-first sent the guest to the BRK vector. The stack at entry is unknown.
+The 347200 window missed the first bad jump. Replaying the captured
+instruction and data bytes in XSim with inferred CPU and stack state
+reproduced all 512 requests. A second replay started the same loop
+with S=`$C03F`. It pushed `$04` into `$C037`, `$00` into `$C036` and `$04`
+into `$C035`. Bit 6 stayed clear. This can explain the later guest bank
+setting. Neither replay explains how execution reached bank `$AA` or
+later moved to bank `$22`.
 
-The 8 MB trace shows a 20-request loop. Its first stack write is at
-request 436,074 with S=`$C141`. Starting at S=`$01E9` as in the model
-would put the first push 4,138 traps earlier, at 353,314. With
-`dma gs boot skip 353248`, look around row 60 for the four bytes at
-`$E1/0000`. Boot timing and the number of stack wraps can shift the
-window. If the operands differ, compare the guest writes with the reads
-and repeat on a healthy ROM 01 before changing the vector logic.
+A fixed request count cannot reliably catch the first failure across
+these boots. For the next diagnostic image, keep recent requests in
+the existing 512-row buffer. During ROM startup, trigger on the first
+native BRK or COP vector pull (`$00/FFE6` or `$00/FFE4`) or the first
+opcode fetch in banks `$02–DF`. Record a few more rows to see where
+the CPU goes next.
+Compare the preceding instructions and slow RAM reads with a healthy
+ROM 01 before changing the vector logic.
+
+An offline check found one of these events in all five captures of
+runaway code. Neither 950,000-opcode ROM 01 control run
+triggered. Both fetched opcodes only in banks `00 FF FE E1`. This check
+covers early boot only. A program can use expansion RAM for code.
+Keep the separate missing-tick fault record for failed transfers.
 
 The physical cold trace shows the guest writing `$8C` to `$C036` at
 row 61. The launch helper had cleared bit 7. The controller forwards

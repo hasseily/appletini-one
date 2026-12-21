@@ -78,13 +78,41 @@ is a register value, independent of the latch tests.
   dev48 control. The recorder kept requests 511,142 through 511,653
   without a trigger. This run did not boot GS/OS.
 
-### Retest on ROM 01
+### ROM 01 cold boot, 21 December 2026
 
-Cold boot System Software 6.0.1 from the same SP1 with vTW on, 14 MB
-and video mirroring off. Leave the default trigger active. If the guest
-freezes, leave vTW running and save the status and trace before any
-restart. Check the accesses just before the first trigger. The board's
-two broken VGC pins still matter on reads of VGC registers.
+The B1 ran dev49 with vTW, 14 MB and private video. The user booted
+System Software 6.0.1. UART reported no controller error. JTAG read
+`$47000077` and a frozen 512-row trace starting at request 101,945.
+The physical transfer count kept rising while the screen stayed frozen.
+
+**ROMBANK was set before the first COP.** The [IIgs Hardware Reference,
+Figure 3-5](https://downloads.reactivemicro.com/Apple%20II%20Items/Documentation/Manuals/IIgs/IIgs%20Hardware%20Reference.pdf#page=32)
+identifies bit 1 of `$C068` as ROMBANK. All 17 bank-zero ROM reads
+below matched the ROM 01 image with A14 clear. All 168 direct bank
+`$FF` reads matched their original addresses.
+
+| Rows | Board result |
+|---|---|
+| 362–391 | Four reads of `$00/FB06` returned `0E` from `$FF/BB06`. The internal slot reads at `$C605`, `$C505` and `$C405` matched `$8605`, `$8505` and `$8405`. |
+| 425–429 | The ROM pulled `0F` from `$01EB` and restored it to `$C068`. The wrong mapping already affected the slot scan. |
+| 468–475 | RTL returned to `$00/F8B0` as expected. The CPU read `18 C0 10 02 29` from `$FF/B8B0` in place of `68 8D 36 C0 68`. The `02` at `$F8B3` executed COP. |
+| 480–487 | The direct `$FF/FFE4` vector read gave the correct target `$C07B`. The stub fetched `A2 FF 8E 47 00` from `$FF/807B` and wrote `FF` to `$0047`. |
+
+An isolated XSim ROM 01 model applied the same ROMBANK rule to the
+motherboard ROM windows. Changing just the `$C068` read at `$FF/B6F6`
+from `0D` to `0F` made the ROM save `0F`, write `0E` and later restore
+`0F`. The control wrote `0C`, restored `0D` and returned to the expected
+`68` opcode. Neither run accessed `$C028` before that return.
+
+From row 234 after the ADB polls through row 487, 252 of 254 guest
+requests matched the fault run. The board read `00` at `$E1/0137` and
+wrote it to `$C036`. The model used `80` for both. At row 488 the board
+read `A0` from `$C080` where the model returned zero.
+
+The trace does not cover the earlier `$C068` read. Capture it and the
+write at `$FF/B6FE` before deciding whether the latch changed or the
+DMA read returned a bad byte. No change to vector handling follows
+from this capture.
 
 ## F1.4.0dev48
 

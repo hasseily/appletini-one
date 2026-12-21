@@ -197,7 +197,7 @@ Revisit H2-2 during the vTW pass. Keep the owner's decision unless a short RAM h
 
 ### Follow-up from dev47 hardware testing
 
-These checks supplement the original 150 rows. See the [ROM 01 results and retest steps](../README_IIGS_VALIDATION.md#f140dev47-on-a-b1-and-a-rom-01-iigs-20-december-2026). See the [dev48 tests](../README_IIGS_VALIDATION.md#f140dev48) for the new trace and pending board checks.
+These checks supplement the original 150 rows. See the [ROM 01 results and retest steps](../README_IIGS_VALIDATION.md#f140dev47-on-a-b1-and-a-rom-01-iigs-20-december-2026). The [dev48 test image](../README_IIGS_VALIDATION.md#f140dev48) passed the firmware audit and met timing with +26 ps setup and +55 ps hold. The physical connector, reset and vTW checks remain open.
 
 | Priority | Finding | Change and regression |
 |---|---|---|

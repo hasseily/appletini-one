@@ -2,6 +2,22 @@
 
 ## F1.4.0dev48
 
+### Test image, 21 December 2026
+
+- Source commit `52603ec9`. Vivado 2025.2 first missed setup by 24 ps
+  on the reset path to `a2fpga_irq_n`. From the same full build's
+  placement, we repeated the first route and moved the last IRQ LUT
+  to `SLICE_X112Y37/D6LUT`. This change affects only this test image.
+  It leaves the IRQ logic and H2-2 decision unchanged.
+- Vivado reopened the checkpoint and measured **+26 ps setup, +55 ps
+  hold and +265 ps pulse width** at the normal limits. Routing, bus
+  skew and constraint checks passed. This meets the positive slack
+  target for testing. It falls short of the 50 ps promotion threshold.
+- The firmware audit checked all four partitions, the XSA bitstream
+  and both ARM cores. The board checks below remain open.
+- `FIRMWARE.BIN` SHA-256
+  `94b02df3738667e44c344d2c14cbf8fa75099a4b184aca7e94d4435c88d4eb5a`.
+
 ### Reproductions and tests
 
 - Two fast stack pushes with `$C713` on the pins and IOSEL high left

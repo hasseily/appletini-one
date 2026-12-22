@@ -135,6 +135,7 @@ def main() -> int:
             menu.vtw_enabled = 1U;
             parse_setting(&menu, "vtw.iigs.local_ram", "14");
             parse_setting(&menu, "vtw.iigs.video_mirror", "OFF");
+            parse_setting(&menu, "vtw.iigs.speed", "2");
             assert(menu.vtw_iigs_ram == GS_RAM_14MB && !menu.vtw_iigs_video_mirror);
             menu.vtw_ignore_c074 = 1U;
             menu.vtw_disable_disk2_accel = 1U;
@@ -152,6 +153,9 @@ def main() -> int:
             assert(menu.vtw_65c02_speed.mode == CARD_CTRL_VTW_SPEED_FULL);
             assert(strstr(saved, "vtw.turbo.enabled=OFF\n"));
             assert(strstr(saved, "vtw.iigs.local_ram=14\nvtw.iigs.video_mirror=OFF\n"));
+            assert(strstr(saved, "vtw.iigs.speed=2\n"));
+            parse_setting(&loaded, "vtw.iigs.speed", "99");
+            assert(loaded.vtw_iigs_speed == 0);
             parse_setting(&menu, "vtw.iigs.local_ram", "8");
             parse_setting(&menu, "vtw.iigs.video_mirror", "ON");
             assert(menu.vtw_iigs_ram == GS_RAM_8MB && menu.vtw_iigs_video_mirror);

@@ -28,8 +28,8 @@ static int sd_check_images(const char *const paths[SD_IMAGE_COUNT], unsigned *fi
     return conflict;
 }
 static int sd_volume_local(void) { return 1; }
-static void boot_menu_service_set_gs_ram(uint8_t mode, uint8_t mirror)
-{ (void)mode; (void)mirror; }
+static void boot_menu_service_set_gs_options(uint8_t mode, uint8_t mirror, uint8_t divider)
+{ (void)mode; (void)mirror; (void)divider; }
 
 #define CHECK(condition, message) do { if (!(condition)) { \
     fprintf(stderr, "FAIL line %u: %s\n", __LINE__, message); exit(1); } } while (0)

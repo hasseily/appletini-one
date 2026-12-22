@@ -59,7 +59,7 @@ enum {
     GS_RAM_8MB = 1,
     GS_RAM_14MB = 2
 };
-void boot_menu_service_set_gs_ram(uint8_t mode, uint8_t mirror);
+void boot_menu_service_set_gs_options(uint8_t mode, uint8_t mirror, uint8_t divider);
 uint8_t boot_menu_service_gs_ram_available(void);
 void boot_menu_service_release_vtw_boot_gate(void);
 uint8_t boot_menu_service_vtw_boot_gate_armed(void);

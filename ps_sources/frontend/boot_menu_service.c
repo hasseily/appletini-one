@@ -60,7 +60,7 @@
 static uint8_t g_boot_menu_open_reported = 0U;
 static uint8_t g_vtw_boot_rom_installed;
 static uint8_t g_gs_boot_rom_installed;
-static uint8_t g_gs_ram_options;
+static uint32_t g_gs_options;
 static uint8_t g_vtw_boot_gate_armed;
 static uint8_t g_native_boot_policy_pending;
 static uint8_t g_native_c3_select = 0xFFU;
@@ -254,7 +254,7 @@ void boot_menu_service_init(void)
     g_boot_menu_open_reported = 0U;
     g_vtw_boot_rom_installed = 0U;
     g_gs_boot_rom_installed = 0U;
-    g_gs_ram_options = 0U;
+    g_gs_options = 0U;
     g_vtw_boot_gate_armed = 0U;
     g_native_boot_policy_pending = 0U;
     g_native_c3_select = 0xFFU;
@@ -350,19 +350,19 @@ void boot_menu_service_set_gs_vtw(uint8_t enabled)
         if (enabled != 0U) {
             control = 1U;
             if (REG_READ(BOOT_MENU_REG_GS_VTW) & BOOT_MENU_GS_FAST_RAM)
-                control |= g_gs_ram_options;
+                control |= g_gs_options;
         }
         REG_WRITE(BOOT_MENU_REG_GS_VTW, control);
     }
 }
 
-void boot_menu_service_set_gs_ram(uint8_t mode, uint8_t mirror)
+void boot_menu_service_set_gs_options(uint8_t mode, uint8_t mirror, uint8_t divider)
 {
     /* A saved profile can load before the slot ROM or host ID is ready. */
-    g_gs_ram_options = 0U;
+    g_gs_options = (uint32_t)divider << 8;
     if (mode == GS_RAM_8MB || mode == GS_RAM_14MB) {
-        g_gs_ram_options = (uint8_t)(mode << 3);
-        if (!mirror) g_gs_ram_options |= BOOT_MENU_GS_PRIVATE_VIDEO;
+        g_gs_options |= (uint32_t)mode << 3;
+        if (!mirror) g_gs_options |= BOOT_MENU_GS_PRIVATE_VIDEO;
     }
     if (g_gs_boot_rom_installed)
         boot_menu_service_set_gs_vtw(REG_READ(BOOT_MENU_REG_GS_VTW) & 1U);

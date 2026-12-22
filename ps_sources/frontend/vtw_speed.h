@@ -31,6 +31,19 @@ typedef struct {
 #define VTW_IIGS_DIVIDER 47U
 #define VTW_65816_DEFAULT_SPEED { CARD_CTRL_VTW_SPEED_DIVIDED, VTW_IIGS_DIVIDER }
 
+/* The physical IIgs has its own saved index. Zero keeps the original
+ * uncapped cache speed for profiles without this setting. */
+typedef struct {
+    uint8_t divider;
+    const char *name;
+} vtw_gs_speed_t;
+static const vtw_gs_speed_t vtw_gs_speeds[] = {
+    { 0U, "Max (cached)" }, { 130U, "1 MHz" }, { VTW_IIGS_DIVIDER, "2.8 MHz" },
+    { 19U, "7 MHz" }, { 9U, "14 MHz" }, { 5U, "28 MHz" },
+    { 4U, "33 MHz" }, { 3U, "44.4 MHz" },
+};
+#define VTW_GS_SPEED_COUNT (sizeof(vtw_gs_speeds) / sizeof(vtw_gs_speeds[0]))
+
 static inline vtw_ladder_t vtw_speed_ladder(vtw_cpu_t cpu)
 {
     static const vtw_preset_t c02[] = {

@@ -73,16 +73,86 @@ Firmware SHA-256 `bc1451869409705f38ce21830028d83178b54ac8bd2f69a5b94fe579fa6dcc
   Moving the colon six columns right required a six-cycle cut to the
   II/II+ delay. The slot ROM tests passed on the A3 and B1 pad models.
 
-### Pending checks on ROM 01
+### B1 and ROM 01 results
 
-1. Cold boot GSPROBE with 14 MB, mirroring on and Max. Check for
-   `00E0 00E0 0000` in the first three rows and `00` for both SCC
-   counts (NZ and BAD) on the same idle machine.
-2. Boot System 6.0.1, launch AppleWorks GS, then try Ctrl–Open
-   Apple–Reset. Check for a return to the prompt without `$0682`.
-   The emulator reproduced a stale jump but did not show that code.
-3. Check that a slower speed survives a reboot. Test mirroring off
-   separately. The halfway stop in dev52 with private video remains open.
+The owner confirmed that warm reboot worked. With mirroring on and
+Max, GSPROBE reported `00E0 00E0 0000` at 14 MB. All 64 SCC samples
+still had D6 set. Both the first byte and the OR were `$6C`.
+System 6.0.1 stopped with `$0201` after 39 SmartPort reads. At 8 MB
+it reached Finder and froze with the watch cursor after 1,906 reads.
+
+### Reserving bank DF after dev53
+
+In XSim, ROM 01 rejected a 64 KiB NewHandle request with attributes
+`$8019` when the free region ended at `$E0/0000`. The bank check at
+`$FF/0B8D` and the offset check at `$FF/0B9A` reject that candidate.
+The test used the call from a 6.0.4 loader. The 6.0.1 board trace
+did not cover the call.
+
+With bank `$DF` reserved, ROM 01 and ROM 3 both found 223 fast banks.
+ROM 01 allocated that handle at `$DE/0000`. The 8 MB control still
+found 128 banks and allocated at `$7F/0000`. Verify the 14 MB setting
+on hardware with GSPROBE (`00DF 00DF 0001`) and System 6.0.1.
+
+### Finder interrupt loop
+
+Two captures of the frozen guest contained 29 complete loops. Each
+had the same 218 reads after removing the native helper traffic.
+The slot recorder sees only 16 address bits. The B1 fetch register
+placed the CPU at `$E1/0010`, `$E1/84F6–85CB` and `$00/C075`.
+
+XSim reproduced all 218 addresses and bytes with the captured SHR
+page, ROM 01 and the observed `FC 0C F7` in place of `5C CC B7`.
+The test assumed X = 8. The board did not report X.
+
+1. `JSR ($F70C,X)` reads `F6 84` from the ROM overlay at `$E1/F714`
+   and executes pixels at `$E1/84F6`. X = 7 went elsewhere.
+2. `$E1/85CB` contains BRK. In emulation mode the CPU takes the
+   `$FFFE` vector to `$00/C074`, then jumps back to `$E1/0010`.
+   Of 220 fetch and transfer-count samples, 204 fit the same five-count
+   window modulo the simulated 297 transfers per loop. Native mode
+   needed 300 with an 8-bit accumulator or 370 with 16 bits.
+3. A single bad vector fetch with intact RAM reached `$FF/B7CC` on
+   the next pass. Repeating the bad reads kept the loop going, as
+   did bad bytes in RAM. The board capture missed the first bad fetch.
+   D5–D7 differed. The damaged VGC pins carry D3 and D4.
+
+The loop never accessed `$C039`. With the normal jump, supplying
+`$6C` instead of zero at `$C039` made ROM 01 skip the remaining IRQ
+checks as in AppleWorks. The vector stayed intact. After a remote
+IIgs reset without Open Apple, the motherboard CPU reached Finder.
+In 39 interrupt passes it read `5C CC B7 FF` and SCC RR3 = zero every time.
+Restarting only the guest had left ROM 01 polling `$C0EE` at `$FF/6A64`.
+
+### DMA timing and HDMI border
+
+XSim interleaved 64 SCC selector/read pairs with 256 reads of the
+four jump bytes through the B1 pad model. At 30 ns RAM data hold,
+moving /WR from 75 to 45 ns made all 64 selectors miss in the model.
+All 256 RAM reads still matched. The missed selector returns the
+assumed RR0 byte. We have no board measurement of RR0 or /WR.
+At 75 ns /WR, reducing RAM data hold from 7 to 4 ns caused 30 bad
+reads. The released test bus read `$FF`, unlike the Finder sequence.
+These tests show separate failure modes. They do not identify the
+first corrupting access.
+
+The owner saw intermittent color changes on Appletini HDMI. The
+simulated border stayed at zero during the SCC and vector traffic.
+A control write of `$12` to `$C034` changed it to 2. A native stack
+can reach that register, but an emulation stack wraps in page one.
+The captured Finder loop had no `$C034` writes.
+
+### Next checks on ROM 01
+
+- Capture the transition into the Finder loop on an 8 MB boot.
+  The dev53 automatic trigger already fired on normal startup code
+  at `$02/151F`. Use the slot recorder for the lead-up. Look for
+  writes at `$0010–13` and `$C034`. A guest trace must supply the
+  bank. Compare the vector with a motherboard read before RESET,
+  which can rebuild the table.
+- Retest AppleWorks after fixing the SCC. Check a slower vTW speed
+  and private video separately. The halfway stop with mirroring off
+  on dev52 remains open.
 
 ## F1.4.0dev52 on B1 and ROM 01
 

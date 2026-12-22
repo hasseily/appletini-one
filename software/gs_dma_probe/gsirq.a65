@@ -1,0 +1,230 @@
+; One ROM 01 boot block. Run once on each CPU to compare SCC reads.
+; A native boot also leaves a GSBOOT-compatible loop for the B1.
+    .setcpu "65816"
+    .a8
+    .i8
+    .code
+screen = $E00400
+    .byte 1
+    sei
+    cld
+    sec
+    xce
+    ldx #$FF
+    txs
+    phk
+    plb
+    stz $C000
+    stz $C002
+    stz $C004
+    stz $C008
+    stz $C00C
+    stz $C00E
+    bit $C051
+    bit $C054
+    lda #1
+    sta $C029
+    ldx #0
+    lda #$A0
+clear:
+    sta screen,x
+    sta screen+$100,x
+    sta screen+$200,x
+    sta screen+$300,x
+    inx
+    bne clear
+    ldx #title_end-title-1
+heading:
+    lda title,x
+    sta screen,x
+    dex
+    bpl heading
+    ldx #4
+labels:
+    lda names,x
+    sta screen+$80,x
+    lda names+5,x
+    sta screen+$100,x
+    lda names+10,x
+    sta screen+$180,x
+    lda names+15,x
+    sta screen+$200,x
+    dex
+    bpl labels
+
+    ; Each column has 64 samples. Read RR0 directly. For the others
+    ; select a register, then read it once. No data port or enable writes.
+    lda f:$E1C039               ; consume any pending register selection
+    ldy #0
+column:
+    stz combined
+    stz nonzero
+    stz different
+    ldx #64
+sample:
+    cpy #4
+    beq bank_zero
+    lda f:$E10111               ; make the last physical access bank E1
+    cpy #0
+    beq read
+    cpy #3
+    beq delayed
+    lda selector,y
+    sta f:$E1C039
+read:
+    lda f:$E1C039
+    bra count
+delayed:
+    lda #3
+    sta f:$E1C039
+    ; Real slow reads force a gap even with the vTW instruction cache.
+    lda f:$E10111
+    lda f:$E10111
+    bra read
+bank_zero:
+    lda f:$E0BFD0
+    lda #3
+    sta f:$E0C039
+    lda f:$E0C039
+count:
+    cpx #64
+    bne later
+    sta first
+later:
+    cmp first
+    beq same
+    inc different
+same:
+    cmp #0
+    beq zero
+    inc nonzero
+zero:
+    ora combined
+    sta combined
+    dex
+    bne sample
+    lda #4
+    sta put+2
+    ldx position,y
+    lda first
+    jsr hex
+    lda combined
+    jsr hex
+    lda nonzero
+    jsr hex
+    lda different
+    jsr hex
+    iny
+    cpy #5
+    beq start_monitor
+    brl column
+
+    ; Run in physical bank 01. Use Appletini fast RAM for the guest.
+start_monitor:
+    ldx #end_code-idle-1
+copy:
+    lda f:idle,x
+    sta f:$01BFE0-(poll-idle),x
+    dex
+    bpl copy
+    lda f:$E0C036
+    and #$6F
+    sta f:$E0C036
+    lda f:$E0C035
+    and #$BF
+    sta f:$E0C035
+    sta f:$E0C007
+    lda f:$E0C082
+    lda f:$FFFB59
+    tax
+    lda f:$E0BFD6,x
+    lda #$E0
+    pha
+    plb
+    ldy #1
+    jml $01BFE0
+
+; Print down a column. The four rows are at $0480, $0500, $0580, $0600.
+hex:
+    pha
+    lsr
+    lsr
+    lsr
+    lsr
+    jsr digit
+    pla
+    jsr digit
+    txa
+    clc
+    adc #126
+    tax
+    bcc done
+    inc put+2
+done:
+    rts
+digit:
+    and #$0F
+    cmp #10
+    bcc decimal
+    adc #6
+decimal:
+    clc
+    adc #$B0
+put:
+    sta f:$E00400,x
+    inx
+    rts
+    .repeat 96, i
+        .charmap $20+i, $A0+i
+    .endrepeat
+title:     .byte "GSIRQ 1   RR0   RR1   RR3   GAP   E0"
+title_end:
+names:     .byte "FIRST","OR   ","NZ   ","DIFF "
+selector:  .byte 0,1,3
+position:  .byte $8A,$90,$96,$9C,$A2
+first:     .byte 0
+combined:  .byte 0
+nonzero:   .byte 0
+different: .byte 0
+
+; One native sample every 256 idle polls. The physical slot recorder
+; sees the two markers around the reads even after the guest stops.
+; No log in guest RAM, and no writes to vectors or video registers here.
+idle:
+    dey
+    bne poll
+    lda f:$E0BFD0
+    .repeat 4, i
+        lda f:$E10010+i
+    .endrepeat
+    .repeat 4, i
+        lda f:$E10028+i
+    .endrepeat
+    lda f:$E0BFD1
+    bra poll
+sound:
+    dex
+    cpx #4
+    bcc store
+poll:
+    lda #$E0
+    sta a:$C037
+    lda a:$BFD4
+    lda a:$BFD5
+    ldx #0
+command = *-1
+    beq idle
+    bra sound
+    nop
+store:
+    lda #0
+payload = *-1
+    sta f:$E0C03C,x
+    lda #0
+    sta f:$01BFEC
+    bra poll
+end_code:
+    .assert command-poll = 12, error, "Sound GLU command moved"
+    .assert payload-poll = 19, error, "Sound GLU data moved"
+    .assert end_code-poll = 32, error, "poll must end at 01/BFFF"
+    .assert end_code-idle <= 128, error, "observer copy too long"

@@ -355,13 +355,104 @@ distinguish a missed write strobe from wrong data at the strobe.
 Check the SCC write timing next and keep the read timing unchanged
 for that comparison.
 
+### SCCPARK on dev53
+
+Build with `python software/gs_native_check/build.py --park`. Follow the
+SCCSPLIT steps above with `build/gs_park/SCCPARK.po` on SP1. Use the same
+disk for both CPUs. The guest saves the byte at `$E1/BFD2`, writes and
+checks each test value there, then restores the byte on completion.
+Discard a run that displays E. Either the check or the handoff failed.
+
+Each label gives the byte the B1 reads at `$BFD2` just before the SCC
+write, then the selector vTW writes to `$E1/C039`. The motherboard CPU
+reads `$E0/C039` on the next handoff. The test runs all six cases in
+order 64 times. The screen counts **zero bytes** in hex. Check the
+raw log at `0x3F102000` as well. On this machine RR0 reads `6C`, RR1
+reads `06` and RR3 reads `00`.
+
+| Label | Previous byte | Selector | Returned 6C | Returned 06 | Returned 00 | Other |
+|---|---|---|---:|---:|---:|---|
+| 03 | 00 | 03 | 57 | 0 | 6 | 1 × E8 |
+| 13 | 01 | 03 | 39 | 19 | 6 | 0 |
+| 33 | 03 | 03 | 40 | 0 | 24 | 0 |
+| 01 | 00 | 01 | 59 | 2 | 3 | 0 |
+| 11 | 01 | 01 | 38 | 23 | 3 | 0 |
+| 31 | 03 | 01 | 42 | 2 | 20 | 0 |
+
+On ROM 01 with 8 MB, mirroring on and Max, the screen read
+`06 06 18 03 03 14`. The slot recorder retained the last 369 of 384
+cases. In all 369 the preceding read and selector matched the test,
+and the native read and store matched the log. The recorder samples
+late in the cycle. It cannot tell us what UE15 saw when /WR fell.
+
+With selector `03`, 18 of the 19 rounds that returned `06` after
+`01` returned `00` after `03`. With selector `01`, changing the prior
+byte from `00` to `03` raised the zero count from 3 to 20. A missed
+strobe alone does not explain this effect. Suspect stale data at
+the write edge. Matching the previous byte to the selector still
+gave `6C` in 40 of 64 RR3 tests.
+
+In XSim both CPUs ran the same boot block. A model that took the
+intended selector gave `40 40 40 00 00 00` and all 192 RR1 reads
+returned `06`. Forcing the SCC to take the preceding byte gave
+`00 00 40 00 00 40`. These controls check the test and show the
+direction of the effect. Neither reproduces the exact hardware counts.
+
+### SCC write timing budget
+
+The dev53 v53a215 checkpoint gives 1.415 ns from PHI0 input to the
+input register. The three sampled stages add 15–22.5 ns at 133 MHz.
+From the last stage Vivado reports up to 6.809 ns to data direction
+and 9.091 ns to data tri-state control. With the B1 buffer budgets
+in `hdl/constraints/appletini_yarz.xdc`, the estimated connector delay
+in ns is `5.1 + 1.415 + (15 to 22.5) + max(6.809 + 8.5, 9.091 + 6.3)`,
+or about 37–44 ns. This estimate refines the earlier simulation.
+
+XSim ran 64 RR3 pairs with those delays, a 12 ns delay through UF2
+and the [Z8530 setup target of 10 ns](https://ftpmirror.your.org/pub/misc/bitsavers/components/zilog/_dataBooks/1995_Zilog_Serial_Communications_Controllers.pdf#page=44).
+The test kept the dev53 read path and varied /WR relative to slot
+PHI0. Counts include data that arrived after the edge in both columns.
+
+| Assumed /WR fall | Data arrived after /WR fell | Setup below 10 ns |
+|---|---:|---:|
+| 45 ns | 64 | 64 |
+| 50 ns | 54 | 64 |
+| 55 ns | 11 | 64 |
+| 60 ns | 0 | 54 |
+| 75 ns | 0 | 0 |
+
+At 50 ns, removing one sampling stage still left all 64 writes below
+10 ns setup. Direct PHI0 gating gave 16.8 ns setup but dropped drive
+on a 10 ns dip starting 12 ns after the rise. A 5 ns pulse 46 ns
+before the rise could start drive early on both dev53 and the direct
+path. These are injected faults. We have no measurement of such pulses
+on this board.
+
+An experimental circuit armed late in PHI0 low and held the first
+rise until the filtered high phase. With an assumed 25 ns connector
+delay it survived the dip and gave 13 ns setup at a 50 ns strobe.
+Waiting nine more fabric clocks after lockout let a pulse 17 ns
+before the nominal rise start drive early. Waiting ten rejected it
+but missed setup on 39 of 64 writes with a 480 ns low phase. These
+variants ran only in simulation. Keep read timing and other writes
+unchanged while testing the SCC write path.
+
+The [IIgs schematic](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/schematics/Apple%20IIgs%20schematic.pdf#page=4)
+shows UE13 and UD14 generating /WR. Sheet 7 shows UF2 between the
+slot and motherboard data buses. The 12 ns assumption requires UF2
+to be ready in the write direction. Check D0 and D1 at the slot and
+at UE15 against /WR, /CE and PHI0. If the slot has the right data
+in time but UE15 does not, check UF2 direction and enable before
+advancing the B1 again.
+
 ### Next checks on ROM 01
 
 - Capture the transition into the Finder loop on an 8 MB boot.
   The dev53 automatic trigger already fired on normal startup code
   at `$02/151F`. Use the slot recorder and native monitor above.
-- Repeat SCCSPLIT after changing the write path, then retest
-  AppleWorks. Expect `40 40 40 40 00 00`. For the private
+- Repeat SCCSPLIT and SCCPARK after changing the write path, then retest
+  AppleWorks. Expect `40 40 40 40 00 00` and `40 40 40 00 00 00`
+  respectively. Check all three SCCPARK RR1 columns for `06`. For the private
   video stop, capture `$C039`, `$C023` and `$C032` together. Check
   whether the scan request clears and how soon it returns.
 

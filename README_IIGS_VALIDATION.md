@@ -34,6 +34,120 @@ shows BD3 on pin 27 and BD4 on pin 28. The `$08` mismatch masks caught
 D3 only. They do not establish that D4 works. The `$08` at `$C035` above
 is a register value, independent of the latch tests.
 
+## F1.4.0dev52 on B1 and ROM 01
+
+### RAM count at vTW startup
+
+With 14 MB and video mirroring on, System 6.0.1 reached Finder. About
+This Apple IIgs showed 1,280K. GSPROBE read the same three words with
+vTW on and off. The 18 fast banks plus two slow banks explain that total.
+
+| ROM 01 test | `$E1/1624` | `$E1/173E` | `$E1/1746` | Reached `$FF/02FC` |
+|---|---|---|---|---|
+| Physical IIgs, either CPU | 0012 | 0012 | 00CE | Unknown |
+| GSSquared 8 MB, keep marker | 0012 | 0012 | 00CE | No |
+| GSSquared 8 MB, clear marker | 0080 | 0080 | 0060 | Yes |
+| XSim 14 MB, keep marker | 0012 | 0012 | 00CE | No |
+| XSim 14 MB, clear marker | 00E0 | 00E0 | 0000 | Yes |
+
+GSSquared started with the board's three counts and the invalid reset
+checksum that GSBOOT writes to `$00/03F4`. With `$A5` at `$E1/0168`,
+ROM 01 skips clearing `$E1/15FF` and can reuse the old memory map at
+`$FF/01EE`. Clearing only `$E1/15FF` before reset made the ROM size RAM
+again. Both runs ended with `$FFFF` at `$E1/15FE`.
+
+XSim ran the same ROM entry on the guest 65816 with the dev52 memory
+controller and an initialized memory map. The cleared run made 667
+PSRAM line requests. The control made none. These tests cover a new
+takeover. They do not cover ROM 3, an in-guest restart or a change to
+firmware on the board.
+
+### Keyboard reset while the guest owns fast RAM
+
+System 6.0.1 stopped halfway through startup with private video. Two
+keyboard resets gave `$0682` before A:APPLETINI. After the first reset
+vTW had stopped, the guest boot count stayed at one and SmartPort
+still showed 1,804 reads. Finder Restart with mirroring on kept the
+guest running and worked.
+
+The dev52 capture from a later 6.0.1 boot shows a jump from shared
+slow RAM at `$E1/1688` to guest fast RAM at `$03/905A`. Rows 173–190
+show the jump and 14 bytes of code. GSSquared running System 6.0.4
+at the loading bar had the same 14 bytes at `$04/905A` in its own
+8 MB map.
+
+1. An ordinary ROM 01 reset from Finder reached slot 7. Replacing only
+   fast banks 00 and 01 with an earlier snapshot also reached slot 7.
+2. At the 6.0.4 loading bar, the test restored banks `$00–11` and the
+   private video ranges in E0/E1 from a fresh slot 7 boot. It kept
+   the other slow RAM, invalidated the warm vector checksum as GSBOOT
+   does and reset. It set bit 7 in the result of the ROM's Open Apple
+   read at `$FF/8538`.
+3. ROM 01 read `$FFFF` at `$E1/15FE`. At `$FF/01F4` it called
+   `$E1/1688`. The jump still pointed to `$04/905A`. The motherboard
+   copy held `$00` there, so the CPU executed BRK. A second reset
+   took the same path. A separate run replacing only bank 04 also
+   reached the missing code.
+4. Clearing only `$E1/15FF` before retrying made the ROM size memory,
+   restore the jump to `$FF/0199` and reach slot 7. This also worked
+   with Open Apple released and the reset checksum already invalid.
+
+This reproduces a pre-slot crash. The emulator did not report
+`$0682`. ROM 01 raises that error at `$FE/C49A` or `$FE/C4C6` if the
+Event Manager queue handle is zero. Neither trap fired. We have no
+motherboard instruction trace of the two physical resets.
+
+The ROM sets `$E1/15FF` back to `$FF` after sizing. A one-time clear
+at takeover covers only the guest boot. For private fast RAM, test
+keeping the valid bit clear in physical RAM and keeping the guest's
+copy of that bit for the life of the guest. Preserve ordinary restarts
+inside vTW and leave motherboard RAM mode alone.
+
+### Serial interrupt loop
+
+AppleWorks GS went black. In 164 complete interrupt passes the ROM
+wrote `$03` to `$E1/C039`, read a nonzero value and returned before
+checking the other interrupt sources. The capture has 165 reads in
+all, including 152 of `$6C`, eight of `$06` and five of `$E8`. The
+capture does not identify the first interrupt source.
+
+GSPROBE repeated the same write and read before loading GS/OS. The
+motherboard CPU read zero 64 times. With vTW, all 64 reads had D6 set.
+The first value and the bitwise OR were both `$6C`.
+
+The [256K schematic, sheet 4](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/schematics/Apple_IIgs_256K_Schematic.pdf#page=4)
+shows UE13 and UD14 generating the strobes. The
+[Z8530 timing table](https://ftpmirror.your.org/pub/misc/bitsavers/components/zilog/_dataBooks/1995_Zilog_Serial_Communications_Controllers.pdf#page=47)
+requires 10 ns of setup before **/WR falls**. A write can meet the
+RAM timing and still miss the SCC register select.
+
+XSim ran 64 selector/read pairs through the dev52 master, arbiter and
+pad logic. One read of `$BFD2` separated each write and read, as in
+the bus capture. The test held /RD fall at 165 ns and varied /WR.
+In this model data reached the connector
+76.7–84.0 ns after PHI0 rose. Assuming another 12 ns through UF2,
+/WR must fall at least 106 ns after that rise to cover all phases.
+
+| Assumed /WR fall | Selects with under 10 ns setup | Selects with data still absent |
+|---|---|---|
+| 75 ns | 64 | 64 |
+| 90 ns | 64 | 51 |
+| 100 ns | 51 | 0 |
+| 106 ns | 0 | 0 |
+
+The model leaves RR0 selected when data arrives too late. It returns
+the chosen RR0 byte in that case. Changing RR0 from `$6C` to `$04`
+changed all 64 results at 75 ns. We have no measurement of RR0 or
+the strobe phase on this board.
+
+The input sampled 487.2–494.5 ns after PHI0 rose. With 250 ns of
+access time and 17 ns to the input, data arrived at least 55.2 ns
+before the sample. With PHI0 high for 488.9 ns, data held at
+the input until 7 ns after the fall passed all 64 reads. Reducing
+that hold to 4 ns lost 14. The next board check should compare the
+selector at UE15 with /CE (TP69) and /WR (TP70), then compare /RD
+(TP71) and read data with PHI0 falling at the connector.
+
 ## F1.4.0dev50
 
 ### Dev50 test image, 21 December 2026

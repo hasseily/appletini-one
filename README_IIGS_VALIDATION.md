@@ -34,6 +34,56 @@ shows BD3 on pin 27 and BD4 on pin 28. The `$08` mismatch masks caught
 D3 only. They do not establish that D4 works. The `$08` at `$C035` above
 is a register value, independent of the latch tests.
 
+## F1.4.0dev53 test image, 22 December 2026
+
+Vivado 2025.2 built commit `74f76822` from scratch. Both runs below
+passed on the first route at the normal board limits. The firmware uses
+`v53a215`. The package audit checked all four partitions, the CPU1
+image, the bitstream in the XSA and the recovery manifest.
+
+| Full build | Setup | Hold | Pulse width |
+|---|---:|---:|---:|
+| v53a215 | +62 ps | +10 ps | +265 ps |
+| v53c258 | +31 ps | +48 ps | +265 ps |
+
+Firmware SHA-256 `bc1451869409705f38ce21830028d83178b54ac8bd2f69a5b94fe579fa6dcc17`.
+
+### Simulation
+
+- With Appletini fast RAM, vTW keeps its own copy of bit 7 at
+  `$E1/15FF`. Each takeover starts with that bit clear. vTW also
+  clears the bit on writes to physical RAM so a keyboard reset cannot
+  reuse a jump into guest RAM. Motherboard RAM mode passes it through.
+  With the dev52 counts already in RAM, ROM 01 ran the sizing code
+  and found 224 fast banks in 14 MB mode. The physical byte ended at
+  `$7F`. The 8 MB sizing test found 128 fast banks.
+- Only mapped SCC accesses at `$C038–3B` get the new timing. Write
+  data reached the simulated connector 39.2–46.5 ns after PHI0 rose.
+  With /WR falling at 75 ns and 12 ns through UF2, setup was at least
+  16.5 ns. Reads sampled 30 ns earlier. With /RD falling at 165 ns,
+  250 ns access and 17 ns to the input, all 64 RR3 reads returned
+  zero even with no hold after PHI0 fell. At 280 ns access, 43 failed.
+  We have no strobe measurements from the board.
+- The old GS cached setting now reads **Max (cached)**. It leaves the
+  65816 uncapped. The other settings limit CPU speed at the next vTW
+  boot and leave motherboard DMA timing alone. In the 14 MB private
+  video test, 1,024 HGR stores took 191 µs at Max, 589 µs at the
+  nominal 14 MHz setting and 2,886 µs at 2.8 MHz.
+- All hosts show `A:APPLETINI` in columns 30–40 of the last row.
+  Moving the colon six columns right required a six-cycle cut to the
+  II/II+ delay. The slot ROM tests passed on the A3 and B1 pad models.
+
+### Pending checks on ROM 01
+
+1. Cold boot GSPROBE with 14 MB, mirroring on and Max. Check for
+   `00E0 00E0 0000` in the first three rows and `00` for both SCC
+   counts (NZ and BAD) on the same idle machine.
+2. Boot System 6.0.1, launch AppleWorks GS, then try Ctrl–Open
+   Apple–Reset. Check for a return to the prompt without `$0682`.
+   The emulator reproduced a stale jump but did not show that code.
+3. Check that a slower speed survives a reboot. Test mirroring off
+   separately. The halfway stop in dev52 with private video remains open.
+
 ## F1.4.0dev52 on B1 and ROM 01
 
 ### RAM count at vTW startup

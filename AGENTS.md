@@ -2,14 +2,14 @@
 
 ## Project Overview
 
-Appletini One is an Apple //e expansion card based on the Xilinx Zynq-7020 SoC FPGA. The card plugs into the Apple //e bus and emulates multiple classic expansion cards in a single device, including:
+Appletini is a family of Apple II expansion cards based on the Xilinx Zynq-7020 SoC FPGA. The Appletini ONE (rev A3) is for the Apple //e. The Appletini ONE+ (rev B1 and above) is for the Apple II, II+, //e and IIgs. The card plugs into the Apple II bus and emulates multiple classic expansion cards in a single device, including:
 - **Mockingboard**: Sound card providing music and audio capabilities
 - **RGB Cards**: Enhanced video output cards
 - **Mousecard**: Mouse interface support
 - **Appli-Card**: PCPI-compatible Z80 coprocessor in slot 5
 - **Storage and networking**: Disk II, SmartPort, and Uthernet II interfaces
 
-This Xilinx Vivado FPGA design interfaces with the Apple //e bus, implements USB communication for modern connectivity, handles I2C peripherals (RTC, temperature sensors, PMIC), performs memory testing, and provides LED status indicators.
+This Xilinx Vivado FPGA design interfaces with the Apple II bus, implements USB communication for modern connectivity, handles I2C peripherals (RTC, temperature sensors, PMIC), performs memory testing, and provides LED status indicators.
 
 ## Hardware Components
 
@@ -60,11 +60,11 @@ Key files:
 - `python scripts/test_applicard_card.py`: run the Appli-Card source checks.
 
 ## Agent-Runnable Hardware Workflows
-- Codex may run `vivado -mode batch -source scripts/create_project.tcl` to create the PL project from scratch.
-- Codex may run `vivado -mode batch -source scripts/build_and_export_xsa.tcl` to build the PL project.
-- Codex may run `vitis -s .\scripts\create_vitis_workspace.py` to create and build the PS side.
-- Codex may run `xsdb .\scripts\launch_amp.tcl` to run the frontend through JTAG; the Apple computer must be powered on.
-- Codex may run the QSPI programming scripts for the 16MB Quad SPI flash; the card must be in programming mode.
+- Any agent may run `vivado -mode batch -source scripts/create_project.tcl` to create the PL project from scratch.
+- Any agent may run `vivado -mode batch -source scripts/build_and_export_xsa.tcl` to build the PL project.
+- Any agent may run `vitis -s .\scripts\create_vitis_workspace.py` to create and build the PS side.
+- Any agent may run `xsdb .\scripts\launch_amp.tcl` to run the frontend through JTAG; the Apple computer must be powered on.
+- Any agent may run the QSPI programming scripts for the 16MB Quad SPI flash; the card must be in programming mode.
 
 ## Repo-Specific Working Notes
 - `vivado -mode batch ...` typically needs elevated execution in this environment because Vivado writes temp files outside the repo/sandbox.
@@ -87,7 +87,7 @@ Key files:
 - Never use a long word where a short one will do.
 - If it is possible to cut a word out, always cut it out.
 - Never use the passive where you can use the active.
-- Never use a foreign phrase, a scientific word or a jargon word if you can thing of an everyday English equivalent.
+- Never use a foreign phrase or a scientific word if you can think of an everyday English equivalent. Only use a jargon word if it absolutely needs its specificity.
 - Break any of these rules sooner than say anything outright barbarous or that can be badly misunderstood.
 Review every prose output against these rules before delivering.
 

@@ -15,6 +15,7 @@ module tb_apple_gs_dma_probe;
     logic stretch_write = 0;
     logic dip = 0;
     int dip_ns = 0;
+    bit short_scc_low = 0;
     wire gs_phi0;
     logic rstn = 0, b1_valid = 1, gs_allowed = 0, inh_allowed = 0;
     logic grant = 1;
@@ -56,7 +57,7 @@ module tb_apple_gs_dma_probe;
     bit sampled_before_fall, sampled_on_fall;
 
     always begin
-        #490 phi0 = 1;
+        #(short_scc_low ? 480 : 490) phi0 = 1;
         if (stretch_write && !rw) #140;
         if (sweep_read >= 0 && probe.state_q == probe.CPU_READ && int'(cpu_reads) == sweep_read)
             #(read_high_ns) phi0 = 0;
@@ -74,6 +75,14 @@ module tb_apple_gs_dma_probe;
     always @(posedge phi0) if (dip_ns != 0 && addr_dir) begin
         #(dip_ns) dip = 1;
         #7.5 dip = 0;
+    end
+    // A stray rise 17 ns before an SCC write must not enable the pins.
+    always @(negedge phi0) if (scc_timing) begin
+        #(short_scc_low ? 463 : 473);
+        if (addr_dir && !rw) begin
+            dip = 1;
+            #5 dip = 0;
+        end
     end
 
     // /DMA: open collector with a pull-up. Fast fall, slow rise.
@@ -242,21 +251,20 @@ module tb_apple_gs_dma_probe;
     wire [7:0] #(B1_DELAY) slot_data = data;
     logic [7:0] cas_byte;
     always @(posedge phi0) if (addr_dir && !rw) begin
-        #100;
+        // Allow 12 ns through UF2 and 10 ns setup to a modeled /WR
+        // at 50 ns (55 ns with the shortest legal PHI0 low).
+        #(scc_timing ? (short_scc_low ? 33 : 28) : 100);
         if (!expect_abort) begin
             if (slot_drive !== 1'b1 || $isunknown(slot_data) || slot_data !== scratch_data)
-                $fatal(1, "missed early /CAS at %h: expected %h got %h", addr, scratch_data, slot_data);
+                $fatal(1, "missed write setup at %h: expected %h got %h", addr, scratch_data, slot_data);
             cas_byte = slot_data;
         end
     end
     always @(posedge data_dir) begin
         if (!legal_write() || !scratch_cycle || !phi0 || !addr_dir || !dma_low ||
             rw !== 0 || data_drive ||
-            $realtime - t_rise < (scc_timing ? 15 : 30))
+            (!scc_timing && $realtime - t_rise < 30))
             $fatal(1, "unsafe data drive at %h", addr);
-        // /WR at 75 ns, less 12 ns through UF2 and 10 ns SCC setup.
-        if (scc_timing && $realtime - t_rise + B1_DELAY > 53)
-            $fatal(1, "missed SCC selector setup");
         if ($realtime - t_rise < earliest_drive) earliest_drive = $realtime - t_rise;
         if ($realtime - t_rise + B1_DELAY > latest_write) latest_write = $realtime - t_rise + B1_DELAY;
         windows++;
@@ -590,7 +598,13 @@ module tb_apple_gs_dma_probe;
         #1;
         if (wrapper.gs_target_ok !== 1'b0) $fatal(1, "boot write enabled before boot run");
         boot_run = 1;
+        dip_ns = 12;
         scratch_test(0, 1);
+        marker[4] = 8'h5A;
+        short_scc_low = 1;
+        scratch_test(0, 1);
+        short_scc_low = 0;
+        dip_ns = 0;
         boot_mode = 0;
         boot_run = 0;
         for (int i = 0; i < 9; i++) begin

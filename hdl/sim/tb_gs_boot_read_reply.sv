@@ -40,6 +40,12 @@ module tb_gs_boot_read_reply;
     end
     logic [8:0] trace_index = 0;
     logic [1:0] ram_mode = 0;
+    logic expect_scc = 0;
+    always @(posedge clk) if (run && phase == 12 && bus_out.wr_addr_rw_en &&
+                             bus_out.wr_addr == 16'hC039) begin
+        if (dut.scc_cycle !== expect_scc || (expect_scc && bus_out.wr_rw && dut.disk_pending))
+            $fatal(1, "wrong SCC timing selection at %h", address);
+    end
     logic vector_n = 1, program_cycle = 1, rw = 1;
     logic [7:0] wdata;
     apple_gs_boot_master dut (
@@ -320,8 +326,14 @@ module tb_gs_boot_read_reply;
         check_access(24'h00C035, 0, 8'h40, 8'h40);
         check_access(24'h00C036, 0, 8'h81, 8'h81); // flat RAM
         check_access(24'h00C036, 1, 8'h01, 8'h01);
+        check_access(24'h00C039, 0, 8'h03, 8'h03); // flat RAM
         check_access(24'hE0C035, 0, 8'h00, 8'h00);
+        expect_scc = 1;
+        check_access(24'hE1C039, 0, 8'h03, 8'h03);
+        check_access(24'hE1C039, 1, 8'h06, 8'h06);
         check_disk(0, GOOD);
+        check_access(24'h00C039, 1, 8'h04, 8'h04);
+        expect_scc = 0;
         check_access(24'h01C036, 0, 8'h0C, 8'h0C);
         check_access(24'hE0C036, 1, 8'h04, 8'h04);
         check_access(24'hE1C036, 0, 8'h94, 8'h14);

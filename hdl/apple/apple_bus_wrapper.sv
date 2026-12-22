@@ -66,6 +66,7 @@ module apple_bus_wrapper #(
     input  logic                  gs_master_allowed = 1'b0,
     input  logic                  gs_scratch_cycle = 1'b0,
     input  logic                  gs_boot_write = 1'b0,
+    input  logic                  gs_scc_cycle = 1'b0,
     input  logic                  gs_sp_write = 1'b0,
     input  logic [7:0]            gs_scratch_data = 8'd0,
     input  logic [2:0]            gs_mode = 3'd0,
@@ -168,6 +169,9 @@ module apple_bus_wrapper #(
      * whose assert deadline falls mid-PHI1. */
     localparam int TAP_ADDR_SNAP_LATE   = 8;
     localparam int TAP_DATA_SNAP        = 59; // sample data from bus
+    // Read SCC data 30 ns earlier, before /RD releases. Keep the normal
+    // tick for address checks, interrupts and retirement.
+    localparam int TAP_SCC_SNAP         = TAP_DATA_SNAP - 4;
     // Table 8-11 gives 125 ns of DMA read setup. Including the PHI0
     // filter, tap 47 sees the input about 390 ns after the rise. This
     // leaves time for both CPU FIFOs before the next address change.
@@ -382,6 +386,9 @@ module apple_bus_wrapper #(
     wire data_phase_emit         = data_pipe[TAP_DATA_EMIT];
     wire addr_phase_snap_late    = data_pipe[TAP_ADDR_SNAP_LATE];
     wire data_phase_snap_bus     = data_pipe[TAP_DATA_SNAP];
+    logic [7:0] scc_data_q;
+    always_ff @(posedge clk)
+        if (data_pipe[TAP_SCC_SNAP]) scc_data_q <= data_clean;
     assign gs_phi0 = phi0_filt;
     assign gs_reply_tick = data_pipe[TAP_GS_REPLY];
     assign gs_reply_data = data_clean;
@@ -581,7 +588,15 @@ module apple_bus_wrapper #(
     wire save_read = host_is_iiplus && !phi0_fall && read_response_live && phi0_filt;
     // Compute both outcomes while the arbiter and GS target check settle.
     // A cancelled write cannot turn into a saved read on the same edge.
-    (* keep = "true" *) wire override_for_write = (gs_m2_qualify && phi0_rise) ||
+    // The Z8530 needs the selector before /WR falls. Arm during the
+    // quiet end of PHI0 low, then drive on the synchronized rise. Hold
+    // across any dip until the filtered phase takes over. The normal
+    // write request, grant, isolation and filtered release still apply.
+    wire scc_arm = gs_scc_cycle && gs_m2_qualify && !gs_phi0 && !phi0_lockout_active;
+    logic scc_high_q;
+    always_ff @(posedge clk)
+        scc_high_q <= rstn && scc_arm && (phi0_clean || scc_high_q);
+    (* keep = "true" *) wire override_for_write = scc_arm || (gs_m2_qualify && phi0_rise) ||
         (dma_continue && (data_override_q || dma_elapsed_q == 6'(DMA_WRITE_START_CLKS)));
     (* keep = "true" *) wire override_for_read = !dma_write_valid_q &&
         host_is_iiplus && !phi0_fall && (data_override_q || save_read);
@@ -615,8 +630,8 @@ module apple_bus_wrapper #(
     wire iiplus_read_hold_active =
         host_is_iiplus && data_override_q && data_override_saved_q &&
         iiplus_read_hold_allowed;
-    wire gs_write_enable = gs_scratch_cycle && gs_master_allowed &&
-                           board_b1 && rstn && gs_phi0;
+    wire gs_write_enable = gs_scratch_cycle && gs_master_allowed && board_b1 && rstn &&
+                           (gs_phi0 || scc_high_q || (scc_arm && phi0_clean));
     wire data_override_safe = data_override_q &&
         (data_override_saved_q ? iiplus_read_hold_allowed : (inh_allowed || gs_write_enable));
 
@@ -862,7 +877,7 @@ module apple_bus_wrapper #(
                 ab_read_r.serve_en <= ab_read_r.cycle_valid;
             end
             else if (data_phase_snap_bus) begin
-                ab_read_r.data    <= data_clean;
+                ab_read_r.data    <= gs_scc_cycle && ab_read_r.rw ? scc_data_q : data_clean;
                 ab_read_r.data_en <= ab_read_r.cycle_valid;
                 data_tick_out     <= 1'b1;
                 /* IRQ/NMI sampling: late PHI0, the same phase a real

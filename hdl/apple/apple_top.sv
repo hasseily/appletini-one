@@ -1504,7 +1504,7 @@ module apple_top(
     globals::AppleBus_write gs_nonboot_bus;
     assign gs_nonboot_bus = gs_sp_busy ? gs_sp_bus : gs_probe_ab_write;
     logic physical_data_tick;
-    wire gs_phi0, gs_reply_tick, gs_disk_timing;
+    wire gs_phi0, gs_reply_tick, gs_disk_timing, gs_scc_cycle;
     globals::AppleBus_read gs_dma_read;
     always_comb begin
         gs_dma_read = physical_ab_read;
@@ -1604,6 +1604,7 @@ module apple_top(
         .bus_out(gs_sp_bus), .write_cycle(gs_sp_write), .write_data(gs_sp_wdata)
     );
     apple_gs_boot_master gs_boot_master_i (
+        .scc_cycle(gs_scc_cycle),
         .private_video(gs_private_video), .video_local(gs_video_local),
         .bank_latch(native_gs_c029[0]), .sp_to_ram(gs_sp_to_ram),
         .video_valid(gs_video_valid), .video_addr(gs_video_addr),
@@ -1860,6 +1861,7 @@ module apple_top(
                            pad_identity_iigs && !onee_enable_effective),
         .gs_scratch_cycle(gs_master_write),
         .gs_boot_write(gs_boot_busy && gs_boot_run && gs_boot_write),
+        .gs_scc_cycle(gs_scc_cycle),
         .gs_sp_write(!gs_boot_busy && gs_sp_busy && gs_sp_write),
         .gs_scratch_data(gs_boot_busy ? gs_boot_wdata : gs_sp_busy ? gs_sp_wdata : gs_scratch_data),
         .gs_mode(gs_boot_busy ? 3'd7 : gs_sp_busy ? 3'd0 : gs_active_mode),

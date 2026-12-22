@@ -539,8 +539,8 @@ module tb_apple_gs_boot_master;
             begin
                 if (sizing) begin
                     wait(local_main['h1629]==8'hA5);
-                    if ({local_main['h1625],local_main['h1624]} !== (extended ? 16'hE0 : 16'h80) ||
-                        {local_main['h1627],local_main['h1626]} !== (extended ? 16'h00 : 16'h60) ||
+                    if ({local_main['h1625],local_main['h1624]} !== (extended ? 16'hDF : 16'h80) ||
+                        {local_main['h1627],local_main['h1626]} !== (extended ? 16'h01 : 16'h60) ||
                         !line_ops || dut.fast_ram_i.rom3 !== sizing_rom3)
                         $fatal(1,"sizing result banks=%h X=%h",local_main['h1624],local_main['h1626]);
                     $display("PASS GS sizing ROM %02d banks=%h X=%h",sizing_rom3 ? 3 : 1,
@@ -575,7 +575,7 @@ module tb_apple_gs_boot_master;
                             test_ram_reads!=0 || !line_ops ||
                             expansion['hC037]!==0 || main_ram['hC037]!==0 || main_ram['h300]!==0 ||
                             aux_ram['hBFE0]!==8'hA9 || local_main['h300]!==1 || local_main['h301]!==1 ||
-                            local_main['h320] !== (extended ? 8'hDF : 8'h7F) || nmi_reads!=2 ||
+                            local_main['h320] !== (extended ? 8'hDE : 8'h7F) || nmi_reads!=2 ||
                             doc_stores!=7 || doc_acks!=7 || doc_reads!=35 || disk_commands!=1)
                             $fatal(1,"local RAM mode %d ceiling %h lines %d",ram_mode,local_main['h320],line_ops);
                         $display("PASS GS fast RAM mode=%d lines=%d physical=%d",ram_mode,line_ops,transfers);

@@ -24,13 +24,15 @@
     lda #$5A
     sta f:$7FFFFF
     lda $0320
-    cmp #$DF
+    cmp #$DE
     bne no_high
+    cpx #$01
+    jne failed
     lda #$C3
-    sta f:$DFFFFF
+    sta f:$DEFFFF
     lda #$A5
     sta f:$800000
-    lda f:$DFFFFF
+    lda f:$DEFFFF
     cmp #$C3
     jne failed
     lda f:$800000

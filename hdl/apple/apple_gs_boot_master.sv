@@ -87,11 +87,12 @@ module apple_gs_boot_master (
     logic issue_mapped, issue_io, issue_ram_marker;
     logic [1:0] patch_operand;
     logic [7:0] raw_data;
-    // Geoff Weiss's 14 MiB sizing fix (KEGS config.c). Patch only the
-    // operand fetch, after the raw controller ROM cache. Data reads and
-    // the ROM checksum see the original bytes, including after a cache hit.
-    assign rdata = patch_operand == 1 && raw_data == 8'h7F ? 8'hDF :
-                   patch_operand == 2 && raw_data == 8'h60 ? 8'h00 : raw_data;
+    // Keep bank DF out of the ROM memory map. ROM 01 rejects a free
+    // block ending at E0/0000 for GS/OS's first full-bank allocation.
+    // Start at DE and count one reserved bank. Patch operands only,
+    // after the raw ROM cache, so checksum reads see the original bytes.
+    assign rdata = patch_operand == 1 && raw_data == 8'h7F ? 8'hDE :
+                   patch_operand == 2 && raw_data == 8'h60 ? 8'h01 : raw_data;
     wire map_bank = address[23:17] == 0 || (fast_range && all_banks);
     apple_gs_fast_ram fast_ram_i (
         .clk, .rstn, .start(state == IDLE && start && allowed && bus_in.res),

@@ -105,7 +105,7 @@ module tb_slot7_cpu_pads;
         end
         if (!read_cycle && vda && !external_window && addr < 'hC000) begin
             memory[addr] = cpu_out;
-            if (addr >= 'h07E7 && addr <= 'h07F1) prompt_writes++;
+            if (addr >= 'h07ED && addr <= 'h07F7) prompt_writes++;
         end
         if (!read_cycle && vda && addr == 'hC0F0 && cpu_out == 'h28 &&
             captured_switches !== switch_bits)

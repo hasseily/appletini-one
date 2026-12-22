@@ -13,8 +13,8 @@
 #define BOOT_MENU_C8_DELAY_NTSC_Y               0x74U
 #define BOOT_MENU_C8_DELAY_PAL_X                0x54U
 #define BOOT_MENU_C8_DELAY_PAL_Y                0x2FU
-#define BOOT_MENU_C8_IIPLUS_VAPOR_X             0x02U
-#define BOOT_MENU_C8_IIPLUS_VAPOR_Y             0x04U
+#define BOOT_MENU_C8_IIPLUS_VAPOR_X             0x01U
+#define BOOT_MENU_C8_IIPLUS_VAPOR_Y             0x08U
 
 #define BOOT_MENU_C8_DELAY_NTSC_BODY_CYCLES     17014U
 #define BOOT_MENU_C8_DELAY_PAL_BODY_CYCLES      20264U

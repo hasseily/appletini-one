@@ -17,6 +17,8 @@ def main():
                          help="build the SCC comparison and native interrupt monitor")
     targets.add_argument("--split", action="store_true",
                          help="build the two-CPU SCC selector test for a B1")
+    targets.add_argument("--park", action="store_true",
+                         help="vary the byte before the B1 SCC selector write")
     args = parser.parse_args()
     if args.e1watch:
         name = "E1WATCH2"
@@ -26,17 +28,18 @@ def main():
         name = "GSIRQ"
         source = HERE.parent / "gs_dma_probe/gsirq.a65"
         out = OUT.with_name("gs_irq")
-    elif args.split:
-        name = "SCCSPLIT"
+    elif args.split or args.park:
+        name = "SCCPARK" if args.park else "SCCSPLIT"
         source = HERE.parent / "gs_dma_probe/sccsplit.a65"
-        out = OUT.with_name("gs_split")
+        out = OUT.with_name("gs_park" if args.park else "gs_split")
     else:
         name, source, out = "GSCHECK", HERE / "boot.a65", OUT
     out.mkdir(parents=True, exist_ok=True)
     (out / "boot.cfg").write_text(
         "MEMORY { RAM: start=$0800, size=$200, file=%O, fill=yes; }\n"
         "SEGMENTS { CODE: load=RAM, type=ro; }\n")
-    subprocess.run(["ca65", source, "-o", "boot.o", "-l", "boot.lst"],
+    defines = ["-D", "PARK_TEST=1"] if args.park else []
+    subprocess.run(["ca65", *defines, source, "-o", "boot.o", "-l", "boot.lst"],
                    cwd=out, check=True)
     subprocess.run(["ld65", "-C", "boot.cfg", "boot.o", "-o", "boot.bin"],
                    cwd=out, check=True)

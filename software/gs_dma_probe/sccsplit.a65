@@ -1,5 +1,6 @@
 ; B1, ROM 01. Boot SP1 on the motherboard (<8 MB), then start the
-; 8 MB guest on the same disk. Log both CPUs' reads in shared slow RAM.
+; 8 MB guest on the same disk. Log reads in shared slow RAM.
+; PARK_TEST varies the preceding RAM byte and always uses native reads.
     .setcpu "65816"
     .a8
     .i8
@@ -80,11 +81,52 @@ copy:
     ldy #0
     jml $01BFE0
 title:
+.ifdef PARK_TEST
+    .byte "SCCPARK  1 WAIT"
+.else
     .byte "SCCSPLIT 1 WAIT"
+.endif
 title_end:
 
+.ifdef PARK_TEST
+; The B1 parks on BFD2 between DMA accesses. Use only benign selector
+; bytes for both the preceding RAM read and the SCC control write.
+; Commands A0..A5 index these pairs and the six native log columns.
+parked:   .byte 0,1,3,0,1,3
+selector: .byte 3,3,3,1,1,1
+.endif
 guest:
     stz request
+.ifdef PARK_TEST
+    lda f:$E1BFD2
+    pha
+    lda f:$E1C039
+    lda #$D6
+    sta gate
+    ldy #64
+round:
+    ldx #$A0
+sample:
+    lda f:parked-$A0,x
+    sta f:$E1BFD2
+    cmp f:$E1BFD2
+    beq :+
+    brl bad_park
+:
+    lda f:selector-$A0,x
+    sta f:$E1C039
+    txa
+    phy
+    jsr handoff
+    ply
+    inx
+    cpx #$A6
+    bne sample
+    dey
+    bne round
+    pla
+    sta f:$E1BFD2
+.else
     lda #$D6
     sta gate
     ldx #0
@@ -111,6 +153,7 @@ sample:
     inx
     cpx #64
     bne sample
+.endif
     stz gate
     phk
     plb
@@ -173,7 +216,11 @@ decimal:
     inx
     rts
 labels:
+.ifdef PARK_TEST
+    .byte "03 13 33 01 11 31"
+.else
     .byte "NN NG GN GG AN AG"
+.endif
 labels_end:
 ready:
     .byte "DONE"
@@ -186,7 +233,8 @@ wait_ack:
     beq ack
     dey
     bne wait_ack
-    lda #$C5                    ; E for a missing native acknowledgement
+bad_park:
+    lda #$C5                    ; E for failed handoff or park readback
     stz gate
     sta $0480
     stx $0481
@@ -203,6 +251,23 @@ idle:
     lda gate
     cmp #$D6
     bne poll
+.ifdef PARK_TEST
+    ldx request
+    cpx #$A0
+    bcc poll
+    cpx #$A6
+    bcs poll
+    lda scc
+    .repeat 5, i
+        cpx #$A0+i
+        bne :+
+        sta nn+64*i,y
+        bra reply
+:
+    .endrepeat
+    sta nn+64*5,y
+    iny
+.else
     lda request
     cmp #$A1
     beq prepare
@@ -232,6 +297,7 @@ check_ng:
 check_gg:
     lda scc
     sta after_gg,y
+.endif
 reply:
     lda request
     eor #$FF

@@ -380,9 +380,9 @@ iiplus_vapor_clear:
           beq iiplus_vapor_clear
           dex
           bne iiplus_vapor_wait
-iiplus_vapor_x_opcode:
           ; The colon moved six columns right. Shorten the delay by
           ; six cycles to keep the same VBL reference on the II/II+.
+iiplus_vapor_x_opcode:
           ldx #$01
 iiplus_vapor_outer:
 iiplus_vapor_y_opcode:

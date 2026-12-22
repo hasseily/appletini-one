@@ -1,0 +1,265 @@
+; B1, ROM 01. Boot SP1 on the motherboard (<8 MB), then start the
+; 8 MB guest on the same disk. Log both CPUs' reads in shared slow RAM.
+    .setcpu "65816"
+    .a8
+    .i8
+    .code
+gate = $BCFC
+request = $BCFD
+scc = $C039
+nn = $2000                      ; selector CPU first, N=native, G=guest
+ng = $2040
+gn = $2080
+gg = $20C0
+after_ng = $2100
+after_gg = $2140
+    .byte 1
+    sei
+    cld
+    sec
+    xce
+    ldx #$FF
+    txs
+    phk
+    plb
+    stz $C000
+    stz $C002
+    stz $C004
+    stz $C008
+    stz $C00C
+    stz $C00E
+    bit $C051
+    bit $C054
+    lda #1
+    sta $C029
+    ldx #0
+    lda #$A0
+clear:
+    sta f:$E00400,x
+    sta f:$E00500,x
+    sta f:$E00600,x
+    sta f:$E00700,x
+    inx
+    bne clear
+    ldx #title_end-title-1
+heading:
+    lda title,x
+    ora #$80
+    sta f:$E00400,x
+    dex
+    bpl heading
+    lda #$E0
+    pha
+    plb
+    lda f:$E11624               ; ROM fast RAM bank count
+    cmp #$80
+    beq guest
+
+    ; Install the native half in physical bank 01 before the guest
+    ; resets. It also services the normal Sound GLU handoff during boot.
+    ldx #end_code-idle-1
+copy:
+    lda f:idle,x
+    sta f:$01BFE0-(poll-idle),x
+    dex
+    cpx #$FF
+    bne copy
+    stz gate
+    stz request
+    lda $C036
+    and #$6F
+    sta $C036
+    lda $C035
+    and #$BF
+    sta $C035
+    sta $C007
+    lda $C082
+    lda f:$FFFB59
+    tax
+    lda $BFD6,x
+    ldy #0
+    jml $01BFE0
+title:
+    .byte "SCCSPLIT 1 WAIT"
+title_end:
+
+guest:
+    stz request
+    lda #$D6
+    sta gate
+    ldx #0
+sample:
+    lda #$A1
+    jsr handoff
+    lda f:$E10111               ; put guest SCC accesses in bank E1
+    lda f:$E1C039
+    sta ng,x
+    lda #$A2
+    jsr handoff
+    lda f:$E10111
+    lda #3
+    sta f:$E1C039
+    lda f:$E1C039
+    sta gg,x
+    lda #$A3
+    jsr handoff
+    lda f:$E10111
+    lda #3
+    sta f:$E1C039
+    lda #$A4
+    jsr handoff
+    inx
+    cpx #64
+    bne sample
+    stz gate
+    phk
+    plb
+    ldx #0
+label_loop:
+    lda labels,x
+    ora #$80
+    sta f:$E00480,x
+    inx
+    cpx #labels_end-labels
+    bne label_loop
+    ldx #0
+column:
+    phx
+    ldx #63
+    ldy #0
+count:
+    lda f:$E02000,x
+    bne nonzero
+    iny
+nonzero:
+    dex
+    bpl count
+    plx
+    tya
+    lsr
+    lsr
+    lsr
+    lsr
+    jsr digit
+    tya
+    jsr digit
+    inx
+    clc
+    lda count+1
+    adc #64
+    sta count+1
+    bcc next
+    inc count+2
+next:
+    cpx #18
+    bne column
+    ldx #3
+done:
+    lda ready,x
+    ora #$80
+    sta f:$E0040B,x
+    dex
+    bpl done
+    bra halt
+digit:
+    and #$0F
+    cmp #10
+    bcc decimal
+    adc #6
+decimal:
+    clc
+    adc #$B0
+    sta f:$E00500,x
+    inx
+    rts
+labels:
+    .byte "NN NG GN GG AN AG"
+labels_end:
+ready:
+    .byte "DONE"
+handoff:
+    sta request
+    eor #$FF                    ; wait for this command's complement
+    ldy #0
+wait_ack:
+    cmp request
+    beq ack
+    dey
+    bne wait_ack
+    lda #$C5                    ; E for a missing native acknowledgement
+    stz gate
+    sta $0480
+    stx $0481
+halt:
+    bra halt
+ack:
+    rts
+
+; DBR = E0. The native CPU does not use the stack or touch the SCC
+; during guest boot. Each request runs once, between two DMA grants.
+idle:
+    cpy #64
+    bcs poll
+    lda gate
+    cmp #$D6
+    bne poll
+    lda request
+    cmp #$A1
+    beq prepare
+    cmp #$A2
+    beq check_ng
+    cmp #$A3
+    beq check_gg
+    cmp #$A4
+    bne poll
+    lda scc
+    sta gn,y
+    iny
+    bra reply
+prepare:
+    lda scc                     ; discard any pending selection
+    lda #3
+    sta scc
+    lda scc
+    sta nn,y
+    lda #3
+    sta scc                     ; leave RR3 selected for the guest
+    bra reply
+check_ng:
+    lda scc                     ; RR0 if the guest consumed the selection
+    sta after_ng,y
+    bra reply
+check_gg:
+    lda scc
+    sta after_gg,y
+reply:
+    lda request
+    eor #$FF
+    sta request
+    bra poll
+sound:
+    dex
+    cpx #4
+    bcc store
+poll:
+    lda #$E0
+    sta $C037
+    lda $BFD4
+    lda $BFD5
+    ldx #0
+command = *-1
+    beq idle
+    bra sound
+    nop
+store:
+    lda #0
+payload = *-1
+    sta f:$E0C03C,x
+    lda #0
+    sta f:$01BFEC
+    bra poll
+end_code:
+    .assert command-poll = 12, error, "Sound GLU command moved"
+    .assert payload-poll = 19, error, "Sound GLU data moved"
+    .assert end_code-poll = 32, error, "poll must end at 01/BFFF"
+    .assert end_code-idle <= 256, error, "helper copy too long"

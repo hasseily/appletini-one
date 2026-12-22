@@ -15,6 +15,8 @@ def main():
                          help="build the B1 ROM 01 observer instead of the stock IIgs check")
     targets.add_argument("--gsirq", action="store_true",
                          help="build the SCC comparison and native interrupt monitor")
+    targets.add_argument("--split", action="store_true",
+                         help="build the two-CPU SCC selector test for a B1")
     args = parser.parse_args()
     if args.e1watch:
         name = "E1WATCH2"
@@ -24,6 +26,10 @@ def main():
         name = "GSIRQ"
         source = HERE.parent / "gs_dma_probe/gsirq.a65"
         out = OUT.with_name("gs_irq")
+    elif args.split:
+        name = "SCCSPLIT"
+        source = HERE.parent / "gs_dma_probe/sccsplit.a65"
+        out = OUT.with_name("gs_split")
     else:
         name, source, out = "GSCHECK", HERE / "boot.a65", OUT
     out.mkdir(parents=True, exist_ok=True)
@@ -52,7 +58,7 @@ def main():
     image = out / f"{name}.po"
     image.write_bytes(disk)
     print(image)
-    if args.e1watch or args.gsirq:
+    if out != OUT:
         return
     with ZipFile(OUT / "GSCHECK-1.zip", "w", ZIP_DEFLATED) as archive:
         archive.writestr("GSCHECK.po", disk)

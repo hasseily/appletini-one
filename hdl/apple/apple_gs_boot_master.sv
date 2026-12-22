@@ -84,7 +84,7 @@ module apple_gs_boot_master (
                       (fast_extended && address[23:21] != 3'b111));
     wire slow_video_bank = video_local && address[23:17] == 7'h70;
     wire capture = state == DISPATCH && valid && !ack && !disk_pending && !sp_request;
-    logic issue_mapped, issue_io;
+    logic issue_mapped, issue_io, issue_ram_marker;
     logic [1:0] patch_operand;
     logic [7:0] raw_data;
     // Geoff Weiss's 14 MiB sizing fix (KEGS config.c). Patch only the
@@ -110,6 +110,11 @@ module apple_gs_boot_master (
             issue_mapped <= map_bank && !flat_low;
             issue_io <= ((map_bank && !flat_low) || address[23:17] == 7'h70) &&
                         address[15:8] == 8'hC0;
+            // Resolve the slow aux bank like apple_gs_fast_ram. $E0/15FF
+            // also reaches aux when RAMRD or RAMWRT selects it.
+            issue_ram_marker <= fast_enabled && address[23:17] == 7'h70 &&
+                address[15:0] == 16'h15FF &&
+                ((address[16] && bank_latch) || (rw ? ramrd : ramwrt));
             patch_operand <= 0;
             if (fast_extended && rw && vpa && !vda) case (address)
                 24'hFF0302, 24'hFF0314, 24'hFC030B, 24'hFC031D: patch_operand <= 1;
@@ -128,11 +133,14 @@ module apple_gs_boot_master (
     wire mapped_io = issue_io;
     // GSBOOT starts the motherboard at 1.024 MHz. Keep it there for DMA,
     // but let the guest read back its own Fast bit across bank handoffs.
-    logic guest_fast;
+    logic guest_fast, guest_ram_valid;
     wire speed_access = mapped_io && issue_addr[7:0] == 8'h36;
-    wire [7:0] physical_wdata = {issue_data[7] && !speed_access, issue_data[6:0]};
+    // ROM 01 at $FF/01EE trusts the memory map and its $E1/1688 jump
+    // when $E1/15FF.7 is set. Private fast RAM disappears on handback.
+    // Neither CPU can reuse the other CPU's map. Keep the low bits shared.
+    wire [7:0] physical_wdata = {issue_data[7] && !speed_access && !issue_ram_marker, issue_data[6:0]};
     function automatic logic [7:0] guest_read(input logic [7:0] data);
-        return {speed_access ? guest_fast : data[7], data[6:0]};
+        return {speed_access ? guest_fast : issue_ram_marker ? guest_ram_valid : data[7], data[6:0]};
     endfunction
     // The internal IWM and an external slot 6 controller use the same
     // switches. DISKREG.6 selects 3.5-inch drives on the IWM only.
@@ -356,11 +364,13 @@ module apple_gs_boot_master (
     // would normally execute entirely inside the CPU island.
     wire disk_issue = state == ISSUE && fall && valid && issue_cycle &&
                       target_bank == bank && disk_switch;
-    wire io_store = mapped_io && (state == ACCESS_WRITE && fall ||
-                    (disk_pending && disk_tick && cpu_write));
+    wire guest_store = (state == ACCESS_WRITE && fall) || (disk_pending && disk_tick && cpu_write);
+    wire io_store = mapped_io && guest_store;
     always_ff @(posedge clk) begin
         if (!rstn || !run) guest_fast <= 0;
         else if (io_store && speed_access) guest_fast <= issue_data[7];
+        if (!rstn || !run) guest_ram_valid <= 0;
+        else if (guest_store && issue_ram_marker) guest_ram_valid <= issue_data[7];
     end
     always_ff @(posedge clk) begin
         if (!rstn || !run || !bus_in.res) begin

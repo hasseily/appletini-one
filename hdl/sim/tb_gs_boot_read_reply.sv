@@ -39,10 +39,11 @@ module tb_gs_boot_read_reply;
         bus_in.data = sampling ? board_byte : ~board_byte;
     end
     logic [8:0] trace_index = 0;
+    logic [1:0] ram_mode = 0;
     logic vector_n = 1, program_cycle = 1, rw = 1;
     logic [7:0] wdata;
     apple_gs_boot_master dut (
-        .trace_auto(1'b1), .trace_index,
+        .trace_auto(1'b1), .trace_index, .ram_mode,
         .clk, .rstn, .start, .stop, .allowed(1'b1), .bus_in, .data_tick,
         .disk_tick, .disk_data(sampling ? board_byte : ~board_byte), .external_disk(1'b0), .disk_timing(),
         .slot_reply(sampling ? claim : !claim), .slot_data(sampling ? slot_byte : ~slot_byte),
@@ -312,6 +313,8 @@ module tb_gs_boot_read_reply;
             if (f != STOP) start_master();
         end
         start_master();
+        check_access(24'hE115FF, 1, 8'hFF, 8'hFF); // motherboard RAM
+        check_access(24'hE115FF, 0, 8'hFF, 8'hFF);
         check_access(24'h00C036, 0, 8'h8C, 8'h0C);
         check_access(24'hE1C036, 1, 8'h14, 8'h94);
         check_access(24'h00C035, 0, 8'h40, 8'h40);
@@ -330,12 +333,28 @@ module tb_gs_boot_read_reply;
             if (f == MISS_TICK) check_access(24'h00C036, 1, 8'h0C, 8'h0C);
         end
         $display("TIMING early disk reply: motherboard, slot, hold and cancellation passed");
+        for (int mode=1; mode<=2; mode++) begin
+            ram_mode = mode;
+            start_master();
+            // Each takeover starts invalid, even after the first guest
+            // leaves a valid map. Native reset must see the bit clear.
+            check_access(24'hE115FF, 1, 8'hFF, 8'h7F);
+            check_access(24'hE015FF, 1, 8'hFF, 8'hFF);
+            check_access(24'hE115FF, 0, 8'hA5, 8'h25);
+            check_access(24'hE115FF, 1, 8'h25, 8'hA5);
+            check_disk(0, GOOD);
+            check_access(24'hE115FF, 0, 8'h00, 8'h00);
+            check_access(24'hE115FF, 1, 8'h00, 8'h00);
+            check_access(24'hE115FF, 0, 8'hFF, 8'h7F);
+            stop = 1;
+            wait (finished);
+        end
         $display("PASS GS read reply: missing tick, wrong address/RW, revocation and stop suppress completion");
         $finish;
     end
     initial begin
         // Each fault restarts the master and clears 2048 ROM tags.
-        repeat (80000) @(posedge clk);
+        repeat (160000) @(posedge clk);
         $fatal(1,"timeout status=%h address=%h bus=%h",status,address,bus_out.wr_addr);
     end
 endmodule

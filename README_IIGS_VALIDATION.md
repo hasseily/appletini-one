@@ -271,12 +271,97 @@ case and `FC 0C F7 FF` in the second. A later good sample cannot
 exclude an earlier transient change. The monitor also adds bus
 cycles, so compare a normal boot if the freeze disappears.
 
+### GSIRQ results on dev53
+
+On ROM 01 the motherboard read the same byte 64 times in each
+column. Ten complete native samples showed `5C CC B7 FF` at
+`$E1/0010` and `5C DE B5 FF` at `$E1/0028` before GS/OS loaded.
+With vTW on, the B1 reported `4700002F` (8 MB, mirror, Max, running).
+
+| Test | Native byte | vTW reads out of 64 |
+|---|---|---|
+| RR0 | `6C` | 64 × `6C` |
+| RR1 | `06` | 54 × `6C`, 5 zero, 5 other nonzero, OR = `EE` |
+| RR3 | `00` | 59 × `6C`, 5 zero |
+| GAP | `00` | 58 × `6C`, 6 zero |
+| E0 | `00` | 64 × `6C` |
+
+Extra time between accesses and bank E0 both failed to restore
+reliable RR3 reads. GSIRQ alone cannot tell which access failed.
+
+### SCCSPLIT on dev53
+
+Build with `python software/gs_native_check/build.py --split`.
+Use a B1 on ROM 01 with **less than 8 MB of physical fast RAM**.
+The boot block uses the bank count at `$E1/1624` to distinguish the
+8 MB guest from the motherboard. It uses slow RAM for the handshake
+and sample log. The only SCC writes select RR3 on channel A.
+
+1. Put `build/gs_split/SCCSPLIT.po` on SP1. Cold boot with vTW off,
+   Appletini 8 MB, mirroring on and Max. Leave **SCCSPLIT 1 WAIT**
+   on screen. Keep the same disk mounted.
+2. On CPU0 UART, run `:vtw on` to save the setting. Verify
+   `0x40040020` reads `4700002D` with the guest idle. Run
+   `:dma gs boot start` once without resetting the IIgs. The two
+   CPUs now run different parts of the same boot block.
+3. At **DONE** the screen shows counts of zero bytes in hex out of
+   `40` samples. An E on the second row means the handoff timed out.
+   Discard that run. To inspect individual bytes, read the six
+   consecutive 64-byte columns in the B1 main video shadow starting
+   at `0x3F102000` (slow RAM `$E0/2000–217F`).
+
+For NN, NG, GN and GG the first letter selects RR3 and the second
+reads it. N means the motherboard CPU and G means vTW. AN and AG
+are unselected native reads immediately after NG and GG respectively.
+They should read RR0 (`6C`) once the guest read has consumed the
+selection. A zero there suggests the selection remained pending.
+Check NN first. If NN and NG work but GN and GG fail, investigate
+the guest write. If NN and GN work but NG and GG fail, investigate
+the guest read.
+
+In XSim both 65816 cores ran the assembled boot block. The test
+modeled RR0 as `6C` and RR3 as zero. Each row took 64 samples per
+column and completed one Sound GLU handoff before the test.
+
+| Simulated SCC behavior | NN | NG | GN | GG | AN | AG |
+|---|---|---|---|---|---|---|
+| Control | 40 | 40 | 40 | 40 | 00 | 00 |
+| Ignore guest selects | 40 | 40 | 00 | 00 | 00 | 00 |
+| Guest samples `6C` on RR3 but consumes it | 40 | 00 | 40 | 00 | 00 | 00 |
+| Guest samples RR3 correctly but leaves it selected | 40 | 40 | 40 | 40 | 40 | 40 |
+
+### SCCSPLIT hardware result
+
+The ROM 01 B1 booted SCCSPLIT on SP1 with vTW off. CPU0 then
+enabled vTW with Appletini 8 MB, mirroring on and Max. The guest
+booted the same block without resetting the motherboard. The B1
+reported `4700002F` and the guest reached the final loop at
+`$00/097F` with no controller error. SmartPort counted two reads
+and zero writes. Two JTAG reads of the 384 sample bytes agreed
+with each other and the screen (`40 40 02 05 00 00`).
+
+| CPU selecting RR3 | CPU reading | Returned `00` | Returned `6C` |
+|---|---|---:|---:|
+| Motherboard | Motherboard | 64 | 0 |
+| Motherboard | vTW | 64 | 0 |
+| vTW | Motherboard | 2 | 62 |
+| vTW | vTW | 5 | 59 |
+
+The two follow-up columns each contained 64 copies of `6C`.
+The failure follows the vTW selector write. The motherboard itself
+read RR0 after 62 of the 64 guest selects. When the motherboard
+selected RR3, vTW read it correctly every time. The test cannot
+distinguish a missed write strobe from wrong data at the strobe.
+Check the SCC write timing next and keep the read timing unchanged
+for that comparison.
+
 ### Next checks on ROM 01
 
 - Capture the transition into the Finder loop on an 8 MB boot.
   The dev53 automatic trigger already fired on normal startup code
   at `$02/151F`. Use the slot recorder and native monitor above.
-- Compare GSIRQ on both CPUs, then retest AppleWorks. For the private
+- Repeat SCCSPLIT after changing the write path, then retest
+  AppleWorks. Expect `40 40 40 40 00 00`. For the private
   video stop, capture `$C039`, `$C023` and `$C032` together. Check
   whether the scan request clears and how soon it returns.
 

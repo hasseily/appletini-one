@@ -597,13 +597,14 @@ module apple_bus_wrapper #(
     always_ff @(posedge clk)
         scc_guard_q <= {scc_guard_q[8:0], rstn && scc_arm && dma_write_request};
 
-    // A dip after the rise must not turn the transceiver around. Keep
-    // the synchronous clear disabled throughout the capture window.
+    // A dip after the rise must not turn the transceiver around.
+    // Keep one preset flop for both DIR and data. Protecting its Q net
+    // would also block local copies of the downstream pad logic.
     wire scc_set = scc_guard_q[9] && apple_phi0_pin;
-    (* DONT_TOUCH = "TRUE" *) logic scc_high_q = 1'b0;
-    always_ff @(posedge clk or posedge scc_set)
-        if (scc_set) scc_high_q <= 1'b1;
-        else if (!scc_guard_q[9]) scc_high_q <= 1'b0;
+    wire scc_high_q;
+    (* DONT_TOUCH = "TRUE" *) FDPE #(.INIT(1'b0)) scc_high_q_reg (
+        .C(clk), .CE(!scc_guard_q[9]), .D(1'b0), .PRE(scc_set), .Q(scc_high_q)
+    );
     (* keep = "true" *) wire override_for_write = scc_arm || (gs_m2_qualify && phi0_rise) ||
         (dma_continue && (data_override_q || dma_elapsed_q == 6'(DMA_WRITE_START_CLKS)));
     (* keep = "true" *) wire override_for_read = !dma_write_valid_q &&

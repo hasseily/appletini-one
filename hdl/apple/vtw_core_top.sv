@@ -45,6 +45,7 @@ module vtw_core_top (
     // in the probe, with the regular vTW controller still held in reset.
     input  logic                    gs_test_run = 1'b0,
     input  logic                    gs_boot_run = 1'b0,
+    input  logic [7:0]              gs_pace_divider = 8'd0,
     input  logic                    gs_extended = 1'b0,
     input  logic                    gs_disk_timing = 1'b0,
     output logic                    gs_vector_n,
@@ -555,13 +556,18 @@ module vtw_core_top (
     // In disk time every CPU cycle, including an idle or ROM hit, must
     // wait for one PHI0. The reply FIFO carries the permit change.
     wire island_permit = gs_test_q ? gs_boot_run && !gs_disk_timing : acc_permit;
+    // The GS setting takes effect on the next takeover. Leave the
+    // diagnostic CPU unpaced and keep physical DMA on motherboard time.
+    logic [7:0] gs_pace_q;
+    always_ff @(posedge clk)
+        if (!gs_boot_run) gs_pace_q <= gs_pace_divider;
     assign acc_req_pop = core_en && !legacy_cpu_q;
     vtw_acc_island acc_island_i (
         .cclk(cpu_clock_source), .clk(clk), .res_n(acc_res_n || gs_test_q),
         .nmi_n((gs_test_q && !gs_boot_run) || ab_read.nmi),
         .irq_n(gs_test_q ? (!gs_boot_run || ab_read.irq) : core_irq_n),
         .permit(island_permit), .locked(acc_locked), .ready(island_ready),
-        .pace_clocks(gs_test_q ? 4'd0 : acc_pace_clocks),
+        .pace_clocks(gs_test_q ? (gs_boot_run ? gs_pace_q : 8'd0) : {4'd0, acc_pace_clocks}),
         .req_valid(island_valid), .req_respond(req_respond),
         .req_addr(acc_pin_addr), .req_pc(acc_pin_pc), .req_wdata(acc_pin_wdata),
         .req_rw(acc_pin_rw), .req_vpa(acc_pin_vpa), .req_vda(acc_pin_vda),

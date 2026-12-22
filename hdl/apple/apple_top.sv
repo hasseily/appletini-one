@@ -1482,6 +1482,7 @@ module apple_top(
     wire [7:0] gs_boot_rdata, gs_boot_wdata;
     wire [31:0] gs_boot_status, gs_boot_fetch, gs_boot_count;
     wire [1:0] gs_ram_mode;
+    wire [7:0] gs_pace_divider;
     wire gs_fast_enabled, gs_fast_extended;
     wire gs_sh_en, gs_sh_we, gs_sh_word_we;
     wire [16:0] gs_sh_addr;
@@ -2639,6 +2640,7 @@ module apple_top(
     boot_menu_card boot_menu_card_i (
         .gs_vtw_available(gs_probe_host_ok), .gs_vtw_busy(gs_boot_busy),
         .gs_ram_mode(gs_ram_mode),
+        .gs_pace_divider(gs_pace_divider),
         .gs_private_video(gs_private_video),
         .gs_vtw_launch(gs_menu_launch),
         .accelerator_owns_bus(vtw_bus_owned && !onee_enable_effective),
@@ -3042,6 +3044,7 @@ module apple_top(
     vtw_core_top vtw_core_top_i (
         .gs_test_run((gs_cpu_run || gs_boot_run) && gs_probe_allowed && !vtw_enable_eff),
         .gs_boot_run(gs_boot_run), .gs_disk_timing(gs_disk_timing), .gs_vector_n(gs_vector_n),
+        .gs_pace_divider(gs_pace_divider),
         .gs_extended(gs_fast_extended),
         .gs_test_valid(gs_cpu_valid), .gs_test_rw(gs_cpu_rw),
         .gs_test_vpa(gs_cpu_vpa), .gs_test_vda(gs_cpu_vda), .gs_test_active(gs_cpu_active),

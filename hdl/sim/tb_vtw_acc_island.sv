@@ -11,7 +11,7 @@ module tb_vtw_acc_island;
     always #5 cclk = !cclk;
 
     logic res_n = 0, permit = 0;
-    logic [3:0] pace_clocks = 0;
+    logic [7:0] pace_clocks = 0;
     wire locked, ready, req_valid, req_respond, req_rw, req_vpa, req_vda, req_active;
     wire [23:0] req_addr;
     wire [15:0] req_pc;
@@ -193,12 +193,15 @@ module tb_vtw_acc_island;
         for (int run = 0; run < 60; run++) begin
             salt = $urandom;
             res_n = 0;
-            case (run % 5)
+            case (run % 8)
                 0: pace_clocks = 0;
                 1: pace_clocks = 4;
                 2: pace_clocks = 5;
                 3: pace_clocks = 9;
-                default: pace_clocks = 15;
+                4: pace_clocks = 15;
+                5: pace_clocks = 19;
+                6: pace_clocks = 47;
+                default: pace_clocks = 130;
             endcase
             if (pace_clocks != 0)
                 paced_runs++;

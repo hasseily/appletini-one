@@ -91,7 +91,9 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         .b1_dma_drive_low(b1_dma_drive), .tini_addr_dir_pin(dir_a), .tini_data_dir_pin(dir_d)
     );
     // Include inhibits that assert and clear entirely between clock edges.
-    wire [3:0] local_isolate = {card.apple_bus_wrapper_i.addr_isolate,
+    // The address LUT takes policy and board isolation on separate pins.
+    wire [3:0] local_isolate = {card.apple_bus_wrapper_i.addr_isolate ||
+        card.apple_bus_wrapper_i.pad_addr_board_isolate,
         card.apple_bus_wrapper_i.data_isolate, card.apple_bus_wrapper_i.dma_isolate,
         card.rdy_isolate};
     always @(local_isolate or card.physical_bus_output_isolate) begin

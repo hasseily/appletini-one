@@ -85,7 +85,8 @@ module tb_slot7_p65c816;
         if (overlay) $readmemh("vtw_c8.mem", memory, 'hC800, 'hC9FF);
         else $readmemh("boot_menu_slot7_c8.mem", memory, 'hC800, 'hC9FF);
         memory['hFFFC] = 0; memory['hFFFD] = 'hC7;
-        foreach (PROMPT[i]) memory['h07E7 + i] = 0;
+        foreach (PROMPT[i]) memory['h07ED + i] = 0;
+        memory['h07EA] = 8'hB1; // final digit of "ROM Version 01"
         ticks = 0; commands = 0; switch_writes = 0; state_replayed = 0;
         counters_running = known;
         onboard_accelerator = accelerator;
@@ -94,9 +95,10 @@ module tb_slot7_p65c816;
         reset_n = 1;
         repeat (40000) begin
             @(negedge clk);
-            if (memory['h07E7] === 8'hC1) begin
+            if (memory['h07ED] === 8'hC1) begin
+                if (memory['h07EA] !== 8'hB1) $fatal(1, "overwrote ROM version");
                 foreach (PROMPT[i])
-                    if (memory['h07E7 + i] !== PROMPT[i]) $fatal(1, "prompt byte %0d", i);
+                    if (memory['h07ED + i] !== PROMPT[i]) $fatal(1, "prompt byte %0d", i);
                 if (commands != (accelerator ? 1 : known ? 9 : 2) ||
                     switch_writes != ((known && !accelerator) ? 8 : 0) ||
                     state_replayed != (known && !accelerator))

@@ -44,7 +44,7 @@ SLOT_CN   = $CA02       ; raw $Cn, pushed at handoff so AppleWin's
 EXIT_A    = $CA03       ; saved A across exit_scan's stack juggling
 VBL_MODE  = $CA04       ; 0 = RDVBLBAR path, 1 = II/II+ vaporlock
 
-PROMPT    = $07E7
+PROMPT    = $07ED       ; last 11 columns, clear of the IIgs ROM version
 PROMPTLN  = $07D0
 SLOOP     = $FABA
 PROMPT_LEN = $0B
@@ -381,10 +381,12 @@ iiplus_vapor_clear:
           dex
           bne iiplus_vapor_wait
 iiplus_vapor_x_opcode:
-          ldx #$02
+          ; The colon moved six columns right. Shorten the delay by
+          ; six cycles to keep the same VBL reference on the II/II+.
+          ldx #$01
 iiplus_vapor_outer:
 iiplus_vapor_y_opcode:
-          ldy #$04
+          ldy #$08
 iiplus_vapor_inner:
           dey
           bne iiplus_vapor_inner

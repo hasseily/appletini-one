@@ -46,7 +46,7 @@ module vtw_acc_island #(
     // Controller clocks for one guest cycle; 0 runs every CPU clock. The
     // CPU clock is taken as 4/3 of the controller clock period (100 and
     // 133.33 MHz). Held steady; a change may take a few clocks to apply.
-    input  logic [3:0]  pace_clocks,
+    input  logic [7:0]  pace_clocks,
     // High once both sides are out of reset.
     output logic        ready,
 
@@ -98,16 +98,16 @@ module vtw_acc_island #(
 
     // The speed setting changes rarely. Take a new value only when two
     // samples in a row agree, so a change of several bits lands whole.
-    wire [3:0] pace_sync;
-    for (genvar bit_index = 0; bit_index < 4; bit_index++) begin : g_pace_sync
+    wire [7:0] pace_sync;
+    for (genvar bit_index = 0; bit_index < 8; bit_index++) begin : g_pace_sync
         cdc_bit_sync pace_sync_i (.clk(cclk), .resetn(crst_n),
                                   .din(pace_clocks[bit_index]), .dout(pace_sync[bit_index]));
     end
-    logic [3:0] pace_seen_q, pace_clocks_q;
+    logic [7:0] pace_seen_q, pace_clocks_q;
     always_ff @(posedge cclk) begin
         pace_seen_q <= pace_sync;
         if (!crst_n)
-            pace_clocks_q <= 4'd0;
+            pace_clocks_q <= 8'd0;
         else if (pace_seen_q == pace_sync)
             pace_clocks_q <= pace_sync;
     end
@@ -276,22 +276,23 @@ module vtw_acc_island #(
     // balance stops at one cycle plus twelve clocks. Both outcomes of this
     // clock are worked out before ce selects one.
     localparam int PACE_SPARE = 48;
-    logic [5:0] pace_cost_q;
-    logic [6:0] pace_credit_q;
+    // The GS uses this pacer down to 1 MHz. Even the largest divider
+    // fits in ten bits including spare credit and the next four quarters.
+    logic [9:0] pace_cost_q, pace_credit_q;
     logic       pace_ok_q;
-    wire [6:0]  pace_cap = 7'(pace_cost_q) + 7'(PACE_SPARE);
-    wire [7:0]  pace_sum = 8'(pace_credit_q) + 8'd4;
-    wire [6:0]  pace_gain = (pace_sum > 8'(pace_cap)) ? pace_cap : pace_sum[6:0];
-    wire [6:0]  pace_spent = pace_gain - 7'(pace_cost_q);
-    wire        pace_off = pace_clocks_q == 4'd0;
+    wire [9:0]  pace_cap = pace_cost_q + 10'(PACE_SPARE);
+    wire [9:0]  pace_sum = pace_credit_q + 10'd4;
+    wire [9:0]  pace_gain = (pace_sum > pace_cap) ? pace_cap : pace_sum;
+    wire [9:0]  pace_spent = pace_gain - pace_cost_q;
+    wire        pace_off = pace_clocks_q == 0;
     always_ff @(posedge cclk) begin
-        pace_cost_q <= 6'(pace_clocks_q) + {1'b0, pace_clocks_q, 1'b0};
+        pace_cost_q <= 10'(pace_clocks_q) + {1'b0, pace_clocks_q, 1'b0};
         if (!crst_n || pace_off) begin
-            pace_credit_q <= 7'(PACE_SPARE);
+            pace_credit_q <= 10'(PACE_SPARE);
             pace_ok_q <= 1'b1;
         end else begin
             pace_credit_q <= ce ? pace_spent : pace_gain;
-            pace_ok_q <= ce ? (pace_spent >= 7'(pace_cost_q)) : (pace_gain >= 7'(pace_cost_q));
+            pace_ok_q <= ce ? (pace_spent >= pace_cost_q) : (pace_gain >= pace_cost_q);
         end
     end
 

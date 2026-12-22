@@ -588,14 +588,22 @@ module apple_bus_wrapper #(
     wire save_read = host_is_iiplus && !phi0_fall && read_response_live && phi0_filt;
     // Compute both outcomes while the arbiter and GS target check settle.
     // A cancelled write cannot turn into a saved read on the same edge.
-    // The Z8530 needs the selector before /WR falls. Arm during the
-    // quiet end of PHI0 low, then drive on the synchronized rise. Hold
-    // across any dip until the filtered phase takes over. The normal
-    // write request, grant, isolation and filtered release still apply.
+    // The Z8530 samples the selector as /WR falls. The three input
+    // registers would cost another 15-22.5 ns. Wait ten clocks (75 ns)
+    // after the edge lockout, then capture the pin rise on writes only.
+    // The filtered phase takes over before the capture can clear.
     wire scc_arm = gs_scc_cycle && gs_m2_qualify && !gs_phi0 && !phi0_lockout_active;
-    logic scc_high_q;
+    logic [9:0] scc_guard_q = '0;
     always_ff @(posedge clk)
-        scc_high_q <= rstn && scc_arm && (phi0_clean || scc_high_q);
+        scc_guard_q <= {scc_guard_q[8:0], rstn && scc_arm && dma_write_request};
+
+    // A dip after the rise must not turn the transceiver around. Keep
+    // the synchronous clear disabled throughout the capture window.
+    wire scc_set = scc_guard_q[9] && apple_phi0_pin;
+    (* DONT_TOUCH = "TRUE" *) logic scc_high_q = 1'b0;
+    always_ff @(posedge clk or posedge scc_set)
+        if (scc_set) scc_high_q <= 1'b1;
+        else if (!scc_guard_q[9]) scc_high_q <= 1'b0;
     (* keep = "true" *) wire override_for_write = scc_arm || (gs_m2_qualify && phi0_rise) ||
         (dma_continue && (data_override_q || dma_elapsed_q == 6'(DMA_WRITE_START_CLKS)));
     (* keep = "true" *) wire override_for_read = !dma_write_valid_q &&
@@ -631,7 +639,7 @@ module apple_bus_wrapper #(
         host_is_iiplus && data_override_q && data_override_saved_q &&
         iiplus_read_hold_allowed;
     wire gs_write_enable = gs_scratch_cycle && gs_master_allowed && board_b1 && rstn &&
-                           (gs_phi0 || scc_high_q || (scc_arm && phi0_clean));
+                           (gs_phi0 || (gs_scc_cycle && scc_high_q));
     wire data_override_safe = data_override_q &&
         (data_override_saved_q ? iiplus_read_hold_allowed : (inh_allowed || gs_write_enable));
 

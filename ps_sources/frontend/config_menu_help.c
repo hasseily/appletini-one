@@ -681,7 +681,7 @@ HELP(transwarp_gs,
 
 HELP(transwarp_gs_ram,
     "Left and Right select motherboard RAM, 8 MB or 14 MB of Appletini RAM for the next boot.",
-    "The 14 MB setting changes the memory test as ROM 01 or ROM 03 runs. Try 8 MB for compatibility.",
+    "The 14 MB setting reserves the last 64 KB so GS/OS can allocate full banks.",
     "Other physical DMA cards cannot access Appletini RAM. Use Motherboard for those cards.");
 
 HELP(transwarp_gs_mirror,

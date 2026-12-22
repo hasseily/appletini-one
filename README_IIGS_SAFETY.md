@@ -1066,13 +1066,15 @@ The menu locks both RAM settings while a guest runs.
 | --- | --- | --- |
 | Motherboard (default) | Installed GS memory | GS and its memory expansion card |
 | Appletini 8 MB | `$00–7F` | FPGA RAM for `$00–01`, Appletini PSRAM above it |
-| Appletini 14 MB | `$00–DF` | Same layout, with the extra six MiB above `$7F` |
+| Appletini 14 MB | `$00–DE` | Same layout, with bank `$DF` reserved |
 
 Both Appletini choices replace the GS fast RAM. The sizes include the
 first two banks. The 65816 has a 16 MiB address space. Slow RAM starts
 at `$E0` and the high banks also contain ROM. In 14 MB mode the guest
 sees three changed operands when executing the ROM 01 or ROM 03 sizing
-routine. The change follows Geoff Weiss's KEGS sizing fix. Data reads,
+routine. Like KEGS, we cap fast RAM at 223 banks. ROM 01 can reject
+a full-bank allocation if the free block ends at `$E0/0000`. Bank
+`$DF` stays local but outside the ROM's memory map. Data reads,
 including checksum reads, still see the original ROM bytes.
 
 **Mirror video RAM to motherboard** starts on. Leave it on for a monitor

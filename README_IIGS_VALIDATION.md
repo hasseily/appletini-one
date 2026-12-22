@@ -34,6 +34,93 @@ shows BD3 on pin 27 and BD4 on pin 28. The `$08` mismatch masks caught
 D3 only. They do not establish that D4 works. The `$08` at `$C035` above
 is a register value, independent of the latch tests.
 
+## F1.4.0dev54 test image, 22 December 2026
+
+Vivado 2025.2 built `v54c231` from commit `e371c02e` with fresh
+synthesis, placement and routing. The first route missed setup by
+51 ps. After physical optimization the standard timing report showed
+**+16 ps setup, +43 ps hold and +265 ps pulse width**. This passes
+the positive-slack test gate. The usual release gate requires +50 ps
+setup. The audit checked all four partitions, the CPU1 image, the bitstream
+inside the XSA and the recovery manifest.
+
+Firmware SHA-256 `fbd8347d39064daefcce33adb10969b17d786370b5fcc7d2c8af41a28fa74c3e`.
+
+Dev54 starts driving write data earlier for the IIgs serial
+communications controller (SCC) at `$C038–3B` when the IIgs maps
+those addresses to I/O. After the PHI0 lockout, the B1 waits ten fabric clocks
+and captures the first rise at the pin. The filtered clock takes over
+before the capture clears. A dip after the rise does not reverse
+the data buffer. The normal grant, isolation and release checks still
+apply.
+
+In XSim only the 64 SCC write starts moved in a 4,990-event comparison
+with dev53. All read samples, transfer acknowledgements, other writes
+and releases matched. ROM 01 and ROM 3 counted `$DF` fast banks in
+14 MB mode and `$80` in 8 MB mode. The [reserved bank](#reserving-bank-df-after-dev53)
+keeps the top 64 KiB out of the 14 MB allocation.
+
+### SCC write timing across IIgs boards
+
+The [dev53 split test](#sccsplit-hardware-result) isolated the write.
+[SCCPARK](#sccpark-on-dev53) showed that the preceding byte could affect
+the choice of register. We still need to measure /WR at the chip.
+
+I checked the routed checkpoint with preset propagation on. The
+standard report stops at the preset. The separate report applies
+the 8 ns //e release bound to the SCC rise and reports 9.901 ns
+to DIR. The guard clock path through the preset takes 10.771 ns
+including clock insertion against a 10 ns output bound. Both paths
+start drive. Neither can release it on PHI0 falling. Vivado reports
+7.510 ns from PHI0 fall to DIR with either analysis setting.
+
+Using the routed delays and B1 buffer limits, the model puts data
+at the connector by 23.81 ns after the nominal rise. At the
+[480 ns minimum PHI0 low](https://www.applelogic.org/files/GSHARDWAREREF.pdf#page=110)
+the guard can extend that to 31.0 ns. Add the board delay and
+[10 ns of SCC setup](https://ftpmirror.your.org/pub/misc/bitsavers/components/zilog/_dataBooks/1995_Zilog_Serial_Communications_Controllers.pdf#page=44)
+to estimate the earliest usable /WR fall.
+
+| PHI0 low | Assumed board delay | /WR after rise | Least setup in XSim | Below 10 ns |
+|---|---:|---:|---:|---:|
+| 488.9 ns | 12 ns | 50 ns | 14.2 ns | 0/64 |
+| 480 ns | 12 ns | 50 ns | 7.0 ns | 26/64 |
+| 480 ns | 12 ns | 55 ns | 12.0 ns | 0/64 |
+| 488.9 ns | 20 ns | 50 ns | 6.2 ns | 64/64 |
+| 480 ns | 20 ns | 65 ns | 14.0 ns | 0/64 |
+| 480 ns | 30 ns | 75 ns | 14.0 ns | 0/64 |
+
+XSim used an RTL model with routed delays on the SCC write path.
+The model accepts any byte that arrives by /WR and counts setup
+violations separately. All 256 interrupt jump reads matched in each
+run. A 5 ns pulse 17 ns before the rise and a 10 ns dip
+12 ns after it caused no false drive or early release in the test.
+
+The model assumes the motherboard buffer already faces the SCC.
+The [ROM 01 schematic](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/schematics/Apple%20IIgs%20schematic.pdf#page=7)
+shows UF2 and the [ROM 3 schematic](https://storage.googleapis.com/apple2gs-downloads/library/Apple_IIgs_1MB_Schematic.pdf#page=7)
+shows UD5. The [HCT245 data sheet](https://www.ti.com/lit/ds/scls020h/scls020h.pdf#page=7)
+illustrates the effect of load. [Apple Tech Note 68](https://apple2.gs/technotes/tn-iigs-068/)
+allows up to 30 ns for buffer turnaround on card reads. It gives no
+separate guarantee for this DMA write. Check PHI0, buffer direction
+and enable, slot D0/D1 and SCC D0/D1 against /WR for overlap and
+setup. These estimates cannot establish either on a physical board.
+
+### Comparing boards
+
+Dev54 still needs a physical test on both board types.
+
+1. On each B1 host, leave both serial ports idle. Cold boot
+   [GSIRQ](#gsirq-on-a-b1-and-rom-01) twice with 8 MB, video mirroring on
+   and Max. Start with vTW off, then turn it on. Photograph both results
+   and note the board revision, ROM and installed cards.
+2. Compare RR1, RR3, GAP and E0 against that board's stable native
+   samples. RR3 should stay zero on a quiet SCC. If the native readings
+   vary, check for serial traffic first. On a mismatch use
+   [SCCSPLIT](#sccsplit-on-dev53) to separate the writer from the reader.
+3. Set 14 MB, keep mirroring on and check for `00DF 00DF 0001` in
+   GSPROBE. Then boot System 6.0.1 and check that Finder responds.
+
 ## F1.4.0dev53 test image, 22 December 2026
 
 Vivado 2025.2 built commit `74f76822` from scratch. Both runs below

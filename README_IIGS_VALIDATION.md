@@ -94,6 +94,21 @@ ROM 01 allocated that handle at `$DE/0000`. The 8 MB control still
 found 128 banks and allocated at `$7F/0000`. Verify the 14 MB setting
 on hardware with GSPROBE (`00DF 00DF 0001`) and System 6.0.1.
 
+I also booted **System 6.0.4** from fresh copies of the same disk in
+a local KEGS 1.38 test build. I raised the emulator's RAM ceiling
+to 224 banks in both 14 MB cases and changed the sizing constants in
+the in-memory ROM patch. XSim checks the separate FPGA operand logic.
+
+| ROM | Fast banks installed | Reported counts | Result | SmartPort reads |
+|---|---:|---|---|---:|
+| 01 | 224 | E0 E0 00 | `$0201` | 39 |
+| 01 | 224 | DF DF 01 | Finder | 2,142 |
+| 01 | 223 | DF DF 01 | Finder | 2,142 |
+| 3 | 224 | DF DF 01 | Finder | 2,004 |
+
+The failing ROM 01 run stopped at the same read count as dev53 on
+6.0.1. The reserved bank still needs a board test.
+
 ### Finder interrupt loop
 
 Two captures of the frozen guest contained 29 complete loops. Each
@@ -142,17 +157,128 @@ A control write of `$12` to `$C034` changed it to 2. A native stack
 can reach that register, but an emulation stack wraps in page one.
 The captured Finder loop had no `$C034` writes.
 
+An earlier dev50 boot did capture a border change. Request 454 read
+`$2E` at `$E1/C034` after an earlier `$26`. ROM 01 at `$FF/B66D`
+keeps D3 when it masks the byte with `$3F`. Replaying the recorded
+writes `A6 AE E6` through the B1 pad and video models produced border
+colors 6, E, 6. Clearing D3 on just that read and recalculating the
+ROM writes kept the border at 6. The damaged VGC could explain this
+bit. We still need a trace during the dev53 flicker.
+
+### SCC and scan-line interrupts
+
+The dev52 AppleWorks capture includes 164 complete interrupt passes.
+With the ROM cache warm, XSim reproduced all 4,920 compared accesses
+using ROM 01, a held IRQ, the saved register values and the recorded
+SCC responses. The comparison covers the low addresses, directions
+and bytes at the jump, save area and SCC. It excludes helper reads.
+The ROM returned early for all three responses (`6C`, `06`, `E8`).
+This explains the loop once the bad reads start.
+
+In KEGS, dropping just the selector 3 writes at `$C039` let the SCC
+return its own RR0 value of `$6C`. Starting the fault after 1,804
+reads stalled 6.0.4 at 1,814. Over a million interrupts followed,
+with one visit to `$E1/0028` in the whole boot. The jump at
+`$E1/0010` stayed intact. The board may also have a read timing
+fault. Compare RR0 and RR1 on the board before changing SCC timing.
+
+The private-video stall on dev52 looked different. Both 6.0.1
+boots stopped at 1,804 reads. On the second, 77 of 220 fetch samples
+showed `$E1/0028`. ROM 01 checks `$C023` bits 7, 5 and 1 before it
+calls that scan-line handler. Private video can leave the physical
+VGC reading old scan control bytes at `$E1/9D00–9DC7`.
+
+I varied the scan interrupt source in KEGS while keeping the guest's
+video memory unchanged. With bit 6 set on all 200 physical lines,
+the handler ran 38,517 times in 1,800 frames and Finder still came up.
+Copying just the guest's bit 6 gave two calls, the same as mirroring.
+Forcing a missed scan acknowledgement at `$C032` kept `$C023` at
+`$E2` and stalled at 2,035 reads with 536,076 handler calls. That
+models a stuck interrupt. We have no evidence yet of a missed
+acknowledgement on the board.
+
+At the 1 MHz setting I also dropped 11 of every 12 RR3 selects
+after 1,804 reads. I chose that rate to stress the interrupt path.
+
+| Physical scan flags | Missed selects | Reads at frame 6,000 | Screen |
+|---|---|---:|---|
+| Follow guest | None | 2,142 | Finder |
+| Follow guest | 11 of 12 | 2,142 | Finder |
+| All set | None | 2,048 | Drawing the menu bar |
+| All set | 11 of 12 | 2,035 | Welcome, full bar |
+
+The combined run spent the last 42 seconds at 2,035 reads. It reached
+Finder at the emulator's ZipGS speed. All four runs kept the jump
+intact. This shows how interrupt load can delay startup. It does
+not reproduce the board's halfway stop. I excluded runs that added
+an artificial IRQ delay because KEGS reported late events.
+
+### GSIRQ on a B1 and ROM 01
+
+Build with `python software/gs_native_check/build.py --gsirq`.
+The boot block reads the SCC control port and writes only register
+selectors to it. It makes no disk writes.
+
+1. Cold boot `build/gs_irq/GSIRQ.po` on SP1 with vTW off. Use
+   Appletini 8 MB, mirroring on and Max for the later guest run.
+   Record the **GSIRQ 1** screen. A second cold boot with vTW on
+   compares the two CPUs. Only a native boot can monitor a guest.
+2. Each column takes 64 samples. RR0 reads directly. RR1 and RR3
+   select 1 and 3 before reading. GAP adds two slow RAM reads after
+   selecting 3. E0 repeats RR3 after a bank E0 access instead of E1.
+   The four rows show the first byte, bitwise OR, nonzero count and
+   count differing from the first, all in hex.
+3. In KEGS the first row read `6C 07 00 00 00`. Suppressing both
+   selector writes gave five `6C` bytes. Use the actual motherboard
+   results as the baseline. If GAP alone recovers, check the delay
+   between accesses. If E0 alone recovers, check bank selection.
+
+XSim ran the boot block on the vTW CPU with a simple SCC model.
+All 64 RR3 pairs used bank E1. GAP added exactly two physical reads
+to each pair. All 64 E0 pairs used bank E0. The first row matched
+the KEGS control.
+
+For a Finder capture, leave the native GSIRQ boot running. It reads
+the jumps every 256 idle polls and brackets them with `$E0/BFD0` and
+`$E0/BFD1`. It keeps the Sound GLU handoff in physical bank 01.
+Use Appletini fast RAM so guest writes cannot overwrite the monitor.
+
+1. Switch SP1 to System 6.0.1 in the Appletini overlay without a
+   reset. Run `:vtw on` on CPU0 UART. This saves the vTW setting.
+   Verify the idle B1 configuration at `0x40040020` is `4700002D`.
+   Take a short SDD bus capture and verify the native markers first.
+2. Arm the rolling slot capture, run `:dma gs boot start` and save
+   the ring as soon as the loop appears. Check for writes to
+   `$0010–13` and `$C034` before the first bad read. The slot
+   exposes only the low 16 bits. Use the guest fetch or trace for
+   the bank. A capture that starts in the loop misses the cause.
+3. Once disk I/O has stopped, use `:dma gs boot stop`. Verify
+   state 0 and run 0. Take another short SDD capture **before RESET**.
+   Reset can rebuild the table. Restore the original vTW setting
+   after saving the samples.
+
+Decode raw 64-bit SDD records with
+`python scripts/gs_irq_capture.py bus.bin`. For a full wrapped ring
+add `--next-byte N` with the producer offset at capture end. Use
+`--guest` to find the three-byte guest reads separated by `$BFD2`
+in the Finder loop. The tool reports changes and counts full matches.
+A different bus sequence can escape this filter.
+
+In a two-CPU XSim test, forcing the guest to read `FC 0C F7` and
+placing those bytes in RAM gave identical 346-row guest traces.
+After guest stop, the native monitor read `5C CC B7 FF` in the first
+case and `FC 0C F7 FF` in the second. A later good sample cannot
+exclude an earlier transient change. The monitor also adds bus
+cycles, so compare a normal boot if the freeze disappears.
+
 ### Next checks on ROM 01
 
 - Capture the transition into the Finder loop on an 8 MB boot.
   The dev53 automatic trigger already fired on normal startup code
-  at `$02/151F`. Use the slot recorder for the lead-up. Look for
-  writes at `$0010–13` and `$C034`. A guest trace must supply the
-  bank. Compare the vector with a motherboard read before RESET,
-  which can rebuild the table.
-- Retest AppleWorks after fixing the SCC. Check a slower vTW speed
-  and private video separately. The halfway stop with mirroring off
-  on dev52 remains open.
+  at `$02/151F`. Use the slot recorder and native monitor above.
+- Compare GSIRQ on both CPUs, then retest AppleWorks. For the private
+  video stop, capture `$C039`, `$C023` and `$C032` together. Check
+  whether the scan request clears and how soon it returns.
 
 ## F1.4.0dev52 on B1 and ROM 01
 

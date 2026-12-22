@@ -10,12 +10,22 @@ OUT = HERE.parents[1] / "build/gs_native_check"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--e1watch", action="store_true",
-                        help="build the B1 ROM 01 observer instead of the stock IIgs check")
+    targets = parser.add_mutually_exclusive_group()
+    targets.add_argument("--e1watch", action="store_true",
+                         help="build the B1 ROM 01 observer instead of the stock IIgs check")
+    targets.add_argument("--gsirq", action="store_true",
+                         help="build the SCC comparison and native interrupt monitor")
     args = parser.parse_args()
-    name = "E1WATCH2" if args.e1watch else "GSCHECK"
-    source = HERE.parent / "gs_dma_probe/e1watch.a65" if args.e1watch else HERE / "boot.a65"
-    out = OUT.with_name("gs_e1watch") if args.e1watch else OUT
+    if args.e1watch:
+        name = "E1WATCH2"
+        source = HERE.parent / "gs_dma_probe/e1watch.a65"
+        out = OUT.with_name("gs_e1watch")
+    elif args.gsirq:
+        name = "GSIRQ"
+        source = HERE.parent / "gs_dma_probe/gsirq.a65"
+        out = OUT.with_name("gs_irq")
+    else:
+        name, source, out = "GSCHECK", HERE / "boot.a65", OUT
     out.mkdir(parents=True, exist_ok=True)
     (out / "boot.cfg").write_text(
         "MEMORY { RAM: start=$0800, size=$200, file=%O, fill=yes; }\n"
@@ -42,7 +52,7 @@ def main():
     image = out / f"{name}.po"
     image.write_bytes(disk)
     print(image)
-    if args.e1watch:
+    if args.e1watch or args.gsirq:
         return
     with ZipFile(OUT / "GSCHECK-1.zip", "w", ZIP_DEFLATED) as archive:
         archive.writestr("GSCHECK.po", disk)

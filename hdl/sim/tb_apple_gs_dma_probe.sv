@@ -21,6 +21,7 @@ module tb_apple_gs_dma_probe;
     logic go = 0;
     logic scratch = 0, drop_write = 0, slow_bank = 0, skip_sample = 0;
     logic boot_mode = 0, boot_run = 0;
+    wire scc_timing = boot_mode && boot_run;
     logic virtual_disk_spinning = 0;
     wire scratch_cycle, write_attempted;
     logic [2:0] diag = 0;
@@ -89,6 +90,8 @@ module tb_apple_gs_dma_probe;
     logic data_drive = 0;
     always @(posedge phi0) if (rw) data_drive <= #365 1'b1;
     always @(negedge phi0) data_drive <= #30 1'b0;
+    // End the SCC reply between the new and ordinary read samples.
+    always @(posedge phi0) if (scc_timing && rw) data_drive <= #470 1'b0;
     wire in_marker = addr >= 16'h0340 && addr <= 16'h0348;
     wire in_region = addr >= 16'h22F8 && addr <= 16'h230F;
     wire [7:0] mem_byte = in_marker ? (bank ? (8'hE0 | addr[3:0]) : marker[addr[3:0]]) :
@@ -156,6 +159,7 @@ module tb_apple_gs_dma_probe;
         .pad_gs_request(test_write.wr_addr_rw_en && (inh_allowed || gs_allowed)),
         .gs_scratch_data(scratch_data), .gs_mode(boot_mode ? 3'd7 : active_mode),
         .gs_boot_write(boot_mode && boot_run && scratch_cycle),
+        .gs_scc_cycle(scc_timing),
         .gs_scratch_cycle(scratch_cycle),
         .clk(clk), .rstn(rstn), .physical_bus_isolate(1'b0), .dbg_clear(1'b0),
         .data_tick_out(data_tick), .dbg_ghost_write(ghost),
@@ -248,8 +252,11 @@ module tb_apple_gs_dma_probe;
     always @(posedge data_dir) begin
         if (!legal_write() || !scratch_cycle || !phi0 || !addr_dir || !dma_low ||
             rw !== 0 || data_drive ||
-            $realtime - t_rise < 30)
+            $realtime - t_rise < (scc_timing ? 15 : 30))
             $fatal(1, "unsafe data drive at %h", addr);
+        // /WR at 75 ns, less 12 ns through UF2 and 10 ns SCC setup.
+        if (scc_timing && $realtime - t_rise + B1_DELAY > 53)
+            $fatal(1, "missed SCC selector setup");
         if ($realtime - t_rise < earliest_drive) earliest_drive = $realtime - t_rise;
         if ($realtime - t_rise + B1_DELAY > latest_write) latest_write = $realtime - t_rise + B1_DELAY;
         windows++;
@@ -577,7 +584,7 @@ module tb_apple_gs_dma_probe;
         drop_write = 1;
         scratch_test(6, 1);
         drop_write = 0;
-        // Use the same write waveform through the cache-off boot pad gate.
+        // Exercise the SCC pad timing with the same guarded test byte.
         // Selecting mode 7 alone must leave the data driver disabled.
         boot_mode = 1;
         #1;

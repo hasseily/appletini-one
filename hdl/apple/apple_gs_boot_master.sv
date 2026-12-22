@@ -24,7 +24,7 @@ module apple_gs_boot_master (
     input logic [7:0] slot_data,
     input logic disk_tick, external_disk,
     input logic [7:0] disk_data,
-    output logic disk_timing,
+    output logic disk_timing, scc_cycle,
     output globals::AppleBus_write bus_out,
     output logic write_cycle,
     output logic [7:0] write_data,
@@ -135,6 +135,7 @@ module apple_gs_boot_master (
     // but let the guest read back its own Fast bit across bank handoffs.
     logic guest_fast, guest_ram_valid;
     wire speed_access = mapped_io && issue_addr[7:0] == 8'h36;
+    wire scc_access = mapped_io && issue_addr[7:2] == 6'h0E;
     // ROM 01 at $FF/01EE trusts the memory map and its $E1/1688 jump
     // when $E1/15FF.7 is set. Private fast RAM disappears on handback.
     // Neither CPU can reuse the other CPU's map. Keep the low bits shared.
@@ -366,6 +367,13 @@ module apple_gs_boot_master (
                       target_bank == bank && disk_switch;
     wire guest_store = (state == ACCESS_WRITE && fall) || (disk_pending && disk_tick && cpu_write);
     wire io_store = mapped_io && guest_store;
+    // Qualify the physical cycle, including any bank handoff. The same
+    // low address in flat RAM must keep the normal RAM timing.
+    always_ff @(posedge clk) begin
+        if (!rstn || !run) scc_cycle <= 0;
+        else if (fall) scc_cycle <= state == ISSUE && valid && issue_cycle &&
+                                    target_bank == bank && scc_access;
+    end
     always_ff @(posedge clk) begin
         if (!rstn || !run) guest_fast <= 0;
         else if (io_store && speed_access) guest_fast <= issue_data[7];
@@ -599,7 +607,7 @@ module apple_gs_boot_master (
                         cpu_wdata <= issue_data;
                         cpu_write <= 1;
                         state <= SOUND_PAYLOAD;
-                    end else if (disk_timing || disk_begin) begin
+                    end else if ((disk_timing && !(scc_access && issue_rw)) || disk_begin) begin
                         bus_addr <= issue_addr[15:0];
                         cpu_write <= !issue_rw;
                         cpu_wdata <= physical_wdata;

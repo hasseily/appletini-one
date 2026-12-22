@@ -17,7 +17,9 @@ static const char *ram_label;
 uint8_t boot_menu_service_machine_mode(void) { return host; }
 uint8_t boot_menu_service_gs_vtw_available(void) { return b1; }
 uint8_t boot_menu_service_gs_ram_available(void) { return b1; }
-void boot_menu_service_set_gs_ram(uint8_t mode, uint8_t video) { ram = mode; mirror = video; }
+static uint8_t gs_divider;
+void boot_menu_service_set_gs_options(uint8_t mode, uint8_t video, uint8_t div)
+{ ram = mode; mirror = video; gs_divider = div; }
 static unsigned vtw_eff_mode(void) { return 0; }
 static unsigned vtw_eff_divider(void) { return 0; }
 
@@ -104,29 +106,37 @@ int main(void)
     menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_RAM;
     menu.vtw_enabled = 1;
     menu.vtw_iigs_video_mirror = 1;
-    config_menu_adjust_gs_ram(&menu, 1);
+    config_menu_adjust_gs_options(&menu, 1);
     assert(saves == previous_saves);
     b1 = 1;
     check_row(&menu, "65816", 1);
     assert(!ram_dim && !strcmp(ram_label,"Motherboard") && mirror_dim);
-    config_menu_adjust_gs_ram(&menu, 1);
+    config_menu_adjust_gs_options(&menu, 1);
     check_row(&menu, "65816", 1);
     assert(ram == GS_RAM_8MB && !strcmp(ram_label,"Appletini 8 MB") && !mirror_dim && mirror_checked);
-    config_menu_adjust_gs_ram(&menu, 1);
+    config_menu_adjust_gs_options(&menu, 1);
     menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_MIRROR;
-    config_menu_adjust_gs_ram(&menu, 1);
+    config_menu_adjust_gs_options(&menu, 1);
     check_row(&menu, "65816", 1);
     assert(ram == GS_RAM_14MB && !strcmp(ram_label,"Appletini 14 MB") && !mirror && !mirror_checked);
     menu.usb_owned = 1;
-    config_menu_adjust_gs_ram(&menu, 1);
+    config_menu_adjust_gs_options(&menu, 1);
     assert(!mirror && saves == previous_saves + 3);
     menu.usb_owned = 0;
     menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_RAM;
-    config_menu_adjust_gs_ram(&menu, 1);
+    config_menu_adjust_gs_options(&menu, 1);
     check_row(&menu, "65816", 1);
     assert(!ram && mirror_dim && mirror_checked);
-    config_menu_adjust_gs_ram(&menu, -1);
+    config_menu_adjust_gs_options(&menu, -1);
     assert(ram == GS_RAM_14MB && !mirror);
+    menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_SPEED;
+    const unsigned char dividers[] = {130, 47, 19, 9, 5, 4, 3, 0};
+    for (unsigned i = 0; i < sizeof(dividers); ++i) {
+        config_menu_adjust_gs_options(&menu, 1);
+        assert(gs_divider == dividers[i] && ram == GS_RAM_14MB && !mirror);
+    }
+    config_menu_adjust_gs_options(&menu, -1);
+    assert(gs_divider == 3);
     check_row(&menu, "65816", 1);
     host = CARD_MACHINE_MODE_IIE;
     check_row(&menu, "65C02", 0);

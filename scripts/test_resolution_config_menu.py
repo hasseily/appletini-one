@@ -173,7 +173,7 @@ typedef struct {
     uint8_t video_ghosting_strength, border_flood, border_enabled, video7_auto_mono_enabled;
     uint8_t dhgr_col140m_enabled, border_color, show_bezel, show_debugging, format_badge_enabled;
     vtw_cpu_t vtw_cpu;
-    uint8_t vtw_iigs_ram, vtw_iigs_video_mirror;
+    uint8_t vtw_iigs_ram, vtw_iigs_video_mirror, vtw_iigs_speed;
     vtw_speed_t vtw_65816_speed;
     uint8_t vtw_turbo_enabled, settings_loaded, session_only;
     uint8_t video_legacy_horizontal, video_legacy_vertical, video_smoothing_explicit, video_filter_explicit;

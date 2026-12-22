@@ -126,7 +126,7 @@ typedef struct {
     uint8_t mockingboard_slot4_enabled;
     uint8_t settings_loaded, session_only, vtw_turbo_enabled, size_multiplier;
     vtw_cpu_t vtw_cpu;
-    uint8_t vtw_iigs_ram, vtw_iigs_video_mirror;
+    uint8_t vtw_iigs_ram, vtw_iigs_video_mirror, vtw_iigs_speed;
     vtw_speed_t vtw_65816_speed;
     uint8_t video_legacy_horizontal, video_legacy_vertical, video_filter_explicit;
     uint8_t video_blur_strength, video_dot_bleed, video_smoothing_explicit;

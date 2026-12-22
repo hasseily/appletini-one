@@ -689,7 +689,12 @@ HELP(transwarp_gs_mirror,
     "With mirroring off, the IIgs monitor can show stale pixels. Video switches still work.",
     "This choice applies at the next accelerated boot with Appletini RAM.");
 
+HELP(transwarp_gs_speed,
+    "Left and Right set the 65816 speed for the next accelerated boot. Max runs without a cap.",
+    "The rates are approximate. Motherboard access and disk timing can slow the CPU.");
+
 static const help_override_t transwarp_overrides[] = {
+    OVERRIDE(CONFIG_TRANSWARP_GS_SPEED_HELP, transwarp_gs_speed),
     OVERRIDE(CONFIG_TRANSWARP_GS_ENABLE_HELP, transwarp_gs),
     OVERRIDE(CONFIG_TRANSWARP_GS_RAM_HELP, transwarp_gs_ram),
     OVERRIDE(CONFIG_TRANSWARP_GS_MIRROR_HELP, transwarp_gs_mirror),

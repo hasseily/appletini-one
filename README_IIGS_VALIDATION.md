@@ -34,6 +34,38 @@ shows BD3 on pin 27 and BD4 on pin 28. The `$08` mismatch masks caught
 D3 only. They do not establish that D4 works. The `$08` at `$C035` above
 is a register value, independent of the latch tests.
 
+## F1.4.0dev56 test image, 24 December 2026
+
+The IIgs boot master now reads both caches only when it accepts a CPU
+request. It uses the saved address and cache choice for a later fill.
+The new XSim check caught a cache read on dev55 when the CPU changed
+the empty FIFO head. It passed on dev56. With ROM 01, 8 MB of private
+RAM and 975 ns PHI0, the first 130,000 instructions matched the good
+reset simulation across all 279,340 trace rows. This test does not
+confirm that GS/OS boots on the board.
+
+Vivado 2025.2 built commit `253019cc` from scratch. Run
+`20261223T222402Z-253019cc-full` started with a 0.215 ns setup margin.
+The first route passed at nominal limits with **+136 ps setup, +59 ps
+hold and +265 ps pulse width**. The IRQ path took 9.738 ns of its 10 ns
+limit. Routing, bus skew and constraint checks passed.
+
+In the final routed checkpoint, both `ENBWREN` pins share the clock
+enable for all 24 bits of `issue_addr`. Vivado tied both pins high
+in dev55. The fill ports now take all 11 ROM index bits and all
+10 RAM index bits from the saved address.
+
+| Cache | Read port | Setup slack | Hold slack |
+| --- | --- | ---: | ---: |
+| ROM | `RAMB36_X2Y7/ENBWREN` | +1.076 ns | +1.197 ns |
+| RAM | `RAMB36_X2Y4/ENBWREN` | +0.710 ns | +1.374 ns |
+
+Vitis rebuilt both ARM programs and the FSBL from that XSA. The audit
+matched all four partitions, the CPU1 image and the bitstream. The A3
+and B1 host boot validators accepted dev56 with Golden B2.0.8.
+
+Firmware SHA-256 `6626bfb549a907180826b9667cc7e90ce3b41f9bb41d08a4f06fb338621b8223`.
+
 ## F1.4.0dev55 test image, 23 December 2026
 
 The internal IWM uses the A14 switch for `$C0EF` mode writes with either

@@ -258,11 +258,36 @@ wait_save:
     cmp #1
     jne failed
 .endif
+    ; Run the production slot entry in bank zero before booting. The
+    ; first nine bytes are in bank 04 and the remaining 503 in bank 05.
+    ldx #sp_end-sp_test-1
+copy_sp:
+    lda f:$FF0000+sp_test,x
+    sta $1200,x
+    dex
+    bpl copy_sp
     sec
     xce
     ldx #$FF
     txs
-    jml $00C700
+    jml $001200
+sp_test:
+    jsr $C70D
+    .byte $41
+    .dword $1200+sp_list-sp_test
+    bcs sp_failed
+    jsr $C70D
+    .byte $42
+    .dword $1200+sp_list-sp_test
+    bcs sp_failed
+    jmp $C700
+sp_failed:
+    sta $C04F
+    bra sp_failed
+sp_list:
+    .byte 3,1
+    .dword $04FFF7,0
+sp_end:
 failed:
     sta f:$E0C04F
     bra failed

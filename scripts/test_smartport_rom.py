@@ -7,6 +7,7 @@ import importlib.util
 from pathlib import Path
 
 from py65.devices.mpu6502 import MPU
+from py65.devices.mpu65c02 import MPU as CMOS
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +93,7 @@ def test_prodos_and_smartport_entries() -> None:
     require(slot[0xB0:0xB8] == b"LINTXT\x4c\x10",
             "CnB0 must publish the side-effect-free overlay probe marker")
     require(slot[0xB8] == 0, "reserve CnB8 for the live board revision")
+    require(slot[0xFB] == 0x80, "CnFB must advertise extended SmartPort")
     require(slot[0xFF] == 0x0A,
             "CnFF must publish the Appletini ProDOS entry offset Cn0A")
 
@@ -376,7 +378,7 @@ class NativeGsMemory(SmartportMemory):
 
 
 def test_command_bounds() -> None:
-    for entry, invalid in ((0xC70A, 3), (0xC70D, 10)):
+    for entry, invalid in ((0xC70A, 3), (0xC70D, 10), (0xC70D, 0x43), (0xC70D, 0x49)):
         memory = SmartportMemory(0, b"")
         memory.data[0xC700:0xC800] = read_mem(SLOT_MEM)
         memory.data[0xC800:0xD000] = read_mem(CONT_MEM)
@@ -384,6 +386,8 @@ def test_command_bounds() -> None:
             call = bytes((0x20, entry & 255, 0xC7))
             if entry == 0xC70D:
                 call += bytes((cmd, 0, 8))
+                if cmd & 0x40:
+                    call += bytes((2, 0))
             memory.data[0x600:0x600+len(call)] = call
             memory.data[0x800:0x806] = bytes((3, 1, 0, 0x40, 0, 0))
             memory.data[0x42:0x48] = bytes((cmd, 0x70, 0, 0x40, 0, 0))
@@ -409,6 +413,30 @@ def test_command_bounds() -> None:
                     require(memory.data[0x4000:0x4200] == b"\xA3" * 512,
                             "read after error failed")
                 memory.ctrl_writes.clear()
+
+
+def test_standard_dib() -> None:
+    # A //e still receives a 25-byte DIB through the 16-bit entry, even
+    # when the device advertises support for the IIgs command format.
+    dib = bytes.fromhex("f8 00 00 01 0c") + b"Appletini HD    " + bytes.fromhex("02 a0 01 00")
+    for cpu_type in (MPU, CMOS):
+        memory = BootMemory(bytes((0, len(dib), 0)) + dib)
+        memory.data[0x06FB:0x0701] = bytes.fromhex("20 0d c7 00 00 08")
+        params = bytes.fromhex("03 01 f9 40 03 00 00 00 00")
+        memory.data[0x0800:0x0809] = params
+        memory.data[0x40F8:0x4113] = b"!" * 27
+        cpu = cpu_type(memory=memory, pc=0x06FB)
+        cpu.sp = 0xFF
+        for _ in range(1000):
+            cpu.step()
+            if cpu.pc == 0x0701:
+                break
+        require(cpu.pc == 0x0701 and cpu.sp == 0xFF and not cpu.a and not cpu.p & cpu.CARRY,
+                "Standard STATUS must return past the two-byte pointer")
+        require(cpu.x == 25 and cpu.y == 0 and memory.data[0x40F8:0x4113] == b"!" + dib + b"!",
+                "Standard STATUS changed the DIB layout or return count")
+        require(memory.command == bytes([0]) + params and memory.ctrl_writes == [2] and
+                not memory.fifo and not memory.dry_pops, "Wrong //e STATUS transaction")
 
 
 def test_public_block_read_write() -> None:
@@ -541,6 +569,7 @@ TESTS = [
     test_vtw_write_preflight_rom_contract,
     test_character_read_rom_contract,
     test_command_bounds,
+    test_standard_dib,
     test_public_block_read_write,
     test_vivado_sources_include_active_smartport_roms,
 ]

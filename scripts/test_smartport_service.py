@@ -120,22 +120,19 @@ def test_units_select_device_table_entries() -> None:
             "command execution must select a device from the command unit")
 
 
-def test_fixed_units_and_offline_media() -> None:
+def command_source() -> str:
     source = read(SMARTPORT_C)
-    compiler = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
-    if not compiler and Path("C:/msys64/ucrt64/bin/gcc.exe").is_file():
-        compiler = "C:/msys64/ucrt64/bin/gcc.exe"
-    require(compiler is not None, "Install a host C compiler for the SmartPort command test")
 
     def section(start, end):
         offset = source.index(start)
         return source[offset:source.index(end, offset)]
 
     # Keep the real command parser, unit mapping, status bytes and response builder.
-    # Replace the hardware and reject unexpected storage or private API calls.
-    code = "\n".join([
+    # Replace hardware, storage and private API calls in the host fixture.
+    return "\n".join([
         section("#define SP_BASE ", "static inline uint32_t sp_hw_status"),
         section("static void sp_response_reset(", "static void sp_response_commit("),
+        section("static uint32_t le32_load(", "static const char *sp_default_path("),
         section("static uint8_t device_index_from_ptr(", "static int service_device_to_index("),
         section("static uint8_t smartport_present_mask(", "static uint32_t cache_addr_for_index("),
         section("static const char ID_STR_CTRL", "static uint32_t g_glyph_reset_sequence;"),
@@ -143,6 +140,15 @@ def test_fixed_units_and_offline_media() -> None:
         section("static sp_device_t *device_for_blk_unit(", "#define SP_CRCLOG_SIZE"),
         section("static void execute_command(void)", "static void smartport_isr("),
     ])
+
+
+def test_fixed_units_and_offline_media() -> None:
+    compiler = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
+    if not compiler and Path("C:/msys64/ucrt64/bin/gcc.exe").is_file():
+        compiler = "C:/msys64/ucrt64/bin/gcc.exe"
+    require(compiler is not None, "Install a host C compiler for the SmartPort command test")
+
+    code = command_source()
     env = os.environ.copy()
     env["PATH"] = str(Path(compiler).parent) + os.pathsep + env["PATH"]
     with tempfile.TemporaryDirectory(prefix="smartport_units_") as tmp:

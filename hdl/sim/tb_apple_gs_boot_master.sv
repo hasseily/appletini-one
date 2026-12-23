@@ -50,6 +50,12 @@ module tb_apple_gs_boot_master;
     wire host_ce=phase==period-1 && !bus_out.assert_dma;
     logic [7:0] native_data, memory_data, reply;
     logic [15:0] sp_base;
+    wire crossing = sp_base == 16'hFFF7;
+    wire [23:0] sp_target = {crossing ? 8'h04 : 8'h00, sp_base};
+    wire [23:0] sp_local_addr;
+    wire [7:0] sp_local_byte;
+    wire sp_local, sp_local_valid, sp_local_last, sp_local_ready, sp_next_bank;
+    int cross_commits;
     logic [7:0] sp_status=0;
     logic sp_start=0, sp_to_ram=1;
     bit saved_block;
@@ -96,7 +102,8 @@ module tb_apple_gs_boot_master;
     end
     int sp_bytes, sp_bursts, sp_commits;
     time disk_start, dma_start;
-    wire sp_request, sp_grant, sp_zero, sp_copy, sp_busy, sp_finished, sp_step, sp_success, sp_write;
+    wire [7:0] sp_bank;
+    wire sp_request, sp_grant, sp_bank_valid, sp_copy, sp_busy, sp_finished, sp_step, sp_success, sp_write;
     wire video_ready = sp_copy || phase == 0 || phase > 4;
     wire local_fill = video_valid && video_ready && video_addr[16:10]==7'h08;
     wire physical_fill = owns && phase==period-1 && write_cycle && dma_bank==0 &&
@@ -118,11 +125,14 @@ module tb_apple_gs_boot_master;
     wire sp_poll = bus_in.serve_en && slot && mem_rw && offset == 16'hCFF5;
     apple_gs_smartport_dma dma (
         .clk, .rstn(reset_n), .allowed(allowed && run), .bus_in, .data_tick(phase==period-2),
-        .guest(busy), .guest_zero(sp_zero), .guest_grant(sp_grant),
-        .guest_local(fast), .guest_byte(sh_rdata),
+        .guest(busy), .guest_bank_valid(sp_bank_valid), .guest_bank(sp_bank), .guest_grant(sp_grant),
+        .guest_local(fast), .guest_byte(sh_rdata), .guest_extended(extended),
+        .next_bank(sp_next_bank), .local_active(sp_local), .local_valid(sp_local_valid),
+        .local_last(sp_local_last), .local_addr(sp_local_addr),
+        .local_ready(sp_local_ready), .local_byte(sp_local_byte),
         .guest_private_video(video_local),
         .guest_request(sp_request), .guest_copy(sp_copy),
-        .start(sp_start), .poll(sp_poll), .to_ram(sp_to_ram), .base(sp_base),
+        .start(sp_start), .poll(sp_poll), .to_ram(sp_to_ram), .base(sp_target),
         .payload(block0[sp_bytes%512]), .busy(sp_busy), .finished(sp_finished),
         .success(sp_success), .step(sp_step), .ram_byte(sp_byte), .bus_out(sp_bus),
         .write_cycle(sp_write), .write_data(sp_wdata)
@@ -132,8 +142,8 @@ module tb_apple_gs_boot_master;
         case (offset)
             16'hCFF0: reply = saved_command==8'h40 ? 1 :
                 (data_index<0 ? 0 : block0[data_index%512]);
-            16'hCFF1: reply = !pio && saved_command==1 && data_index==0 ? 8'h90 : 8'h80;
-            16'hCFF5: reply = sp_status;
+            16'hCFF1: reply = !pio && (saved_command==1 || saved_command==2) && data_index==0 ? 8'h90 : 8'h80;
+            16'hCFF5: reply = sp_next_bank ? 8'h02 : sp_status;
             default: ;
         endcase
         if (selected==8'hFF || (io_bank && offset>=16'hD000 && !lc_ram))
@@ -177,7 +187,7 @@ module tb_apple_gs_boot_master;
         bus_in.data=mem_rw ? memory_data : byte_out;
         if (corrupt_doc_sample && doc && !owns && !mem_rw) bus_in.data=~byte_out;
         bus_in.m2sel=!(io || selected[7:1]==7'h70);
-        if (fault && sp_to_ram && sp_copy && sp_bytes==91) bus_in.m2sel=0;
+        if (fault && !crossing && sp_to_ram && sp_copy && sp_bytes==91) bus_in.m2sel=0;
         bus_in.serve_en=phase==period-6 && !bus_in.m2sel;
         bus_in.data_en=phase==period-2 && !bus_in.m2sel && (owns || host_vda || host_vpa) &&
                        !(drop_doc_sample && doc && !mem_rw);
@@ -210,7 +220,9 @@ module tb_apple_gs_boot_master;
         .disk_tick(phase==period-12), .disk_data(memory_data),
         .external_disk(1'b0), .disk_timing,
         .bus_in(bus_in), .data_tick(phase==period-2), .slot_reply(slot), .slot_data(reply),
-        .sp_request, .sp_copy, .sp_finished, .sp_write, .sp_grant, .sp_zero,
+        .sp_request, .sp_copy, .sp_finished, .sp_write, .sp_grant, .sp_bank_valid, .sp_bank,
+        .sp_local, .sp_local_valid, .sp_local_last, .sp_local_addr,
+        .sp_local_ready, .sp_local_byte, .sp_payload(block0[sp_bytes%512]),
         .sp_addr(sp_bus.wr_addr), .sp_wdata,
         .bus_out(bus_out), .write_cycle(write_cycle), .write_data(write_data),
         .valid(valid), .active(active), .rw(rw), .vpa(vpa), .vda(vda), .vector_n(vector_n),
@@ -223,7 +235,9 @@ module tb_apple_gs_boot_master;
         else if (phase==0) owns<=1;
         sp_start <= 0;
         if (sp_step) begin
-            if (!sp_to_ram && (sp_byte !== local_main[sp_base+sp_bytes] ||
+            if (!sp_to_ram && crossing && sp_byte !== block0[sp_bytes])
+                $fatal(1,"cross-bank write mismatch at byte %d",sp_bytes);
+            if (!sp_to_ram && !crossing && (sp_byte !== local_main[sp_base+sp_bytes] ||
                                main_ram[sp_base+sp_bytes] !== 0))
                 $fatal(1,"bad save byte %0d: local=%h sent=%h",sp_bytes,local_main[sp_base+sp_bytes],sp_byte);
             sp_bytes <= sp_bytes+1;
@@ -231,8 +245,12 @@ module tb_apple_gs_boot_master;
         if (sp_grant && !sp_copy && phase==0) sp_bursts++;
         if (sp_finished) begin
             sp_status <= {7'b0,sp_success};
-            if (sp_success && sp_to_ram) sp_commits++;
-            if (!sp_to_ram) begin
+            if (crossing) begin
+                if (!sp_success || sp_bytes!=512 || sp_bursts!=(fast ? 0 : 9))
+                    $fatal(1,"cross-bank DMA bytes=%0d bursts=%0d",sp_bytes,sp_bursts);
+                cross_commits++;
+            end else if (sp_success && sp_to_ram) sp_commits++;
+            if (!crossing && !sp_to_ram) begin
                 if (!sp_success || sp_bytes!=512 || sp_bursts!=8 || local_main['h1000]!==8'h5C ||
                     local_main['h1040]!==8'h81 || local_main['h11FF]!==8'hDA)
                     $fatal(1,"private block save failed");
@@ -251,8 +269,8 @@ module tb_apple_gs_boot_master;
         if (private_video && owns && write_cycle && (offset>='h400 && offset<'hC00 ||
             offset>='h2000 && offset<'hA000))
             $fatal(1,"private video write leaked to GS at %h:%h",dma_bank,offset);
-        if (sp_copy && (!owns || !run || write_cycle!=(sp_to_ram && !video_local) || ack || dma_bank!=0 ||
-                        offset != sp_base+sp_bytes+sp_step || dut.grant_cycles[7]))
+        if (sp_copy && (!owns || !run || write_cycle!=(sp_to_ram && !video_local) || ack ||
+                        {dma_bank,offset} != sp_target+sp_bytes+sp_step || dut.grant_cycles[7]))
             $fatal(1,"bad delegated copy at %h:%h, byte %0d",dma_bank,offset,sp_bytes);
         if (sp_bus.assert_dma || sp_bus.wr_addr_rw_en) $fatal(1,"second GS master");
         if (bus_out.wr_addr_rw_en && !owns) $fatal(1,"drive without ownership");
@@ -323,8 +341,9 @@ module tb_apple_gs_boot_master;
                     16'hCFF3: sp_base[7:0]<=byte_out;
                     16'hCFF4: sp_base[15:8]<=byte_out;
                     16'hCFF5: begin
-                        if (!slot || !sp_zero || sp_busy ||
-                            !((byte_out==8'hD1 && sp_base==16'h0800) ||
+                        if (!slot || !sp_bank_valid || sp_busy ||
+                            !((crossing && sp_bank==4 && (byte_out==8'hD1 || byte_out==8'hD2)) ||
+                              (byte_out==8'hD1 && sp_base==16'h0800) ||
                               (fast && byte_out==8'hD2 && sp_base==16'h1000)))
                             $fatal(1,"invalid slot ROM setup");
                         sp_bytes <= 0;
@@ -557,6 +576,7 @@ module tb_apple_gs_boot_master;
                     end
                 end else begin
                     wait(last_fetch==24'h000801);
+                    if (cross_commits != (pio ? 0 : 2)) $fatal(1,"missing cross-bank DMA");
                     $display("TIMING SmartPort CTRL to $0801 pio=%b fault=%b elapsed_ns=%0d",
                              pio,fault,$time-disk_start);
                     if (sp_busy || (pio ? sp_bytes!=0 : fault ? sp_bytes!=91 : sp_bytes!=512) ||

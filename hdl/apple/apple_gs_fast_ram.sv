@@ -20,6 +20,11 @@ module apple_gs_fast_ram (
     input  logic sp_copy, sp_write, data_tick,
     input  logic [15:0] sp_addr,
     input  logic [7:0] sp_wdata,
+    input  logic sp_local, sp_local_valid, sp_local_last, sp_to_ram,
+    input  logic [23:0] sp_local_addr,
+    input  logic [7:0] sp_payload,
+    output logic sp_local_ready, sp_draining,
+    output logic [7:0] sp_local_byte,
     output logic sh_en, sh_we, sh_word_we,
     output logic [16:0] sh_addr,
     output logic [7:0] sh_wdata,
@@ -133,8 +138,18 @@ module apple_gs_fast_ram (
     wire slow_video = video_local && slow && (text1 || text2 || shr);
     wire shadow_write = enabled && mapped && !rw && display_write;
     logic [7:0] data_q;
+    typedef enum logic [2:0] {IDLE, BRAM, SEND, WAIT_LINE, MERGE, DONE, DMA_LOOKUP} state_t;
+    state_t state;
+    logic dma_line, flush_line;
+    wire dma_load = sp_local_valid && state == IDLE && enabled;
     always_ff @(posedge clk) begin
-        if (capture) begin
+        if (dma_load) begin
+            // Expansion RAM has no low-bank MMU or video aliases here.
+            phys <= sp_local_addr;
+            read_q <= !sp_to_ram;
+            data_q <= sp_payload;
+            flush_line <= &sp_local_addr[2:0] || sp_local_last;
+        end else if (capture) begin
             local_cycle <= slow_video || (enabled && installed &&
                 !(iolc && (cxxx || (lc && (rw ? (rdrom || !vector_n) : !lc_write)))));
             shadow_q <= shadow_write && !video_local;
@@ -150,8 +165,6 @@ module apple_gs_fast_ram (
     // The slot ROM has already checked main RAM mapping for DMA. Mirror
     // disk reads at the physical sample tick. Disk writes sample this port
     // at PHI0 fall, after the synchronous read has settled.
-    typedef enum logic [2:0] {IDLE, BRAM, SEND, WAIT_LINE, MERGE, DONE} state_t;
-    state_t state;
     wire low_access = lookup && local_cycle && low_q && state == IDLE;
     assign sh_en = enabled && ((clearing && !clear_index[15]) || sp_copy || low_access);
     assign sh_word_we = clearing;
@@ -197,27 +210,41 @@ module apple_gs_fast_ram (
         end else if (video_ready) video_valid <= 0;
     end
 
-    // A single clean eight-byte line serves sequential code and data.
-    // Complete each store in PSRAM before replying, including on a miss.
+    // CPU writes are write-through. While the guest is parked, DMA can
+    // merge consecutive bytes into this same line. Flush at each boundary
+    // and wait for the final write before committing the FIFO.
     logic cached;
     logic [20:0] tag;
     logic [63:0] line;
     assign line_valid = state == SEND && run;
     assign line_addr = {phys[23:3], 3'b000};
     assign line_wdata = line;
-    assign ready = state == DONE && !video_valid;
+    assign ready = state == DONE && !dma_line && !video_valid;
+    assign sp_local_ready = state == DONE && dma_line;
+    assign sp_draining = dma_line;
+    assign sp_local_byte = rdata;
     always_ff @(posedge clk) begin
         if (!rstn || !run) begin
             state <= IDLE;
             cached <= 0;
+            dma_line <= 0;
         end else case (state)
-            IDLE: if (lookup && local_cycle && !video_valid) begin
+            IDLE: if (dma_load) begin
+                dma_line <= 1;
+                state <= DMA_LOOKUP;
+            end else if (lookup && local_cycle && !video_valid) begin
+                dma_line <= 0;
                 if (low_q || slow_q) state <= BRAM;
                 else if (cached && tag == phys[23:3]) state <= MERGE;
                 else begin
                     line_rw <= 1;
                     state <= SEND;
                 end
+            end
+            DMA_LOOKUP: if (cached && tag == phys[23:3]) state <= MERGE;
+            else begin
+                line_rw <= 1;
+                state <= SEND;
             end
             BRAM: begin
                 rdata <= slow_q ? slow_byte[7:0] : sh_rdata;
@@ -239,10 +266,16 @@ module apple_gs_fast_ram (
             end else begin
                 line[8*phys[2:0] +: 8] <= data_q;
                 line_rw <= 0;
-                state <= SEND;
+                state <= dma_line && !flush_line ? DONE : SEND;
             end
-            DONE: if (!lookup) state <= IDLE;
+            DONE: if (dma_line || !lookup) state <= IDLE;
             default: state <= IDLE;
         endcase
+        // An aborted partial line must not leak into a subsequent CPU
+        // load. Drain any accepted PSRAM transaction before reuse.
+        if (dma_line && !sp_local) begin
+            cached <= 0;
+            if (state == IDLE) dma_line <= 0;
+        end
     end
 endmodule

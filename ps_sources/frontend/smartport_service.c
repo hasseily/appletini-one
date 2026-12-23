@@ -157,6 +157,9 @@
 
 #define SP_STATUS_STATUS        0x00U
 #define SP_STATUS_GETDIB        0x03U
+#define SP_EXTENDED             0x40U
+#define SP_STANDARD_HEADER      10U  /* command and nine list bytes */
+#define SP_EXT_BLOCK_HEADER     11U  /* command, count, unit, pointer, block */
 
 #define ERR_DEVICE_OK           0x00U
 #define ERR_BADCTL              0x21U
@@ -1266,7 +1269,8 @@ static const glyph_api_backend_t sp_glyph_backend = {
 /* Return the status length, or zero for an unsupported selector. */
 static uint16_t build_sp_status(const sp_device_t *dev,
                                 uint8_t unit,
-                                uint8_t status_code)
+                                uint8_t status_code,
+                                uint8_t extended)
 {
     memset(g_scratch, 0, sizeof(g_scratch));
 
@@ -1300,7 +1304,9 @@ static uint16_t build_sp_status(const sp_device_t *dev,
         }
     }
     else if (dev != NULL) {
-        uint16_t i;
+        /* The extended block count shifts the entire ID record by one. */
+        const uint16_t size = extended ? 5U : 4U;
+        uint8_t *id = g_scratch + size;
         /* Closing a file can leave stale capacity and protection flags. */
         g_scratch[0] = 0xE8U;  /* removable block device, online bit clear */
         if (dev->image_open != 0U) {
@@ -1309,25 +1315,41 @@ static uint16_t build_sp_status(const sp_device_t *dev,
             g_scratch[1] = (uint8_t)(blocks       & 0xFFU);
             g_scratch[2] = (uint8_t)((blocks >> 8) & 0xFFU);
             g_scratch[3] = (uint8_t)((blocks >> 16) & 0xFFU);
+            if (extended) {
+                g_scratch[4] = (uint8_t)(blocks >> 24);
+            }
         }
         switch (status_code) {
         case SP_STATUS_STATUS:
-            return 4U;
+            return size;
         case SP_STATUS_GETDIB:
-            for (i = 0U; i < 13U; ++i) {
-                g_scratch[4U + i] = (uint8_t)ID_STR_DEV[i];
-            }
-            for (i = 17U; i < 21U; ++i) g_scratch[i] = ' ';
-            g_scratch[21] = 0x02U;       /* device type: hard disk */
-            g_scratch[22] = 0x20U;       /* device subtype */
-            g_scratch[23] = FW_VER_MAJOR;
-            g_scratch[24] = FW_VER_MINOR;
-            return 25U;
+            memcpy(id, ID_STR_DEV, sizeof(ID_STR_DEV));
+            memset(id + sizeof(ID_STR_DEV), ' ', 17U - sizeof(ID_STR_DEV));
+            id[17] = 0x02U;       /* device type: hard disk */
+            id[18] = 0xA0U;       /* fixed media, extended SmartPort */
+            id[19] = FW_VER_MAJOR;
+            id[20] = FW_VER_MINOR;
+            return size + 21U;
         default:
             return 0U;
         }
     }
     return 0U;
+}
+
+/* Standard calls always have nine list bytes. Extended calls carry
+ * exactly the caller's list, then a full block for writes via DMA or CPU. */
+static uint8_t sp_valid_frame(const uint8_t *frame, uint32_t len)
+{
+    if (len < 2U) {
+        return 0U;
+    }
+    switch (frame[0]) {
+    case 0x40: return frame[1] == 3U && len == 8U;
+    case 0x41: return frame[1] == 3U && len == SP_EXT_BLOCK_HEADER;
+    case 0x42: return frame[1] == 3U && len == SP_EXT_BLOCK_HEADER + SP_BLOCK_SIZE;
+    default:   return frame[0] < 0x0AU && len >= SP_STANDARD_HEADER;
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1820,29 +1842,37 @@ static void execute_command(void)
             break;
         }
     }
-    else if (family == SP_FAMILY_SP && len >= 10U) {
-        const uint8_t cmd = g_cmd_buf[0];
-        const uint8_t *list = &g_cmd_buf[1];   /* 9 cmdlist bytes */
+    else if (family == SP_FAMILY_SP && sp_valid_frame(g_cmd_buf, len)) {
+        const uint8_t extended = g_cmd_buf[0] & SP_EXTENDED;
+        const uint8_t cmd = g_cmd_buf[0] & (uint8_t)~SP_EXTENDED;
+        const uint8_t *list = &g_cmd_buf[1];
         const uint8_t unit = list[1];
         const uint16_t buffer_addr = (uint16_t)list[2] |
                                      ((uint16_t)list[3] << 8);
-        const uint32_t block_num = (uint32_t)list[4] |
-                                   ((uint32_t)list[5] << 8) |
-                                   ((uint32_t)list[6] << 16);
+        const uint8_t *arg = list + (extended ? 6U : 4U);
+        uint32_t block_num = 0U;
+        if (cmd == 1U || cmd == 2U) {
+            block_num = extended ? le32_load(arg) :
+                        (uint32_t)arg[0] | ((uint32_t)arg[1] << 8) | ((uint32_t)arg[2] << 16);
+        }
 
         dev = device_for_sp_unit(unit);
         activity_cmd = (uint8_t)(SP_CMD_BASE | cmd);
 
         switch (cmd) {
         case 0x00: {   /* STATUS */
-            const uint8_t status_code = list[4];
+            const uint8_t status_code = arg[0];
             uint16_t length;
             if (unit != 0U && dev == NULL) {
                 result = ERR_DEVICE_NOT_CONNECTED;
                 sp_response_append(result);
                 break;
             }
-            if (unit == 0U && status_code == ONEWWW_SELECTOR) {
+            /* Private services use the standard list and can return more
+             * than a page. Extended STATUS only returns disk records. */
+            if (extended && status_code != SP_STATUS_STATUS && status_code != SP_STATUS_GETDIB) {
+                length = 0U;
+            } else if (unit == 0U && status_code == ONEWWW_SELECTOR) {
                 length = len == 10U ? onewww_status(g_scratch,
                     sizeof(g_scratch)) : 0U;
                 if (!memory_api_hw_response_valid()) {
@@ -1863,7 +1893,7 @@ static void execute_command(void)
                     return;
                 }
             } else {
-                length = build_sp_status(dev, unit, status_code);
+                length = build_sp_status(dev, unit, status_code, extended);
             }
             if (length == 0U) {
                 result = ERR_BADCTL;
@@ -1889,7 +1919,8 @@ static void execute_command(void)
                 uint8_t direct_rc = SP_VTW_COPY_FALLBACK;
 
                 sp_response_append(result);
-                if (accelerated != 0U) {
+                /* IIe vTW uses a 16-bit address. IIgs DMA uses the FIFO. */
+                if (accelerated != 0U && !extended) {
                     direct_rc = sp_vtw_direct_read_block(
                         buffer_addr, sss_snapshot,
                         cache_ptr_from_addr(cache_addr));
@@ -1917,6 +1948,7 @@ static void execute_command(void)
         }
 
         case 0x02: {   /* WRITE BLOCK: 512 data bytes follow the list */
+            const uint32_t header = extended ? SP_EXT_BLOCK_HEADER : SP_STANDARD_HEADER;
             const uint8_t *write_data = NULL;
 
             result = sp_check_block(dev, block_num, 1U);
@@ -1932,8 +1964,8 @@ static void execute_command(void)
                         result = ERR_DEVICE_IO_ERROR;
                         g_vtw_write_fault_count++;
                     }
-                } else if (len >= 522U) {
-                    write_data = &g_cmd_buf[10];
+                } else if (len >= header + SP_BLOCK_SIZE) {
+                    write_data = &g_cmd_buf[header];
                     if (accelerated != 0U) {
                         g_vtw_write_stream_count++;
                     }

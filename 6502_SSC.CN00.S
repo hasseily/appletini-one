@@ -214,7 +214,7 @@ CONFIG  JSR DSETUP
 .ELSE ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
         DFB $00
-        DFB $00         ; SMARTPORT ID
+        DFB $80         ; EXTENDED SMARTPORT, GENERIC CONTROLLER
         DFB $00,$00     ; TOTAL BLOCKS
         DFB $D7         ; STATUS BYTE
 

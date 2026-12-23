@@ -1,4 +1,4 @@
-# Native IIe SmartPort block transfers
+# SmartPort block transfers on the IIe and IIgs
 
 F1.4.0dev24 adds a faster 512-byte transfer for a physical Apple IIe with
 vTW off. The motherboard CPU owns the bus throughout. The card supplies
@@ -30,11 +30,123 @@ check native and vTW requests across all 256 drive combinations. Run
 slot scan fallback and manual boot errors. These host tests do not cover
 physical bus timing.
 
-## How the ROM chooses a transfer
+## Extended SmartPort on the IIgs
+
+The slot ROM sets bit 7 at `$C7FB` and the drive DIB reports subtype
+`$A0`. GS/OS can use its generated driver. Call `$C70D` in emulation
+mode with the command byte and a four-byte list pointer after the JSR.
+The list starts with count 3, the unit number and a four-byte buffer
+pointer. The 65816 uses the low 24 bits of each pointer. The list and
+buffer can cross banks.
+
+| Command | Last field | Result on success |
+| --- | --- | --- |
+| `$40` STATUS | One-byte selector | `$00` returns status, `$03` returns the DIB |
+| `$41` READBLOCK | Four-byte block number | 512 bytes in the buffer |
+| `$42` WRITEBLOCK | Four-byte block number | 512 bytes on disk |
+
+The ROM returns the byte count in Y:X for status and reads. A drive
+returns 5 or 26 bytes for extended status or DIB, including a four-byte
+block count. Standard calls keep 4 and 25 bytes. Controller records
+stay at 8 and 29 bytes. Use standard calls for private controller services.
+
+The ROM sends an 8-byte status header or an 11-byte block header through
+the FIFO. The card keeps the 24-bit buffer address from the block header.
+Build the ROM, FPGA and ARM service together.
+
+### IIgs block DMA
+
+For a read, the ROM checks the disk status before it starts DMA. For a
+write, it fills the FIFO before it submits the disk command. The ROM saves
+`$C037`, selects the buffer bank, checks the readback and writes the low
+word to `$CFF3–$CFF4`. A write to `$CFF5` starts a transfer with `$D1`
+to RAM or `$D2` from RAM. The card checks the address against the header
+and requires a fresh bank selection. Standard calls use bank zero.
+
+| Read from `$CFF5` | ROM action |
+| --- | --- |
+| `$80` | Poll again |
+| `$02` | Select the next bank at `$C037` and resume polling |
+| `$01` | Return after the card commits all 512 bytes |
+| `$00` | Copy the whole block with the CPU |
+
+Native IIgs DMA releases the bus at least every 64 bytes. IIgs vTW uses
+its existing bus grant for motherboard RAM. Both stop at `$FFFF` and
+release the bus before asking the ROM to select the next bank. With
+private expansion RAM, vTW advances the full 24-bit address in the FPGA.
+It merges writes into eight-byte PSRAM lines and waits for the last line
+to finish before it commits the FIFO.
+
+The ROM restores the original `$C037` and interrupt state. A rejected
+request, a lost grant or a failed transfer leaves the FIFO positions intact.
+The 65816 can then retry from the original pointer with long indirect
+loads or stores. A partial read may already have changed RAM. The retry
+overwrites the whole block. A partial write never reaches the disk.
+
+### Transfer limits
+
+- DMA uses linear expansion RAM in banks `$02–$DF`. The 8 MiB private
+  RAM mode ends at `$7F`. The full block must fit within the range.
+  The caller must supply valid RAM on the motherboard.
+- In bank `$00`, DMA requires the whole block to fit in `$0200–$BFFF`.
+  The native IIgs also accepts this range in bank `$01`. vTW leaves
+  bank `$01` to the CPU to respect the auxiliary RAM mapping and helper.
+  The ROM also uses the CPU when RAMRD or RAMWRT redirects memory, or
+  when all-bank shadowing applies to a nonzero bank.
+- The IIe keeps its standard calls, native transfer banks and separate
+  vTW shortcut for 16-bit addresses and RamWorks.
+- The image loader uses 32-bit byte lengths. Each file must be smaller
+  than 4 GiB, so a raw image holds at most 8,388,607 complete blocks.
+  The ProDOS block entry still reports at most 65,535 blocks.
+
+### GS/OS boot test
+
+Run this from Linux or WSL with GCC, G++, Make, Verilator (tested with
+5.020), the KEGS 1.38 source ZIP, a IIgs ROM and a writable GS/OS
+installation on a ProDOS-order image.
+The test copies the disk to a temporary directory before booting.
+
+```sh
+python3 scripts/test_smartport_gsos.py --dma --kegs kegs.1.38.zip --rom ROM \
+    --disk System.2mg --out build/smartport-gsos
+```
+
+The test loads the generated C700 and C800 bytes, disables KEGS's
+high-level disk entries and runs the production command parser. With
+`--dma`, Verilator runs the card, DMA engine and private RAM controller.
+KEGS supplies the CPU and memory. The adapter models bus grants and
+PSRAM responses. Omit `--dma` to test the CPU loops without Verilator.
+Run `python scripts/test_gs_dma_probe.py` in XSim to check the guest
+bus master and `python scripts/test_slot7_pads.py` to check the board pads.
+
+A separate guest reads and writes a block at `$04:FFF7` and repeats both
+calls with a fault after 91 bytes. The boot test compares extended
+expansion RAM requests with completed DMA transfers by direction and
+address. `trace.txt` lists the frame, family, request header, result and
+response length. `dma.txt` lists the direction, address, success flag,
+byte count and PSRAM transaction count. Pass `--expect-screen` with the
+SHA256 of a known 32 KiB SHR desktop to check `screen.bin`.
+
+With ROM 01, 8 MiB and System 6.0.4, GS/OS issued 20 extended status
+calls, 2,081 extended reads and three extended writes. All four runs
+reached the same Finder screen. These are simulation results.
+
+| Mode | Extended reads by DMA | Of those, bank crossings | Extended writes by DMA |
+| --- | ---: | ---: | ---: |
+| Native IIgs | 2,081 | 7 | 3 |
+| vTW with motherboard RAM | 2,072 | 7 | 3 |
+| vTW with private RAM | 2,072 | 7 | 3 |
+| CPU only | 0 | 0 | 0 |
+
+Each DMA run completed all 2,003 reads into expansion RAM. Both vTW
+runs used the CPU for nine reads into bank `$01`. GS/OS wrote only from
+bank zero during boot. The separate guest covers writes across banks.
+
+## How the ROM chooses a standard transfer
 
 ProDOS enters at `$C70A` and SmartPort at `$C70D`. The ProDOS slot stub
 sends the six command bytes directly and skips the dispatch table on a
-read. SmartPort keeps its ten-byte header. The IIgs keeps its DMA path
+read. Standard SmartPort keeps its ten-byte header. The IIgs keeps its DMA path
 and vTW keeps its existing direct copy path.
 
 The card checks the host, command, buffer and memory switches. The whole

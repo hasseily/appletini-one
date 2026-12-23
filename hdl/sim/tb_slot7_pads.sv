@@ -234,7 +234,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             write_byte('hCFF2, 0);
         end
     endtask
-    // Exercise both public header lengths, the real C8 decode, B1 grant,
+    // Exercise all three header lengths, the real C8 decode, B1 grant,
     // pad drive windows and the AXI FIFO. Failures must leave the entire
     // original frame available for the ROM's normal copy loop.
     // Start the real guest 65816 at $F800. The CPU issues the same
@@ -364,17 +364,32 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                    external_slot,card.gs_boot_status,stores,shifts,disk_stores);
         $display("PASS GS floppy pads external=%b 9 bytes, 32 cycles each",external_slot);
     endtask
-    task automatic gs_sp_block(input bit to_ram, input int fault, input bit accelerated = 0);
+    task automatic gs_sp_block(input bit to_ram, input int fault, input bit accelerated = 0,
+                               input bit crossing = 0);
         logic [15:0] base;
+        logic [7:0] frame[0:10], bank;
+        logic [23:0] target;
         int header, bytes, bursts, cycles, burst_bytes;
         bit owned;
-        base = fault == 1 ? 16'hBE01 : 16'h4823;
-        header = to_ram ? 6 : 10;
+        base = crossing ? 16'hFFF7 : fault == 1 ? 16'hBE01 : 16'h4823;
+        bank = crossing ? (fault == 7 ? 8'hDF : 8'h04) : 0;
+        target = {bank, base};
+        header = crossing ? 11 : to_ram ? 6 : 10;
+        for (int i = 0; i < header; i++) frame[i] = i;
+        frame[0] = to_ram ? 1 : 2;
+        if (crossing) begin
+            frame[0] |= 8'h40;
+            frame[1] = 3;
+            frame[3] = base[7:0];
+            frame[4] = base[15:8];
+            frame[5] = bank;
+            frame[6] = 0;
+        end
         push_response(3, 22);
         for (int i = 0; i < header; i++)
-            write_byte('hCFF0, i == 0 ? (to_ram ? 1 : 2) : i);
+            write_byte('hCFF0, frame[i]);
         if (to_ram) begin
-            write_byte('hCFF1, 1);
+            write_byte('hCFF1, crossing ? 2 : 1);
             cycle('h4000, 1, 0, 0);
             if (!card.smartport_card_i.dma_read_frame_q)
                 $fatal(1, "GS SmartPort read frame missing, header=%d cmd=%h ctrl=%h",
@@ -403,7 +418,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         read_byte('hCFF1, 'h90);
         if (accelerated) guest_block(to_ram, base);
         else begin
-            write_byte('hC037, fault == 2 ? 1 : 0);
+            write_byte('hC037, fault == 2 ? 1 : bank);
             write_byte('hCFF3, base[7:0]);
             write_byte('hCFF4, base[15:8]);
             write_byte('hCFF5, to_ram ? 'hD1 : 'hD2);
@@ -412,6 +427,13 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             sp_ram = 1;
             if (fault == 3) incoming_grant = 0;
             while (card.gs_sp_busy && cycles < 660) begin
+                if (card.gs_sp_next_bank) begin
+                    if (!crossing || bytes != 9 || dir_a || !b1_dma_n || bank != 4)
+                        $fatal(1, "unsafe SmartPort bank change at byte %d", bytes);
+                    read_byte('hCFF5, 2);
+                    bank = fault == 6 ? 6 : 5;
+                    write_byte('hC037, bank);
+                end
                 phi0 = 0; address = fault == 5 ? 'h4000 : 'hCFF5; rw = 1;
                 repeat (65) @(negedge clk);
                 phi0 = 1;
@@ -424,10 +446,12 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                     end
                     if (b1_dma_n || b1_inh_n !== 1 || dma_drive || inh_drive || !incoming_grant)
                         $fatal(1, "GS SmartPort drove without exclusive grant");
-                    if (addr == 16'hFFFF) begin
+                    // A real data cycle at $FFFF lies between two parks.
+                    if (addr == 16'hFFFF && !(crossing && bytes == 8)) begin
                         if (dir_d || !bus_rw) $fatal(1, "GS SmartPort wrote during park");
                     end else begin
-                        if (addr !== base + bytes || bus_rw !== !to_ram || dir_d !== to_ram ||
+                        if ({bank,addr} !== target + bytes ||
+                            bus_rw !== !to_ram || dir_d !== to_ram ||
                             data !== block_byte(addr) || burst_bytes >= 64)
                             $fatal(1, "GS SmartPort byte %d pad %h rw=%b dir=%b data=%h expected=%h",
                                    bytes, addr, bus_rw, dir_d, data, block_byte(base+bytes));
@@ -440,8 +464,9 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             end
             sp_ram = 0;
             incoming_grant = 1;
-            if (card.gs_sp_busy || !b1_dma_n || dir_a || (fault == 0 && (bursts != 8 || bytes != 512)) ||
-                (fault != 0 && bytes != (fault == 4 ? 79 : 0)))
+            if (card.gs_sp_busy || !b1_dma_n || dir_a ||
+                (fault == 0 && (bursts != (crossing ? 9 : 8) || bytes != 512)) ||
+                (fault != 0 && bytes != (fault == 4 ? 79 : fault == 6 ? 9 : 0)))
                 $fatal(1, "GS SmartPort fault=%d bursts=%d bytes=%d busy=%b", fault, bursts, bytes, card.gs_sp_busy);
             $display("GS SmartPort to_ram=%b fault=%d bytes=%d bursts=%d cycles=%d", to_ram, fault, bytes, bursts, cycles);
         end
@@ -461,7 +486,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                     address = 'h4000;
                     rw = 1;
                 end
-                if (sp.rdata[7:0] !== (i < header ? (i == 0 ? 2 : i) : block_byte(base+i-header)))
+                if (sp.rdata[7:0] !== (i < header ? frame[i] : block_byte(base+i-header)))
                     $fatal(1, "GS SmartPort command byte %d = %h", i, sp.rdata);
                 push_response(3, 1);
             end
@@ -614,6 +639,10 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                 for (int fault = 1; fault <= 5; fault++) gs_sp_block(fault[0], fault);
                 gs_sp_block(1, 0);
                 gs_sp_block(0, 0);
+                gs_sp_block(1, 0, 0, 1);
+                gs_sp_block(0, 0, 0, 1);
+                gs_sp_block(0, 6, 0, 1); // wrong bank after the first nine bytes
+                gs_sp_block(1, 7, 0, 1); // crossing into bank $E0
                 gs_sp_block(1, 0, 1);
                 gs_sp_block(0, 0, 1);
                 guest_floppy(0);

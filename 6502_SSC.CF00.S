@@ -54,9 +54,7 @@ RDBLOCK JMP RDBLK1      ; Appletini has an unbanked C8 image so the
 ; CONFIG ;
 ;;;;;;;;;;
 CFG     RTS             ; a2retronet config tool is not supported
-.IF 1-SSC
-        .RES $CF2E-*    ; Keep the slot page's BINIT target fixed.
-.ENDIF
+.IF SSC
 
 ;;;;;;;;;;;;;;;;;;;;;;;;
 ; BASIC INITIALIZATION ;
@@ -119,7 +117,53 @@ BEXIT   LDA CHARACTER
         STA BLEAVE      ; LEAVE A2RETRONET BASIC MODE
         RTS
 
-.IF 1-SSC
+.ELSE
+; B1 IIgs block transfer. The standard callers supply no bank.
+; Only a successful full block commits either FIFO pointer.
+GSDMA   LDY #$00
+        BEQ GSSET
+EXTDMA  TAX
+        LDA CTRL
+        AND #$10
+        BEQ GSFAIL
+        LDY SIZEL       ; saved buffer bank
+        BEQ GSKEY
+        LDA $C036
+        AND #$10        ; shadowing in expansion banks needs CPU mapping
+        BNE GSFAIL
+GSKEY   TXA
+GSSET   PHP
+        SEI
+        TAX
+        LDA $C068
+        AND #$30        ; RAMRD / RAMWRT may redirect the CPU copy
+        BNE GSEXIT
+        LDA $C037
+        PHA
+        STY $C037
+        CPY $C037
+        BNE GSREST
+        LDA ADDRL
+        STA $CFF3
+        LDA ADDRH
+        STA $CFF4
+        STX $CFF5
+GSPOLL  LDA $CFF5
+        BMI GSPOLL
+        CMP #$02        ; engine parked at the next bank boundary
+        BNE GSRESULT
+        LDY SIZEL
+        INY
+        STY $C037       ; bank mismatch or timeout aborts the block
+        JMP GSPOLL
+GSRESULT EOR #$01
+        TAX
+GSREST  PLA
+        STA $C037
+GSEXIT  PLP
+GSFAIL  TXA             ; zero on success, nonzero retries the CPU copy
+        RTS
+
         .RES $CF94-*
 ; ProDOS issued READ from the slot page. All errors and other hosts
 ; use the normal status, direct-copy and IIgs DMA paths.

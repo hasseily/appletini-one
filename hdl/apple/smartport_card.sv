@@ -1,8 +1,8 @@
 `timescale 1ns / 1ps
 
 // SmartPort slot card with an a2retronet-style data port. The slot ROM
-// transfers bytes through DATA unless a private vTW copy or a native
-// B1 IIgs block transfer succeeds.
+// transfers bytes through DATA unless a IIe shortcut or a B1 IIgs
+// block transfer succeeds.
 //
 // Apple-visible surface:
 //   $Cn00-$CnFF : slot ROM (smartport_a2retronet_style_c700.mem)
@@ -23,13 +23,14 @@
 //                         shadow memory and has no FIFO payload to drain
 //                         bit5 is set only on vTW reads, so the ROM may
 //                         preflight a write without changing native flow
-//                         bit4 offers native IIgs block DMA
+//                         bit4 offers IIgs block DMA for either CPU
 //                 write = EXECUTE: firmware finished streaming the
 //                         command (params, plus data for writes) into
 //                         DATA; snapshot soft switches, raise the PS
 //                         IRQ, clear ready
 //   $CFF3..5    : GS block base low/high and command ($D1 to RAM, $D2
-//                 from RAM). $CFF5 reads $80 busy, $01 success, $00 retry.
+//                 from RAM). Extended lists supply the bank. $CFF5 reads
+//                 $80 busy, $02 select next bank, $01 success, $00 retry.
 //   $CFFF       : never served (standard expansion-ROM release)
 //
 // Protocol (see 6502_SMARTPORT.S): the firmware streams command bytes
@@ -98,9 +99,10 @@ module smartport_card (
     output logic                     dma_start,
     output logic                     dma_poll,
     output logic                     dma_to_ram,
-    output logic [15:0]              dma_base,
+    output logic [23:0]              dma_base,
     output logic [7:0]               dma_payload,
     input  logic                     dma_busy = 1'b0,
+    input  logic                     dma_next_bank = 1'b0,
     input  logic                     dma_finished = 1'b0,
     input  logic                     dma_success = 1'b0,
     input  logic                     dma_step = 1'b0,
@@ -346,10 +348,26 @@ module smartport_card (
     logic dma_read_frame_q, dma_cap_q, dma_offer_q;
     logic [7:0] dma_status_q;
     logic dma_lo_q, dma_hi_q, dma_cmd_q;
+    // Retain the extended address before the ARM drains the list. Never
+    // infer a bank from an old transfer or from the ProDOS block number.
+    logic [23:0] dma_list_q;
+    logic dma_count_ok_q, dma_ext_read_q;
+    always_ff @(posedge clk) begin
+        if (ab_data_write) case (in_count_q)
+            1: dma_count_ok_q <= ab_read.data == 3;
+            3: dma_list_q[7:0] <= ab_read.data;
+            4: dma_list_q[15:8] <= ab_read.data;
+            5: dma_list_q[23:16] <= ab_read.data;
+            default: ;
+        endcase
+    end
     wire dma_header = in_count_q == 6 || in_count_q == 10;
+    wire dma_extended = in_count_q == 11 && dma_count_ok_q;
+    wire dma_ext_write = dma_extended && in_head == 8'h42;
     wire dma_read_ok = dma_read_frame_q && ready_q && !direct_q &&
                        in_empty && out_count_q == 512;
-    wire dma_write_ok = dma_header && in_head == 2 && out_empty;
+    wire dma_write_ok = ((dma_header && in_head == 2) || dma_ext_write) && out_empty;
+    wire dma_use_bank = dma_read_ok ? dma_ext_read_q : dma_ext_write;
     assign dma_poll = sp_rd && dma_cmd_q;
     always_ff @(posedge clk) begin
         dma_lo_q <= c8_owner && ab_read.addr == 16'hCFF3;
@@ -363,12 +381,16 @@ module smartport_card (
             dma_setup_q <= 0;
             dma_status_q <= 0;
             dma_read_frame_q <= 0;
+            dma_ext_read_q <= 0;
             dma_to_ram <= 0;
         end else begin
-            if (ctrl_write_ev)
-                dma_read_frame_q <= ab_ctrl_write && in_head == 1 &&
-                    ((in_count_q == 6 && ctrl_write_byte == 1) ||
-                     (in_count_q == 10 && ctrl_write_byte == 2));
+            if (ctrl_write_ev) begin
+                dma_ext_read_q <= dma_extended && in_head == 8'h41;
+                dma_read_frame_q <= ab_ctrl_write &&
+                    ((in_head == 1 && in_count_q == 6 && ctrl_write_byte == 1) ||
+                     (in_head == 1 && in_count_q == 10 && ctrl_write_byte == 2) ||
+                     (dma_extended && in_head == 8'h41 && ctrl_write_byte == 2));
+            end
             if (dma_finished) begin
                 dma_status_q <= {7'd0, dma_success};
             end else if (!dma_busy && !dma_start) begin
@@ -390,9 +412,11 @@ module smartport_card (
                     dma_setup_q <= 0;
                     dma_status_q <= 0;
                     if (dma_setup_q == 2 && !exec_pending_q &&
+                        (!dma_use_bank || dma_base[15:0] == dma_list_q[15:0]) &&
                         ((ab_read.data == 8'hD1 && dma_read_ok) ||
                          (ab_read.data == 8'hD2 && dma_write_ok))) begin
                         dma_start <= 1;
+                        dma_base[23:16] <= dma_use_bank ? dma_list_q[23:16] : 8'd0;
                         dma_to_ram <= ab_read.data == 8'hD1;
                         dma_status_q <= 8'h80;
                     end
@@ -571,7 +595,7 @@ module smartport_card (
                 ab_write_d.wr_data_en = 1'b1;
             end
             else if (ab_c8_read) begin
-                ab_write_d.wr_data    = dma_cmd_q ? dma_status_q :
+                ab_write_d.wr_data    = dma_cmd_q ? (dma_next_bank ? 8'h02 : dma_status_q) :
                                         pio_port_q ? {7'd0, pio_ok} :
                                         pio_window_q ? pio_code : c8_rom_data_q;
                 ab_write_d.wr_data_en = 1'b1;

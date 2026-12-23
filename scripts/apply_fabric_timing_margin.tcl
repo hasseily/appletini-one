@@ -31,8 +31,9 @@ foreach margin_clock $margin_clocks {
 
 set_clock_uncertainty -setup $implementation_setup_margin $fabric_clock
 # These match the selectors and exception types in appletini_yarz.xdc.
-# The port-to-port exception is more specific than the two direction limits.
-set_max_delay $temporary_direction_limit -to [get_ports $appletini_timing_margin::pad_names]
+# The pad limits start at the fabric clock; the PHI0 limit starts at a port.
+set_max_delay -datapath_only $temporary_direction_limit \
+    -from $fabric_clock -to [get_ports $appletini_timing_margin::pad_names]
 set_max_delay -datapath_only $temporary_phi0_limit \
     -from [get_ports a2fpga_clk] -to [get_ports a2fpga_dir_d]
 appletini_timing_margin::check_bus_output_limits $fabric_clock $temporary_direction_limit $temporary_phi0_limit

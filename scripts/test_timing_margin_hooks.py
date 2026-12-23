@@ -107,18 +107,23 @@ proc set_clock_uncertainty {args} {
 }
 proc set_max_delay {args} {
     lappend ::writes $args
-    set datapath [expr {[lindex $args 0] eq "-datapath_only"}]
-    set limit [lindex $args $datapath]
+    # Each Apple output limit counts the data path only: the pad limits
+    # from the fabric clock, the PHI0 release limit from the PHI0 port.
+    if {[llength $args] != 6 || [lindex $args 0] ne "-datapath_only" ||
+        [lindex $args 2] ne "-from" || [lindex $args 4] ne "-to"} {
+        error "Apple output limit form changed: $args"
+    }
+    set limit [lindex $args 1]
     if {($::ignore_apply && ($limit == 10.0 - $::model_margin || $limit == 8.0 - $::model_margin)) ||
         ($::ignore_restore && $limit in {10.000 8.000})} {return}
-    if {$datapath} {
-        if {[lindex $args end] ne "a2fpga_dir_d" ||
-            [lindex $args 3] ne "a2fpga_clk"} {
+    if {[lindex $args 3] eq "a2fpga_clk"} {
+        if {[lindex $args end] ne "a2fpga_dir_d"} {
             error "PHI0 constraint selector changed"
         }
         set ::phi_limit $limit
     } else {
-        if {[lindex $args end] ne "a2fpga_dir_a a2fpga_dir_d a2fpga_oe_n a2fpga_oe_n_aux a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n a2fpga_rdy_n a2ctrl_rdy_n"} {
+        if {[lindex $args 3] ne "fabric_clock" ||
+            [lindex $args end] ne "a2fpga_dir_a a2fpga_dir_d a2fpga_oe_n a2fpga_oe_n_aux a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n a2fpga_rdy_n a2ctrl_rdy_n"} {
             error "Apple control pad selector changed"
         }
         set ::dir_limit $limit

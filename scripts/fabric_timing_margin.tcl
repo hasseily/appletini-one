@@ -86,7 +86,8 @@ proc appletini_timing_margin::move {from_stage to_stage} {
     set direction_limit [format %.3f [expr {10.000 - $to}]]
     set phi0_limit [format %.3f [expr {8.000 - $to}]]
     set_clock_uncertainty -setup $to $fabric_clock
-    set_max_delay $direction_limit -to [get_ports $pad_names]
+    set_max_delay -datapath_only $direction_limit \
+        -from $fabric_clock -to [get_ports $pad_names]
     set_max_delay -datapath_only $phi0_limit \
         -from [get_ports a2fpga_clk] -to [get_ports a2fpga_dir_d]
     check_bus_output_limits $fabric_clock $direction_limit $phi0_limit

@@ -375,6 +375,48 @@ paths kept 145, 210 and 872 ps respectively. On a separate copy of the
 dev26 route, the same trial raised accelerator slack from 76 to 155 ps
 and whole-design setup from 76 to 80 ps. Neither run changed clock rates.
 
+## Pad limits from the register clock pin
+
+Until Dec 23 2026 the three 10 ns limits to the nine control pads had
+no `-datapath_only` option. Vivado then counted the clock network delay
+to the source register, about 2.6 ns, inside the 10 ns. Five full builds
+of the tree without the diagnostic logic all failed on these pads. In
+the last one the data paths were 7.45 to 7.47 ns and missed by 48 to
+64 ps.
+
+Each limit now starts at the fabric clock and counts only the data
+path. `a2fpga_rdy_n` uses the fast output edge, which cut its data path
+from 7.453 to 6.922 ns on the same routed design. The margin scripts
+issue the limits in the same form.
+
+A limit from a clock to a port overrides a limit to the port alone. The
+old limits also covered the path from `a2fpga_dma_in` to `a2ctrl_inh_n`.
+Without them that path falls under the 5 ns bus input limit, so it now
+has its own 10 ns limit beside the other grant paths.
+
+Full build `clean6_m231` used the new limits with a 0.231 ns starting
+margin. The nine pads had +0.530 to +3.296 ns. The placer used the room:
+the address direction data path grew to 8.224 ns and the `a2ctrl_dma_n`
+path to 9.127 ns. The build still failed, by 62 ps on 47 endpoints, all on other
+paths. Hold slack was +37 ps. Vivado reported no unbound constraints.
+
+| Slack | Endpoints | Path |
+|---:|---:|---|
+| -62 ps | 32 | IIgs controller state, shadow RAM port enable, vTW core hold, video message FIFO write |
+| -55 ps | 5 | Bus address, virtual bus decode, PC Transporter read counter reset |
+| -50 ps | 1 | vTW core stack register to TURBO read valid |
+| -43 ps | 1 | IIgs controller line cache RAM to controller state |
+| -39 ps | 3 | Machine identity fault to the direction copies of the SmartPort DMA registers |
+| -39 ps | 1 | Slot 2 mode register to `a2fpga_irq_n` |
+| -37 ps | 1 | Accelerator request FIFO read pointer to the line cache RAM enable |
+| -13 ps | 1 | vTW state to the core A register enable |
+| -8 ps | 2 | Machine identity fault to Disk II stream registers |
+
+`a2fpga_irq_n` is not one of the nine pads. Its 10 ns limit already
+counted only the data path, and the margin scripts do not tighten it
+during placement. Its data path was 9.841 ns in the build before and
+10.039 ns in this one. `a2fpga_dma_n` under the same limit had +208 ps.
+
 ## Repeat the checks
 
 Run the focused regressions before a full build.

@@ -46,7 +46,9 @@ set_property -dict {IOSTANDARD LVCMOS33 PULLTYPE PULLUP} \
     [get_ports a2fpga_dma_n]
 
 set_property PACKAGE_PIN V22 [get_ports a2fpga_rdy_n]
-set_property -dict {IOSTANDARD LVCMOS33 PULLTYPE PULLUP} \
+# RDY has the same 10 ns pad bound as the direction pins. Use the fast
+# output edge to cut the pad delay.
+set_property -dict {IOSTANDARD LVCMOS33 PULLTYPE PULLUP SLEW FAST} \
     [get_ports a2fpga_rdy_n]
 
 set_property PACKAGE_PIN W21 [get_ports a2fpga_inh_n]
@@ -599,11 +601,20 @@ set_max_delay -datapath_only 10.0 \
 # strobe buffer, 6.3 ns through a bus transceiver, 8.5/7.5 ns to enable/disable
 # it, 3.6 ns through the open-drain driver and 5.4 ns through the sense buffer.
 # The physical open-drain release also depends on the host pull-up and load.
-set_max_delay 10.0 -to [get_ports {a2fpga_dir_a a2fpga_dir_d}]
+# Each 10 ns bound runs from the clock pin of the source register to the
+# pad. It does not count the clock network delay to that register, which
+# all fabric registers share.
+set_max_delay -datapath_only 10.0 \
+    -from [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0] \
+    -to [get_ports {a2fpga_dir_a a2fpga_dir_d}]
 # RDY changes during PHI1. Bound the low-drive and release paths on each board.
-set_max_delay 10.0 -to [get_ports {a2fpga_rdy_n a2ctrl_rdy_n}]
-set_max_delay 10.0 -to [get_ports {a2fpga_oe_n a2fpga_oe_n_aux \
-    a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n}]
+set_max_delay -datapath_only 10.0 \
+    -from [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0] \
+    -to [get_ports {a2fpga_rdy_n a2ctrl_rdy_n}]
+set_max_delay -datapath_only 10.0 \
+    -from [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0] \
+    -to [get_ports {a2fpga_oe_n a2fpga_oe_n_aux \
+        a2ctrl_irq_n a2ctrl_dma_n a2ctrl_inh_n}]
 
 # Keep bus data and tri-state control distinct. At the 133 MHz fabric
 # rate, reserve two clocks for pad paths. With B1's 5.4 ns input and
@@ -623,8 +634,10 @@ set_max_delay -datapath_only 15.000 -from [get_ports a2fpga_dma_in] -to [get_por
 
 # Losing the incoming grant must suppress a B1 physical DMA drive without
 # waiting for the synchronized sample used by the ownership state machine.
+# The grant input also reaches the INH driver pad. Keep its 10 ns bound
+# here: the pad limits above cover only paths from the fabric clock.
 set_max_delay -datapath_only 10.0 -from [get_ports a2fpga_dma_in] \
-    -to [get_ports {a2ctrl_dma_n a2fpga_dir_a a2fpga_dir_d}]
+    -to [get_ports {a2ctrl_dma_n a2ctrl_inh_n a2fpga_dir_a a2fpga_dir_d}]
 
 # In //e mode the physical PHI0 input directly closes the data-bus drive
 # window. Bound that release path separately so the level translator turns

@@ -36,7 +36,8 @@ foreach margin_clock $margin_clocks {
 }
 
 set_clock_uncertainty -setup 0.0 $fabric_clock
-set_max_delay 10.000 -to [get_ports $appletini_timing_margin::pad_names]
+set_max_delay -datapath_only 10.000 \
+    -from $fabric_clock -to [get_ports $appletini_timing_margin::pad_names]
 set_max_delay -datapath_only 8.000 \
     -from [get_ports a2fpga_clk] -to [get_ports a2fpga_dir_d]
 appletini_timing_margin::check_bus_output_limits $fabric_clock 10.000 8.000

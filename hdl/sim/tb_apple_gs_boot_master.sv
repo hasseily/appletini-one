@@ -411,6 +411,29 @@ module tb_apple_gs_boot_master;
     // Count CPU completions, including the cycles that need no FIFO request.
     // Trace only valid bus cycles. The sample includes data and vector pulls.
     int trace_fd, guest_cycles, local_hits, internal_cycles;
+    // Even an ignored read needs a stable address on a 7-series block RAM.
+    // The CPU may replace an empty FIFO head before its valid bit crosses.
+    logic [14:0] prev_rom;
+    logic [29:0] prev_line;
+    logic check_hold = 0, was_empty = 0;
+    logic [4:0] prev_ptr;
+    logic [10:0] prev_index;
+    wire fifo_empty = !vtw.acc_island_i.request_fifo_i.rd_valid;
+    wire [4:0] read_ptr = vtw.acc_island_i.request_fifo_i.rd_ptr_q;
+    always @(posedge clk) begin
+        if (run && check_hold && (dut.rom_q !== prev_rom || dut.line_q !== prev_line))
+            $fatal(1,"GS cache read while the CPU request FIFO was empty");
+        // Check the registered RAM outputs one clock after the CPU
+        // changes the index at an empty, stationary FIFO head.
+        check_hold <= run && fifo_empty && was_empty && prev_ptr == read_ptr &&
+                      prev_index != address[10:0];
+        was_empty <= run && fifo_empty && !dut.wiping && !dut.rom_wiping;
+        prev_ptr <= read_ptr;
+        prev_index <= address[10:0];
+        prev_rom <= dut.rom_q;
+        prev_line <= dut.line_q;
+    end
+
     // Check the frozen trace through its synchronous read port. Use the
     // motherboard model's DMA bank, independent of the controller's copy.
     logic [43:0] expected_row [0:511];

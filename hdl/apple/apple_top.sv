@@ -129,6 +129,7 @@ module apple_top(
     globals::AppleBus_write ab_write;
     globals::AppleBus_write ab_write_arb;
     globals::AppleBus_write virtual_ab_write_arb;
+    globals::AppleBus_write gs_reply_arb;
     globals::AppleBus_write onee_motherboard_ab_write;
     globals::SoftSwitchState sss;
     logic native_gs_active, native_gs_observe;
@@ -333,7 +334,7 @@ module apple_top(
         .active                 (onee_warm_reset_active)
     );
 
-    logic pct_virtual_data_hold, pct_virtual_capture_wait;
+    logic pct_virtual_data_hold;
     apple_virtual_bus #(
         .ENABLE_DATA_CAPTURE_HOLD(1'b1)
     ) apple_virtual_bus_i (
@@ -355,7 +356,7 @@ module apple_top(
         .resp_rdata       (virtual_resp_rdata),
         .floating_bus_data(onee_floating_bus_data),
         .data_capture_hold(pct_virtual_data_hold),
-        .data_capture_wait(pct_virtual_capture_wait),
+        .data_capture_wait(),
         .ab_write         (virtual_ab_write_arb),
         .ab_read          (virtual_ab_read),
         .data_phase_data  (virtual_data_phase_data)
@@ -541,10 +542,6 @@ module apple_top(
     localparam logic [7:0] CARD_CTRL_REG_SSC_HEAD     = 8'h4B; // [7:0] oldest byte, [8] valid
     localparam logic [7:0] CARD_CTRL_REG_SSC_CTRL     = 8'h4C; // bit0 pop, bit1 clear, bit2 overflow clear
     localparam logic [7:0] CARD_CTRL_REG_SSC_ACIA     = 8'h4D; // [7:0] command, [15:8] control latch
-    localparam logic [7:0] CARD_CTRL_REG_VTW_WR_CHECK = 8'h36;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_WR_ADDR  = 8'h37;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_C000_CTX = 8'h38;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_C000_CNT = 8'h39;
     // Virtual TransWarp accelerator (vtw_core_top) control/status window.
     //   VTW_CTRL        : bit0 enable request (gated on //e or II/II+ mode),
     //                     bit1 core_run, [3:2] speed_mode (0=full, 1=divided,
@@ -578,25 +575,7 @@ module apple_top(
     localparam logic [7:0] CARD_CTRL_REG_VTW_SYNC_CMD    = 8'h73;
     localparam logic [7:0] CARD_CTRL_REG_VTW_SYNC_STATUS = 8'h74;
     localparam logic [7:0] CARD_CTRL_REG_VTW_STATUS      = 8'h75;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_CNT_CORE    = 8'h76;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_CNT_BUS     = 8'h77;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_CNT_POSTED  = 8'h78;
     localparam logic [7:0] CARD_CTRL_REG_VTW_POST_STATS  = 8'h79;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_CNT_INVALID = 8'h7A;
-    //   VTW_LAST_SYNC   : [15:0] address, [23:16] data, [24] rw of the
-    //                     last completed vTW bus cycle (bench forensics).
-    //   VTW_CXXX_RING_* : last eight $C1xx-$CFFF bus cycles, two 16-bit
-    //                     addresses per register, newest first.
-    localparam logic [7:0] CARD_CTRL_REG_VTW_LAST_SYNC   = 8'h7B;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_CXXX_RING0  = 8'h7C;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_CXXX_RING1  = 8'h7D;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_CXXX_RING2  = 8'h7E;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_CXXX_RING3  = 8'h7F;
-    // Event-frozen vTW forensic trace (`busdbg clear` re-arms).
-    localparam logic [7:0] CARD_CTRL_REG_VTW_TRACE_STATUS = 8'h80;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_BUS_FAULTS   = 8'h81;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_IO_TRACE0    = 8'h82;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_PC_TRACE0    = 8'h92;
     // CPU0 video-post injection: PUSH={8'b0,data[7:0],addr[15:0]}.
     // STATUS={ready,accepted_count[30:0]}; each accepted PUSH increments it.
     localparam logic [7:0] CARD_CTRL_REG_VTW_POST_PUSH     = 8'h9A;
@@ -610,29 +589,7 @@ module apple_top(
     localparam logic [7:0] CARD_CTRL_REG_VTW_SHADOW_READ4 = 8'h9F;
     localparam logic [7:0] CARD_CTRL_REG_VTW_SHADOW_READ4_DATA = 8'hA0;
     localparam logic [7:0] CARD_CTRL_REG_VTW_SHADOW_READ4_STATUS = 8'hA1;
-    // A2 belongs to ONE//e video. TURBO counters use the next eight words.
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF0 = 8'hA3;
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF1 = 8'hA4;
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF2 = 8'hA5;
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF3 = 8'hA6;
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF4 = 8'hA7;
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF5 = 8'hA8;
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF6 = 8'hA9;
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF7 = 8'hAA;
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF8 = 8'hB8;  // prefetched completions
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF9  = 8'hC2;  // clocks in a bus step
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF10 = 8'hC3;  // bus steps
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF11 = 8'hC4;  // clocks in a slowdown window
-    localparam logic [7:0] CARD_CTRL_REG_TURBO_PERF12 = 8'hC5;  // bus steps in $C0xx
-    localparam logic [7:0] CARD_CTRL_REG_VIDEO_DIAG0 = 8'hB9;  // full video drains
-    localparam logic [7:0] CARD_CTRL_REG_VIDEO_DIAG1 = 8'hBA;  // clocks in a drain
-    localparam logic [7:0] CARD_CTRL_REG_VIDEO_DIAG2 = 8'hBB;  // clocks with the record queue full
-    localparam logic [7:0] CARD_CTRL_REG_VIDEO_DIAG3 = 8'hBC;  // ARM holds
-    localparam logic [7:0] CARD_CTRL_REG_VIDEO_DIAG4 = 8'hBD;  // clocks in an ARM hold
-    localparam logic [7:0] CARD_CTRL_REG_VIDEO_DIAG5 = 8'hBE;  // waits for the record queue
-    localparam logic [7:0] CARD_CTRL_REG_VIDEO_DIAG6 = 8'hBF;  // longest of those waits, clocks
-    localparam logic [7:0] CARD_CTRL_REG_VIDEO_DIAG7 = 8'hC0;  // longest drain, clocks
-    localparam logic [7:0] CARD_CTRL_REG_VIDEO_DIAG8 = 8'hC1;  // video records to the renderer
+    // A2 belongs to ONE//e video.
     localparam logic [7:0] CARD_CTRL_REG_VTW_KEYBOARD = 8'hD0;
     localparam logic [7:0] CARD_CTRL_REG_VTW_JOYSTICK_PADDLES = 8'hAB;
     localparam logic [7:0] CARD_CTRL_REG_VTW_JOYSTICK_CONTROL = 8'hAC;
@@ -647,12 +604,6 @@ module apple_top(
     localparam logic [7:0] CARD_CTRL_REG_VTW_COPY_CAPS = 8'hB5;
     localparam logic [7:0] CARD_CTRL_REG_IIGS_LIVE_SLOTS = 8'hB6;
     localparam logic [7:0] CARD_CTRL_REG_IIGS_POLICY = 8'hB7;
-    //   VTW_C0_RING_*   : last eight $C00x/$C01x soft-switch cycles with
-    //                     latched data ({rw,addr[4:0],data[7:0]} x2/reg).
-    localparam logic [7:0] CARD_CTRL_REG_VTW_C0_RING0    = 8'h6C;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_C0_RING1    = 8'h6D;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_C0_RING2    = 8'h6E;
-    localparam logic [7:0] CARD_CTRL_REG_VTW_C0_RING3    = 8'h6F;
     // Per-region slowdown config: [8:0] region enables, [31:16] duration.
     localparam logic [7:0] CARD_CTRL_REG_VTW_SLOWDOWN    = 8'h6B;
     localparam int unsigned CARD_CTRL_FEATURE_NSC_ENABLE_BIT = 0;
@@ -1297,10 +1248,6 @@ module apple_top(
     logic        egress_reset_pending, egress_reset_toggle;
 
     logic [31:0] egress_stat_producer_ptr;
-    logic [31:0] egress_stat_records_written;
-    logic [31:0] egress_stat_gap_markers;
-    logic [31:0] egress_stat_bursts_issued;
-    logic [31:0] egress_stat_full_stall_cycles;
     logic        egress_ring_busy;
 
 
@@ -1372,10 +1319,6 @@ module apple_top(
         .cfg_producer_ptr_addr     (egress_cfg_producer_ptr_addr_q),
         .cfg_consumer_ptr          (egress_cfg_consumer_ptr_q),
         .stat_producer_ptr         (egress_stat_producer_ptr),
-        .stat_records_written      (egress_stat_records_written),
-        .stat_gap_markers          (egress_stat_gap_markers),
-        .stat_bursts_issued        (egress_stat_bursts_issued),
-        .stat_full_stall_cycles    (egress_stat_full_stall_cycles),
         .replies_drained           (overlay_replies_drained),
         .ring_busy                 (egress_ring_busy),
         .axi_hp0_write             (axi_hp0_write)
@@ -1429,17 +1372,15 @@ module apple_top(
         end
     end
 
-    /* IIgs DMA probe (apple_gs_dma_probe). Its permission is separate
-     * from machine_inh_allowed and opens /DMA and the address drivers for
-     * that one client. It needs a validated B1, a confirmed IIgs with no
-     * identity or slot-policy fault, and an arm word from the ARM. The
-     * ARM cannot supply the first two facts through this register: the
-     * board ID has its own keyed handshake and the host comes from the
-     * boot ROM report. Any reset, fault, park or ONE//e start disarms. */
+    /* IIgs bus master permission. It is separate from machine_inh_allowed
+     * and opens /DMA and the address drivers for the IIgs master client.
+     * It needs a validated B1, a confirmed IIgs with no identity or
+     * slot-policy fault, and an arm word from the ARM. The ARM cannot
+     * supply the first two facts through this register: the board ID has
+     * its own keyed handshake and the host comes from the boot ROM report.
+     * Any reset, fault, park or ONE//e start disarms. The gs_probe names
+     * come from the test master that first used this permission. */
     localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_CTRL = 8'hC8;
-    localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_CMD  = 8'hC9;
-    localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_DATA = 8'hCA;
-    localparam logic [7:0] CARD_CTRL_REG_GS_PROBE_FAIL = 8'hCB;
     localparam logic [7:0] GS_BOOT_CTRL = 8'hCC, GS_BOOT_FETCH = 8'hCD, GS_BOOT_COUNT = 8'hCE;
     localparam logic [7:0] GS_TRACE_INDEX = 8'hCF, GS_TRACE_LO = 8'hD1, GS_TRACE_HI = 8'hD2;
     localparam logic [7:0] GS_TRACE_SKIP = 8'hD3, GS_TRACE_FAULT = 8'hD4;
@@ -1454,28 +1395,10 @@ module apple_top(
     wire [63:0] gs_trace_data;
     localparam logic [15:0] GS_PROBE_ARM_KEY = 16'h65D3;
     logic        gs_probe_armed_q;
-    logic        gs_probe_go_q;
-    logic [2:0]  gs_probe_mode_q;
-    wire [2:0]   gs_command_mode, gs_active_mode;
-    wire         gs_command_valid;
-    wire [7:0]   gs_scratch_data, gs_cpu_reads;
-    wire         gs_cpu_run, gs_cpu_valid, gs_cpu_rw, gs_cpu_vpa, gs_cpu_vda;
-    wire         gs_cpu_active, gs_cpu_ack;
+    wire         gs_cpu_valid, gs_cpu_rw, gs_cpu_vpa, gs_cpu_vda;
+    wire         gs_cpu_active;
     wire [23:0]  gs_cpu_addr;
-    wire [7:0]   gs_cpu_wdata, gs_cpu_rdata;
-    wire [1:0]   gs_fail_reason;
-    gs_probe_command gs_command_i (
-        .word(as_common.wdata), .valid(gs_command_valid), .mode(gs_command_mode)
-    );
-    wire         gs_scratch_cycle, gs_write_attempted;
-    logic [15:0] gs_probe_addr_q;
-    logic [5:0]  gs_probe_count_q;
-    logic [4:0]  gs_probe_index_q;
-    wire         gs_probe_busy, gs_probe_done;
-    wire [2:0]   gs_probe_error;
-    wire [5:0]   gs_probe_done_count;
-    wire [9:0]   gs_probe_sample;
-    globals::AppleBus_write gs_probe_ab_write;
+    wire [7:0]   gs_cpu_wdata;
     globals::AppleBus_write gs_boot_bus;
     logic        vtw_enable_eff;
     wire gs_boot_busy, gs_boot_run, gs_boot_ack, gs_boot_write, gs_boot_finished, gs_vector_n;
@@ -1503,11 +1426,9 @@ module apple_top(
     wire gs_sp_next_bank, gs_sp_local, gs_sp_local_valid, gs_sp_local_last, gs_sp_local_ready;
     wire [7:0] gs_sp_payload, gs_sp_byte, gs_sp_wdata;
     wire gs_sp_reserved = gs_sp_start || gs_sp_busy;
-    wire gs_master_write = gs_boot_busy ? gs_boot_write : gs_sp_busy ? gs_sp_write : gs_scratch_cycle;
-    globals::AppleBus_write gs_nonboot_bus;
-    assign gs_nonboot_bus = gs_sp_busy ? gs_sp_bus : gs_probe_ab_write;
+    wire gs_master_write = gs_boot_busy ? gs_boot_write : gs_sp_busy && gs_sp_write;
     logic physical_data_tick;
-    wire gs_phi0, gs_reply_tick, gs_disk_timing, gs_scc_cycle;
+    wire gs_phi0, gs_reply_tick, gs_disk_timing, gs_scc_cycle, gs_a14_cycle;
     globals::AppleBus_read gs_dma_read;
     always_comb begin
         gs_dma_read = physical_ab_read;
@@ -1525,18 +1446,23 @@ module apple_top(
     wire gs_menu_launch;
     logic gs_menu_start_q;
     wire gs_sp_owner_ok = gs_boot_busy ? gs_boot_run && gs_probe_armed_q : !gs_probe_armed_q;
-    wire gs_sp_available = gs_probe_host_ok && gs_sp_owner_ok &&
-                           !gs_probe_busy && !gs_probe_go_q && !gs_menu_start_q &&
+    wire gs_sp_available = gs_probe_host_ok && gs_sp_owner_ok && !gs_menu_start_q &&
                            !vtw_enable_eff && vtw_smartport_visible &&
                            iigs_rom_mask[7] && !iigs_bus_permissions.force_off;
     wire gs_menu_trigger = gs_menu_launch && gs_probe_host_ok && !gs_boot_busy && !gs_sp_reserved &&
-                           !gs_probe_busy && !gs_probe_go_q && physical_ab_read.serve_en &&
+                           physical_ab_read.serve_en &&
                            !physical_ab_read.m2sel && physical_ab_read.rw &&
                            physical_ab_read.addr == 16'hBFD4;
     wire gs_boot_command = gs_probe_ps_write && as_common.awaddr == GS_BOOT_CTRL;
     wire gs_boot_start = gs_menu_start_q || (gs_boot_command && as_common.wdata == 32'h4753_1901 &&
-                         !gs_sp_reserved && !gs_probe_busy && !gs_probe_go_q);
-    wire gs_boot_stop = gs_boot_command && as_common.wdata == 32'h4753_1900;
+                         !gs_sp_reserved);
+    // Register the ARM stop command. The decode of the AXI write channel
+    // is too slow to reach the controller's retire logic in the same clock.
+    // The start command stays direct: the ARM reads the busy bit after it.
+    logic gs_boot_stop_q = 1'b0;
+    always_ff @(posedge clk)
+        gs_boot_stop_q <= gs_boot_command && as_common.wdata == 32'h4753_1900;
+    wire gs_boot_stop = gs_boot_stop_q;
 
     // The IIgs ROM samples Open Apple on reset. Drive only RESET, with
     // no legacy master grant and no DMA writes to a guessed RAM bank.
@@ -1548,13 +1474,12 @@ module apple_top(
         else if (gs_reset_hold_q)
             gs_reset_timer_q <= gs_reset_timer_q + 1'b1;
         else if (gs_boot_command && as_common.wdata == 32'h4753_1902 &&
-                 !gs_probe_armed_q && !gs_probe_busy && !gs_probe_go_q &&
+                 !gs_probe_armed_q &&
                  !gs_boot_busy && !gs_sp_reserved && !gs_menu_trigger && !gs_menu_start_q)
             gs_reset_timer_q <= 23'h40_0000;
     end
 
     always_ff @(posedge clk) begin
-        gs_probe_go_q <= 1'b0;
         gs_menu_start_q <= 1'b0;
         if (!rstn[1] || !rstn[2] || !physical_ab_read.res || !gs_probe_host_ok) begin
             gs_probe_armed_q <= 1'b0;
@@ -1570,19 +1495,6 @@ module apple_top(
                 gs_menu_start_q <= 1;
             end
         end
-        // A command without permission still runs, so that the probe can
-        // report it as denied. The probe drives nothing in that case.
-        if (rstn[1] && gs_probe_ps_write &&
-            as_common.awaddr == CARD_CTRL_REG_GS_PROBE_CMD &&
-            !gs_menu_trigger && !gs_menu_start_q && !gs_sp_reserved &&
-            !gs_boot_busy && !gs_probe_busy && !gs_probe_go_q && gs_command_valid) begin
-            gs_probe_addr_q <= as_common.wdata[15:0];
-            gs_probe_count_q <= as_common.wdata[21:16];
-            gs_probe_mode_q <= gs_command_mode;
-            gs_probe_go_q <= 1'b1;
-        end
-        if (gs_probe_ps_write && as_common.awaddr == CARD_CTRL_REG_GS_PROBE_DATA)
-            gs_probe_index_q <= as_common.wdata[4:0];
         if (gs_probe_ps_write && as_common.awaddr == GS_TRACE_INDEX)
             gs_trace_index_q <= as_common.wdata[8:0];
         if (!rstn[1]) begin
@@ -1611,6 +1523,7 @@ module apple_top(
     );
     apple_gs_boot_master gs_boot_master_i (
         .scc_cycle(gs_scc_cycle),
+        .a14_cycle(gs_a14_cycle),
         .private_video(gs_private_video), .video_local(gs_video_local),
         .bank_latch(native_gs_c029[0]), .sp_to_ram(gs_sp_to_ram),
         .video_valid(gs_video_valid), .video_addr(gs_video_addr),
@@ -1626,8 +1539,8 @@ module apple_top(
         .data_tick(physical_data_tick),
         .disk_tick(gs_reply_tick), .disk_data(gs_reply_data),
         .external_disk(iigs_io_mask[6]), .disk_timing(gs_disk_timing),
-        .slot_reply(physical_slave_select_ok && ab_write_arb.wr_data_en),
-        .slot_data(ab_write_arb.wr_data),
+        .slot_reply(physical_slave_select_ok && gs_reply_arb.wr_data_en),
+        .slot_data(gs_reply_arb.wr_data),
         .sp_request(gs_sp_guest_request), .sp_copy(gs_sp_guest_copy),
         .sp_finished(gs_sp_finished), .sp_bank_valid(gs_sp_bank_valid), .sp_bank(gs_sp_bank), .sp_grant(gs_sp_guest_grant),
         .sp_local(gs_sp_local), .sp_local_valid(gs_sp_local_valid), .sp_local_last(gs_sp_local_last),
@@ -1646,29 +1559,7 @@ module apple_top(
         .rdata(gs_boot_rdata), .status(gs_boot_status),
         .last_fetch(gs_boot_fetch), .transfers(gs_boot_count)
     );
-    apple_gs_dma_probe apple_gs_dma_probe_i (
-        .clk(clk), .rstn(rstn[1]), .allowed(gs_probe_allowed),
-        .virtual_disk_spinning(disk2_sound_spinning),
-        .ab_read(gs_dma_read), .data_tick(physical_data_tick),
-        .ab_write(gs_probe_ab_write),
-        .go(gs_probe_go_q), .start_addr(gs_probe_addr_q), .count(gs_probe_count_q),
-        .mode(gs_probe_mode_q), .active_mode(gs_active_mode),
-        .scratch_cycle(gs_scratch_cycle), .scratch_data(gs_scratch_data),
-        .cpu_run(gs_cpu_run), .cpu_valid(gs_cpu_valid), .cpu_rw(gs_cpu_rw),
-        .cpu_vpa(gs_cpu_vpa), .cpu_vda(gs_cpu_vda), .cpu_active(gs_cpu_active),
-        .cpu_addr(gs_cpu_addr), .cpu_wdata(gs_cpu_wdata), .cpu_ack(gs_cpu_ack),
-        .cpu_rdata(gs_cpu_rdata), .cpu_reads(gs_cpu_reads),
-        .write_attempted(gs_write_attempted),
-        .busy(gs_probe_busy), .done(gs_probe_done), .error(gs_probe_error),
-        .done_count(gs_probe_done_count),
-        .read_index(gs_probe_index_q), .read_sample(gs_probe_sample),
-        .fail_reason(gs_fail_reason)
-    );
     logic [31:0] sdd_stat_producer_ptr;
-    logic [31:0] sdd_stat_records_written;
-    logic [31:0] sdd_stat_gap_markers;
-    logic [31:0] sdd_stat_bursts_issued;
-    logic [31:0] sdd_stat_full_stall_cycles;
 
     sdd_bus_tap sdd_bus_tap_i (
         .clk                      (clk),
@@ -1708,25 +1599,10 @@ module apple_top(
         .cfg_producer_ptr_addr     (sdd_cfg_producer_ptr_addr_q),
         .cfg_consumer_ptr          (sdd_cfg_consumer_ptr_q),
         .stat_producer_ptr         (sdd_stat_producer_ptr),
-        .stat_records_written      (sdd_stat_records_written),
-        .stat_gap_markers          (sdd_stat_gap_markers),
-        .stat_bursts_issued        (sdd_stat_bursts_issued),
-        .stat_full_stall_cycles    (sdd_stat_full_stall_cycles),
         .axi_hp0_write             (axi_sdd_write)
     );
 
-    logic [31:0] dbg_apple_access_count;
-    logic [31:0] dbg_apple_miss_count;
-    logic [31:0] dbg_aux_write_count;
-    logic [31:0] dbg_dma_admit_count;
-    logic [31:0] dbg_dma_complete_count;
-    logic [31:0] dbg_serve_late_count;
-    logic [31:0] dbg_serve_max_latency;
-    logic [31:0] dbg_wq_drop_count;
-    logic [15:0] dbg_wq_state;
-    logic [23:0] dbg_miss_ctx;
     logic        res_filtered_dbg;
-    logic [31:0] dbg_lost_cycle_count;
 
     // Physical PSRAM command/data driver.
     psram_driver psram_driver_i (
@@ -1766,12 +1642,6 @@ module apple_top(
     // Interrupt-chain debug taps (declared here so the card instantiations
     // above the counter block can drive them; see the counters near the
     // mouse_card instance).
-    logic [3:0]  mouse_dbg_mode;
-    logic        mouse_dbg_vbl_pending;
-    logic        mouse_dbg_irq_pending;
-    logic        mb1_dbg_ssi_irq;
-    logic        mb1_dbg_ssi_backend_done;
-    logic        mb1_dbg_ssi_enable_ints;
     globals::AppleBus_write applicard_ab_write;
     globals::AppleBus_write pct_ab_write;
     logic pct_mode;
@@ -1819,13 +1689,9 @@ module apple_top(
     logic [63:0] nsc_write_time_bcd;
     logic        nsc_write_time_strobe;
 
-    /* Bus-capture forensics (II+ ghost-write investigation). Cleared by
-     * writing CARD_CTRL 0x2D; read via 0x2D-0x30 (see decode below). */
-    logic [31:0] busdbg_quality;
-    logic [31:0] busdbg_tap_mismatch;
-    logic [31:0] busdbg_strobe_anom;
-    logic [31:0] busdbg_tap_last;
-    logic [31:0] busdbg_ghost_write;
+    /* Bus health meter: short PHI0 edges. A write to CARD_CTRL 0x2D
+     * clears the count; a read of 0x2D returns it. */
+    logic [15:0] busdbg_short_edges;
     logic        busdbg_clear_pulse;
     logic        vtw_iiplus_dma_refresh_active;
     wire pad_legacy_request, pad_gs_request;
@@ -1847,12 +1713,7 @@ module apple_top(
         .res_filtered_out(res_filtered_dbg),
         .data_tick_out(physical_data_tick), .gs_phi0(gs_phi0),
         .gs_reply_tick(gs_reply_tick), .gs_reply_data(gs_reply_data),
-        .dbg_lost_cycle_count(dbg_lost_cycle_count),
-        .dbg_bus_quality(busdbg_quality),
-        .dbg_tap_mismatch(busdbg_tap_mismatch),
-        .dbg_strobe_anom(busdbg_strobe_anom),
-        .dbg_tap_last(busdbg_tap_last),
-        .dbg_ghost_write(busdbg_ghost_write),
+        .dbg_short_edges(busdbg_short_edges),
         .dbg_clear(busdbg_clear_pulse),
         .clk(clk),
         .rstn(rstn[1]),
@@ -1871,10 +1732,11 @@ module apple_top(
         .gs_scratch_cycle(gs_master_write),
         .gs_boot_write(gs_boot_busy && gs_boot_run && gs_boot_write),
         .gs_scc_cycle(gs_scc_cycle),
+        .gs_a14_cycle(gs_a14_cycle),
         .gs_sp_write(!gs_boot_busy && gs_sp_busy && gs_sp_write),
         .gs_sp_bank(gs_sp_cursor[23:16]),
-        .gs_scratch_data(gs_boot_busy ? gs_boot_wdata : gs_sp_busy ? gs_sp_wdata : gs_scratch_data),
-        .gs_mode(gs_boot_busy ? 3'd7 : gs_sp_busy ? 3'd0 : gs_active_mode),
+        .gs_scratch_data(gs_boot_busy ? gs_boot_wdata : gs_sp_wdata),
+        .gs_mode(gs_boot_busy ? 3'd7 : 3'd0),
         .physical_slave_select_ok(physical_slave_select_ok),
         .sampled_rdy_n(physical_rdy_n),
         .sampled_rdy_fall_n(physical_rdy_fall_n),
@@ -1958,17 +1820,7 @@ module apple_top(
         .psram_addr(mc_psram_addr),
         .psram_wdata(mc_psram_wdata),
         .psram_rvalid(mc_psram_rvalid),
-        .psram_rdata(mc_psram_rdata),
-        .dbg_aux_read_count(dbg_apple_access_count),
-        .dbg_aux_write_count(dbg_aux_write_count),
-        .dbg_deadline_miss_count(dbg_apple_miss_count),
-        .dbg_dma_admit_count(dbg_dma_admit_count),
-        .dbg_dma_complete_count(dbg_dma_complete_count),
-        .dbg_serve_late_count(dbg_serve_late_count),
-        .dbg_serve_max_latency(dbg_serve_max_latency),
-        .dbg_wq_drop_count(dbg_wq_drop_count),
-        .dbg_wq_state(dbg_wq_state),
-        .dbg_miss_ctx(dbg_miss_ctx)
+        .psram_rdata(mc_psram_rdata)
     );
     /* Disk II line staging bridge over HP3 DDR. */
     disk2_ddr_bridge disk2_ddr_bridge_i (
@@ -2097,9 +1949,6 @@ module apple_top(
         .ab_write(mb1_ab_write),
         .audio_l(mb1_audio_l),
         .audio_r(mb1_audio_r),
-        .dbg_ssi_irq(mb1_dbg_ssi_irq),
-        .dbg_ssi_backend_done(mb1_dbg_ssi_backend_done),
-        .dbg_ssi_enable_ints(mb1_dbg_ssi_enable_ints),
         .guest_psg_ce(ss_psg_bus_ce),
         .guest_psg_reset(ss_psg_bus_reset),
         .guest_psg_bdir(ss_psg_bus_bdir),
@@ -2162,102 +2011,8 @@ module apple_top(
         .slot_assign(3'd2),
         .as_common(as_common),
         .as_client(mouse_as_client),
-        .ab_write(mouse_ab_write),
-        .dbg_mode(mouse_dbg_mode),
-        .dbg_vbl_pending(mouse_dbg_vbl_pending),
-        .dbg_irq_pending(mouse_dbg_irq_pending)
+        .ab_write(mouse_ab_write)
     );
-
-    // ------------------------------------------------------------------
-    // Interrupt-chain debug counters (II+ mouse/Phasor freeze diagnosis).
-    // All taps are off the vTW critical path. Saturating 8-bit counts of
-    // each link in the two interrupt chains, plus mode/flag snapshots,
-    // so the UART can see exactly where a chain goes dead. Read via
-    // registers 0x2B (mouse) and 0x2C (Phasor/SSI).
-    //   mouse chain: VBL pulse -> vbl_pending -> mode-enabled -> assert_irq
-    //   speech chain: phoneme plays -> backend_done -> enable_ints -> direct_irq
-    // (Debug tap wires are declared above, next to the card ab_write nets.)
-    // ------------------------------------------------------------------
-    logic [7:0]  irqdbg_mouse_vbl_q;
-    logic [7:0]  irqdbg_mouse_irq_q;
-    logic [7:0]  irqdbg_ssi_backend_q;
-    logic [7:0]  irqdbg_ssi_irq_q;
-    logic        irqdbg_mouse_irq_prev_q;
-    logic        irqdbg_ssi_backend_prev_q;
-    logic        irqdbg_ssi_irq_prev_q;
-    wire mouse_irq_asserted = slot2_mouse_selected && slot2_ab_write.assert_irq;
-    // CPU IRQ/BRK-vector fetches: the 6502 reads $FFFE (then $FFFF) whenever it
-    // takes an IRQ or executes BRK. Counting $FFFE reads tells us whether the
-    // CPU services ANY interrupt during a freeze (climbing) or has interrupts
-    // masked and never vectors (flat). serve_en is one pulse per bus cycle.
-    logic [7:0]  irqdbg_vec_q;
-
-    always_ff @(posedge clk) begin
-        if (!rstn[2]) begin
-            irqdbg_mouse_vbl_q        <= 8'd0;
-            irqdbg_mouse_irq_q        <= 8'd0;
-            irqdbg_ssi_backend_q      <= 8'd0;
-            irqdbg_ssi_irq_q          <= 8'd0;
-            irqdbg_vec_q              <= 8'd0;
-            irqdbg_mouse_irq_prev_q   <= 1'b0;
-            irqdbg_ssi_backend_prev_q <= 1'b0;
-            irqdbg_ssi_irq_prev_q     <= 1'b0;
-        end
-        else begin
-            irqdbg_mouse_irq_prev_q   <= mouse_irq_asserted;
-            irqdbg_ssi_backend_prev_q <= mb1_dbg_ssi_backend_done;
-            irqdbg_ssi_irq_prev_q     <= mb1_dbg_ssi_irq;
-            if (ab_read.serve_en && ab_read.rw &&
-                (ab_read.addr == 16'hFFFE) && irqdbg_vec_q != 8'hFF) begin
-                irqdbg_vec_q <= irqdbg_vec_q + 8'd1;
-            end
-            if (mouse_vblank_start_pulse && irqdbg_mouse_vbl_q != 8'hFF) begin
-                irqdbg_mouse_vbl_q <= irqdbg_mouse_vbl_q + 8'd1;
-            end
-            if (mouse_irq_asserted && !irqdbg_mouse_irq_prev_q &&
-                irqdbg_mouse_irq_q != 8'hFF) begin
-                irqdbg_mouse_irq_q <= irqdbg_mouse_irq_q + 8'd1;
-            end
-            if (mb1_dbg_ssi_backend_done && !irqdbg_ssi_backend_prev_q &&
-                irqdbg_ssi_backend_q != 8'hFF) begin
-                irqdbg_ssi_backend_q <= irqdbg_ssi_backend_q + 8'd1;
-            end
-            if (mb1_dbg_ssi_irq && !irqdbg_ssi_irq_prev_q &&
-                irqdbg_ssi_irq_q != 8'hFF) begin
-                irqdbg_ssi_irq_q <= irqdbg_ssi_irq_q + 8'd1;
-            end
-        end
-    end
-
-    // {mouse VBL count, mouse assert_irq count, flags, mode}
-    wire [31:0] irqdbg_mouse_word = {
-        irqdbg_mouse_vbl_q, irqdbg_mouse_irq_q,
-        6'b0, mouse_dbg_vbl_pending, mouse_dbg_irq_pending,
-        4'b0, mouse_dbg_mode
-    };
-    // {SSI backend-done count, SSI direct_irq count, CPU $FFFE vec count,
-    //  enable_ints flag}
-    wire [31:0] irqdbg_phasor_word = {
-        irqdbg_ssi_backend_q, irqdbg_ssi_irq_q,
-        irqdbg_vec_q, 7'b0, mb1_dbg_ssi_enable_ints
-    };
-
-    /* Mouse DEVSEL write ring (II+ ghost-write investigation): the last
-     * eight writes the mouse card consumed at $C0A0-$C0AF, exactly as
-     * captured (data_en-qualified). Entry = {4'b0, addr[3:0], data[7:0]},
-     * newest in the low 16 bits; read via 0x31-0x34, cleared with the
-     * bus forensics (write 0x2D). */
-    logic [127:0] busdbg_mring_q;
-    wire busdbg_mouse_wr = slot2_mouse_selected && ab_read.data_en && !ab_read.rw &&
-                           (ab_read.addr[15:4] == 12'hC0A);
-    always_ff @(posedge clk) begin
-        if (!rstn[2] || busdbg_clear_pulse) begin
-            busdbg_mring_q <= 128'd0;
-        end else if (busdbg_mouse_wr) begin
-            busdbg_mring_q <= {busdbg_mring_q[111:0],
-                               4'b0, ab_read.addr[3:0], ab_read.data};
-        end
-    end
 
     // Selectable slot-5 coprocessor. The PL owns the PCPI/AD8088 mailbox
     // timing and the AD8088's sparse Apple-memory cycles; either CPU runs in
@@ -2321,7 +2076,6 @@ module apple_top(
         .mem_rsp_valid(pct_mem_done),
         .mem_rsp_rdata(pct_mem_rdata),
         .mem_rsp_error(pct_mem_error),
-        .virtual_capture_wait(pct_virtual_capture_wait),
         .virtual_data_hold(pct_virtual_data_hold),
         .ab_write(pct_ab_write)
     );
@@ -2712,8 +2466,6 @@ module apple_top(
     logic [31:0] vtw_sh_rdata32;
     logic        vtw_sh_word_we;
     logic [31:0] vtw_sh_wdata32;
-    logic [415:0] vtw_turbo_perf;
-    logic [287:0] vtw_video_diag;
     logic [7:0]  vtw_sh_rdata_q;
     logic        vtw_sh_port_en;
     logic        vtw_sh_port_we;
@@ -2753,34 +2505,9 @@ module apple_top(
     logic [29:0] vtw_arm_rw_flush_count_q;
     logic [1:0]  vtw_c074_state;
     logic [15:0] vtw_dbg_core_pc;
-    logic [31:0] vtw_cnt_core_cycles;
-    logic [31:0] vtw_cnt_bus_cycles;
-    logic [31:0] vtw_cnt_posted_writes;
     logic [9:0]  vtw_post_fill;
     logic [9:0]  vtw_post_high_water;
-    logic [31:0] vtw_cnt_post_drops;
-    logic [31:0] vtw_cnt_invalid_routes;
     logic [10:0] vtw_dbg_vsss;
-    logic [15:0] vtw_dbg_last_sync_addr;
-    logic [7:0]  vtw_dbg_last_sync_data;
-    logic        vtw_dbg_last_sync_rw;
-    logic [6:0]  vtw_dbg_irq_edges;
-    logic [127:0] vtw_dbg_cxxx_ring;
-    logic [127:0] vtw_dbg_c0_ring;
-    logic [31:0] vtw_dbg_sync_write_check;
-    logic [15:0] vtw_dbg_sync_write_addr;
-    logic [31:0] vtw_dbg_c000_context;
-    logic [31:0] vtw_dbg_c000_counts;
-    // The full histories served the II+ keyboard investigation. With no
-    // register reader, synthesis removes both shift chains and the PC taps.
-    localparam bit VTW_TRACE_HISTORY = 1'b0;
-    wire [255:0] vtw_pc_history, vtw_dbg_pc_trace;
-    wire [511:0] vtw_io_history, vtw_dbg_io_trace;
-    wire [31:0] vtw_history_status, vtw_dbg_trace_status;
-    assign vtw_dbg_pc_trace = VTW_TRACE_HISTORY ? vtw_pc_history : '0;
-    assign vtw_dbg_io_trace = VTW_TRACE_HISTORY ? vtw_io_history : '0;
-    assign vtw_dbg_trace_status = VTW_TRACE_HISTORY ? vtw_history_status : 32'h8000_0000;
-    logic [31:0] vtw_dbg_bus_faults;
 
     wire vtw_sh_addr_set = as_client.awvalid &&
                            !vtw_copy_busy &&
@@ -3051,15 +2778,15 @@ module apple_top(
         as_common.awaddr == CARD_CTRL_REG_VTW_KEYBOARD && (&as_common.wstrb[1:0]);
 
     vtw_core_top vtw_core_top_i (
-        .gs_test_run((gs_cpu_run || gs_boot_run) && gs_probe_allowed && !vtw_enable_eff),
+        .gs_test_run(gs_boot_run && gs_probe_allowed && !vtw_enable_eff),
         .gs_boot_run(gs_boot_run), .gs_disk_timing(gs_disk_timing), .gs_vector_n(gs_vector_n),
         .gs_pace_divider(gs_pace_divider),
         .gs_extended(gs_fast_extended),
         .gs_test_valid(gs_cpu_valid), .gs_test_rw(gs_cpu_rw),
         .gs_test_vpa(gs_cpu_vpa), .gs_test_vda(gs_cpu_vda), .gs_test_active(gs_cpu_active),
         .gs_test_addr(gs_cpu_addr), .gs_test_wdata(gs_cpu_wdata),
-        .gs_test_ack(gs_boot_busy ? gs_boot_ack : gs_cpu_ack),
-        .gs_test_rdata(gs_boot_busy ? gs_boot_rdata : gs_cpu_rdata),
+        .gs_test_ack(gs_boot_ack),
+        .gs_test_rdata(gs_boot_rdata),
         .clk(clk),
         .rstn(rstn[1]),
         .enable(vtw_enable_eff),
@@ -3077,8 +2804,6 @@ module apple_top(
         .fuse_disable(vtw_ctrl_q[9]),
         .irq_assert_in(virtual_ab_write_arb.assert_irq),
         .data_drive_in(virtual_ab_write_arb.wr_data_en),
-        .data_drive_value_in(virtual_ab_write_arb.wr_data),
-        .dbg_clear(busdbg_clear_pulse),
         .iiplus_buttons_zero(vtw_ctrl_q[5]),
         .usb_keyboard_write(vtw_keyboard_write),
         .usb_keyboard_word(as_common.wdata[15:0]),
@@ -3153,8 +2878,6 @@ module apple_top(
         .sh_rdata32(vtw_sh_rdata32),
         .sh_word_we(gs_fast_owner ? gs_sh_word_we : vtw_copy_busy ? vtw_copy_sh_word_we : vtw_sh_word_we),
         .sh_wdata32(gs_fast_owner ? 32'b0 : vtw_copy_busy ? vtw_copy_sh_wdata : vtw_sh_wdata32),
-        .turbo_perf(vtw_turbo_perf),
-        .video_diag(vtw_video_diag),
         .arm_req_valid(vtw_arm_go_pulse_q),
         .arm_req_addr(vtw_arm_addr_q),
         .arm_req_rw(vtw_arm_rw_q),
@@ -3174,28 +2897,9 @@ module apple_top(
         .bus_owned(vtw_bus_owned),
         .video_phase_1mhz(vtw_video_phase_1mhz),
         .dbg_core_pc(vtw_dbg_core_pc),
-        .cnt_core_cycles(vtw_cnt_core_cycles),
-        .cnt_bus_cycles(vtw_cnt_bus_cycles),
-        .cnt_posted_writes(vtw_cnt_posted_writes),
         .post_fill(vtw_post_fill),
         .post_high_water(vtw_post_high_water),
-        .cnt_post_drops(vtw_cnt_post_drops),
-        .cnt_invalid_routes(vtw_cnt_invalid_routes),
-        .dbg_vsss(vtw_dbg_vsss),
-        .dbg_last_sync_addr(vtw_dbg_last_sync_addr),
-        .dbg_last_sync_data(vtw_dbg_last_sync_data),
-        .dbg_last_sync_rw(vtw_dbg_last_sync_rw),
-        .dbg_irq_edges(vtw_dbg_irq_edges),
-        .dbg_cxxx_ring(vtw_dbg_cxxx_ring),
-        .dbg_c0_ring(vtw_dbg_c0_ring),
-        .dbg_sync_write_check(vtw_dbg_sync_write_check),
-        .dbg_sync_write_addr(vtw_dbg_sync_write_addr),
-        .dbg_c000_context(vtw_dbg_c000_context),
-        .dbg_c000_counts(vtw_dbg_c000_counts),
-        .dbg_pc_trace(vtw_pc_history),
-        .dbg_io_trace(vtw_io_history),
-        .dbg_trace_status(vtw_history_status),
-        .dbg_bus_faults(vtw_dbg_bus_faults)
+        .dbg_vsss(vtw_dbg_vsss)
     );
 
     // apple_bus_write_arbiter merges virtual-card responses and control-line
@@ -3240,6 +2944,12 @@ module apple_top(
     /* Phase-strobe gating stops new card activity, but a card may still hold
      * an IRQ pending. Gate every output tuple with the same direct slot fact
      * so a C02D/identity fault releases shared lines in the same cycle. */
+    localparam int SMARTPORT_CLIENT = 2;
+    wire slot7_overlay_reply_visible =
+        slot7_overlay_devsel_visible && physical_slot7_io_read &&
+        !physical_ab_read.m2sel;
+    wire globals::AppleBus_write smartport_policy_reply =
+        gate_iigs_reply(smartport_ab_write, 8'h80, 1'b0, iigs_bus_permissions);
     assign client_write_enable = {
         gs_master_allowed,
         onee_enable_effective,
@@ -3252,9 +2962,7 @@ module apple_top(
         card_ssc_bus_enable,
         supersprite_bus_visible,
         disk2_bus_visible,
-        (vtw_smartport_visible ||
-         (slot7_overlay_devsel_visible && physical_slot7_io_read &&
-          !physical_ab_read.m2sel)),
+        (vtw_smartport_visible || slot7_overlay_reply_visible),
         !onee_enable_effective,
         (no_slot_clock_enabled && (|no_slot_clock_slot_mask))
     };
@@ -3272,9 +2980,9 @@ module apple_top(
         .iigs(pad_identity_iigs), .identity_fault(machine_identity_fault),
         .b1(board_b1_valid), .onee(onee_enable_effective), .armed(gs_master_armed),
         .boot_busy(gs_boot_busy), .boot_drive(gs_boot_bus.wr_addr_rw_en),
-        .probe_drive(gs_nonboot_bus.wr_addr_rw_en),
+        .probe_drive(gs_sp_bus.wr_addr_rw_en),
         .slot5_addr(applicard_ab_write.wr_addr), .vtw_addr(vtw_ab_write.wr_addr),
-        .boot_addr(gs_boot_bus.wr_addr), .probe_addr(gs_nonboot_bus.wr_addr),
+        .boot_addr(gs_boot_bus.wr_addr), .probe_addr(gs_sp_bus.wr_addr),
         .pad_addr(pad_addr),
         .legacy_request(pad_legacy_request), .gs_request(pad_gs_request)
     );
@@ -3284,7 +2992,7 @@ module apple_top(
     ) apple_bus_client_policy_gate_i (
         .client_enable(client_write_enable),
         .client_writes({
-            (gs_boot_busy ? gs_boot_bus : gs_nonboot_bus),
+            (gs_boot_busy ? gs_boot_bus : gs_sp_bus),
             onee_motherboard_ab_write,
             vtw_ab_write,
             brain_transplant_write,
@@ -3297,11 +3005,34 @@ module apple_top(
             gate_iigs_reply(ssc_ab_write, iigs_ssc_reply_slots, 1'b0, iigs_bus_permissions),
             gate_iigs_reply(supersprite_ab_write, 8'h80, iigs_rom_mask[7], iigs_bus_permissions),
             gate_iigs_reply(disk2_ab_write, 8'h40, 1'b0, iigs_bus_permissions),
-            gate_iigs_reply(smartport_ab_write, 8'h80, 1'b0, iigs_bus_permissions),
+            smartport_policy_reply,
             gate_iigs_reply(boot_menu_ab_write, 8'h80, 1'b0, iigs_bus_permissions),
             gate_iigs_reply(no_slot_clock_ab_write, no_slot_clock_slot_mask, 1'b0, iigs_bus_permissions)
         }),
         .gated_writes(policy_gated_client_writes)
+    );
+
+    /* Card reply for the IIgs controller. The controller reads it at the
+     * reply tap and the data tap, never at the address strobe. At those
+     * clocks the saved slot 7 owner equals the live one. With the saved
+     * owner, the controller's read byte does not depend on the same-clock
+     * owner decode at the address strobe, which is a long path. */
+    globals::AppleBus_write [PHYSICAL_BUS_CLIENT_COUNT-1:0] gs_reply_client_writes;
+    always_comb begin
+        gs_reply_client_writes = policy_gated_client_writes;
+        gs_reply_client_writes[SMARTPORT_CLIENT] =
+            (vtw_smartport_visible_q || slot7_overlay_reply_visible)
+                ? smartport_policy_reply : '0;
+    end
+    apple_bus_write_arbiter #(
+        .NUM_CLIENTS(PHYSICAL_BUS_CLIENT_COUNT),
+        .GS_MASTER_CLIENT(GS_PROBE_CLIENT)
+    ) gs_reply_arbiter_i (
+        .inh_allowed(machine_inh_allowed),
+        .gs_master_allowed(gs_master_allowed),
+        .gs_scratch_cycle(gs_master_write),
+        .client_writes(gs_reply_client_writes),
+        .ab_write(gs_reply_arb)
     );
 
     /* Keep the private ONE//e bus on the short, original card-response path.
@@ -3704,8 +3435,7 @@ module apple_top(
                         psram_dcount_wr_pulse_q <= 1'b1;
                     end
                     8'h64: forensics_clear_pulse <= 1'b1;
-                    /* Bus-capture forensics: any write clears the wrapper
-                     * counters and the mouse DEVSEL write ring. */
+                    /* Any write clears the short-edge count. */
                     8'h2D: busdbg_clear_pulse <= 1'b1;
                     8'h35: post_main_wide_q <= as_common.wdata[0];
                     8'h6A: bm_aux_status_clear <= 1'b1;
@@ -3770,13 +3500,8 @@ module apple_top(
             case (as_common.araddr)
                 8'hC6: as_client_rdata_q <= board_status;
                 CARD_CTRL_REG_GS_PROBE_CTRL: as_client_rdata_q <=
-                    {23'd0, gs_reset_available, 3'b111, gs_probe_allowed, machine_identity_fault,
+                    {23'd0, gs_reset_available, 3'b000, gs_probe_allowed, machine_identity_fault,
                      board_b1_valid, machine_identity_iigs, gs_probe_armed_q};
-                CARD_CTRL_REG_GS_PROBE_CMD: as_client_rdata_q <=
-                    {gs_probe_busy || gs_probe_go_q, gs_probe_done && !gs_probe_go_q,
-                     gs_write_attempted, gs_fail_reason, gs_probe_error,
-                     2'b00, gs_probe_done_count, 5'd0, gs_active_mode, gs_cpu_reads};
-                CARD_CTRL_REG_GS_PROBE_FAIL: as_client_rdata_q <= 32'd0;
                 GS_BOOT_CTRL: as_client_rdata_q <= gs_boot_status;
                 GS_BOOT_FETCH: as_client_rdata_q <= gs_boot_fetch;
                 GS_BOOT_COUNT: as_client_rdata_q <= gs_boot_count;
@@ -3787,8 +3512,6 @@ module apple_top(
                 GS_TRACE_SKIP: as_client_rdata_q <= {8'd0, gs_trace_base};
                 GS_TRACE_FAULT: as_client_rdata_q <= gs_trace_fault;
                 GS_TRACE_C068: as_client_rdata_q <= gs_trace_c068;
-                CARD_CTRL_REG_GS_PROBE_DATA: as_client_rdata_q <=
-                    {11'd0, gs_probe_index_q, 6'd0, gs_probe_sample};
                 CARD_CTRL_REG_SLOT_ENABLE_MASK:   as_client_rdata_q <= card_slot_enable_mask_q;
                 CARD_CTRL_REG_FEATURE_ENABLE_MASK: as_client_rdata_q <= card_feature_enable_mask_q;
                 CARD_CTRL_REG_SOFTSW_STATE:        as_client_rdata_q <= {10'h000, current_softswitch_state};
@@ -3835,13 +3558,6 @@ module apple_top(
                 };
                 CARD_CTRL_REG_DISK2_SOUND_BASE:    as_client_rdata_q <= disk2_sound_sample_base_q;
                 CARD_CTRL_REG_DISK2_SOUND_CONTROL: as_client_rdata_q <= disk2_sound_control_q;
-                8'h13:   as_client_rdata_q <= dbg_apple_access_count;
-                8'h14:   as_client_rdata_q <= dbg_apple_miss_count;
-                8'h15:   as_client_rdata_q <= dbg_dma_admit_count;
-                8'h16:   as_client_rdata_q <= dbg_dma_complete_count;
-                8'h18:   as_client_rdata_q <= dbg_serve_late_count;
-                8'h1D:   as_client_rdata_q <= dbg_serve_max_latency;
-                8'h17:   as_client_rdata_q <= dbg_aux_write_count;
                 8'h20:   as_client_rdata_q <= {31'b0, egress_cfg_enable_q};
                 8'h21:   as_client_rdata_q <= egress_cfg_ring_base_q;
                 8'h22:   as_client_rdata_q <= {27'b0, egress_cfg_ring_size_log2_q};
@@ -3849,31 +3565,9 @@ module apple_top(
                 8'h24:   as_client_rdata_q <= egress_cfg_consumer_ptr_q;
                 8'h25:   as_client_rdata_q <= {1'b1, 29'b0, egress_reset_pending, egress_reset_toggle};
                 8'h26:   as_client_rdata_q <= egress_stat_producer_ptr;
-                8'h27:   as_client_rdata_q <= egress_stat_records_written;
-                8'h28:   as_client_rdata_q <= egress_stat_gap_markers;
-                8'h29:   as_client_rdata_q <= egress_stat_bursts_issued;
-                8'h2A:   as_client_rdata_q <= egress_stat_full_stall_cycles;
-                8'h2B:   as_client_rdata_q <= irqdbg_mouse_word;
-                8'h2C:   as_client_rdata_q <= irqdbg_phasor_word;
-                /* Bus-capture forensics (write 0x2D clears all of these). */
-                8'h2D:   as_client_rdata_q <= busdbg_quality;
-                8'h2E:   as_client_rdata_q <= busdbg_tap_mismatch;
-                8'h2F:   as_client_rdata_q <= busdbg_strobe_anom;
-                8'h30:   as_client_rdata_q <= busdbg_tap_last;
-                8'h31:   as_client_rdata_q <= busdbg_mring_q[31:0];
-                8'h32:   as_client_rdata_q <= busdbg_mring_q[63:32];
-                8'h33:   as_client_rdata_q <= busdbg_mring_q[95:64];
-                8'h34:   as_client_rdata_q <= busdbg_mring_q[127:96];
+                /* Short PHI0 edges (a write to 0x2D clears the count). */
+                8'h2D:   as_client_rdata_q <= {16'b0, busdbg_short_edges};
                 8'h35:   as_client_rdata_q <= {31'b0, post_main_wide_q};
-                8'h3A:   as_client_rdata_q <= busdbg_ghost_write;
-                CARD_CTRL_REG_VTW_WR_CHECK: as_client_rdata_q <=
-                    vtw_dbg_sync_write_check;
-                CARD_CTRL_REG_VTW_WR_ADDR:  as_client_rdata_q <=
-                    {16'b0, vtw_dbg_sync_write_addr};
-                CARD_CTRL_REG_VTW_C000_CTX: as_client_rdata_q <=
-                    vtw_dbg_c000_context;
-                CARD_CTRL_REG_VTW_C000_CNT: as_client_rdata_q <=
-                    vtw_dbg_c000_counts;
                 8'h50:   as_client_rdata_q <= {22'b0, sdd_freeze_reason, 5'b0, sdd_trap_enable_q, sdd_cfg_enable_q};
                 8'h51:   as_client_rdata_q <= sdd_cfg_ring_base_q;
                 8'h52:   as_client_rdata_q <= {27'b0, sdd_cfg_ring_size_log2_q};
@@ -3881,10 +3575,6 @@ module apple_top(
                 8'h54:   as_client_rdata_q <= sdd_cfg_consumer_ptr_q;
                 8'h55:   as_client_rdata_q <= {1'b1, 29'b0, sdd_reset_pending, sdd_reset_toggle};
                 8'h56:   as_client_rdata_q <= sdd_stat_producer_ptr;
-                8'h57:   as_client_rdata_q <= sdd_stat_records_written;
-                8'h58:   as_client_rdata_q <= sdd_stat_gap_markers;
-                8'h59:   as_client_rdata_q <= sdd_stat_bursts_issued;
-                8'h5A:   as_client_rdata_q <= sdd_stat_full_stall_cycles;
                 CARD_CTRL_REG_IIGS_LIVE_SLOTS: as_client_rdata_q <=
                     iigs_ownership_active ?
                     {iigs_rom_mask & 8'hF6,
@@ -3933,10 +3623,6 @@ module apple_top(
                                                res_internal_seen_sticky,
                                                res_seen_sticky,
                                                rstn_dip_sticky};
-                8'h66:   as_client_rdata_q <= dbg_lost_cycle_count;
-                8'h67:   as_client_rdata_q <= dbg_wq_drop_count;
-                8'h68:   as_client_rdata_q <= {16'b0, dbg_wq_state};
-                8'h69:   as_client_rdata_q <= {8'b0, dbg_miss_ctx};
                 8'h6A:   as_client_rdata_q <= {30'b0, bm_aux_status};
                 8'h65:   as_client_rdata_q <= {26'b0,
                                                sss.c8_select,
@@ -3966,31 +3652,10 @@ module apple_top(
                                                                     vtw_enable_eff,
                                                                     vtw_bus_owned,
                                                                     vtw_c074_state};
-                CARD_CTRL_REG_VTW_CNT_CORE:    as_client_rdata_q <= vtw_cnt_core_cycles;
-                CARD_CTRL_REG_VTW_CNT_BUS:     as_client_rdata_q <= vtw_cnt_bus_cycles;
-                CARD_CTRL_REG_VTW_CNT_POSTED:  as_client_rdata_q <= vtw_cnt_posted_writes;
-                CARD_CTRL_REG_VTW_POST_STATS:  as_client_rdata_q <= {vtw_cnt_post_drops[5:0],
+                CARD_CTRL_REG_VTW_POST_STATS:  as_client_rdata_q <= {6'b0,
                                                                     vtw_post_high_water,
                                                                     6'b0,
                                                                     vtw_post_fill};
-                CARD_CTRL_REG_VTW_CNT_INVALID: as_client_rdata_q <= vtw_cnt_invalid_routes;
-                CARD_CTRL_REG_VTW_LAST_SYNC:   as_client_rdata_q <= {vtw_dbg_irq_edges,
-                                                                    vtw_dbg_last_sync_rw,
-                                                                    vtw_dbg_last_sync_data,
-                                                                    vtw_dbg_last_sync_addr};
-                CARD_CTRL_REG_TURBO_PERF0: as_client_rdata_q <= vtw_turbo_perf[31:0];
-                CARD_CTRL_REG_TURBO_PERF1: as_client_rdata_q <= vtw_turbo_perf[63:32];
-                CARD_CTRL_REG_TURBO_PERF2: as_client_rdata_q <= vtw_turbo_perf[95:64];
-                CARD_CTRL_REG_TURBO_PERF3: as_client_rdata_q <= vtw_turbo_perf[127:96];
-                CARD_CTRL_REG_TURBO_PERF4: as_client_rdata_q <= vtw_turbo_perf[159:128];
-                CARD_CTRL_REG_TURBO_PERF5: as_client_rdata_q <= vtw_turbo_perf[191:160];
-                CARD_CTRL_REG_TURBO_PERF6: as_client_rdata_q <= vtw_turbo_perf[223:192];
-                CARD_CTRL_REG_TURBO_PERF7: as_client_rdata_q <= vtw_turbo_perf[255:224];
-                CARD_CTRL_REG_TURBO_PERF8: as_client_rdata_q <= vtw_turbo_perf[287:256];
-                CARD_CTRL_REG_TURBO_PERF9:  as_client_rdata_q <= vtw_turbo_perf[319:288];
-                CARD_CTRL_REG_TURBO_PERF10: as_client_rdata_q <= vtw_turbo_perf[351:320];
-                CARD_CTRL_REG_TURBO_PERF11: as_client_rdata_q <= vtw_turbo_perf[383:352];
-                CARD_CTRL_REG_TURBO_PERF12: as_client_rdata_q <= vtw_turbo_perf[415:384];
                 CARD_CTRL_REG_VTW_KEYBOARD:
                     as_client_rdata_q <= {8'h4B, 14'd0, machine_is_iiplus,
                                           vtw_keyboard_active, 7'd0, vtw_keyboard_pending};
@@ -4029,40 +3694,6 @@ module apple_top(
                     as_client_rdata_q <= {16'd0, vtw_copy_completed};
                 CARD_CTRL_REG_VTW_COPY_CAPS:
                     as_client_rdata_q <= 32'h56435031;
-                CARD_CTRL_REG_VTW_CXXX_RING0:  as_client_rdata_q <= vtw_dbg_cxxx_ring[31:0];
-                CARD_CTRL_REG_VTW_CXXX_RING1:  as_client_rdata_q <= vtw_dbg_cxxx_ring[63:32];
-                CARD_CTRL_REG_VTW_CXXX_RING2:  as_client_rdata_q <= vtw_dbg_cxxx_ring[95:64];
-                CARD_CTRL_REG_VTW_CXXX_RING3:  as_client_rdata_q <= vtw_dbg_cxxx_ring[127:96];
-                CARD_CTRL_REG_VTW_C0_RING0:    as_client_rdata_q <= vtw_dbg_c0_ring[31:0];
-                CARD_CTRL_REG_VTW_C0_RING1:    as_client_rdata_q <= vtw_dbg_c0_ring[63:32];
-                CARD_CTRL_REG_VTW_C0_RING2:    as_client_rdata_q <= vtw_dbg_c0_ring[95:64];
-                CARD_CTRL_REG_VTW_C0_RING3:    as_client_rdata_q <= vtw_dbg_c0_ring[127:96];
-                CARD_CTRL_REG_VTW_TRACE_STATUS: as_client_rdata_q <= vtw_dbg_trace_status;
-                CARD_CTRL_REG_VTW_BUS_FAULTS:   as_client_rdata_q <= vtw_dbg_bus_faults;
-                8'h82: as_client_rdata_q <= vtw_dbg_io_trace[31:0];
-                8'h83: as_client_rdata_q <= vtw_dbg_io_trace[63:32];
-                8'h84: as_client_rdata_q <= vtw_dbg_io_trace[95:64];
-                8'h85: as_client_rdata_q <= vtw_dbg_io_trace[127:96];
-                8'h86: as_client_rdata_q <= vtw_dbg_io_trace[159:128];
-                8'h87: as_client_rdata_q <= vtw_dbg_io_trace[191:160];
-                8'h88: as_client_rdata_q <= vtw_dbg_io_trace[223:192];
-                8'h89: as_client_rdata_q <= vtw_dbg_io_trace[255:224];
-                8'h8A: as_client_rdata_q <= vtw_dbg_io_trace[287:256];
-                8'h8B: as_client_rdata_q <= vtw_dbg_io_trace[319:288];
-                8'h8C: as_client_rdata_q <= vtw_dbg_io_trace[351:320];
-                8'h8D: as_client_rdata_q <= vtw_dbg_io_trace[383:352];
-                8'h8E: as_client_rdata_q <= vtw_dbg_io_trace[415:384];
-                8'h8F: as_client_rdata_q <= vtw_dbg_io_trace[447:416];
-                8'h90: as_client_rdata_q <= vtw_dbg_io_trace[479:448];
-                8'h91: as_client_rdata_q <= vtw_dbg_io_trace[511:480];
-                8'h92: as_client_rdata_q <= vtw_dbg_pc_trace[31:0];
-                8'h93: as_client_rdata_q <= vtw_dbg_pc_trace[63:32];
-                8'h94: as_client_rdata_q <= vtw_dbg_pc_trace[95:64];
-                8'h95: as_client_rdata_q <= vtw_dbg_pc_trace[127:96];
-                8'h96: as_client_rdata_q <= vtw_dbg_pc_trace[159:128];
-                8'h97: as_client_rdata_q <= vtw_dbg_pc_trace[191:160];
-                8'h98: as_client_rdata_q <= vtw_dbg_pc_trace[223:192];
-                8'h99: as_client_rdata_q <= vtw_dbg_pc_trace[255:224];
                 default: as_client_rdata_q <= 32'h00000000;
             endcase
         end

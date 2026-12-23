@@ -23,9 +23,12 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     always #5 cclk = !cclk;
     logic [7:0] guest_code[0:31];
     logic floppy_test = 0, ram_ready = 0;
+    logic device_test = 0;
     always @(posedge phi0) if (floppy_test) ram_ready <= #365 1;
     always @(negedge phi0) ram_ready <= #30 0;
-    wire guest_fast = guest && dir_a && addr[15:12] != 4'hC;
+    // Mega II sees the whole E0/E1 store, including its initial RAM address.
+    wire slow_store = device_test && !bus_rw && card.gs_boot_master_i.bank[7:1] == 7'h70;
+    wire guest_fast = guest && dir_a && addr[15:12] != 4'hC && !slow_store;
     function automatic logic [7:0] block_byte(input logic [15:0] a);
         return a[7:0] ^ {a[13:8], 2'b01};
     endfunction
@@ -153,9 +156,10 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                    card.physical_slave_select_ok,card.vtw_smartport_visible,
                    card.smartport_card_i.in_count_q,card.smartport_card_i.out_count_q);
     endtask
-    // The IIgs read probe through its real registers. A B1 must take the
-    // bus and read; an A3 must refuse and leave every master pad alone.
-    task automatic gs_probe(input bit b1);
+    // The IIgs bus master through its real registers. A B1 must take the
+    // bus after the host poll at $BFD4 and $BFD5 and park on reads; an A3
+    // must refuse and leave every master pad alone.
+    task automatic gs_master(input bit b1);
         bit saw_dma, saw_addr;
         int phase;
         phase = 0; phi0 = 0;
@@ -163,14 +167,14 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         control_write('hC8, 32'h65D3_0001);
         @(negedge clk);
         if (card.gs_probe_armed_q !== b1)
-            $fatal(1, "IIgs probe arm state wrong B1=%b", b1);
+            $fatal(1, "IIgs master arm state wrong B1=%b", b1);
         if (b1) begin
             control_write('hCC, 32'h4753_1902);
-            if (!reset_release) $fatal(1, "reset interrupted an armed GS probe");
+            if (!reset_release) $fatal(1, "reset interrupted an armed IIgs master");
         end
-        control_write('hC9, 32'h8002_0800);
-        repeat (14) begin
-            address = 16'h1234; rw = 1;
+        control_write('hCC, 32'h4753_1901);
+        for (int n = 0; n < 14 && !saw_addr; n++) begin
+            address = n[0] ? 16'hBFD5 : 16'hBFD4; rw = 1;
             repeat (130) begin
                 @(negedge clk);
                 phase++;
@@ -179,27 +183,39 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                 if (dir_a) begin
                     saw_addr = 1;
                     if (bus_rw !== 1'b1 || b1_dma_n)
-                        $fatal(1, "IIgs probe drove a write or drove without /DMA");
+                        $fatal(1, "IIgs master drove a write or drove without /DMA");
                 end
                 if (dir_d || dma_drive || inh_drive || !b1_inh_n)
-                    $fatal(1, "IIgs probe opened a data, A3 /DMA or INH driver B1=%b", b1);
+                    $fatal(1, "IIgs master opened a data, A3 /DMA or INH driver B1=%b", b1);
+            end
+        end
+        // Stop before the guest CPU asks for its first bank select write.
+        control_write('hCC, 32'h4753_1900);
+        repeat (2) begin
+            repeat (130) begin
+                @(negedge clk);
+                phase++;
+                phi0 = (phase % 130) >= 65;
+                if (dir_d || dma_drive || inh_drive || !b1_inh_n)
+                    $fatal(1, "IIgs master opened a data, A3 /DMA or INH driver at stop B1=%b", b1);
             end
         end
         control_write('hC8, 32'h65D3_0000);
         @(negedge clk);
         if (b1 && (foreign_dma || !incoming_grant)) begin
             // Another card holds /DMA or the grant: give up, drive nothing.
-            if (saw_dma || saw_addr || card.gs_probe_error != 3'd2)
-                $fatal(1, "IIgs probe did not yield to another master");
+            if (saw_addr || card.gs_boot_status[7:5] != 3'd2)
+                $fatal(1, "IIgs master did not yield to another master, error %0d",
+                       card.gs_boot_status[7:5]);
         end else if (b1) begin
-            if (!saw_dma || !saw_addr || !card.gs_probe_done ||
-                card.gs_probe_error != 3'd0 || card.gs_probe_done_count != 6'd2)
-                $fatal(1, "IIgs probe did not read on B1, error %0d", card.gs_probe_error);
-        end else if (saw_dma || saw_addr || card.gs_probe_error != 3'd1) begin
+            if (!saw_dma || !saw_addr || card.gs_boot_status[7:5] != 3'd0)
+                $fatal(1, "IIgs master did not take the bus on B1, error %0d",
+                       card.gs_boot_status[7:5]);
+        end else if (saw_dma || saw_addr || card.gs_boot_busy) begin
             $fatal(1, "an A3 took or tried to take the IIgs bus");
         end
-        if (card.gs_probe_armed_q !== 1'b0 || dir_a || !b1_dma_n)
-            $fatal(1, "IIgs probe left armed or driving");
+        if (card.gs_probe_armed_q !== 1'b0 || card.gs_boot_busy || dir_a || !b1_dma_n)
+            $fatal(1, "IIgs master left armed or driving");
     endtask
     task automatic read_byte(input logic [15:0] a, input logic [7:0] value);
         cycle(a, 1, value, 1);
@@ -363,6 +379,107 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             $fatal(1,"GS floppy slot=%b status=%h writes=%d shifts=%d Disk II=%d",
                    external_slot,card.gs_boot_status,stores,shifts,disk_stores);
         $display("PASS GS floppy pads external=%b 9 bytes, 32 cycles each",external_slot);
+    endtask
+    // Run the guest through the real pad samplers, slot decode and video FIFO.
+    // RAMWRT makes a mistaken $80xx sample land in the SHR pixel buffer.
+    int device_disk_writes, video_writes, device_stores, switched_stores;
+    // Tap zero starts at the accepted rise. Check the pins and the single
+    // sample strobe through both possible taps, including the real RAM store.
+    always @(posedge clk) if (device_test && card.apple_bus_wrapper_i.phi0_rise &&
+                              dir_a && !bus_rw && addr inside {16'h8039,16'h803D,16'h80EF,16'hC0EF}) begin
+        logic [15:0] initial_addr;
+        logic switched;
+        initial_addr = addr;
+        switched = card.gs_a14_cycle;
+        for (int tap = 0; tap <= 47; tap++) begin
+            @(negedge clk);
+            if (addr !== (initial_addr | (switched && tap >= 9 ? 16'h4000 : 16'h0000)))
+                $fatal(1,"device address %h changed at wrong tap %0d", initial_addr, tap);
+            if (card.physical_sample_late_en !== (tap == (switched ? 20 : 8)))
+                $fatal(1,"bad address strobe for %h at tap %0d", initial_addr, tap);
+        end
+    end
+
+    always @(posedge clk) if (device_test) begin
+        if (card.disk2_card_i.ab_io_write) begin
+            if (card.disk2_card_i.ab_read.addr !== 16'hC0EF ||
+                card.disk2_card_i.ab_read.data !== 8'hD5)
+                $fatal(1,"unexpected Disk II write during device test");
+            device_disk_writes++;
+        end
+        if (card.physical_ab_read.data_en && !card.physical_ab_read.rw &&
+            card.physical_ab_read.data == 8'hD5 && addr inside {16'hC039,16'hC03D,16'hC0EF}) begin
+            if (card.physical_ab_read.addr !== addr || card.apple_cycle_capture_i.memory_valid)
+                $fatal(1,"device %h captured as %h memory=%b",addr,
+                       card.physical_ab_read.addr,card.apple_cycle_capture_i.memory_valid);
+            device_stores++;
+        end
+        if (card.apple_cycle_capture_i.fifo_wr_en &&
+            card.apple_cycle_capture_i.record_din.record_kind == apple_cycle_capture_pkg::RECORD_KIND_LEGACY &&
+            card.apple_cycle_capture_i.record_din.addr_decode_en) begin
+            if (card.apple_cycle_capture_i.record_din.addr_decode !== 24'h018039 ||
+                card.apple_cycle_capture_i.record_din.data !== 8'h5A)
+                $fatal(1,"false video write %h=%h",card.apple_cycle_capture_i.record_din.addr_decode,
+                       card.apple_cycle_capture_i.record_din.data);
+            video_writes++;
+        end
+    end
+    task automatic guest_device_writes(input bit external_slot, input bit drive_35);
+        int cycles;
+        bit released;
+        logic [15:0] start_addr;
+        control_write(0, 'hC0);
+        write_byte('hC02D, external_slot ? 'hC0 : 'h80);
+        control_write('h20, 1);
+        if (!card.native_gs_active) $fatal(1,"missing IIgs video seed");
+        guest_code = '{
+            8'hA9, 8'hD5, 8'h8D, 8'h05, 8'hC0, // RAMWRT on
+            8'h8D, 8'h39, 8'hC0, 8'h8D, 8'h3D, 8'hC0, // SCC, Sound GLU
+            drive_35 ? 8'h8D : 8'h9C, 8'h31, 8'hC0, // STA $C031 ($D5 sets bit 6) or STZ
+            8'h8D, 8'hEF, 8'hC0, 8'h2C, 8'hEE, 8'hC0, // motor off, Q7 high then low
+            8'hA9, 8'h5A, 8'h8F, 8'h39, 8'h80, 8'hE0, // real RAM store at the SCC alias
+            8'h8D, 8'h04, 8'hC0, 8'h2C, 8'hE8, 8'hC0 // RAMWRT off, stop
+        };
+        device_disk_writes=0; video_writes=0; device_stores=0; switched_stores=0;
+        cycles=0; released=0; guest=1; device_test=1; rw=1;
+        control_write('hC8, 32'h65D3_0001);
+        control_write('hCC, 32'h4753_1901);
+        while (card.gs_boot_busy && cycles<400) begin
+            phi0=0;
+            address=cycles[0] ? 16'hBFD5 : 16'hBFD4;
+            repeat (65) @(negedge clk);
+            start_addr=addr;
+            phi0=1;
+            repeat (64+cycles%3) @(negedge clk);
+            cycles++;
+            if (dir_a && !bus_rw && addr inside {16'hC039,16'hC03D,16'hC0EF}) begin
+                if (!dir_d || data!==8'hD5) $fatal(1,"bad device data at %h",addr);
+                if (addr==16'hC0EF && card.gs_boot_master_i.select_35 !== drive_35)
+                    $fatal(1,"DISKREG.6 did not select drive_35=%b",drive_35);
+                if (addr==16'hC0EF && !external_slot && drive_35 && card.gs_disk_timing)
+                    $fatal(1,"3.5-inch mode write started 5.25-inch disk timing");
+                if (external_slot && addr==16'hC0EF) begin
+                    if (start_addr!==addr) $fatal(1,"external Disk II used A14 switch");
+                end else begin
+                    if (start_addr!==(addr & 16'hBFFF) || !slow_store)
+                        $fatal(1,"missing slow-bank A14 switch %h -> %h",start_addr,addr);
+                    switched_stores++;
+                end
+            end
+            if (dir_a && addr==16'hC0E8) begin
+                released=1;
+                control_write('hCC, 32'h4753_1900);
+            end
+        end
+        guest=0; device_test=0;
+        control_write('h20, 0);
+        if (!released || card.gs_boot_busy || card.gs_boot_status[7:5] ||
+            device_stores!=3 || switched_stores!=(external_slot ? 2 : 3) ||
+            device_disk_writes!=(external_slot ? 1 : 0) || video_writes!=1)
+            $fatal(1,"device test external=%b status=%h stores=%d switched=%d disk=%d video=%d",
+                   external_slot,card.gs_boot_status,device_stores,switched_stores,device_disk_writes,video_writes);
+        $display("PASS GS device writes external=%b drive_35=%b switched=%0d disk=%0d video=%0d",
+                 external_slot,drive_35,switched_stores,device_disk_writes,video_writes);
     endtask
     task automatic gs_sp_block(input bit to_ram, input int fault, input bit accelerated = 0,
                                input bit crossing = 0, input bit aux = 0);
@@ -574,6 +691,11 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             write_byte('h4000, 'hA5);
             if (card.sss.addr_decode_late !== {7'b0,slot[0],16'h4000})
                 $fatal(1, "first GS RAM write after State replay %h", card.sss.addr_decode_late);
+            if (b1 && slot == 7 && !dma_held) begin
+                write_byte('hC0F0, 'h28); // Seed C022, C029 (SHR), C02B and C034.
+                write_byte('hC0F0, 'hF0); write_byte('hC0F0, 'hC1);
+                write_byte('hC0F0, 0); write_byte('hC0F0, 0);
+            end
             pin35 = slot[0]; color_clock = (slot == 3 || slot == 6);
             write_byte('hC0F0, 'h27); write_byte('hC0F0, 'h80);
             read_byte('hC705, 'h03);
@@ -600,7 +722,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                 card.vtw_enable_eff !== 1'b0 || card.vtw_core_run_eff !== 1'b0)
                 $fatal(1, "physical GS accepted a CPU override or takeover B1=%b", b1);
             control_write('h70, 0);
-            gs_probe(b1);
+            gs_master(b1);
         end
         read_byte('hC700, 'hC9);
         read_byte('hC701, 'h20); read_byte('hC703, 'h00);
@@ -649,6 +771,10 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                 gs_sp_block(0, 0, 1, 0, 1);
                 guest_floppy(0);
                 guest_floppy(1);
+                guest_device_writes(0,0);
+                guest_device_writes(0,1);
+                guest_device_writes(1,0);
+                guest_device_writes(1,1);
             end
             if (b1) begin
                 incoming_grant = 0; foreign_dma = 1;

@@ -501,8 +501,7 @@ static uint8_t vtw_host_zero(uint16_t address)
 static uint8_t vtw_reset_iigs(void)
 {
     XTime start;
-    if (!(REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG) & CARD_CTRL_GS_RESET_AVAILABLE_BIT) ||
-        (REG_READ(CARD_CTRL_GS_PROBE_CMD_REG) & CARD_CTRL_GS_PROBE_BUSY_BIT))
+    if (!(REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG) & CARD_CTRL_GS_RESET_AVAILABLE_BIT))
         return 0U;
 
     if (REG_READ(CARD_CTRL_GS_BOOT_REG) & 0x1FU) {
@@ -1395,94 +1394,6 @@ void vtw_service_poll(void)
     }
 }
 
-/* "vtw perf": speed of the TURBO core between two calls. The counters in
- * the FPGA are 32 bits wide and the fabric counter wraps in 32 s, so the
- * figures use the difference of two samples that are less than 30 s apart.
- * The command does not wait: the first call takes a sample, the next call
- * prints the figures for the time between the two and takes a new sample. */
-void vtw_service_uart_perf(uint32_t uart_base)
-{
-    static uint32_t prev[13];
-    static XTime prev_time;
-    static uint8_t have_prev;
-    uint32_t now[13];
-    uint32_t d[13];
-    XTime t;
-    uint64_t ms;
-    char line[96];
-
-    for (uint32_t n = 0U; n < 8U; ++n) {
-        now[n] = REG_READ(CARD_CTRL_TURBO_PERF_REG(n));
-    }
-    now[8] = REG_READ(CARD_CTRL_TURBO_PREFETCH_REG);
-    for (uint32_t n = 0U; n < 4U; ++n) {
-        now[9U + n] = REG_READ(CARD_CTRL_TURBO_BUS_PERF_REG(n));
-    }
-    XTime_GetTime(&t);
-    ms = (have_prev != 0U)
-        ? (uint64_t)(t - prev_time) / (COUNTS_PER_SECOND / 1000U) : 0U;
-    for (uint32_t n = 0U; n < 13U; ++n) {
-        d[n] = now[n] - prev[n];          /* right through one wrap */
-        prev[n] = now[n];
-    }
-    prev_time = t;
-
-    if (have_prev == 0U || ms < 200U || ms > 30000U) {
-        have_prev = 1U;
-        uart_puts(uart_base,
-                  "vtw perf: sample taken; type it again in 1 to 30 s\r\n");
-        return;
-    }
-    /* d: 0 fabric clocks, 1 steps, 2 classic cycles, 3 cache completions
-     * (with prefetch), 4 misses, 6 disk wait, 7 video wait, 8 prefetch,
-     * 9 clocks in a bus step, 10 bus steps, 11 clocks in a slowdown window,
-     * 12 bus steps in $C0xx. A bus step in a slowdown window is in both
-     * time figures. */
-    if (d[0] == 0U || d[1] == 0U) {
-        uart_puts(uart_base, "vtw perf: the core did not run\r\n");
-        return;
-    }
-    {
-        /* 133.333 MHz fabric clock: MHz x 10 = classic x 4000 / (3 x clocks) */
-        uint32_t waits = d[6] + d[7];
-        uint32_t busy = (d[0] > waits) ? (d[0] - waits) : 1U;
-        uint32_t mhz_all = (uint32_t)(((uint64_t)d[2] * 4000U) / (3ULL * d[0]));
-        uint32_t mhz_cpu = (uint32_t)(((uint64_t)d[2] * 4000U) / (3ULL * busy));
-        uint32_t lookup = (d[3] > d[8]) ? (d[3] - d[8]) : 0U;
-
-        snprintf(line, sizeof(line),
-                 "vtw perf: %lu ms: %lu.%lu MHz with waits, %lu.%lu MHz pure CPU\r\n",
-                 (unsigned long)ms,
-                 (unsigned long)(mhz_all / 10U), (unsigned long)(mhz_all % 10U),
-                 (unsigned long)(mhz_cpu / 10U), (unsigned long)(mhz_cpu % 10U));
-        uart_puts(uart_base, line);
-        snprintf(line, sizeof(line),
-                 "vtw perf: steps: prefetch %lu%% cache %lu%% miss %lu%% other %lu%%\r\n",
-                 (unsigned long)(((uint64_t)d[8] * 100U) / d[1]),
-                 (unsigned long)(((uint64_t)lookup * 100U) / d[1]),
-                 (unsigned long)(((uint64_t)d[4] * 100U) / d[1]),
-                 (unsigned long)(((uint64_t)(d[1] - ((d[3] + d[4] <= d[1]) ? (d[3] + d[4]) : d[1])) * 100U) / d[1]));
-        uart_puts(uart_base, line);
-        snprintf(line, sizeof(line),
-                 "vtw perf: time: video wait %lu%% disk wait %lu%%, %lu.%02lu cycles per step\r\n",
-                 (unsigned long)(((uint64_t)d[7] * 100U) / d[0]),
-                 (unsigned long)(((uint64_t)d[6] * 100U) / d[0]),
-                 (unsigned long)(d[2] / d[1]),
-                 (unsigned long)((((uint64_t)d[2] * 100U) / d[1]) % 100U));
-        uart_puts(uart_base, line);
-        snprintf(line, sizeof(line),
-                 "vtw perf: bus: time %lu%%, steps %lu (%lu in $C0xx), %lu clocks per step\r\n",
-                 (unsigned long)(((uint64_t)d[9] * 100U) / d[0]),
-                 (unsigned long)d[10], (unsigned long)d[12],
-                 (unsigned long)((d[10] != 0U) ? (d[9] / d[10]) : 0U));
-        uart_puts(uart_base, line);
-        snprintf(line, sizeof(line),
-                 "vtw perf: slowdown window: time %lu%%\r\n",
-                 (unsigned long)(((uint64_t)d[11] * 100U) / d[0]));
-        uart_puts(uart_base, line);
-    }
-}
-
 /* The status text takes about 20 ms on the UART. A TURBO program that
  * waits for a SmartPort reply with a counted loop (Doom: 64 K turns, less
  * than 10 ms at TURBO) took that for "no reply" and stopped. Serve the
@@ -1500,19 +1411,7 @@ void vtw_service_uart_status(uint32_t uart_base)
     char line[96];
     uint32_t st = REG_READ(CARD_CTRL_VTW_STATUS_REG);
     uint32_t post = REG_READ(CARD_CTRL_VTW_POST_STATS_REG);
-    uint32_t wr_check = REG_READ(CARD_CTRL_VTW_WR_CHECK_REG);
-    uint32_t wr_addr = REG_READ(CARD_CTRL_VTW_WR_ADDR_REG);
-    uint32_t c000_ctx = REG_READ(CARD_CTRL_VTW_C000_CTX_REG);
-    uint32_t c000_cnt = REG_READ(CARD_CTRL_VTW_C000_CNT_REG);
-    uint32_t trace = REG_READ(CARD_CTRL_VTW_TRACE_STATUS_REG);
-    uint32_t faults = REG_READ(CARD_CTRL_VTW_BUS_FAULTS_REG);
     uint32_t resetf = REG_READ(CARD_CTRL_RESET_FORENSICS_REG);
-    static const char *const cycle_kind[4] = {
-        "park", "post", "syncR", "syncW"
-    };
-    static const char *const trace_reason[4] = {
-        "none", "reserved", "C000-bit7", "internal-C600"
-    };
 
     apple_fb_abort_t fault;
     if (apple_fb_abort_get(&fault)) {
@@ -1546,16 +1445,6 @@ void vtw_service_uart_status(uint32_t uart_base)
              boot_menu_service_machine_name());
     vtw_status_puts(uart_base, line);
     snprintf(line, sizeof(line),
-             "vtw: trace=%s reason=%s faults addr=%lu selfdata=%lu dmahigh=%lu\r\n",
-             (trace & CARD_CTRL_VTW_TRACE_OMITTED_BIT) ? "off" :
-             (trace & CARD_CTRL_VTW_TRACE_FROZEN_BIT) ? "frozen" : "armed",
-             trace_reason[(trace >> CARD_CTRL_VTW_TRACE_REASON_SHIFT) &
-                          CARD_CTRL_VTW_TRACE_REASON_MASK],
-             (unsigned long)(faults >> 16),
-             (unsigned long)((faults >> 8) & 0xFFU),
-             (unsigned long)(faults & 0xFFU));
-    vtw_status_puts(uart_base, line);
-    snprintf(line, sizeof(line),
              "vtw: reset seen=%lu source=%s%s rstn=$%lX\r\n",
              (unsigned long)((resetf &
                  CARD_CTRL_RESET_FORENSICS_RES_SEEN_BIT) ? 1U : 0U),
@@ -1569,43 +1458,6 @@ void vtw_service_uart_status(uint32_t uart_base)
              (unsigned long)(resetf &
                  CARD_CTRL_RESET_FORENSICS_RSTN_MASK));
     vtw_status_puts(uart_base, line);
-
-    if ((trace & CARD_CTRL_VTW_TRACE_FROZEN_BIT) != 0U) {
-        for (uint32_t row = 0U; row < 2U; ++row) {
-            int pos = snprintf(line, sizeof(line),
-                               row == 0U ? "vtw: pc trail" :
-                                           "vtw: pc trail+");
-            for (uint32_t n = row * 4U; n < row * 4U + 4U; ++n) {
-                uint32_t r = REG_READ(CARD_CTRL_VTW_PC_TRACE_REG(n));
-                pos += snprintf(line + pos, sizeof(line) - (size_t)pos,
-                                " %04lX %04lX",
-                                (unsigned long)(r & 0xFFFFU),
-                                (unsigned long)(r >> 16));
-            }
-            vtw_status_puts(uart_base, line);
-            vtw_status_puts(uart_base, row == 1U ? " (new->old)\r\n" : "\r\n");
-        }
-
-        for (uint32_t row = 0U; row < 4U; ++row) {
-            int pos = snprintf(line, sizeof(line),
-                               row == 0U ? "vtw: io trail" :
-                                           "vtw: io trail+");
-            for (uint32_t n = row * 4U; n < row * 4U + 4U; ++n) {
-                uint32_t e = REG_READ(CARD_CTRL_VTW_IO_TRACE_REG(n));
-                pos += snprintf(line + pos, sizeof(line) - (size_t)pos,
-                                " %c%04lX:%02lX/%c%c%c%c",
-                                (e & 0x80000000UL) ? 'R' : 'W',
-                                (unsigned long)((e >> 8) & 0xFFFFU),
-                                (unsigned long)(e & 0xFFU),
-                                (e & 0x40000000UL) ? 'S' : '-',
-                                (e & 0x20000000UL) ? 'D' : '-',
-                                (e & 0x10000000UL) ? 'A' : '-',
-                                (e & 0x08000000UL) ? 'V' : '-');
-            }
-            vtw_status_puts(uart_base, line);
-            vtw_status_puts(uart_base, row == 3U ? " (new->old)\r\n" : "\r\n");
-        }
-    }
 
     snprintf(line, sizeof(line),
              "vtw: slowdown mask=$%03X cycles=%u%s\r\n",
@@ -1627,31 +1479,6 @@ void vtw_service_uart_status(uint32_t uart_base)
              (unsigned long)((st & CARD_CTRL_VTW_STATUS_BUS_OWNED) ? 1U : 0U),
              (unsigned long)((st & CARD_CTRL_VTW_STATUS_CORE_RUN) ? 1U : 0U),
              (unsigned long)(st >> CARD_CTRL_VTW_STATUS_PC_SHIFT));
-    vtw_status_puts(uart_base, line);
-    snprintf(line, sizeof(line),
-             "vtw: core=%lu bus=%lu posted=%lu invalid=%lu\r\n",
-             (unsigned long)REG_READ(CARD_CTRL_VTW_CNT_CORE_REG),
-             (unsigned long)REG_READ(CARD_CTRL_VTW_CNT_BUS_REG),
-             (unsigned long)REG_READ(CARD_CTRL_VTW_CNT_POSTED_REG),
-             (unsigned long)REG_READ(CARD_CTRL_VTW_CNT_INVALID_REG));
-    vtw_status_puts(uart_base, line);
-    snprintf(line, sizeof(line),
-             "vtw: perf fabric=%lu steps=%lu classic=%lu\r\n",
-             (unsigned long)REG_READ(CARD_CTRL_TURBO_PERF_REG(0)),
-             (unsigned long)REG_READ(CARD_CTRL_TURBO_PERF_REG(1)),
-             (unsigned long)REG_READ(CARD_CTRL_TURBO_PERF_REG(2)));
-    vtw_status_puts(uart_base, line);
-    snprintf(line, sizeof(line),
-             "vtw: cache hits=%lu pf=%lu misses=%lu invalidations=%lu\r\n",
-             (unsigned long)REG_READ(CARD_CTRL_TURBO_PERF_REG(3)),
-             (unsigned long)REG_READ(CARD_CTRL_TURBO_PREFETCH_REG),
-             (unsigned long)REG_READ(CARD_CTRL_TURBO_PERF_REG(4)),
-             (unsigned long)REG_READ(CARD_CTRL_TURBO_PERF_REG(5)));
-    vtw_status_puts(uart_base, line);
-    snprintf(line, sizeof(line),
-             "vtw: wait disk=%lu video=%lu\r\n",
-             (unsigned long)REG_READ(CARD_CTRL_TURBO_PERF_REG(6)),
-             (unsigned long)REG_READ(CARD_CTRL_TURBO_PERF_REG(7)));
     vtw_status_puts(uart_base, line);
     {
         /* Load of the renderer core in its last interval of about 1 s. */
@@ -1679,44 +1506,15 @@ void vtw_service_uart_status(uint32_t uart_base)
             vtw_status_puts(uart_base, line);
         }
     }
-    /* Record stream to the renderer (registers 0x27 to 0x2A): a gap is a
-     * lost record batch, after which the renderer discards a frame. */
     snprintf(line, sizeof(line),
-             "vtw: ring recs=%lu gaps=%lu bursts=%lu fullclk=%lu\r\n",
-             (unsigned long)REG_READ(CARD_CTRL_REG_ADDR(0x27U)),
-             (unsigned long)REG_READ(CARD_CTRL_REG_ADDR(0x28U)),
-             (unsigned long)REG_READ(CARD_CTRL_REG_ADDR(0x29U)),
-             (unsigned long)REG_READ(CARD_CTRL_REG_ADDR(0x2AU)));
-    vtw_status_puts(uart_base, line);
-    snprintf(line, sizeof(line),
-             "vtw: qfill=%lu qhw=%lu qdrop=%lu sessions=%lu\r\n",
+             "vtw: qfill=%lu qhw=%lu sessions=%lu\r\n",
              (unsigned long)(post & 0x3FFU),
              (unsigned long)((post >> 16) & 0x3FFU),
-             (unsigned long)(post >> 26),
              (unsigned long)g_sessions_started);
     vtw_status_puts(uart_base, line);
-    snprintf(line, sizeof(line),
-             "vtw: wrchk mismatch=%lu last $%04lX expected=$%02lX observed=$%02lX\r\n",
-             (unsigned long)(wr_check >> 16),
-             (unsigned long)(wr_addr & 0xFFFFU),
-             (unsigned long)((wr_check >> 8) & 0xFFU),
-             (unsigned long)(wr_check & 0xFFU));
-    vtw_status_puts(uart_base, line);
-    snprintf(line, sizeof(line),
-             "vtw: c000 reads=%lu bit7=%lu last=$%02lX prev=%s $%04lX %c drive=%lu\r\n",
-             (unsigned long)(c000_cnt & 0xFFFFU),
-             (unsigned long)(c000_cnt >> 16),
-             (unsigned long)(c000_ctx & 0xFFU),
-             cycle_kind[(c000_ctx >> 14) & 0x3U],
-             (unsigned long)(c000_ctx >> 16),
-             ((c000_ctx & (1UL << 13)) != 0U) ? 'R' : 'W',
-             (unsigned long)((c000_ctx >> 12) & 1U));
-    vtw_status_puts(uart_base, line);
-
     {
         uint32_t vsss = (st >> CARD_CTRL_VTW_STATUS_VSSS_SHIFT) &
                         CARD_CTRL_VTW_STATUS_VSSS_MASK;
-        uint32_t last = REG_READ(CARD_CTRL_VTW_LAST_SYNC_REG);
 
         snprintf(line, sizeof(line),
                  "vtw: sw intcx=%lu slotc3=%lu intc8=%lu lc r/w/b2=%lu%lu%lu"
@@ -1732,53 +1530,6 @@ void vtw_service_uart_status(uint32_t uart_base)
                  (unsigned long)((vsss >> 2) & 1U),
                  (unsigned long)((vsss >> 1) & 1U),
                  (unsigned long)(vsss & 1U));
-        vtw_status_puts(uart_base, line);
-        {
-            int pos = snprintf(line, sizeof(line), "vtw: sw trail");
-            for (uint32_t n = 0U; n < 4U; ++n) {
-                uint32_t r = REG_READ(CARD_CTRL_VTW_C0_RING_REG(n));
-                for (uint32_t half = 0U; half < 2U; ++half) {
-                    uint32_t e = (half == 0U) ? (r & 0xFFFFU) : (r >> 16);
-                    pos += snprintf(line + pos, sizeof(line) - (size_t)pos,
-                                    " %c%02lX:%02lX",
-                                    (e & 0x2000U) ? 'r' : 'w',
-                                    (unsigned long)((e >> 8) & 0x1FU),
-                                    (unsigned long)(e & 0xFFU));
-                }
-            }
-            vtw_status_puts(uart_base, line);
-            vtw_status_puts(uart_base, " (new->old)\r\n");
-        }
-        {
-            uint32_t r0 = REG_READ(CARD_CTRL_VTW_CXXX_RING_REG(0));
-            uint32_t r1 = REG_READ(CARD_CTRL_VTW_CXXX_RING_REG(1));
-            uint32_t r2 = REG_READ(CARD_CTRL_VTW_CXXX_RING_REG(2));
-            uint32_t r3 = REG_READ(CARD_CTRL_VTW_CXXX_RING_REG(3));
-
-            snprintf(line, sizeof(line),
-                     "vtw: cxxx trail %04lX %04lX %04lX %04lX"
-                     " %04lX %04lX %04lX %04lX (new->old)\r\n",
-                     (unsigned long)(r0 & 0xFFFFU),
-                     (unsigned long)(r0 >> 16),
-                     (unsigned long)(r1 & 0xFFFFU),
-                     (unsigned long)(r1 >> 16),
-                     (unsigned long)(r2 & 0xFFFFU),
-                     (unsigned long)(r2 >> 16),
-                     (unsigned long)(r3 & 0xFFFFU),
-                     (unsigned long)(r3 >> 16));
-            vtw_status_puts(uart_base, line);
-        }
-        snprintf(line, sizeof(line),
-                 "vtw: last bus %s $%04lX = $%02lX, irqs seen=%lu%s\r\n",
-                 (last & CARD_CTRL_VTW_LAST_SYNC_RW_BIT) ? "read" : "write",
-                 (unsigned long)(last & 0xFFFFU),
-                 (unsigned long)((last >> CARD_CTRL_VTW_LAST_SYNC_DATA_SHIFT)
-                                 & 0xFFU),
-                 (unsigned long)((last >> CARD_CTRL_VTW_LAST_SYNC_IRQ_SHIFT)
-                                 & CARD_CTRL_VTW_LAST_SYNC_IRQ_MASK),
-                 (((last >> CARD_CTRL_VTW_LAST_SYNC_IRQ_SHIFT)
-                   & CARD_CTRL_VTW_LAST_SYNC_IRQ_MASK) ==
-                  CARD_CTRL_VTW_LAST_SYNC_IRQ_MASK) ? " (sat)" : "");
         vtw_status_puts(uart_base, line);
     }
 }

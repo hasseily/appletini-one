@@ -37,7 +37,21 @@ module tb_psram_simple;
     logic [63:0] psram_wdata, psram_rdata;
     logic        psram_done;
 
-    logic [31:0] dbg_r, dbg_w, dbg_m, dbg_drop;
+    // Bench counts of serves, deadline misses and lost queue writes.
+    integer dbg_r = 0, dbg_w = 0, dbg_m = 0, dbg_drop = 0;
+    always @(posedge clk) begin
+        if (resetn) begin
+            if (dut.serve_read_start) begin
+                dbg_r = dbg_r + 1;
+                if (!dut.fwd_hit && dut.state != dut.S_IDLE &&
+                    dut.state != dut.S_RMW_WRITE_ISSUE) dbg_m = dbg_m + 1;
+            end
+            if (dut.write_pending_q && dut.ab_read.data_en) begin
+                dbg_w = dbg_w + 1;
+                if (dut.wq_full) dbg_drop = dbg_drop + 1;
+            end
+        end
+    end
 
     // PSRAM pins: loop b to a, float-ish.
     logic [3:0] psram_oe, psram_a_o, psram_b_o;
@@ -60,11 +74,7 @@ module tb_psram_simple;
         .psram_valid(psram_valid), .psram_ready(psram_ready),
         .psram_cmd(psram_cmd), .psram_addr(psram_addr),
         .psram_wdata(psram_wdata), .psram_rvalid(psram_rvalid),
-        .psram_rdata(psram_rdata),
-        .dbg_aux_read_count(dbg_r),
-        .dbg_aux_write_count(dbg_w),
-        .dbg_deadline_miss_count(dbg_m),
-        .dbg_wq_drop_count(dbg_drop)
+        .psram_rdata(psram_rdata)
     );
 
     psram_driver drv (
@@ -129,8 +139,8 @@ module tb_psram_simple;
     integer valid_count;
     // Trace every deadline miss with FSM context.
     always @(posedge clk) begin
-        if (resetn && dut.dbg_deadline_miss_count != miss_prev) begin
-            miss_prev <= dut.dbg_deadline_miss_count;
+        if (resetn && dbg_m != miss_prev) begin
+            miss_prev <= dbg_m;
             $display("[%0t] MISS state=%0d addr=%h valid=%b ready=%b buesph=%0d",
                      $time, dut.state, dut.sss.addr_decode[15:0],
                      psram_valid, psram_ready, buscnt % 130);

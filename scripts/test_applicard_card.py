@@ -226,7 +226,7 @@ def check_hdl():
             ".client_writes(policy_gated_client_writes)" in arbiter_path,
             "applicard writer must reach the arbiter through the safety gate")
     require("APPLE_BUS_CLIENT_COUNT = 13" in top and
-            top.count("apple_bus_write_arbiter #(") == 2 and
+            top.count("apple_bus_write_arbiter #(") == 3 and
             "apple_virtual_bus_write_arbiter_i" in top and
             ".vtw_enabled(vtw_enable_eff || onee_enable_effective ||" in top,
             "arbiter must add the ONE//e motherboard and block AppliCard bus mastering")

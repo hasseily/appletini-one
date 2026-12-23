@@ -76,8 +76,8 @@ def test_apple_top_second_egress_on_hp2() -> None:
     require(".axi_hp0_write             (axi_sdd_write)" in top,
             "the SDD egress must own the HP2 write master (axi_sdd_write)")
     require("8'h50:" in top and "8'h55: sdd_cfg_reset_pulse" in top and
-            "8'h5A:   as_client_rdata_q <= sdd_stat_full_stall_cycles;" in top,
-            "SDD cfg/stat registers must live at card-control 0x50..0x5A")
+            "8'h56:   as_client_rdata_q <= sdd_stat_producer_ptr;" in top,
+            "SDD cfg/stat registers must live at card-control 0x50..0x56")
     yarz = read(YARZ_TOP_SV)
     require(".axi_sdd_write(s_axi_hp2_write)" in yarz,
             "top must route HP2 write into apple_top")

@@ -61,7 +61,7 @@ module tb_vtw_video;
 
     apple_bus_wrapper wrapper_i (
         .clk(clk), .rstn(rstn), .physical_bus_isolate(1'b0),
-        .res_filtered_out(), .dbg_lost_cycle_count(), .dbg_clear(1'b0),
+        .res_filtered_out(), .dbg_clear(1'b0),
         .inh_allowed(1'b1), .physical_slave_select_ok(1'b1),
         .physical_irq_allowed(1'b1), .gs_m2_qualify(1'b0),
         .m2sel_active_high(1'b0),
@@ -95,7 +95,6 @@ module tb_vtw_video;
     logic        sh_we = 0;
     logic [7:0]  sh_wdata = '0;
     logic [7:0]  sh_rdata;
-    logic [31:0] cnt_core_cycles;
     logic [31:0] cnt_posted_writes;
     logic [15:0] dbg_core_pc;
     logic [22:0] sp_sss_snapshot;
@@ -112,8 +111,6 @@ module tb_vtw_video;
         .ignore_c074(1'b0),
         .irq_assert_in(1'b0),
         .data_drive_in(vtw_ab_write.wr_data_en),
-        .data_drive_value_in(vtw_ab_write.wr_data),
-        .dbg_clear(1'b0),
         .iiplus_buttons_zero(1'b0),
         .usb_joystick_active(1'b0), .usb_joystick_buttons(3'd0),
         .usb_joystick_paddles(32'h80808080),
@@ -153,14 +150,12 @@ module tb_vtw_video;
         .arm_rw_flush_req(1'b0), .arm_rw_hold_release(1'b0),
         .arm_rw_flush_done(), .arm_rw_hold_state(),
         .c074_state(), .bus_owned(),
-        .dbg_core_pc(dbg_core_pc), .cnt_core_cycles(cnt_core_cycles),
-        .cnt_bus_cycles(), .cnt_posted_writes(cnt_posted_writes),
-        .post_fill(), .post_high_water(), .cnt_post_drops(),
-        .cnt_invalid_routes(),
-        .dbg_vsss(), .dbg_last_sync_addr(), .dbg_last_sync_data(),
-        .dbg_last_sync_rw(), .dbg_irq_edges(),
-        .dbg_cxxx_ring(), .dbg_c0_ring()
+        .dbg_core_pc(dbg_core_pc),
+        .post_fill(), .post_high_water(),
+        .dbg_vsss()
     );
+    // Counts from the bench-side monitor.
+    assign cnt_posted_writes = dut.engine_i.probe.cnt_posted_writes;
 
     // Motherboard read model: $Cxxx -> $EE, RAM otherwise. Posted writes go
     // onto the bus but are not captured here; cnt_posted_writes observes them.

@@ -719,7 +719,7 @@ module tb_disk2_woz_rw;
                   dut.drive_woz_head_window_q[0] == native_head_window &&
                   dut.stream_read_count_q == native_stream_reads,
                   $sformatf("counted WOZ state differs from classic ticks, pattern=%0d", pattern));
-            check(dut.underrun_count_q == 0,
+            check(!dut.underrun_seen_q,
                   "counted WOZ ticks outran the DDR/weak-bit pipeline");
         end
         check(settled_readiness_holds > 0,

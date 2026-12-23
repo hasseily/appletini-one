@@ -15,6 +15,7 @@ SOURCES = [
     "hdl/globals.sv", "hdl/cdc_bus_sampled.sv",
     "hdl/apple/soft_switch_manager.sv", "hdl/apple/apple_bus_wrapper.sv",
     "hdl/apple/apple_bus_write_arbiter.sv", "hdl/apple/vtw_bus_engine.sv",
+    "hdl/sim/vtw_bus_engine_probe.sv",
     "hdl/apple/ssi263_parameter_rom.sv", "hdl/apple/ssi263_native_controller.sv",
     "hdl/apple/ssi263_native_pitch.sv", "hdl/apple/ssi263_native_source.sv",
     "hdl/apple/ssi263_native_tract.sv", "hdl/apple/ssi263_native_engine.sv",

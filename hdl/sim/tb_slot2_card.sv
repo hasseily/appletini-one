@@ -69,8 +69,7 @@ module tb_slot2_card;
         .slot_assign(use_real_phasors ? (phasor_location2 ? 3'd2 : 3'd4) : 3'd0),
         .pan(48'h888888888888), .ssi_pan(8'h88), .audio_control(32'd0),
         .audio_sample_tick(1'b0), .ab_write(phasor_reply),
-        .audio_l(), .audio_r(), .dbg_ssi_irq(), .dbg_ssi_backend_done(),
-        .dbg_ssi_enable_ints()
+        .audio_l(), .audio_r()
     );
 
     logic signed [15:0] mix_l = 0, mix_r = 0, mix_ss = 0, mix_out_l, mix_out_r;
@@ -92,11 +91,11 @@ module tb_slot2_card;
         .slot_assign(3'd2),
         .as_common(as_common),
         .as_client(mouse_as_client),
-        .ab_write(mouse_ab_write),
-        .dbg_mode(dbg_mouse_mode),
-        .dbg_vbl_pending(dbg_mouse_vbl_pending),
-        .dbg_irq_pending(dbg_mouse_irq_pending)
+        .ab_write(mouse_ab_write)
     );
+    assign dbg_mouse_mode = mouse_card_i.mode_q;
+    assign dbg_mouse_vbl_pending = mouse_card_i.vbl_pending_q;
+    assign dbg_mouse_irq_pending = mouse_card_i.irq_pending_q;
 
     apple_bus_write_arbiter #(.NUM_CLIENTS(2)) output_arbiter (
         .inh_allowed(1'b1),

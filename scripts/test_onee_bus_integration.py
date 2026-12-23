@@ -99,7 +99,9 @@ def static_checks() -> None:
     require(
         "localparam int APPLE_BUS_CLIENT_COUNT = 13;" in top and
         top.count(".NUM_CLIENTS(APPLE_BUS_CLIENT_COUNT)") == 1 and
-        top.count(".NUM_CLIENTS(PHYSICAL_BUS_CLIENT_COUNT)") == 2 and
+        # Policy gate, physical arbiter, and the IIgs controller reply path.
+        top.count(".NUM_CLIENTS(PHYSICAL_BUS_CLIENT_COUNT)") == 3 and
+        "gs_reply_arbiter_i" in top and
         ".FAST_DATA_CLIENT(2)" in top and
         ".FAST_ADDR_CLIENT(11)" in top and
         "apple_bus_client_policy_gate" in top and
@@ -266,6 +268,7 @@ def main() -> int:
         "hdl/apple/apple_bus_write_arbiter.sv",
         "hdl/apple/vtw_shadow.sv",
         "hdl/apple/vtw_bus_engine.sv",
+        "hdl/sim/vtw_bus_engine_probe.sv",
         *P65C816_SOURCES,
         "hdl/apple/w65c02_core.sv",
         "hdl/apple/vtw_turbo_cache.sv",
@@ -274,6 +277,7 @@ def main() -> int:
         "hdl/apple/vtw_video_policy.sv",
         "hdl/apple/vtw_video_bank_sync.sv",
         "hdl/apple/vtw_core_top.sv",
+        "hdl/sim/vtw_core_probe.sv",
         "hdl/apple/disk2_card.sv",
         "hdl/apple/linear_text_overlay_card.sv",
         "hdl/apple/smartport_card.sv",

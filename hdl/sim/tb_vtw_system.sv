@@ -90,7 +90,7 @@ module tb_vtw_system #(
         .rstn(rstn),
         .physical_bus_isolate(1'b0),
         .res_filtered_out(),
-        .dbg_lost_cycle_count(), .dbg_clear(1'b0),
+        .dbg_clear(1'b0),
         .inh_allowed(1'b1),
         .physical_slave_select_ok(1'b1),
         .physical_irq_allowed(1'b1),
@@ -160,7 +160,6 @@ module tb_vtw_system #(
     logic        bus_owned;
     logic [15:0] dbg_core_pc;
     logic [31:0] cnt_core_cycles;
-    logic [31:0] cnt_bus_cycles;
     logic [31:0] cnt_posted_writes;
     logic [9:0]  post_fill;
     logic [9:0]  post_high_water;
@@ -247,8 +246,6 @@ module tb_vtw_system #(
         .ignore_c074(ignore_c074),
         .irq_assert_in(1'b0),
         .data_drive_in(vtw_ab_write.wr_data_en),
-        .data_drive_value_in(vtw_ab_write.wr_data),
-        .dbg_clear(1'b0),
         .iiplus_buttons_zero(1'b0),
         .usb_joystick_active(1'b0), .usb_joystick_buttons(3'd0),
         .usb_joystick_paddles(32'h80808080),
@@ -313,14 +310,14 @@ module tb_vtw_system #(
         .c074_state(c074_state),
         .bus_owned(bus_owned),
         .dbg_core_pc(dbg_core_pc),
-        .cnt_core_cycles(cnt_core_cycles),
-        .cnt_bus_cycles(cnt_bus_cycles),
-        .cnt_posted_writes(cnt_posted_writes),
         .post_fill(post_fill),
-        .post_high_water(post_high_water),
-        .cnt_post_drops(cnt_post_drops),
-        .cnt_invalid_routes(cnt_invalid_routes)
+        .post_high_water(post_high_water)
     );
+    // Counts from the bench-side monitor.
+    assign cnt_core_cycles = dut.probe.cnt_core_cycles;
+    assign cnt_posted_writes = dut.engine_i.probe.cnt_posted_writes;
+    assign cnt_post_drops = dut.engine_i.probe.cnt_post_drops;
+    assign cnt_invalid_routes = dut.probe.cnt_invalid_routes;
 
     // ------------------------------------------------------------------
     // Motherboard model: read drive during PHI0-high, write capture at

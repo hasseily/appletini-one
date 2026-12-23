@@ -34,9 +34,7 @@ module tb_iiplus_dma_refresh;
 
     apple_bus_wrapper wrapper_i (
         .clk(clk), .rstn(rstn), .physical_bus_isolate(1'b0),
-        .res_filtered_out(), .dbg_lost_cycle_count(),
-        .dbg_bus_quality(), .dbg_tap_mismatch(),
-        .dbg_strobe_anom(), .dbg_tap_last(), .dbg_ghost_write(),
+        .res_filtered_out(),
         .dbg_clear(1'b0),
         .inh_allowed(1'b1), .physical_slave_select_ok(1'b1),
         .physical_irq_allowed(1'b1), .gs_m2_qualify(1'b0),

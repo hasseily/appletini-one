@@ -85,9 +85,20 @@ module tb_applicard_bus_master #(
     logic tini_addr_dir_pin;
     logic tini_data_dir_pin;
 
-    logic [31:0] dbg_ghost_write_w;
+    // Owned-bus cycles where a master holds /DMA without the address
+    // drivers and R/W still samples low at the data tap: a possible write.
+    int ghost_writes = 0;
+    logic [15:0] ghost_addr = '0;
     wire [15:0] sample_addr;
     wire sample_late;
+    always @(posedge clk) begin
+        if (rstn && wrapper_i.data_phase_snap_bus &&
+            (wrapper_i.board_b1 ? wrapper_i.b1_client_owned : wrapper_i.ab_write.assert_dma) &&
+            !wrapper_i.ab_write.wr_addr_rw_en && !wrapper_i.rw_clean) begin
+            ghost_writes++;
+            ghost_addr = wrapper_i.addr_clean;
+        end
+    end
     apple_bus_wrapper #(
         .EXTERNAL_BOARD_PADS(BOARD_B1), .SEPARATE_ADDR_REQUESTS(1'b1)
     ) wrapper_i (
@@ -96,12 +107,6 @@ module tb_applicard_bus_master #(
         .rstn(rstn),
         .physical_bus_isolate(1'b0),
         .res_filtered_out(),
-        .dbg_lost_cycle_count(),
-        .dbg_bus_quality(),
-        .dbg_tap_mismatch(),
-        .dbg_strobe_anom(),
-        .dbg_tap_last(),
-        .dbg_ghost_write(dbg_ghost_write_w),
         .dbg_clear(1'b0),
         .inh_allowed(1'b1),
         .physical_slave_select_ok(1'b1),
@@ -622,15 +627,14 @@ module tb_applicard_bus_master #(
         if (grace1_park_cycles == 0 || acquire_park_cycles == 0 ||
             release_park_cycles == 0)
             $fatal(1, "park-cycle monitors never observed the bus sequence");
-        if (dbg_ghost_write_w[31:16] != 16'd0)
-            $fatal(1,
-                "wrapper ghost-write meter counted %0d (last addr $%04X)",
-                dbg_ghost_write_w[31:16], dbg_ghost_write_w[15:0]);
+        if (ghost_writes != 0)
+            $fatal(1, "ghost-write check counted %0d (last addr $%04X)",
+                   ghost_writes, ghost_addr);
 
         $display("APPLICARD BUS MASTER PASS (sessions=%0d, max DMA hold %0.1f ns, min CPU recovery %0d cycles, write window %0.1f..%0.1f ns, ghost writes %0d)",
                  dma_sessions, dma_hold_max, cpu_release_min,
                  data_start_delta, data_end_delta,
-                 dbg_ghost_write_w[31:16]);
+                 ghost_writes);
         $finish;
     end
 

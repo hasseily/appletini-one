@@ -105,12 +105,6 @@ module tb_disk2_physical_bus;
         .rstn(rstn),
         .physical_bus_isolate(1'b0),
         .res_filtered_out(),
-        .dbg_lost_cycle_count(),
-        .dbg_bus_quality(),
-        .dbg_tap_mismatch(),
-        .dbg_strobe_anom(),
-        .dbg_tap_last(),
-        .dbg_ghost_write(),
         .dbg_clear(1'b0),
         .inh_allowed(!gs_m2_qualify),
         .physical_slave_select_ok(1'b1),
@@ -221,6 +215,9 @@ module tb_disk2_physical_bus;
     logic sampled_serve;
     logic sampled_sync_fall;
     int disk_ticks = 0;
+    // Bench count of Disk II soft-switch accesses.
+    int io_accesses = 0;
+    always @(posedge clk) if (card_i.io_read || card_i.io_write) io_accesses++;
     always @(posedge clk) begin
         if (card_i.disk_cycle_tick)
             disk_ticks++;
@@ -414,7 +411,7 @@ module tb_disk2_physical_bus;
     task automatic gs_unselected_cycles;
         int start_ticks;
         int start_late_ticks;
-        logic [31:0] start_accesses;
+        int start_accesses;
         @(posedge phi0);
         host_is_iiplus = 1'b0;
         gs_m2_qualify = 1'b1;
@@ -426,12 +423,12 @@ module tb_disk2_physical_bus;
         cpu_rw = 1'b1;
         start_ticks = disk_ticks;
         start_late_ticks = late_ticks;
-        start_accesses = card_i.io_access_count_q;
+        start_accesses = io_accesses;
         repeat (16) begin
             @(posedge phi0);
             #350ns;
             check(!tini_data_dir_pin, "unselected Disk II read drove data");
-            check(card_i.io_access_count_q == start_accesses && card_i.q7_q,
+            check(io_accesses == start_accesses && card_i.q7_q,
                   "unselected cycle changed Disk II registers");
         end
         check(disk_ticks - start_ticks == 16,
@@ -470,7 +467,7 @@ module tb_disk2_physical_bus;
 
     task automatic gs_remap_rotation;
         logic [12:0] start_position;
-        logic [31:0] start_accesses;
+        int start_accesses;
 
         m2sel_n = 1'b0;
         track_reg_write(8'h10, 32'd1);  // drive 1 has media
@@ -487,13 +484,13 @@ module tb_disk2_physical_bus;
         cpu_addr = 16'hC0EE;
         cpu_addr_oe = 1'b1;
         start_position = card_i.drive_stream_pos_q[0];
-        start_accesses = card_i.io_access_count_q;
+        start_accesses = io_accesses;
         repeat (48) @(posedge phi0);
         #350ns;
         check(ab_read.cycle_valid, "remapped host cycle was not M2SEL-qualified");
         check(card_i.drive_stream_pos_q[0] != start_position,
               "Disk II rotation stalled while slot 6 was internal");
-        check(card_i.io_access_count_q == start_accesses && card_i.q7_q,
+        check(io_accesses == start_accesses && card_i.q7_q,
               "internal slot-6 cycle changed Disk II registers");
 
         @(negedge phi0);

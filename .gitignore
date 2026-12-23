@@ -128,6 +128,8 @@ hdl/sim/*
 !hdl/sim/xpm_fifo_sync_model.sv
 !hdl/sim/vtw_shadow_write_guard_cases.svh
 !hdl/sim/vtw_shadow_write_guard_oracle.svh
+!hdl/sim/vtw_bus_engine_probe.sv
+!hdl/sim/vtw_core_probe.sv
 
 # CPU reference test sets (downloaded; see scripts/test_w65c02_turbo.py)
 cpu_tests/

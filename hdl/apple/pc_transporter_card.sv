@@ -38,7 +38,6 @@ module pc_transporter_card #(
     input  logic                     mem_rsp_valid,
     input  logic [63:0]              mem_rsp_rdata,
     input  logic                     mem_rsp_error,
-    input  logic                     virtual_capture_wait,
     output logic                     virtual_data_hold,
     output globals::AppleBus_write   ab_write
 );
@@ -57,14 +56,8 @@ module pc_transporter_card #(
     localparam logic [7:0] REG_CGA_STATE = 8'h0B;
     localparam logic [7:0] REG_CRTC_0A   = 8'h0C;
     localparam logic [7:0] REG_CRTC_0E   = 8'h0D;
-    localparam logic [7:0] REG_HOLDS     = 8'h0E;
-    localparam logic [7:0] REG_HOLD_MAX  = 8'h0F;
     localparam logic [7:0] REG_CGA_GEOMETRY = 8'h10;
     localparam logic [7:0] REG_CGA_RASTER = 8'h11;
-    localparam logic [7:0] REG_FIRST_MISS = 8'h12;
-    localparam logic [7:0] REG_RAM_READS  = 8'h13;
-    localparam logic [7:0] REG_READY_READS = 8'h14;
-    localparam logic [7:0] REG_BAND_READS = 8'h15;
 
     localparam logic [24:0] RAM_BYTES = 25'h0C0000;
     localparam logic [14:0] PORT_RAM_TAG = 15'h02FC; // $BF000 through $BF3FF
@@ -184,20 +177,11 @@ module pc_transporter_card #(
     logic        read_wait_q;
     logic        read_sent_q;
     logic [WAIT_WIDTH-1:0] read_cycles_q;
-    logic [31:0] read_misses_q;
-    logic [31:0] first_miss_q;
-    // Reply timing census for shared-RAM reads from the physical bus:
-    // all reads, replies ready at serve, and replies that came after the
-    // 24-clock window but inside a 32-clock one.
-    logic [31:0] ram_reads_q;
-    logic [31:0] ready_reads_q;
-    logic [31:0] band_reads_q;
-    logic [5:0]  reply_age_q;
-    logic [31:0] write_drops_q;
-    logic [31:0] mem_errors_q;
-    logic [31:0] virtual_holds_q;
-    logic [WAIT_WIDTH-1:0] virtual_hold_cycles_q;
-    logic [WAIT_WIDTH-1:0] virtual_max_hold_q;
+    // Sticky memory faults. Any one sets the fault bit in REG_STATUS and
+    // the ARM stops the guest.
+    logic        read_miss_seen_q;
+    logic        write_drop_seen_q;
+    logic        mem_error_seen_q;
 
     // ONE//e waits at capture. A motherboard CPU uses the physical RDY pin.
     assign virtual_data_hold = virtual_bus_q && read_wait_q;
@@ -786,13 +770,6 @@ module pc_transporter_card #(
     // A shared-RAM read from the physical bus, at its one serve.
     wire census_read = apple_serve && !virtual_bus_q && ab_read.rw && ram_hit && ram_in_range &&
                        !(port_hit || cga_read || port_ram_read);
-    // Clocks the fixed window would have used: one more for each clock the
-    // card waits, counted the same way under an RDY hold.
-    always_ff @(posedge clk) begin
-        if (!read_wait_q) reply_age_q <= 6'd1;
-        else if (reply_age_q != 6'd63) reply_age_q <= reply_age_q + 6'd1;
-    end
-
     wire native_ready = census_read && (forwarding_hit || early_reply);
     wire native_confirm = native_selected && !native_rdy_n && native_wait_q == NW_FIRST &&
                           ab_read.rw && ab_read.addr == ab_read.addr_early &&
@@ -1149,41 +1126,14 @@ module pc_transporter_card #(
             araddr_q <= as_common.araddr;
         end
         if (!rstn || (ps_diag_write && as_common.wdata[0])) begin
-            read_misses_q <= '0;
-            first_miss_q <= '0;
-            ram_reads_q   <= '0;
-            ready_reads_q <= '0;
-            band_reads_q  <= '0;
-            write_drops_q <= '0;
-            mem_errors_q  <= '0;
-            virtual_holds_q <= '0;
-            virtual_hold_cycles_q <= '0;
-            virtual_max_hold_q <= '0;
+            read_miss_seen_q  <= 1'b0;
+            write_drop_seen_q <= 1'b0;
+            mem_error_seen_q  <= 1'b0;
         end else begin
-            if (read_miss) begin
-                if (read_misses_q == '0)
-                    first_miss_q <= {read_sent_q, mem_prefetch_q, apple_addr_q[9:0],
-                                     apple_ram_addr_q};
-                read_misses_q <= read_misses_q + 1'b1;
-            end
-            if (census_read) ram_reads_q <= ram_reads_q + 1'b1;
-            if (native_ready)
-                ready_reads_q <= ready_reads_q + 1'b1;
-            if (read_on_time && !virtual_bus_q &&
-                (reply_age_q > 6'(READ_WAIT_CYCLES)) && (reply_age_q <= 6'd32))
-                band_reads_q <= band_reads_q + 1'b1;
-            if (ram_write && !queue_write) write_drops_q <= write_drops_q + 1'b1;
+            if (read_miss) read_miss_seen_q <= 1'b1;
+            if (ram_write && !queue_write) write_drop_seen_q <= 1'b1;
             if (early_error || (mem_complete && mem_rsp_error &&
-                (mem_req_write || read_on_time))) mem_errors_q <= mem_errors_q + 1'b1;
-            if (virtual_capture_wait) begin
-                if (virtual_hold_cycles_q == '0) virtual_holds_q <= virtual_holds_q + 1'b1;
-                if (virtual_hold_cycles_q == virtual_max_hold_q) begin
-                    virtual_max_hold_q <= virtual_hold_cycles_q + 1'b1;
-                end
-                virtual_hold_cycles_q <= virtual_hold_cycles_q + 1'b1;
-            end else begin
-                virtual_hold_cycles_q <= '0;
-            end
+                (mem_req_write || read_on_time))) mem_error_seen_q <= 1'b1;
         end
     end
 
@@ -1192,7 +1142,7 @@ module pc_transporter_card #(
         case (araddr_q)
             REG_ID: as_client.rdata = 32'h50435435;
             REG_STATUS: as_client.rdata = {guest_int_seq_q, reset_seq_q, ack_seq_q,
-                ((read_misses_q != '0) || (write_drops_q != '0) || (mem_errors_q != '0)),
+                (read_miss_seen_q || write_drop_seen_q || mem_error_seen_q),
                 writes_drained, xfer_pending_q, irq_enable_q, guest_int_q,
                 guest_halt_q, guest_reset_q, enabled};
             REG_XFER: as_client.rdata = {xfer_pending_q, 3'd0, reset_seq_q, xfer_q};
@@ -1204,15 +1154,9 @@ module pc_transporter_card #(
                     as_client.rdata = {24'd0, ctrl_ps_rdata};
                 end
             end
-            REG_MISSES: as_client.rdata = read_misses_q;
-            REG_FIRST_MISS: as_client.rdata = first_miss_q;
-            REG_RAM_READS: as_client.rdata = ram_reads_q;
-            REG_READY_READS: as_client.rdata = ready_reads_q;
-            REG_BAND_READS: as_client.rdata = band_reads_q;
-            REG_DROPS: as_client.rdata = write_drops_q;
-            REG_ERRORS: as_client.rdata = mem_errors_q;
-            REG_HOLDS: as_client.rdata = virtual_holds_q;
-            REG_HOLD_MAX: as_client.rdata = 32'(virtual_max_hold_q);
+            REG_MISSES: as_client.rdata = {31'd0, read_miss_seen_q};
+            REG_DROPS: as_client.rdata = {31'd0, write_drop_seen_q};
+            REG_ERRORS: as_client.rdata = {31'd0, mem_error_seen_q};
             REG_CGA_GEOMETRY: as_client.rdata =
                 {8'b0, crtc_regs_q[9], crtc_regs_q[6], crtc_regs_q[1]};
             REG_CGA_RASTER: as_client.rdata =

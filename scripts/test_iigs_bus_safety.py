@@ -132,7 +132,6 @@ def static_checks() -> None:
         and "machine_inh_allowed = machine_identity_legacy;" in policy,
         "physical controls must use the direct ROM policy and immediate fault isolation",
     )
-    probe = source("hdl/apple/apple_gs_dma_probe.sv")
     require(
         "native_pct_wait_allowed = !physical_bus_output_isolate && !onee_enable_effective &&" in top
         and "machine_identity_legacy &&\n"
@@ -153,32 +152,36 @@ def static_checks() -> None:
         and "wire gs_probe_host_ok = machine_identity_iigs && !machine_identity_fault &&" in top
         and "board_b1_valid && !onee_enable_effective &&" in top
         and ".GS_MASTER_CLIENT(GS_PROBE_CLIENT)" in top
-        and "ab_write.wr_rw = !scratch_cycle;" in probe
         and "gated_writes[i].wr_rw = !gs_scratch_cycle || client_writes[i].wr_rw;" in arbiter
-        and "32'hED09_0340: mode = 3'd1;" in probe
-        and "!gs_probe_busy && !gs_probe_go_q && gs_command_valid" in top
-        and "gs_test_run((gs_cpu_run || gs_boot_run) && gs_probe_allowed && !vtw_enable_eff)" in top
+        and "gs_test_run(gs_boot_run && gs_probe_allowed && !vtw_enable_eff)" in top
         and ".gs_boot_write(gs_boot_busy && gs_boot_run && gs_boot_write)" in top
         and "(gs_mode == 7 && gs_boot_write)" in wrapper
-        and "active_mode == PEEK || !marker_ok || write_attempted" in probe
         and "gs_scratch_cycle && gs_master_allowed &&" in wrapper
         and "board_b1 && !inh_allowed && ab_write.assert_dma" in wrapper
         and "ab_write.wr_addr_rw_en && !ab_write.wr_rw && gs_target_ok" in wrapper
-        and "gs_mode == 3 && ab_write.wr_addr == 16'hC037 && gs_scratch_data[7:1] == 0" in wrapper
-        and "gs_mode == 5 && ab_write.wr_addr == 16'h230B && gs_scratch_data == 8'hA5" in wrapper
+        and "gs_mode == 1" not in wrapper and "gs_mode == 6" not in wrapper
         and "gs_scratch_cycle ? gs_scratch_data" in wrapper
         and "(ab_write.wr_dma_data_en || gs_scratch_request)" in wrapper
-        and "wr_data" not in probe
-        and "assert_inh" not in probe,
-        "only the qualified B1 probe may request a guarded diagnostic cycle, "
+        and "apple_gs_dma_probe" not in top,
+        "only the qualified B1 IIgs master may request a guarded write cycle, "
         "without A3 /DMA, INH or general data permission",
     )
     require(
-        top.count("apple_bus_write_arbiter #(") == 2
+        top.count("apple_bus_write_arbiter #(") == 3
         and "apple_virtual_bus_write_arbiter_i" in top
         and ".ab_write(virtual_ab_write_arb)" in top
         and ".client_writes(policy_gated_client_writes)" in top,
         "physical safety restrictions must not feed into the ONEe private bus",
+    )
+    require(
+        "gs_reply_client_writes = policy_gated_client_writes;" in top
+        and ".client_writes(gs_reply_client_writes)" in top
+        and ".ab_write(gs_reply_arb)" in top
+        and ".slot_reply(physical_slave_select_ok && gs_reply_arb.wr_data_en)" in top
+        and ".slot_data(gs_reply_arb.wr_data)" in top
+        and top.count("gs_reply_arb.") == 2,
+        "the IIgs controller reply path takes only policy-gated card replies "
+        "and feeds only the controller's read byte",
     )
     require(
         "apple_iigs_slot_access iigs_slot_access_i" in top

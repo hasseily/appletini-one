@@ -37,6 +37,7 @@ SOURCES = [
     "hdl/apple/vtw_shadow.sv",
     "hdl/apple/vtw_shadow_host_port.sv",
     "hdl/apple/vtw_bus_engine.sv",
+    "hdl/sim/vtw_bus_engine_probe.sv",
     *P65C816_SOURCES,
     "hdl/apple/w65c02_core.sv",
     "hdl/apple/vtw_turbo_cache.sv",
@@ -45,6 +46,7 @@ SOURCES = [
     "hdl/apple/vtw_video_policy.sv",
     "hdl/apple/vtw_video_bank_sync.sv",
     "hdl/apple/vtw_core_top.sv",
+    "hdl/sim/vtw_core_probe.sv",
     "hdl/apple/apple_dma_engine.sv",
     "hdl/apple/ps_dma_command.sv",
     "hdl/apple/disk2_card.sv",
@@ -57,7 +59,6 @@ SOURCES = [
     "hdl/sim/tb_apple_video_standard_detect.sv",
     "hdl/sim/tb_apple_timing_gen_wrap.sv",
     "hdl/sim/tb_vtw_engine_unit.sv",
-    "hdl/sim/tb_vtw_pc_event_pipeline.sv",
     "hdl/sim/tb_vtw_system.sv",
     "hdl/sim/tb_smartport_reset.sv",
     "hdl/sim/tb_smartport_shortcut.sv",
@@ -97,7 +98,6 @@ BENCHES = [
     ("tb_apple_video_standard_detect", "APPLE VIDEO STANDARD DETECT PASS"),
     ("tb_apple_timing_gen_wrap", "APPLE TIMING GEN WRAP PASS"),
     ("tb_vtw_engine_unit", "VTW ENGINE UNIT PASS"),
-    ("tb_vtw_pc_event_pipeline", "VTW PC EVENT PIPELINE PASS"),
     ("tb_vtw_native_reboot", "II+ MENU REBOOT PASS B1=0"),
     ("tb_vtw_native_reboot_b1", "II+ MENU REBOOT PASS B1=1"),
     ("tb_vtw_system", "VTW SYSTEM PASS"),
@@ -228,7 +228,10 @@ def static_checks() -> None:
     require(dir_a_pad_properties == {"IOSTANDARD": "LVCMOS33", "DRIVE": "12",
                                      "SLEW": "FAST"} and
             xdc.count("[get_ports a2fpga_dir_a]") == 2 and
-            "set_max_delay 10.0 -to [get_ports {a2fpga_dir_a a2fpga_dir_d}]" in xdc,
+            ("set_max_delay -datapath_only 10.0 \\\n"
+             "    -from [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0] \\\n"
+             "    -to [get_ports {a2fpga_dir_a a2fpga_dir_d}]") in xdc and
+            re.search(r"^set_max_delay\s+[0-9.]+\s+-to\b", xdc, re.M) is None,
             "DIR_A must match DIR_D's 12 mA fast pad edge and keep its "
             "10 ns output bound")
     require("logic vtw_machine_ok_q;" in top and
@@ -493,7 +496,7 @@ def static_checks() -> None:
     # Register window agreement (PL 0x70-0x7A <-> PS defines)
     require("CARD_CTRL_REG_VTW_CTRL        = 8'h70" in top and
             "CARD_CTRL_VTW_CTRL_REG             CARD_CTRL_REG_ADDR(0x70U)" in regs and
-            "CARD_CTRL_VTW_CNT_INVALID_REG      CARD_CTRL_REG_ADDR(0x7AU)" in regs,
+            "CARD_CTRL_VTW_POST_STATS_REG       CARD_CTRL_REG_ADDR(0x79U)" in regs,
             "vTW register window must agree between apple_top and card_control_regs.h")
     require("input  logic                    ignore_c074" in core_top and
             "if (!ab_read.res || ignore_c074)" in core_top and
@@ -765,76 +768,26 @@ def static_checks() -> None:
             "ctrl bit 5 must be reserved for II+ button synthesis")
     require("CARD_CTRL_VTW_CTRL_IIPLUS_BTNS_BIT;" in service,
             "vtw_service must set the II+ button-synthesis bit for II/II+ hosts")
-    require(".sync(legacy_sync)" in core and "acc_vpa && acc_vda" in core and
-            "eng_bad_c000_pulse" in core and
-            "dbg_trace_selftest_event" in core,
-            "vTW must preserve an instruction trail through RESET and freeze "
-            "on phantom keyboard input or internal self-test entry")
-    trace_marker = core.find("/* Instruction history is passive")
-    require(trace_marker >= 0,
-            "vTW PC trace must retain its instruction-history block")
-    trace_history = core[trace_marker:] if trace_marker >= 0 else ""
-    trace_branches = re.search(
-        r"always_ff\s*@\(posedge clk\)\s*begin\s*"
-        r"if\s*\(!rstn\)\s*begin(?P<reset>.*?)"
-        r"\bend\s*else if\s*\(dbg_clear\)\s*begin(?P<clear>.*?)"
-        r"\bend\s*else\s*begin",
-        trace_history,
-        re.DOTALL,
-    )
-    require(trace_branches is not None,
-            "vTW PC trace must keep explicit hard-reset and dbg-clear branches")
-    if trace_branches is not None:
-        pending_regs = (
-            "dbg_trace_event_pending_q",
-            "dbg_trace_pc_pending_q",
-            "dbg_trace_freeze_pending_q",
-            "dbg_trace_reason_pending_q",
-        )
-        for branch_name in ("reset", "clear"):
-            branch = trace_branches.group(branch_name)
-            for pending_reg in pending_regs:
-                require(
-                    re.search(
-                        rf"\b{pending_reg}\s*<=\s*(?:'0|\d+'[bdh]0)\s*;",
-                        branch,
-                    ) is not None,
-                    f"vTW PC trace {branch_name} must clear {pending_reg}",
-                )
-    trace_zero_writes = re.findall(
-        r"dbg_pc_trace_q\s*\[\s*0\s*\]\s*<=\s*([^;]+);",
-        trace_history,
-    )
-    require(trace_zero_writes == ["dbg_trace_pc_pending_q"] and
-            "if (dbg_trace_event_pending_q) begin" in trace_history and
-            "dbg_pc_trace_q[0] <= core_addr;" not in trace_history,
-            "vTW PC history must shift only a queued event and queued PC")
-    require("dbg_bad_c000_event" in engine and
-            "dbg_self_data_bad" in engine and
-            "dbg_addr_bad" in engine and
-            "ab_read.dma" in engine and
-            "dbg_io_trace_q" in engine,
-            "vTW must preserve physical-cycle context and distinguish "
-            "address, self-drive-data, and DMA-release faults")
-    require("CARD_CTRL_VTW_TRACE_STATUS_REG" in regs and
-            "CARD_CTRL_VTW_IO_TRACE_REG(n)" in regs and
-            "CARD_CTRL_VTW_PC_TRACE_REG(n)" in regs and
-            ".data_drive_value_in(virtual_ab_write_arb.wr_data)" in top,
-            "event trace must be wired through the card-control window")
+    require(re.search(r"\b(?:dbg_clear|dbg_pc_trace\w*|dbg_io_trace\w*|dbg_trace_\w+|"
+                      r"cnt_\w+|perf_count|turbo_perf|irq_edge_cnt_q)\b",
+                      core + engine) is None,
+            "the vTW core and bus engine must hold no debug counters or traces")
+    probes = (read("hdl/sim/vtw_bus_engine_probe.sv") +
+              read("hdl/sim/vtw_core_probe.sv"))
+    require("bind vtw_bus_engine vtw_bus_engine_probe probe" in probes and
+            "bind vtw_core_top vtw_core_probe probe" in probes,
+            "the bench-side monitors must bind into the vTW engine and core")
     require("CARD_CTRL_RESET_FORENSICS_INTERNAL_BIT" in regs and
             "CARD_CTRL_RESET_FORENSICS_EXTERNAL_BIT" in regs and
             "res_internal_seen_sticky" in top and
             "res_external_seen_sticky" in top and
             "REG_WRITE(CARD_CTRL_RESET_FORENSICS_REG, 1U);" in uart,
             "busdbg clear must re-arm reset-source classification")
-    require("vtw: trace=" in service and "vtw: io trail" in service and
-            "vtw: pc trail" in service,
-            "vtw status must print an event-frozen CPU and I/O trail")
-    require("localparam bit VTW_TRACE_HISTORY = 1'b0;" in top and
-            "VTW_TRACE_HISTORY ? vtw_pc_history : '0" in top and
-            "VTW_TRACE_HISTORY ? vtw_io_history : '0" in top and
-            "CARD_CTRL_VTW_TRACE_OMITTED_BIT" in service,
-            "the normal card image must omit the two large histories and report it")
+    require("CARD_CTRL_VTW_TRACE_STATUS_REG" not in regs and
+            "vtw: pc trail" not in service and "vtw: io trail" not in service and
+            "dbg_pc_trace" not in top and "dbg_io_trace" not in top and
+            "turbo_perf" not in top and "cnt_core_cycles" not in top,
+            "the card image must have no read path for the vTW trace and counters")
     require("vtw: slowdown mask=" in service,
             "vtw status must surface the slowdown configuration")
     bmc = read("hdl/apple/boot_menu_card.sv")

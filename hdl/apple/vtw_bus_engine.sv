@@ -193,17 +193,6 @@ module vtw_bus_engine #(
 
     input  globals::AppleBus_read   ab_read,
     output globals::AppleBus_write  ab_write,
-    /* Arbiter-merged data-drive enable. This is sampled only for passive
-     * diagnostics so a $C000 failure can identify whether the immediately
-     * preceding physical cycle had an internal card driving the data bus. */
-    input  logic                    data_drive_in,
-    input  logic [7:0]              data_drive_value_in,
-    input  logic                    dbg_clear,
-    /* Freeze the rolling I/O trace when vtw_core_top sees an instruction
-     * fetch from the internal $C600 self-test. Apple RESET deliberately
-     * does not freeze it: the post-reset ROM path is the evidence. */
-    input  logic                    dbg_trace_freeze,
-
     // Synchronous cycle request (core wrapper, or ARM during boot copy).
     input  logic                    sync_req_valid,
     output logic                    sync_req_ready,
@@ -222,51 +211,9 @@ module vtw_bus_engine #(
     output logic                    post_idle,
     output logic                    post_cycle,
 
-    // Session status + diagnostics (`:vtw status`).
+    // Session status.
     output logic                    bus_owned,        // parked driver active
-    output logic [31:0]             cnt_sync_cycles,
-    output logic [31:0]             cnt_posted_writes,
-    output logic [POST_DEPTH_LOG2:0] post_high_water,
-    output logic [31:0]             cnt_post_drops,   // pushes into a hard-full queue (must stay 0)
-
-    /* Bench forensics: the last completed synchronous cycle. */
-    output logic [15:0]             dbg_last_sync_addr,
-    output logic [7:0]              dbg_last_sync_data,
-    output logic                    dbg_last_sync_rw,
-    /* The last eight $C100-$CFFF synchronous cycles (newest in [0]).
-     * Idle keyboard polling is $C0xx-only, so this ring preserves the
-     * tail of the most recent slot-ROM/C8 activity -- e.g., where a
-     * dying driver call stopped -- however long ago it happened. */
-    output logic [8*16-1:0]         dbg_cxxx_ring,
-    /* The FIRST eight $C00x/$C01x cycles after an Apple reset, WITH their
-     * latched data: {2'b0, rw, addr[4:0], data[7:0]} per entry, newest in
-     * [0] (so the first post-reset access is entry [7] once full, and the
-     * ring freezes there). Excludes READS of $C000/$C010 (keyboard
-     * polling). Captures the reset handler's own trampoline sequence --
-     * the BIT $C015 snapshot, the STA $C007, and whether the restoring
-     * STA $C006 ever follows -- verbatim. Re-arms at every RES#. */
-    output logic [8*16-1:0]         dbg_c0_ring,
-    /* Synchronous-write loopback: high half is a saturating mismatch count,
-     * then the last mismatching expected and observed bytes. */
-    output logic [31:0]             dbg_sync_write_check,
-    output logic [15:0]             dbg_sync_write_addr,
-    /* Last accelerated $C000 read and its immediately preceding physical
-     * cycle. Context packing:
-     * {prev_addr[15:0], prev_kind[1:0], prev_rw, prev_data_drive,
-     *  4'b0, c000_data[7:0]}. kind: 0 park, 1 posted, 2 sync read,
-     * 3 sync write. Counts pack {bit7_high[15:0], total[15:0]}. */
-    output logic [31:0]             dbg_c000_context,
-    output logic [31:0]             dbg_c000_counts,
-    /* Event-frozen physical-cycle trace. Each 32-bit entry is
-     * {rw, self_drive, dma_released, addr_bad, data_bad, 3'b0,
-     *  requested_addr[15:0], sampled_data[7:0]}; newest in [31:0].
-     * The first II+ $C000 read with bit 7 high raises the pulse and freezes
-     * this trace on the offending cycle. */
-    output logic [16*32-1:0]        dbg_io_trace,
-    output logic                    dbg_bad_c000_pulse,
-    /* {address_mismatches[15:0], self-drive data mismatches[7:0],
-     *   observed-DMA-released cycles[7:0]}. */
-    output logic [31:0]             dbg_bus_faults
+    output logic [POST_DEPTH_LOG2:0] post_high_water
 );
 
     import vtw_pkg::*;
@@ -315,7 +262,6 @@ module vtw_bus_engine #(
     logic [POST_DEPTH_LOG2:0]    post_fill_q;
     logic [POST_DEPTH_LOG2:0]    post_hw_q;
     logic [23:0]                 post_rdata_q;
-    logic [31:0]                 post_drops_q;
 
     wire post_hard_full = (post_fill_q == (POST_DEPTH_LOG2+1)'(POST_DEPTH));
     assign post_idle = post_fill_q == '0 &&
@@ -337,16 +283,12 @@ module vtw_bus_engine #(
             post_rptr_q  <= '0;
             post_fill_q  <= '0;
             post_hw_q    <= '0;
-            post_drops_q <= '0;
             post_rdata_q <= '0;
         end
         else begin
             if (post_push) begin
                 post_mem[post_wptr_q] <= {post_addr, post_wdata};
                 post_wptr_q           <= post_wptr_q + 1'b1;
-            end
-            if (post_we && (post_hard_full || post_clear)) begin
-                post_drops_q <= post_drops_q + 32'd1;
             end
             if (post_pop) begin
                 post_rdata_q <= post_mem[post_rptr_q];
@@ -371,7 +313,6 @@ module vtw_bus_engine #(
                         (POST_DEPTH_LOG2+1)'(POST_DEPTH - POST_FULL_MARGIN));
     assign post_fill       = post_fill_q;
     assign post_high_water = post_hw_q;
-    assign cnt_post_drops  = post_drops_q;
 
     // ------------------------------------------------------------------
     // Request latch + drive registers
@@ -389,61 +330,6 @@ module vtw_bus_engine #(
     logic [7:0]  wr_data_q;
     logic        wr_data_en_q;
     logic        assert_dma_q;
-
-    logic [31:0] cnt_sync_q;
-    logic [31:0] cnt_posted_q;
-    logic [15:0] dbg_sync_addr_q;
-    logic        dbg_sync_rw_q;
-    logic [15:0] dbg_ring_q [0:7];
-    logic [15:0] dbg_c0_ring_q [0:7];
-    logic [3:0]  dbg_c0_count_q;   // freezes the ring at 8 entries
-    logic [15:0] dbg_wr_mismatch_count_q;
-    logic [7:0]  dbg_wr_expected_q;
-    logic [7:0]  dbg_wr_observed_q;
-    logic [15:0] dbg_wr_addr_q;
-    logic [15:0] dbg_prev_addr_q;
-    logic [1:0]  dbg_prev_kind_q;
-    logic        dbg_prev_rw_q;
-    logic        dbg_prev_data_drive_q;
-    logic [15:0] dbg_c000_prev_addr_q;
-    logic [1:0]  dbg_c000_prev_kind_q;
-    logic        dbg_c000_prev_rw_q;
-    logic        dbg_c000_prev_data_drive_q;
-    logic [7:0]  dbg_c000_data_q;
-    logic [15:0] dbg_c000_total_q;
-    logic [15:0] dbg_c000_bit7_q;
-    logic [31:0] dbg_io_trace_q [0:15];
-    logic        dbg_io_trace_frozen_q;
-    logic [15:0] dbg_addr_mismatch_q;
-    logic [7:0]  dbg_self_data_mismatch_q;
-    logic [7:0]  dbg_dma_released_q;
-
-    assign dbg_last_sync_addr = dbg_sync_addr_q;
-    assign dbg_last_sync_data = resp_rdata_q;
-    assign dbg_last_sync_rw   = dbg_sync_rw_q;
-    assign dbg_sync_write_check = {dbg_wr_mismatch_count_q,
-                                   dbg_wr_expected_q,
-                                   dbg_wr_observed_q};
-    assign dbg_sync_write_addr  = dbg_wr_addr_q;
-    assign dbg_c000_context     = {dbg_c000_prev_addr_q,
-                                   dbg_c000_prev_kind_q,
-                                   dbg_c000_prev_rw_q,
-                                   dbg_c000_prev_data_drive_q,
-                                   4'b0000,
-                                   dbg_c000_data_q};
-    assign dbg_c000_counts      = {dbg_c000_bit7_q, dbg_c000_total_q};
-    assign dbg_bus_faults       = {dbg_addr_mismatch_q,
-                                   dbg_self_data_mismatch_q,
-                                   dbg_dma_released_q};
-    generate
-        for (genvar gi = 0; gi < 8; gi++) begin : dbg_ring_pack
-            assign dbg_cxxx_ring[gi*16 +: 16] = dbg_ring_q[gi];
-            assign dbg_c0_ring[gi*16 +: 16]   = dbg_c0_ring_q[gi];
-        end
-        for (genvar ti = 0; ti < 16; ti++) begin : dbg_io_trace_pack
-            assign dbg_io_trace[ti*32 +: 32] = dbg_io_trace_q[ti];
-        end
-    endgenerate
 
     /* A video-window sync request must not overtake queued posted writes
      * (read-after-write consistency), and neither may a bank-steering
@@ -463,38 +349,11 @@ module vtw_bus_engine #(
                             vtw_is_bank_steer(sync_addr_q, sync_rw_q) ||
                             sync_mem_switch || sync_slot7_devsel) &&
                             (post_fill_q != '0);
-    wire [1:0] dbg_current_kind =
-        (cyc_q == CYC_POST) ? 2'd1 :
-        (cyc_q == CYC_SYNC) ? (sync_rw_q ? 2'd2 : 2'd3) :
-                              2'd0;
-    wire dbg_sync_complete = ab_read.data_en &&
-                             (cyc_q == CYC_SYNC) &&
-                             ab_read.res && enable;
-    wire dbg_addr_bad = (ab_read.addr != sync_addr_q);
-    wire dbg_self_data_bad = data_drive_in &&
-                             (ab_read.data != data_drive_value_in);
-    wire dbg_bad_c000_event = dbg_sync_complete && host_is_iiplus &&
-                              sync_rw_q &&
-                              (sync_addr_q == 16'hC000) &&
-                              ab_read.data[7];
-    assign dbg_bad_c000_pulse = dbg_bad_c000_event &&
-                                !dbg_io_trace_frozen_q;
-    // The three debug counters count one fabric clock after the event, so
-    // the live address and data compares do not feed their clock enables.
-    logic dbg_count_addr_q, dbg_count_self_q, dbg_count_dma_q;
-    always_ff @(posedge clk) begin
-        dbg_count_addr_q <= dbg_sync_complete && dbg_addr_bad;
-        dbg_count_self_q <= dbg_sync_complete && dbg_self_data_bad;
-        dbg_count_dma_q  <= dbg_sync_complete && ab_read.dma;
-    end
-
     assign sync_req_ready  = (session_q == S_RUN) && enable &&
                              !sync_pending_q && ab_read.res;
     assign sync_resp_valid = resp_valid_q;
     assign sync_resp_rdata = resp_rdata_q;
     assign bus_owned       = wr_addr_rw_en_q;
-    assign cnt_sync_cycles   = cnt_sync_q;
-    assign cnt_posted_writes = cnt_posted_q;
 
     always_comb begin
         ab_write               = '0;
@@ -511,54 +370,6 @@ module vtw_bus_engine #(
          * physical slot devices consume them at the late data strobe. */
         ab_write.wr_dma_data_en = wr_data_en_q && (cyc_q == CYC_POST);
         ab_write.assert_dma    = assert_dma_q;
-    end
-
-    /* Rolling physical-cycle recorder. It is deliberately independent of
-     * the engine control state: diagnostics cannot feed timing or behavior
-     * back into the functional path. `busdbg clear` re-arms it after the
-     * user's final deliberate RESET; the first interesting event then
-     * preserves the lead-up even if the virtual CPU subsequently runs away. */
-    always_ff @(posedge clk) begin
-        if (!rstn || dbg_clear) begin
-            for (int i = 0; i < 16; i++) begin
-                dbg_io_trace_q[i] <= '0;
-            end
-            dbg_io_trace_frozen_q  <= 1'b0;
-            dbg_addr_mismatch_q    <= '0;
-            dbg_self_data_mismatch_q <= '0;
-            dbg_dma_released_q     <= '0;
-        end
-        else if (!dbg_io_trace_frozen_q) begin
-            if (dbg_sync_complete) begin
-                for (int i = 15; i > 0; i--) begin
-                    dbg_io_trace_q[i] <= dbg_io_trace_q[i-1];
-                end
-                dbg_io_trace_q[0] <= {
-                    sync_rw_q,
-                    data_drive_in,
-                    ab_read.dma,
-                    dbg_addr_bad,
-                    dbg_self_data_bad,
-                    3'b000,
-                    sync_addr_q,
-                    ab_read.data
-                };
-            end
-
-            if (dbg_count_addr_q && dbg_addr_mismatch_q != 16'hFFFF) begin
-                dbg_addr_mismatch_q <= dbg_addr_mismatch_q + 16'd1;
-            end
-            if (dbg_count_self_q && dbg_self_data_mismatch_q != 8'hFF) begin
-                dbg_self_data_mismatch_q <= dbg_self_data_mismatch_q + 8'd1;
-            end
-            if (dbg_count_dma_q && dbg_dma_released_q != 8'hFF) begin
-                dbg_dma_released_q <= dbg_dma_released_q + 8'd1;
-            end
-
-            if (dbg_trace_freeze || dbg_bad_c000_event) begin
-                dbg_io_trace_frozen_q <= 1'b1;
-            end
-        end
     end
 
     // ------------------------------------------------------------------
@@ -580,31 +391,7 @@ module vtw_bus_engine #(
             wr_data_q       <= '0;
             wr_data_en_q    <= 1'b0;
             assert_dma_q    <= 1'b0;
-            cnt_sync_q      <= '0;
-            cnt_posted_q    <= '0;
-            dbg_sync_addr_q <= '0;
-            dbg_sync_rw_q   <= 1'b1;
-            for (int i = 0; i < 8; i++) begin
-                dbg_ring_q[i]    <= '0;
-                dbg_c0_ring_q[i] <= '0;
-            end
-            dbg_c0_count_q  <= '0;
             stock_run_cnt_q <= '0;
-            dbg_wr_mismatch_count_q <= '0;
-            dbg_wr_expected_q       <= '0;
-            dbg_wr_observed_q       <= '0;
-            dbg_wr_addr_q           <= '0;
-            dbg_prev_addr_q         <= 16'hFFFF;
-            dbg_prev_kind_q         <= 2'd0;
-            dbg_prev_rw_q           <= 1'b1;
-            dbg_prev_data_drive_q   <= 1'b0;
-            dbg_c000_prev_addr_q       <= 16'hFFFF;
-            dbg_c000_prev_kind_q       <= 2'd0;
-            dbg_c000_prev_rw_q         <= 1'b1;
-            dbg_c000_prev_data_drive_q <= 1'b0;
-            dbg_c000_data_q          <= '0;
-            dbg_c000_total_q         <= '0;
-            dbg_c000_bit7_q          <= '0;
         end
         else begin
             resp_valid_q <= 1'b0;
@@ -749,72 +536,15 @@ module vtw_bus_engine #(
                             wr_data_en_q <= 1'b0;
                         end
 
-                        /* Every owned Apple cycle becomes the predecessor
-                         * context for the next accelerated $C000 read. */
-                        if (ab_read.res) begin
-                            if (cyc_q == CYC_SYNC && sync_rw_q &&
-                                sync_addr_q == 16'hC000) begin
-                                dbg_c000_prev_addr_q       <= dbg_prev_addr_q;
-                                dbg_c000_prev_kind_q       <= dbg_prev_kind_q;
-                                dbg_c000_prev_rw_q         <= dbg_prev_rw_q;
-                                dbg_c000_prev_data_drive_q <=
-                                    dbg_prev_data_drive_q;
-                                dbg_c000_data_q <= ab_read.data;
-                                if (dbg_c000_total_q != 16'hFFFF) begin
-                                    dbg_c000_total_q <= dbg_c000_total_q + 16'd1;
-                                end
-                                if (ab_read.data[7] &&
-                                    dbg_c000_bit7_q != 16'hFFFF) begin
-                                    dbg_c000_bit7_q <= dbg_c000_bit7_q + 16'd1;
-                                end
-                            end
-                            dbg_prev_addr_q       <= wr_addr_q;
-                            dbg_prev_kind_q       <= dbg_current_kind;
-                            dbg_prev_rw_q         <= wr_rw_q;
-                            dbg_prev_data_drive_q <= data_drive_in;
-                        end
-
                         if (cyc_q == CYC_SYNC && ab_read.res && enable) begin
                             resp_rdata_q    <= ab_read.data;
                             resp_valid_q    <= 1'b1;
                             sync_pending_q  <= 1'b0;
-                            cnt_sync_q      <= cnt_sync_q + 32'd1;
-                            dbg_sync_addr_q <= sync_addr_q;
-                            dbg_sync_rw_q   <= sync_rw_q;
-                            if (!sync_rw_q &&
-                                ab_read.data != sync_wdata_q) begin
-                                if (dbg_wr_mismatch_count_q != 16'hFFFF) begin
-                                    dbg_wr_mismatch_count_q <=
-                                        dbg_wr_mismatch_count_q + 16'd1;
-                                end
-                                dbg_wr_expected_q <= sync_wdata_q;
-                                dbg_wr_observed_q <= ab_read.data;
-                                dbg_wr_addr_q     <= sync_addr_q;
-                            end
-                            if ((sync_addr_q[15:12] == 4'hC) &&
-                                (sync_addr_q[15:8] != 8'hC0)) begin
-                                for (int i = 7; i > 0; i--) begin
-                                    dbg_ring_q[i] <= dbg_ring_q[i-1];
-                                end
-                                dbg_ring_q[0] <= sync_addr_q;
-                            end
-                            if ((sync_addr_q[15:5] == 11'b1100_0000_000) &&
-                                !(sync_rw_q && sync_addr_q[3:0] == 4'h0) &&
-                                (dbg_c0_count_q != 4'd8)) begin
-                                for (int i = 7; i > 0; i--) begin
-                                    dbg_c0_ring_q[i] <= dbg_c0_ring_q[i-1];
-                                end
-                                dbg_c0_ring_q[0] <= {2'b00, sync_rw_q,
-                                                     sync_addr_q[4:0],
-                                                     ab_read.data};
-                                dbg_c0_count_q <= dbg_c0_count_q + 4'd1;
-                            end
                             cyc_q <= CYC_PARKED;
                         end
                         else if (cyc_q == CYC_POST) begin
                             /* A write launched before reset recognition is
                              * the one allowed transaction at the boundary. */
-                            cnt_posted_q <= cnt_posted_q + 32'd1;
                             cyc_q        <= CYC_PARKED;
                         end
                     end
@@ -831,12 +561,6 @@ module vtw_bus_engine #(
                             wr_addr_rw_en_q <= 1'b0;
                             wr_data_en_q    <= 1'b0;
                             assert_dma_q    <= 1'b1;
-                            if (cyc_q == CYC_POST) begin
-                                /* data_en should always have completed it;
-                                 * count it here only as the missing-strobe
-                                 * safety net. FETCH/LOAD are canceled. */
-                                cnt_posted_q <= cnt_posted_q + 32'd1;
-                            end
                             cyc_q           <= CYC_PARKED;
                             stock_run_cnt_q <= '0;
                             session_q <= (!enable || !host_is_iiplus)
@@ -850,12 +574,6 @@ module vtw_bus_engine #(
                                 resp_rdata_q   <= ab_read.data;
                                 resp_valid_q   <= 1'b1;
                                 sync_pending_q <= 1'b0;
-                                cnt_sync_q     <= cnt_sync_q + 32'd1;
-                            end
-                            else if (cyc_q == CYC_POST ||
-                                     cyc_q == CYC_POST_LOAD ||
-                                     cyc_q == CYC_POST_FETCH) begin
-                                cnt_posted_q <= cnt_posted_q + 32'd1;
                             end
 
                             if (sync_pending_q && !sync_flush_wait &&
@@ -972,35 +690,6 @@ module vtw_bus_engine #(
                 resp_valid_q <= ab_read.res &&
                     (sync_pending_q || (sync_req_valid && sync_req_ready));
                 sync_pending_q <= 1'b0;
-            end
-
-            /* The soft-switch trail restarts at every Apple reset so a
-             * post-reset capture contains only post-reset accesses (the
-             * $C1xx-$CFFF ring deliberately survives: its job is
-             * pre-reset context). Placed last so it wins over a
-             * same-clock record of a completing pre-reset cycle. */
-            if (!ab_read.res) begin
-                for (int i = 0; i < 8; i++) begin
-                    dbg_c0_ring_q[i] <= '0;
-                end
-                dbg_c0_count_q <= '0;
-            end
-            if (dbg_clear) begin
-                dbg_wr_mismatch_count_q <= '0;
-                dbg_wr_expected_q       <= '0;
-                dbg_wr_observed_q       <= '0;
-                dbg_wr_addr_q           <= '0;
-                dbg_prev_addr_q         <= 16'hFFFF;
-                dbg_prev_kind_q         <= 2'd0;
-                dbg_prev_rw_q           <= 1'b1;
-                dbg_prev_data_drive_q   <= 1'b0;
-                dbg_c000_prev_addr_q       <= 16'hFFFF;
-                dbg_c000_prev_kind_q       <= 2'd0;
-                dbg_c000_prev_rw_q         <= 1'b1;
-                dbg_c000_prev_data_drive_q <= 1'b0;
-                dbg_c000_data_q          <= '0;
-                dbg_c000_total_q         <= '0;
-                dbg_c000_bit7_q          <= '0;
             end
         end
     end

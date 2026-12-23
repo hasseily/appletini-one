@@ -13,17 +13,16 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build" / "gs_dma_probe"
 SOURCES = (
     *VTW_SOURCES[:VTW_SOURCES.index("hdl/apple/vtw_core_top.sv") + 1],
-    "hdl/apple/apple_gs_dma_probe.sv", "hdl/apple/apple_gs_smartport_dma.sv",
+    "hdl/apple/apple_gs_smartport_dma.sv",
     "hdl/apple/apple_gs_fast_ram.sv", "hdl/apple/apple_gs_boot_master.sv", "hdl/sim/tb_gs_boot_read_reply.sv",
     "hdl/sim/tb_apple_gs_boot_master.sv", "hdl/sim/tb_gs_guest_dma.sv",
-    "hdl/sim/tb_apple_gs_dma_probe.sv", "hdl/apple/applicard_card.sv",
+    "hdl/apple/applicard_card.sv",
     "hdl/apple/apple_b1_slot_decode.sv", "hdl/sim/tb_applicard_bus_master.sv",
 )
 # The GS and legacy RAM writers share a start counter, with different
 # release times. Check both boards whenever that counter changes.
 BENCHES = (
     ("tb_gs_guest_dma", "PASS GS guest DMA"),
-    ("tb_apple_gs_dma_probe", "PASS IIgs DMA probe"),
     ("tb_gs_boot_read_reply", "PASS GS read reply"),
     ("tb_apple_gs_boot_master", "PASS GS boot"),
     ("tb_applicard_bus_master", "APPLICARD BUS MASTER PASS"),

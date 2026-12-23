@@ -57,10 +57,6 @@
 #define ACE_REG_CFG_CONSUMER_PTR    ACE_AS_REG(0x24U)  /* 0x40000090 */
 #define ACE_REG_CFG_RESET_PULSE     ACE_AS_REG(0x25U)  /* 0x40000094 */
 #define ACE_REG_STAT_PRODUCER_PTR   ACE_AS_REG(0x26U)  /* 0x40000098 */
-#define ACE_REG_STAT_RECORDS        ACE_AS_REG(0x27U)  /* 0x4000009C */
-#define ACE_REG_STAT_GAPS           ACE_AS_REG(0x28U)  /* 0x400000A0 */
-#define ACE_REG_STAT_BURSTS         ACE_AS_REG(0x29U)  /* 0x400000A4 */
-#define ACE_REG_STAT_FULL_STALL     ACE_AS_REG(0x2AU)  /* 0x400000A8 */
 
 /* --- Drain loop tunables ----------------------------------------------- */
 /* CPU1 normally drains continuously, but a full SHR4/RGGB decode can keep

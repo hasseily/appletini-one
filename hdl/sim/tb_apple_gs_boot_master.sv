@@ -34,7 +34,7 @@ module tb_apple_gs_boot_master;
     int rom_hits, ram_hits, expansion_hits, test_ram_reads;
     int cache_handoffs;
     bit update_on_handback;
-    logic corrupt_doc_sample=0, drop_doc_sample=0;
+    logic a14_low_start=0;
     logic [23:0] recent_pc[16];
     logic [15:0] last_io;
     logic owns=0;
@@ -188,12 +188,10 @@ module tb_apple_gs_boot_master;
         bus_in.addr=offset;
         bus_in.rw=mem_rw;
         bus_in.data=mem_rw ? memory_data : byte_out;
-        if (corrupt_doc_sample && doc && !owns && !mem_rw) bus_in.data=~byte_out;
         bus_in.m2sel=!(io || selected[7:1]==7'h70);
         if (fault && sp_target==24'h000800 && sp_to_ram && sp_copy && sp_bytes==91) bus_in.m2sel=0;
         bus_in.serve_en=phase==period-6 && !bus_in.m2sel;
-        bus_in.data_en=phase==period-2 && !bus_in.m2sel && (owns || host_vda || host_vpa) &&
-                       !(drop_doc_sample && doc && !mem_rw);
+        bus_in.data_en=phase==period-2 && !bus_in.m2sel && (owns || host_vda || host_vpa);
     end
     P65C816 motherboard (
         .CLK(clk), .RST_N(reset_n), .CE(host_ce), .RDY_IN(1'b1),
@@ -213,7 +211,8 @@ module tb_apple_gs_boot_master;
         .gs_test_wdata(wdata), .gs_test_rw(rw), .gs_test_vda(vda),
         .gs_test_vpa(vpa), .gs_test_active(active), .gs_test_ack(ack), .gs_test_rdata(rdata)
     );
-    apple_gs_boot_master dut (
+    // PHI0 is high for eight clocks in the short period.
+    apple_gs_boot_master #(.A14_DELAY(6'd2)) dut (
         .ram_mode, .fast_enabled(fast), .fast_extended(extended),
         .private_video, .video_local, .video_valid, .video_addr, .video_data, .video_ready,
         .sp_to_ram,
@@ -285,8 +284,9 @@ module tb_apple_gs_boot_master;
             if (video_addr=='h19E00 && video_data=='h7B) local_palette++;
             if (video_addr>='h800 && video_addr<'hA00) local_dma++;
         end
-        if (private_video && owns && write_cycle && (offset>='h400 && offset<'hC00 ||
-            offset>='h2000 && offset<'hA000))
+        // A device store starts at a RAM address and ends at the register.
+        if (private_video && owns && write_cycle && dut.state!=dut.A14_WRITE &&
+            (offset>='h400 && offset<'hC00 || offset>='h2000 && offset<'hA000))
             $fatal(1,"private video write leaked to GS at %h:%h",dma_bank,offset);
         if (sp_copy && (!owns || !run || write_cycle!=(sp_to_ram && !video_local) || ack ||
                         {dma_bank,offset} != sp_target+sp_bytes+sp_step || dut.grant_cycles[7]))
@@ -313,10 +313,12 @@ module tb_apple_gs_boot_master;
             update_on_handback=1;
         end
         if (phase==period-1 && reset_n && (owns ? bus_out.wr_addr_rw_en : host_ce && (host_vda || host_vpa))) begin
+            // A guest Sound GLU store is one card write cycle in a slow
+            // bank. It starts with A14 low and ends at the register.
             if (doc && !mem_rw) begin
-                if (owns || !valid || rw || !active || !vda ||
+                if (!owns || !a14_low_start || selected[7:1]!=7'h70 || !valid || rw || !active || !vda ||
                     address[15:0]!==offset || wdata!==byte_out || doc_stores!=doc_acks)
-                    $fatal(1,"unexpected physical sound store %h=%h guest=%h",offset,byte_out,address);
+                    $fatal(1,"unexpected sound store %h=%h guest=%h",offset,byte_out,address);
                 doc_stores++;
             end
             if (doc && mem_rw && offset==16'hC03D) begin
@@ -392,10 +394,9 @@ module tb_apple_gs_boot_master;
             end else if (io && offset==16'hC083) lc_ram<=1;
             else if (io && offset==16'hC082) lc_ram<=0;
         end
-        if (ack && valid && active && !rw && dut.sound_write) begin
-            if (doc_stores!=doc_acks+1 || aux_ram['hBFEC]!==0 ||
-                corrupt_doc_sample || drop_doc_sample)
-                $fatal(1,"guest acknowledged before native sound write and command clear");
+        if (phase==period/2) a14_low_start<=owns && bus_out.wr_addr_rw_en && !bus_out.wr_addr[14];
+        if (ack && valid && active && !rw && dut.a14_glu) begin
+            if (doc_stores!=doc_acks+1) $fatal(1,"guest acknowledged before the sound store");
             doc_acks++;
         end
         if (ack && valid && active && !vector_n && rw) begin
@@ -640,14 +641,13 @@ module tb_apple_gs_boot_master;
                     if (doc_stores!=7 || doc_acks!=7 || doc_reads!=35 ||
                         doc_pointer!==16'h12E0 || doc_control!==8'h05 ||
                         osc_control[0]!==1 || osc_control[1]!==1 ||
-                        aux_ram['hBFEC]!==0 || aux_ram['hBFF3]!==8'hE0 ||
                         expansion['hC03C]!==8'h79 || main_ram['hC03E]!==8'h40)
                         $fatal(1,"Sound GLU sequence count %d/%d/%d pointer %h control %h",
                             doc_stores,doc_acks,doc_reads,doc_pointer,doc_control);
                     if (local_hits==0 || internal_cycles==0 || ram_hits==0 || expansion_hits==0 || cache_handoffs==0 ||
                         test_ram_reads!=3 || !update_on_handback)
                         $fatal(1,"local/ROM/RAM hits=%d/%d/%d, physical test reads=%d",local_hits,rom_hits,ram_hits,test_ram_reads);
-                    $display("TIMING Sound GLU: %0d native writes, %0d acknowledgments, %0d guest data reads, pointer %h",
+                    $display("TIMING Sound GLU: %0d writes, %0d acknowledgments, %0d guest data reads, pointer %h",
                         doc_stores,doc_acks,doc_reads,doc_pointer);
                 end
                 if (vector_reads!=2 || host_resets<2) $fatal(1,"missing vector or host handoff");
@@ -670,27 +670,15 @@ module tb_apple_gs_boot_master;
                 @(negedge clk); revoke=1;
                 @(negedge clk);
                 if (busy || status[7:5]!=4 || bus_out.assert_dma || write_cycle) $fatal(1,"grant loss");
-                if (!real_rom) begin
-                    @(negedge clk); revoke=0; corrupt_doc_sample=1;
-                    pulse_start();
-                    wait(finished);
-                    if (run || bus_out.assert_dma || write_cycle || status[7:5]!=5 ||
-                        doc_stores!=8 || doc_acks!=7) $fatal(1,"bad native write accepted");
-                    @(negedge clk); corrupt_doc_sample=0; drop_doc_sample=1;
-                    doc_acks=0; doc_stores=0;
-                    pulse_start();
-                    wait(finished);
-                    if (run || bus_out.assert_dma || write_cycle || status[7:5]!=1 ||
-                        doc_stores!=1 || doc_acks!=0) $fatal(1,"missing native write accepted or retried");
-                    $display("TIMING Sound GLU: corrupt sample and missing sample both stop without retry");
-                end
                 $display("PASS GS boot: vectors, cached reads, physical writes and handback");
                 $finish;
             end
             begin
-                // With DMA disabled the ROM loops over five additional
-                // auxiliary blocks. Allow one million fabric clocks each.
-                repeat(4000000+(pio ? 5000000 : 0)+(rom_goal*16+30000)*period) @(posedge clk);
+                // The $01/BDE1 block always falls back to a byte loop.
+                // PIO adds six more blocks and the boot read. A failed
+                // boot DMA retries one block. Budget in PHI0 periods.
+                repeat(4000000+(rom_goal*16+30000+
+                    (real_rom || sizing ? 0 : pio ? 8 : fault ? 2 : 1)*512*128)*period) @(posedge clk);
                 $fatal(1,"timeout status=%h bus=%h/%h host=%h guest=%h fetch=%h count=%d irq=%h nmi=%h disk=%d byte=%d",
                     status,dma_bank,offset,host_address,address,last_fetch,transfers,main_ram['h300],main_ram['h301],disk_commands,data_index);
             end

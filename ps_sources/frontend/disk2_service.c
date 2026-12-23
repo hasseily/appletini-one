@@ -3659,7 +3659,6 @@ int disk2_service_get_activity(disk2_activity_t *out)
     out->write_dirty = (uint8_t)(write_info & 0x01U);
     out->write_qtrack = (uint8_t)((write_info >> DISK2_WRITE_INFO_QTRACK_SHIFT) & 0xFFU);
     out->write_drive = (uint8_t)((write_info >> DISK2_WRITE_INFO_DRIVE_SHIFT) & 0x01U);
-    out->io_count = disk2_reg_read(0x05U);
     out->read_count = disk2_reg_read(DISK2_REG_STREAM_READS);
     out->write_count = disk2_reg_read(DISK2_REG_WRITE_COUNT);
     return 0;

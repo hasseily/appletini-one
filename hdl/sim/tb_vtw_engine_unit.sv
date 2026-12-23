@@ -41,14 +41,8 @@ module tb_vtw_engine_unit;
     logic [31:0] cnt_posted_writes;
     logic [9:0]  post_high_water;
     logic [31:0] cnt_post_drops;
-    logic        dbg_clear = 0;
     logic [31:0] dbg_sync_write_check;
     logic [15:0] dbg_sync_write_addr;
-    logic [31:0] dbg_c000_context;
-    logic [31:0] dbg_c000_counts;
-    logic [511:0] dbg_io_trace;
-    logic          dbg_bad_c000_pulse;
-    logic [31:0]   dbg_bus_faults;
 
     vtw_bus_engine dut (
         .clk(clk),
@@ -57,10 +51,6 @@ module tb_vtw_engine_unit;
         .host_is_iiplus(host_is_iiplus),
         .ab_read(ab_read),
         .ab_write(ab_write),
-        .data_drive_in(ab_write.wr_data_en),
-        .data_drive_value_in(ab_write.wr_data),
-        .dbg_clear(dbg_clear),
-        .dbg_trace_freeze(1'b0),
         .sync_req_valid(sync_req_valid),
         .sync_req_ready(sync_req_ready),
         .sync_req_addr(sync_req_addr),
@@ -74,18 +64,14 @@ module tb_vtw_engine_unit;
         .post_full(post_full),
         .post_fill(post_fill),
         .bus_owned(bus_owned),
-        .cnt_sync_cycles(cnt_sync_cycles),
-        .cnt_posted_writes(cnt_posted_writes),
-        .post_high_water(post_high_water),
-        .cnt_post_drops(cnt_post_drops),
-        .dbg_sync_write_check(dbg_sync_write_check),
-        .dbg_sync_write_addr(dbg_sync_write_addr),
-        .dbg_c000_context(dbg_c000_context),
-        .dbg_c000_counts(dbg_c000_counts),
-        .dbg_io_trace(dbg_io_trace),
-        .dbg_bad_c000_pulse(dbg_bad_c000_pulse),
-        .dbg_bus_faults(dbg_bus_faults)
+        .post_high_water(post_high_water)
     );
+    // Counts from the bench-side monitor.
+    assign cnt_sync_cycles = dut.probe.cnt_sync_cycles;
+    assign cnt_posted_writes = dut.probe.cnt_posted_writes;
+    assign cnt_post_drops = dut.probe.cnt_post_drops;
+    assign dbg_sync_write_check = dut.probe.sync_write_check;
+    assign dbg_sync_write_addr = dut.probe.wr_mismatch_addr;
 
     // ------------------------------------------------------------------
     // Strobe generator: a 130-fclk Apple cycle. Clock 0 = PHI0 fall.
@@ -537,14 +523,13 @@ module tb_vtw_engine_unit;
         reset_in_post_stage(3, 1'b0, 16'h0443, "reset in early POST");
         reset_in_post_stage(3, 1'b1, 16'h0444, "reset in late POST");
 
-        // ---- 5d. Passive transaction diagnostics. A correct synchronous
-        //       write stays clean; a deliberately wrong loopback records
-        //       exactly one mismatch. A posted write immediately before a
-        //       $C000 read is preserved as predecessor context. ----
+        // ---- 5d. Synchronous write loopback, seen by the bench-side
+        //       monitor. A correct write stays clean; a deliberately wrong
+        //       loopback records exactly one mismatch. ----
         @(posedge clk);
-        dbg_clear <= 1'b1;
+        dut.probe.clear <= 1'b1;
         @(posedge clk);
-        dbg_clear <= 1'b0;
+        dut.probe.clear <= 1'b0;
         @(posedge clk);
 
         bus_read_value = 8'h5D;
@@ -568,24 +553,8 @@ module tb_vtw_engine_unit;
         bus_read_value = 8'h80;
         sync_start(16'hC000, 1'b1, 8'h00);
         sync_finish(rd);
-        check(dbg_c000_counts == 32'h0001_0001,
-              "$C000 total and bit7-high counters");
-        check(dbg_c000_context[31:16] == 16'h0445 &&
-              dbg_c000_context[15:14] == 2'd1 &&
-              dbg_c000_context[13] == 1'b0 &&
-              dbg_c000_context[12] == 1'b1 &&
-              dbg_c000_context[7:0] == 8'h80,
-              "$C000 records the immediately preceding posted write");
-
-        @(posedge clk);
-        dbg_clear <= 1'b1;
-        @(posedge clk);
-        dbg_clear <= 1'b0;
-        @(posedge clk);
-        check(dbg_sync_write_check == 32'd0 &&
-              dbg_sync_write_addr == 16'd0 &&
-              dbg_c000_counts == 32'd0,
-              "busdbg clear resets vTW transaction diagnostics");
+        check(rd == 8'h80,
+              "sync read just after a posted write returns the bus byte");
 
         // ---- 6. Queue backpressure: fast fill, no drops, full drain ----
         begin
@@ -708,32 +677,27 @@ module tb_vtw_engine_unit;
               ab_write.wr_addr == 16'h0200,
               "II+ resumes owned inert park without a dma gap");
 
-        // Re-arm the rolling trace, then model a phantom keyboard strobe.
-        // The offending transaction must be newest and the trace must stop
-        // changing before subsequent activity destroys the evidence.
+        // Model a phantom keyboard strobe on a II+: a $C000 read with bit 7
+        // high. It must complete with no address or /DMA fault, and so must
+        // the cycle after it.
         begin
-            logic [31:0] frozen_entry;
             @(posedge clk);
-            dbg_clear <= 1'b1;
+            dut.probe.clear <= 1'b1;
             @(posedge clk);
-            dbg_clear <= 1'b0;
+            dut.probe.clear <= 1'b0;
             @(posedge clk);
 
             bus_read_value = 8'h80;
             sync_start(16'hC000, 1'b1, 8'h00);
             sync_finish(rd);
-            frozen_entry = dbg_io_trace[31:0];
-            check(frozen_entry == 32'h80C0_0080,
-                  $sformatf("II+ phantom-key trace captures cycle (%08h)",
-                            frozen_entry));
-            check(dbg_bus_faults == 32'd0,
-                  "clean phantom-key cycle has no address/data/DMA fault");
+            check(rd == 8'h80 && !dut.probe.bus_faults,
+                  "clean phantom-key cycle has no address or DMA fault");
 
             bus_read_value = 8'h21;
             sync_start(16'hC010, 1'b1, 8'h00);
             sync_finish(rd);
-            check(dbg_io_trace[31:0] == frozen_entry,
-                  "phantom-key event freezes the I/O trace");
+            check(rd == 8'h21 && !dut.probe.bus_faults,
+                  "the cycle after a phantom key is clean");
         end
 
         enable = 0;

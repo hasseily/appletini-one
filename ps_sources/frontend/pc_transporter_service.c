@@ -369,35 +369,19 @@ void pc_transporter_service_uart_status(uint32_t uart_base)
     char line[256];
     uint32_t status = REG_READ(PCT_STATUS);
     uint32_t transfer = REG_READ(PCT_TRANSFER);
-    uint32_t late = REG_READ(PCT_LATE_READS);
-    uint32_t drops = REG_READ(PCT_WRITE_DROPS);
-    uint32_t errors = REG_READ(PCT_DDR_ERRORS);
-    uint32_t holds = REG_READ(PCT_VIRTUAL_HOLDS);
-    uint32_t max_hold = REG_READ(PCT_VIRTUAL_HOLD_MAX);
+    uint32_t late = REG_READ(PCT_LATE_READS) & 1U;
+    uint32_t drops = REG_READ(PCT_WRITE_DROPS) & 1U;
+    uint32_t errors = REG_READ(PCT_DDR_ERRORS) & 1U;
     uint32_t captured, incomplete;
     pc_transporter_cga_capture_get_stats(&captured, &incomplete);
     (void)snprintf(line, sizeof(line),
         "PC Transporter: status=%08lx transfer=%08lx pc=%04x:%04x fault=%u\r\n"
-        "late=%lu write_drops=%lu ddr_errors=%lu key_drops=%lu illegal=%lu\r\n",
+        "late_read=%s write_drop=%s ddr_error=%s key_drops=%lu illegal=%lu\r\n",
         (unsigned long)status, (unsigned long)transfer,
         (unsigned)machine.cpu.segregs[regcs], (unsigned)machine.cpu.ip,
         (unsigned)(opcode_failed || memory_failed),
-        (unsigned long)late, (unsigned long)drops, (unsigned long)errors,
+        late ? "seen" : "none", drops ? "seen" : "none", errors ? "seen" : "none",
         (unsigned long)key_drops, (unsigned long)machine.illegal_instructions);
-    uart_puts(uart_base, line);
-    if (late != 0U) {
-        uint32_t miss = REG_READ(PCT_FIRST_MISS);
-        (void)snprintf(line, sizeof(line),
-            "first_late_apple=%04x ram=%05lx issued=%u prefetch=%u\r\n",
-            0xCC00U | (unsigned)((miss >> 20) & 0x3FFU), (unsigned long)(miss & 0xFFFFFU),
-            (unsigned)(miss >> 31), (unsigned)((miss >> 30) & 1U));
-        uart_puts(uart_base, line);
-    }
-    (void)snprintf(line, sizeof(line),
-        "ram_reads=%lu ready_at_serve=%lu late_band=%lu\r\n",
-        (unsigned long)REG_READ(PCT_RAM_READS),
-        (unsigned long)REG_READ(PCT_READY_READS),
-        (unsigned long)REG_READ(PCT_BAND_READS));
     uart_puts(uart_base, line);
     (void)snprintf(line, sizeof(line),
         "guest_slices=%lu max_slice_us=%lu max_slice_gap_us=%lu\r\n",
@@ -406,10 +390,8 @@ void pc_transporter_service_uart_status(uint32_t uart_base)
         (unsigned long)(max_gap_ticks * 1000000ULL / (COUNTS_PER_SECOND)));
     uart_puts(uart_base, line);
     (void)snprintf(line, sizeof(line),
-        "virtual_held_reads=%lu max_hold_clks=%lu\r\n"
         "cga_captured_frames=%lu cga_incomplete_frames=%lu\r\n"
         "cpu_speed=%s ems_kib=%u\r\n",
-        (unsigned long)holds, (unsigned long)max_hold,
         (unsigned long)captured, (unsigned long)incomplete,
         maximum_speed ? "maximum" : "standard", PCT_EMS_BYTES / 1024U);
     uart_puts(uart_base, line);
@@ -476,7 +458,7 @@ static bool run_guest_slice(bool service_keyboard, pct_slice_site_t site, XTime 
     if ((status & PCT_FAULT) != 0U && !memory_failed) {
         memory_failed = true;
         uart_puts(log_uart, "PC Transporter: Apple bus memory fault\r\n");
-        uart_puts(log_uart, "Deadline misses / dropped writes / DDR errors: ");
+        uart_puts(log_uart, "Late read / dropped write / DDR error flags: ");
         uart_puthex(log_uart, REG_READ(PCT_LATE_READS));
         uart_puthex(log_uart, REG_READ(PCT_WRITE_DROPS));
         uart_puthex(log_uart, REG_READ(PCT_DDR_ERRORS));

@@ -147,8 +147,6 @@ module tb_smartport_copy_timing;
     );
     logic [15:0] dbg_core_pc;
     logic bus_owned;
-    logic [31:0] core_cycles;
-    logic [31:0] bus_cycles;
 
     vtw_core_top core_i (
         .cpu_clock_source(clk), .clk(clk),
@@ -191,8 +189,6 @@ module tb_smartport_copy_timing;
         .ab_write(vtw_write),
         .irq_assert_in(merged_write.assert_irq),
         .data_drive_in(merged_write.wr_data_en),
-        .data_drive_value_in(merged_write.wr_data),
-        .dbg_clear(1'b0),
         .iiplus_buttons_zero(1'b0),
         .usb_joystick_active(1'b0), .usb_joystick_buttons(3'd0),
         .usb_joystick_paddles(32'h80808080),
@@ -238,28 +234,9 @@ module tb_smartport_copy_timing;
         .bus_owned(bus_owned),
         .video_phase_1mhz(),
         .dbg_core_pc(dbg_core_pc),
-        .cnt_core_cycles(core_cycles),
-        .cnt_bus_cycles(bus_cycles),
-        .cnt_posted_writes(),
         .post_fill(),
         .post_high_water(),
-        .cnt_post_drops(),
-        .cnt_invalid_routes(),
-        .dbg_vsss(),
-        .dbg_last_sync_addr(),
-        .dbg_last_sync_data(),
-        .dbg_last_sync_rw(),
-        .dbg_irq_edges(),
-        .dbg_cxxx_ring(),
-        .dbg_c0_ring(),
-        .dbg_sync_write_check(),
-        .dbg_sync_write_addr(),
-        .dbg_c000_context(),
-        .dbg_c000_counts(),
-        .dbg_pc_trace(),
-        .dbg_io_trace(),
-        .dbg_trace_status(),
-        .dbg_bus_faults()
+        .dbg_vsss()
     );
 
 

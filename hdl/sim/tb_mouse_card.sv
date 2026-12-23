@@ -32,8 +32,7 @@ module tb_mouse_card;
         .ab_read(ab_read), .sss(sss),
         .slot_assign(3'h2),
         .as_common(as_common), .as_client(asif),
-        .ab_write(ab_write),
-        .dbg_mode(), .dbg_vbl_pending(), .dbg_irq_pending()
+        .ab_write(ab_write)
     );
 
     int errors = 0;

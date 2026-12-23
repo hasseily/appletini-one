@@ -32,13 +32,7 @@ module ssi263_bus_wrapper #(
 
     output logic signed [15:0] audio,
     output logic               audio_valid,
-    output logic               direct_irq,
-
-    // Debug taps (freeze diagnosis): does the phoneme complete, and are
-    // completion interrupts enabled? Combined with direct_irq they trace the
-    // whole speech-completion IRQ chain.
-    output logic               dbg_backend_done,
-    output logic               dbg_enable_ints
+    output logic               direct_irq
 );
 
     localparam logic [2:0] PH_MOCKINGBOARD = 3'd0;
@@ -117,8 +111,6 @@ module ssi263_bus_wrapper #(
 
     assign ssi_d7 = d7_q;
     assign direct_irq = direct_irq_q;
-    assign dbg_backend_done = backend_done;
-    assign dbg_enable_ints = current_enable_ints_q;
     assign engine_rstn = rstn && card_enabled && (SSI263_TYPE != SSI263_EMPTY || HAS_SC01);
     assign accept_ssi_write = rstn && card_enabled && apple_res &&
                               ssi_write_strobe && SSI263_TYPE != SSI263_EMPTY;

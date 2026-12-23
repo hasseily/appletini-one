@@ -59,10 +59,13 @@ module apple_gs_smartport_dma (
     wire [7:0] limit_bank = use_private && !guest_extended ? 8'h80 : 8'hE0;
     // Only linear installed RAM may cross a bank. Exclude the slow banks,
     // mapped I/O and the guest helper in auxiliary RAM.
+    // The 32-byte handoff loop at $01:BFE0 must survive every vTW burst.
+    // $01:BDE0 is the last start that keeps all 512 bytes below it.
+    wire [15:0] low_last_start = guest && base[16] ? 16'hBDE0 : 16'hBE00;
     wire safe_range = expansion ?
         (base[23:16] < limit_bank &&
          (base[23:16] != limit_bank - 1'b1 || base[15:0] <= 16'hFE00)) :
-        ((!guest || !base[16]) && base[15:0] >= 16'h0200 && base[15:0] <= 16'hBE00);
+        (base[15:0] >= 16'h0200 && base[15:0] <= low_last_start);
     wire fall = phi_q && !bus_in.phi0;
     wire rise = !phi_q && bus_in.phi0;
     wire sample_ok = bus_in.m2sel && bus_in.addr == cursor_q[15:0] &&

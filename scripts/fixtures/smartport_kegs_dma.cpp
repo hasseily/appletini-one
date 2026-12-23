@@ -17,6 +17,12 @@ static void clock_edge()
 {
     d.clk = 0;
     d.eval();
+    if (d.fast && d.bus_copy && d.tick) {
+        // Model the private low-bank BRAM at its actual 17-bit address.
+        assert(d.sh_en && d.sh_addr == d.base + steps && d.sh_we == d.to_ram);
+        if (d.sh_we) set_memory_c(d.sh_addr, d.sh_wdata, 1);
+        else d.sh_rdata = get_memory_c(d.sh_addr);
+    }
     d.clk = 1;
     d.eval();
     if (d.start) {
@@ -45,6 +51,10 @@ extern "C" void dma_init(const char *mode)
     clock_edge();
     d.rstn = 1;
     for (int i = 0; i < 8; ++i) clock_edge();
+    for (unsigned i = 0; d.clearing; ++i) {
+        assert(i < 65536);
+        clock_edge();
+    }
 }
 
 static void host(unsigned reg, unsigned byte)
@@ -121,8 +131,10 @@ static void transfer()
                 unsigned addr = (d.bank << 16) | d.bus_addr;
                 assert(addr == d.base + steps);
                 d.fault = steps == unsigned(fail_at);
-                if (d.to_ram) set_memory_c(addr, d.bus_data, 1);
-                else d.mem_data = get_memory_c(addr);
+                if (!d.fast) {
+                    if (d.to_ram) set_memory_c(addr, d.bus_data, 1);
+                    else d.mem_data = get_memory_c(addr);
+                }
             }
             d.tick = 1;
             clock_edge();

@@ -97,10 +97,11 @@ void slot_write(unsigned loc, unsigned value)
 
 /* Run separately from the OS boot. The inline pointer, the list and the
  * buffer all cross boundaries. Loop at the return PC to inspect registers. */
-static void call(unsigned cmd, unsigned count, unsigned arg, unsigned status)
+static void call_at(unsigned cmd, unsigned count, unsigned arg, unsigned status, unsigned address)
 {
     const byte code[] = {0x20, 0x0d, 0xc7, cmd, 0xfd, 0xff, 2, 0, 0x80, 0xfe};
-    const byte list[] = {count, 1, 0xf7, 0xff, 4, 0, arg, arg >> 8, arg >> 16, arg >> 24};
+    const byte list[] = {count, 1, address, address >> 8, address >> 16, 0,
+                         arg, arg >> 8, arg >> 16, arg >> 24};
     const byte saved[] = {0x42, 0x43, 0x44, 0x45, 0x46, 0x47};
     memcpy(g_memory_ptr + 0x06fb, code, sizeof(code));
     memcpy(g_memory_ptr + 0x02fffd, list, sizeof(list));
@@ -117,6 +118,11 @@ static void call(unsigned cmd, unsigned count, unsigned arg, unsigned status)
 #else
     CHECK(!request_length && popped == g_response_len);
 #endif
+}
+
+static void call(unsigned cmd, unsigned count, unsigned arg, unsigned status)
+{
+    call_at(cmd, count, arg, status, 0x04fff7);
 }
 
 static void probe(void)
@@ -150,6 +156,30 @@ static void probe(void)
     call(0x41, 3, 37, 0);
     dma_check(2, 2, 4);
     for (int i = 0; i < 512; ++i) CHECK(buf[i] == (byte)((i * 73 + (i >> 8)) ^ 0xab));
+    // Test the last safe block and the first overlap with the vTW helper.
+    // KEGS models the guest's view of aux RAM. XSim checks the native loop.
+    int guest = strcmp(getenv("SP_MODE"), "native") != 0;
+    unsigned done = 2, retries = 2;
+    for (int pass = 0; pass < 3; ++pass) {
+        unsigned addr = pass == 0 ? 0x01bde0 : pass == 1 ? 0x01bde1 : 0x010bee;
+        byte *aux = g_memory_ptr + addr;
+        memset(aux - 1, 0x55, 514);
+        memset(aux - 0x10000, 0x77, 512);
+        for (int i = 0; i < 512; ++i) aux[i] = (byte)(i * 39 + pass);
+        if (pass == 2) dma_inject(91);
+        call_at(0x42, 3, 37, 0, addr);
+        memset(aux, 0, 512);
+        if (pass == 2) dma_inject(91);
+        call_at(0x41, 3, 37, 0, addr);
+        CHECK(aux[-1] == 0x55 && aux[512] == 0x55);
+        for (int i = 0; i < 512; ++i) {
+            CHECK(aux[i] == (byte)(i * 39 + pass));
+            CHECK(aux[i - 0x10000] == 0x77);
+        }
+        if ((guest && pass == 1) || pass == 2) retries += 2;
+        else done += 2;
+        dma_check(done, retries, 4);
+    }
 #endif
     puts("PASS extended ROM calls across banks, errors, stack, zero page and return counts");
 }

@@ -77,6 +77,12 @@ private expansion RAM, vTW advances the full 24-bit address in the FPGA.
 It merges writes into eight-byte PSRAM lines and waits for the last line
 to finish before it commits the FIFO.
 
+For private banks `$00` and `$01`, vTW uses all 17 address bits on the
+RAM port. With private video, each DMA store follows the same `$C035`
+shadow rules as a CPU store. This includes TEXT2 on ROM 03 and the
+overlap between auxiliary HGR and SHR. A store updates the video copy
+if either graphics mode enables shadowing for that byte.
+
 The ROM restores the original `$C037` and interrupt state. A rejected
 request, a lost grant or a failed transfer leaves the FIFO positions intact.
 The 65816 can then retry from the original pointer with long indirect
@@ -89,8 +95,11 @@ overwrites the whole block. A partial write never reaches the disk.
   RAM mode ends at `$7F`. The full block must fit within the range.
   The caller must supply valid RAM on the motherboard.
 - In bank `$00`, DMA requires the whole block to fit in `$0200–$BFFF`.
-  The native IIgs also accepts this range in bank `$01`. vTW leaves
-  bank `$01` to the CPU to respect the auxiliary RAM mapping and helper.
+  The native IIgs also accepts this range in bank `$01`. With either
+  vTW memory mode, the block must fit in `$01:0200–$01:BFDF`. A block
+  starting at `$01:BDE0` fits exactly. Starting one byte later uses the
+  CPU so the guest can access its own RAM without changing the native
+  handoff loop at `$01:BFE0–$01:BFFF`.
   The ROM also uses the CPU when RAMRD or RAMWRT redirects memory, or
   when all-bank shadowing applies to a nonzero bank.
 - The IIe keeps its standard calls, native transfer banks and separate
@@ -119,10 +128,18 @@ PSRAM responses. Omit `--dma` to test the CPU loops without Verilator.
 Run `python scripts/test_gs_dma_probe.py` in XSim to check the guest
 bus master and `python scripts/test_slot7_pads.py` to check the board pads.
 
-A separate guest reads and writes a block at `$04:FFF7` and repeats both
-calls with a fault after 91 bytes. The boot test compares extended
-expansion RAM requests with completed DMA transfers by direction and
-address. `trace.txt` lists the frame, family, request header, result and
+A separate guest reads and writes blocks at `$04:FFF7`, `$01:BDE0`
+and `$01:BDE1`. It tests CPU recovery after 91 bytes in both directions
+at `$04:FFF7` and `$01:0BEE`. XSim also checks the resident helper,
+the end of SHR and inhibited video stores. The block at `$01:0BEE`
+covers the last 18 bytes of TEXT2. With private video, the test expects
+18 shadow writes on ROM 03 and none on ROM 01.
+
+The boot test compares banked requests with completed DMA transfers by
+direction and address. For the System 6.0.4 image below, add
+`--expect-dma-reads 2081` to require exactly 2,081 extended reads and
+DMA for every block transfer, including the standard calls.
+`trace.txt` lists the frame, family, request header, result and
 response length. `dma.txt` lists the direction, address, success flag,
 byte count and PSRAM transaction count. Pass `--expect-screen` with the
 SHA256 of a known 32 KiB SHR desktop to check `screen.bin`.
@@ -134,13 +151,14 @@ reached the same Finder screen. These are simulation results.
 | Mode | Extended reads by DMA | Of those, bank crossings | Extended writes by DMA |
 | --- | ---: | ---: | ---: |
 | Native IIgs | 2,081 | 7 | 3 |
-| vTW with motherboard RAM | 2,072 | 7 | 3 |
-| vTW with private RAM | 2,072 | 7 | 3 |
+| vTW with motherboard RAM | 2,081 | 7 | 3 |
+| vTW with private RAM | 2,081 | 7 | 3 |
 | CPU only | 0 | 0 | 0 |
 
-Each DMA run completed all 2,003 reads into expansion RAM. Both vTW
-runs used the CPU for nine reads into bank `$01`. GS/OS wrote only from
-bank zero during boot. The separate guest covers writes across banks.
+Each DMA run completed 69 extended reads into bank `$00`, nine into
+bank `$01` and 2,003 into expansion RAM with no CPU retries. GS/OS wrote
+only from bank zero during boot. The separate guest covers writes from
+bank `$01` and across banks.
 
 ## How the ROM chooses a standard transfer
 

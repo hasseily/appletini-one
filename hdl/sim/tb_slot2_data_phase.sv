@@ -106,8 +106,7 @@ module tb_slot2_data_phase;
             .clk(clk), .rstn(resetn && bus_enabled), .vblank_start_pulse(vblank),
             .ab_read(mouse_bus[view]), .sss(sss), .slot_assign(3'd2),
             .as_common(as_common), .as_client(mouse_axi[view]),
-            .ab_write(mouse_write[view]), .dbg_mode(),
-            .dbg_vbl_pending(), .dbg_irq_pending()
+            .ab_write(mouse_write[view])
         );
         boot_menu_card boot_i (
             .accelerator_owns_bus(1'b0),

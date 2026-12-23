@@ -55,6 +55,7 @@ SOURCES = [
     "hdl/apple/onee_cold_slot_scan.sv",
     "hdl/apple/vtw_shadow.sv",
     "hdl/apple/vtw_bus_engine.sv",
+    "hdl/sim/vtw_bus_engine_probe.sv",
     *P65C816_SOURCES,
     "hdl/apple/w65c02_core.sv",
     "hdl/apple/vtw_turbo_cache.sv",
@@ -63,6 +64,7 @@ SOURCES = [
     "hdl/apple/vtw_video_policy.sv",
     "hdl/apple/vtw_video_bank_sync.sv",
     "hdl/apple/vtw_core_top.sv",
+    "hdl/sim/vtw_core_probe.sv",
     "hdl/apple/disk2_card.sv",
     "hdl/sim/tb_onee_disk2_boot.sv",
 ]

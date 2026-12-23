@@ -84,13 +84,22 @@ module tb_vtw_ssi263_bus;
     vtw_bus_engine engine_i (
         .clk(clk), .rstn(rstn), .enable(enable), .host_is_iiplus(1'b0),
         .ab_read(bus), .ab_write(vtw_write),
-        .data_drive_in(merged_write.wr_data_en), .data_drive_value_in(merged_write.wr_data),
-        .dbg_clear(1'b0), .dbg_trace_freeze(1'b0),
         .sync_req_valid(req_valid), .sync_req_ready(req_ready),
         .sync_req_addr(req_addr), .sync_req_rw(req_rw), .sync_req_wdata(req_data),
         .sync_resp_valid(resp_valid), .post_we(1'b0), .post_addr(16'd0), .post_wdata(8'd0),
-        .bus_owned(bus_owned), .dbg_sync_write_check(write_check), .dbg_bus_faults(bus_faults)
+        .bus_owned(bus_owned)
     );
+    // Checks from the bench-side monitor, and bytes that a card or the
+    // engine drove but the bus did not show.
+    logic [7:0] self_data_mismatches = '0;
+    always @(posedge clk) begin
+        if (engine_i.probe.sync_complete && merged_write.wr_data_en &&
+            bus.data != merged_write.wr_data && self_data_mismatches != 8'hFF)
+            self_data_mismatches <= self_data_mismatches + 8'd1;
+    end
+    assign write_check = engine_i.probe.sync_write_check;
+    assign bus_faults = {engine_i.probe.addr_mismatches, self_data_mismatches,
+                         engine_i.probe.dma_released[7:0]};
     mockingboard card_i (
         .clk(clk), .rstn(rstn), .apple_q3_raw(q3), .standalone(1'b0), .iigs_data_tick(1'b0), .ab_read(bus), .serve_data(bus.data),
         .sss(sss), .slot_assign(3'd4), .pan(48'h888888888888), .ssi_pan(8'hF0),

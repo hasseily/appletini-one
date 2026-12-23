@@ -184,10 +184,13 @@ policy and bank-sync benches run through `scripts/test_vtw_video_policy.py`
 and `scripts/test_vtw_video_bank_sync.py`. These are simulation checks;
 physical-board validation is still pending.
 
-`vtw status` reports fabric clocks, accepted CPU steps, represented classic
-cycles, cache read hits/misses, invalidations, Disk II waits and video waits.
-The 32-bit counters wrap and clear with `busdbg clear`. They provide interval
-measurements; live reads are not an atomic snapshot of all counters.
+The TURBO counters (fabric clocks, CPU steps, classic cycles, cache hits
+and misses, invalidations, Disk II and video waits) and the `vtw perf`
+command left the card image on December 23, 2026. The vTW core and its
+bus engine hold no debug counters or traces now. The benches count core
+cycles, bus cycles, posted writes and bus faults with two bench-side
+monitors, `hdl/sim/vtw_core_probe.sv` and
+`hdl/sim/vtw_bus_engine_probe.sv`.
 
 Direct TURBO video writes now enter through a registered admission state.
 Address classification and shadow writes finish before the renderer and

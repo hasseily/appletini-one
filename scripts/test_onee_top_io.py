@@ -99,9 +99,7 @@ def static_contract_checks() -> None:
     pct = instance_text(apple, "pc_transporter_card pc_transporter_card_i")
     require(".ENABLE_DATA_CAPTURE_HOLD(1'b1)" in virtual_bus and
             ".data_capture_hold(pct_virtual_data_hold)" in virtual_bus and
-            ".data_capture_wait(pct_virtual_capture_wait)" in virtual_bus and
             ".virtual_bus(onee_enable_effective)" in pct and
-            ".virtual_capture_wait(pct_virtual_capture_wait)" in pct and
             ".virtual_data_hold(pct_virtual_data_hold)" in pct,
             "Transporter read holds must reach the private data capture only")
     motherboard = instance_text(

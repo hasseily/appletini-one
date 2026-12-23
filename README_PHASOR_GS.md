@@ -29,7 +29,7 @@ external slot-4 ownership even with the new sound-clock fix disabled.
 The bench models host cycles; it does not prove the tester's physical
 PHI0 cadence or slot configuration. **The detection failure remains open.**
 
-First collect `:machine` and `:irqdbg` from UART while the demo fails.
+First collect `:machine` from UART while the demo fails.
 The leading colon starts a command. Check for reported machine ID 4,
 a clear identity fault flag, a live map, and ROM-mask bit `$10` for slot 4.
 Also record whether startup passed through Appletini's C7 boot ROM or

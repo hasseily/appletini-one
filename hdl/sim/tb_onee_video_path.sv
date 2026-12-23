@@ -224,8 +224,6 @@ module tb_onee_video_path;
         .ab_write(vtw_write),
         .irq_assert_in(1'b0),
         .data_drive_in(merged_write.wr_data_en),
-        .data_drive_value_in(merged_write.wr_data),
-        .dbg_clear(1'b0),
         .iiplus_buttons_zero(1'b0),
         .usb_joystick_active(1'b0), .usb_joystick_buttons(3'd0),
         .usb_joystick_paddles(32'h80808080),
@@ -271,29 +269,12 @@ module tb_onee_video_path;
         .bus_owned(bus_owned),
         .video_phase_1mhz(),
         .dbg_core_pc(dbg_core_pc),
-        .cnt_core_cycles(),
-        .cnt_bus_cycles(),
-        .cnt_posted_writes(posted_writes),
         .post_fill(),
         .post_high_water(),
-        .cnt_post_drops(),
-        .cnt_invalid_routes(),
-        .dbg_vsss(),
-        .dbg_last_sync_addr(),
-        .dbg_last_sync_data(),
-        .dbg_last_sync_rw(),
-        .dbg_irq_edges(),
-        .dbg_cxxx_ring(),
-        .dbg_c0_ring(),
-        .dbg_sync_write_check(),
-        .dbg_sync_write_addr(),
-        .dbg_c000_context(),
-        .dbg_c000_counts(),
-        .dbg_pc_trace(),
-        .dbg_io_trace(),
-        .dbg_trace_status(),
-        .dbg_bus_faults()
+        .dbg_vsss()
     );
+    // Counts from the bench-side monitor.
+    assign posted_writes = core_i.engine_i.probe.cnt_posted_writes;
 
     localparam logic [17:0] ROM_BASE = 18'h20000;
     localparam byte PROGRAM [0:30] = '{

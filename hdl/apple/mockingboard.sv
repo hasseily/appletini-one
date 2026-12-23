@@ -28,11 +28,6 @@ module mockingboard(
     output globals::AppleBus_write ab_write,
     output logic signed [15:0] audio_l,
     output logic signed [15:0] audio_r,
-    // Debug taps for the speech-completion IRQ chain (freeze diagnosis):
-    // combined across both SSI-263 voices.
-    output logic dbg_ssi_irq,
-    output logic dbg_ssi_backend_done,
-    output logic dbg_ssi_enable_ints,
     // Fifth slot of the sound chip bank, for the SuperSprite card.
     input  logic       guest_psg_ce = 1'b0,
     input  logic       guest_psg_reset = 1'b1,
@@ -148,13 +143,6 @@ logic ssi0_d7;
 logic ssi1_d7;
 logic ssi0_direct_irq;
 logic ssi1_direct_irq;
-logic ssi0_backend_done;
-logic ssi1_backend_done;
-logic ssi0_enable_ints;
-logic ssi1_enable_ints;
-assign dbg_ssi_irq          = ssi0_direct_irq | ssi1_direct_irq;
-assign dbg_ssi_backend_done = ssi0_backend_done | ssi1_backend_done;
-assign dbg_ssi_enable_ints  = ssi0_enable_ints | ssi1_enable_ints;
 logic signed [15:0] ssi0_audio;
 logic signed [15:0] ssi1_audio;
 logic ssi0_audio_valid, ssi1_audio_valid;
@@ -409,9 +397,7 @@ ssi263_voice #(
     .via_ifr_clr(via0_ifr_clr),
     .audio(ssi0_audio),
     .audio_valid(ssi0_audio_valid),
-    .direct_irq(ssi0_direct_irq),
-    .dbg_backend_done(ssi0_backend_done),
-    .dbg_enable_ints(ssi0_enable_ints)
+    .direct_irq(ssi0_direct_irq)
 );
 
 ssi263_voice #(
@@ -436,9 +422,7 @@ ssi263_voice #(
     .via_ifr_clr(via1_ifr_clr),
     .audio(ssi1_audio),
     .audio_valid(ssi1_audio_valid),
-    .direct_irq(ssi1_direct_irq),
-    .dbg_backend_done(ssi1_backend_done),
-    .dbg_enable_ints(ssi1_enable_ints)
+    .direct_irq(ssi1_direct_irq)
 );
 
 // Signed audio_control[31:27] gives -5..+5 dB; reset/menu default is 0 dB.

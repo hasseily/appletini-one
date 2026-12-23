@@ -36,23 +36,9 @@ module apple_bus_wrapper #(
     // Dedicated reply tap for consecutive IIgs DMA cycles.
     output wire                   gs_reply_tick,
     output wire [7:0]             gs_reply_data,
-    output logic [31:0]           dbg_lost_cycle_count,
-
-    /* Bus-capture forensics (II+ ghost-write investigation). Saturating
-     * counters + a last-offender snapshot; dbg_clear zeroes them all.
-     *   dbg_bus_quality  {ring events[15:0], short edges[15:0]}
-     *   dbg_tap_mismatch {read mismatches[15:0], write mismatches[15:0]}
-     *   dbg_strobe_anom  {extra data_en[15:0], missing data_en[15:0]}
-     *   dbg_tap_last     {addr[15:0], early byte[7:0], late byte[7:0]} */
-    output logic [31:0]           dbg_bus_quality,
-    output logic [31:0]           dbg_tap_mismatch,
-    output logic [31:0]           dbg_strobe_anom,
-    output logic [31:0]           dbg_tap_last,
-    /*   dbg_ghost_write  {ghost writes[15:0], last ghost addr[15:0]}:
-     *   owned-bus cycles (a master holds /DMA without driving address/R-W)
-     *   whose R/W still sampled LOW at the production data tap. This
-     *   flags a possible write. It cannot show whether RAM changed. */
-    output logic [31:0]           dbg_ghost_write,
+    // Count majority-filtered PHI0 edges less than 40 clocks apart before
+    // the lockout rejects them. The count saturates and dbg_clear clears it.
+    output logic [15:0]           dbg_short_edges,
     input  logic                  dbg_clear,
 
     /* Machine-mode interlock: INH and DMA may only be driven after the PS
@@ -61,12 +47,13 @@ module apple_bus_wrapper #(
      * assert a bus-contention event. vTW bus takeover is supported on both
      * identified //e and II/II+ hosts. */
     input  logic                  inh_allowed,
-    /* The IIgs probe has no INH or general data permission. Only
-     * the bounded B1 diagnostic cycles below may drive data. */
+    /* The IIgs bus masters have no INH or general data permission. Only
+     * the guarded B1 write cycles below may drive data. */
     input  logic                  gs_master_allowed = 1'b0,
     input  logic                  gs_scratch_cycle = 1'b0,
     input  logic                  gs_boot_write = 1'b0,
     input  logic                  gs_scc_cycle = 1'b0,
+    input  logic                  gs_a14_cycle = 1'b0,
     input  logic                  gs_sp_write = 1'b0,
     input  logic [7:0]            gs_sp_bank = 8'd0,
     input  logic [7:0]            gs_scratch_data = 8'd0,
@@ -169,6 +156,10 @@ module apple_bus_wrapper #(
      * remains as the early snapshot feeding the INH/PSRAM serving path,
      * whose assert deadline falls mid-PHI1. */
     localparam int TAP_ADDR_SNAP_LATE   = 8;
+    // IIgs device stores raise A14 nine clocks into filtered PHI0 high.
+    // Allow the new address to reach the pad and pass the input sampler
+    // before slot decode, video capture and the bus recorder see it.
+    localparam int TAP_GS_A14_SNAP      = 20;
     localparam int TAP_DATA_SNAP        = 59; // sample data from bus
     // Read SCC data 30 ns earlier, before /RD releases. Keep the normal
     // tick for address checks, interrupts and retirement.
@@ -301,14 +292,6 @@ module apple_bus_wrapper #(
     localparam int PHI0_EDGE_LOCKOUT_CLKS = 48;
     logic [5:0] phi0_lock_cnt_q;
     wire        phi0_lockout_active = (phi0_lock_cnt_q != 6'd0);
-    /* Cycle-integrity forensics: every phi0 fall must be followed by
-     * exactly one addr_en strobe before the next fall. A fall arriving
-     * with the previous cycle's strobe never emitted = one silently
-     * lost bus cycle. (In GS/M2-qualified mode suppressed cycles would
-     * count here by design -- IIe mode expects zero, always.) */
-    logic        addr_en_emitted_q;
-    logic [31:0] lost_cycle_count_q;
-    assign dbg_lost_cycle_count = lost_cycle_count_q;
     wire [2:0]  phi0_ones = {2'b0, phi0_maj_hist[0]} +
                             {2'b0, phi0_maj_hist[1]} +
                             {2'b0, phi0_maj_hist[2]} +
@@ -385,7 +368,19 @@ module apple_bus_wrapper #(
     // give downstream decode time to settle before the bus latches it.
     wire addr_phase_inh_deadline = addr_pipe[TAP_INH_DEADLINE];
     wire data_phase_emit         = data_pipe[TAP_DATA_EMIT];
-    wire addr_phase_snap_late    = data_pipe[TAP_ADDR_SNAP_LATE];
+    // Choose once per cycle so a change of ownership cannot cause a
+    // second sample. Register the strobe one tap ahead of its consumers.
+    logic gs_a14_sample_q, addr_phase_snap_late;
+    always_ff @(posedge clk) begin
+        if (!rstn) begin
+            gs_a14_sample_q <= 1'b0;
+            addr_phase_snap_late <= 1'b0;
+        end else begin
+            if (phi0_rise) gs_a14_sample_q <= gs_a14_cycle;
+            addr_phase_snap_late <= gs_a14_sample_q ? data_pipe[TAP_GS_A14_SNAP-1] :
+                                                      data_pipe[TAP_ADDR_SNAP_LATE-1];
+        end
+    end
     wire data_phase_snap_bus     = data_pipe[TAP_DATA_SNAP];
     logic [7:0] scc_data_q;
     always_ff @(posedge clk)
@@ -543,14 +538,7 @@ module apple_bus_wrapper #(
         gs_sp_bank < 8'hE0;
     wire gs_target_ok =
         (gs_mode == 0 && gs_sp_write && gs_sp_ram) ||
-        (gs_mode == 7 && gs_boot_write) ||
-        (gs_mode == 1 && ab_write.wr_addr == 16'h0344 && gs_scratch_data == 8'hA5) ||
-        (gs_mode == 2 && ab_write.wr_addr >= 16'h22FC && ab_write.wr_addr <= 16'h230B) ||
-        (gs_mode == 3 && ab_write.wr_addr == 16'hC037 && gs_scratch_data[7:1] == 0) ||
-        (gs_mode == 5 && ab_write.wr_addr == 16'h230B && gs_scratch_data == 8'hA5) ||
-        (gs_mode == 6 && ((ab_write.wr_addr == 16'hC037 && gs_scratch_data[7:1] == 0) ||
-                          ab_write.wr_addr == 16'h230B ||
-                          (ab_write.wr_addr == 16'h230C && gs_scratch_data == 8'hA5)));
+        (gs_mode == 7 && gs_boot_write);
     wire gs_scratch_request = gs_scratch_cycle && gs_master_allowed &&
         board_b1 && !inh_allowed && ab_write.assert_dma &&
         ab_write.wr_addr_rw_en && !ab_write.wr_rw && gs_target_ok;
@@ -686,10 +674,6 @@ module apple_bus_wrapper #(
     wire [7:0] apple_data_out =
         gs_scratch_cycle ? gs_scratch_data :
         iiplus_read_hold_active ? iiplus_read_data_q : physical_data_q;
-    wire dbg_data_enable = !physical_bus_isolate &&
-        (!board_b1 || !physical_addr_rw_en_q || b1_client_owned) &&
-        (data_override_safe || (drive_live &&
-         (apple_phi0_pin || (!host_is_iiplus && physical_addr_rw_en_q))));
 
     assign apple_data_pin = apple_data_enable ? apple_data_out : 8'hzz;
     assign apple_addr_pin = apple_addr_rw_enable ? ab_write.wr_addr : 16'hzzzz;
@@ -799,8 +783,6 @@ module apple_bus_wrapper #(
 
     always_ff @(posedge clk) begin
         if (!rstn) begin
-            addr_en_emitted_q  <= 1'b1;
-            lost_cycle_count_q <= 32'd0;
             phi0_maj_hist    <= '0;
             phi0_filt        <= 1'b0;
             prev_phi0_filt   <= 1'b0;
@@ -832,12 +814,6 @@ module apple_bus_wrapper #(
             end
             prev_phi0_filt <= phi0_filt;
             addr_pipe <= {addr_pipe[ADDR_PIPE_DEPTH-2:0], phi0_fall};
-            if (phi0_fall) begin
-                if (!addr_en_emitted_q) begin
-                    lost_cycle_count_q <= lost_cycle_count_q + 32'd1;
-                end
-                addr_en_emitted_q <= 1'b0;
-            end
             data_pipe <= {data_pipe[DATA_PIPE_DEPTH-2:0], phi0_rise};
 
             // Always re-snap timing-insensitive global pins into the read struct.
@@ -871,7 +847,6 @@ module apple_bus_wrapper #(
                 ab_read_r.dma         <= dma_clean;
                 ab_read_r.cycle_valid <= cycle_valid_now;
                 ab_read_r.addr_en     <= 1'b1;
-                addr_en_emitted_q     <= 1'b1;
             end
             else if (addr_phase_sss_ready) begin
                 ab_read_r.phi0_tick <= 1'b1;
@@ -927,137 +902,25 @@ module apple_bus_wrapper #(
         end
     end
 
-    // ------------------------------------------------------------------
-    // Bus-capture forensics (II+ ghost-write investigation). Three
-    // independent hazard meters, all off the timing-critical paths:
-    //  * ring events: two or more transitions inside the 5-sample PHI0
-    //    majority window -- edge noise the filter is actively fighting.
-    //    Counted once per burst.
-    //  * short edges: filtered PHI0 edges closer than 40 clk (~300 ns;
-    //    a real half-period is ~65 clk) -- noise that BEAT the filter
-    //    and minted a phantom cycle.
-    //  * data_en pairing: PHI0 periods with zero or more than one data
-    //    strobe. dbg_lost_cycle_count only sees missing addr strobes;
-    //    this catches extras.
-    //  * tap mismatch: bus data at tap 46 vs tap 58 disagreeing within
-    //    one cycle = the input window was not stable immediately before
-    //    the fixed tap-59 production sample. The last offender's address
-    //    and both bytes are latched. Self-served cycles are excluded
-    //    because this probe is intended to characterize the host driver.
-    // ------------------------------------------------------------------
-    localparam int TAP_DATA_DBG_EARLY = 46;
-    localparam int TAP_DATA_DBG_LATE  = 58;
-    wire dbg_snap_early = data_pipe[TAP_DATA_DBG_EARLY];
-    wire dbg_snap_late  = data_pipe[TAP_DATA_DBG_LATE];
-    wire [2:0] dbg_hist_trans =
-        {2'b0, phi0_maj_hist[4] ^ phi0_maj_hist[3]} +
-        {2'b0, phi0_maj_hist[3] ^ phi0_maj_hist[2]} +
-        {2'b0, phi0_maj_hist[2] ^ phi0_maj_hist[1]} +
-        {2'b0, phi0_maj_hist[1] ^ phi0_maj_hist[0]};
-    wire dbg_ringing = (dbg_hist_trans >= 3'd2);
-    // On B1 the request can precede /DMA by whole CPU cycles. Count
-    // only after the arbiter sees /DMA low and grants the client the bus.
-    wire dbg_dma_owned = board_b1 ? b1_client_owned : ab_write.assert_dma;
-
-    logic        dbg_ring_prev_q;
-    logic [15:0] dbg_ring_cnt_q;
+    // The lockout forces accepted edges at least 49 clocks apart. Observe
+    // the majority output independently so ringing remains visible.
     logic [15:0] dbg_short_cnt_q;
-    logic [15:0] dbg_mm_rd_q;
-    logic [15:0] dbg_mm_wr_q;
-    logic [15:0] dbg_extra_cnt_q;
-    logic [15:0] dbg_miss_cnt_q;
-    logic [6:0]  dbg_edge_gap_q;
-    logic [1:0]  dbg_den_seen_q;
-    logic [7:0]  dbg_early_data_q;
-    logic        dbg_self_drive_q;
-    logic [31:0] dbg_tap_last_q;
-    logic [15:0] dbg_ghost_cnt_q;
-    logic [15:0] dbg_ghost_addr_q;
-
-    assign dbg_bus_quality  = {dbg_ring_cnt_q, dbg_short_cnt_q};
-    assign dbg_tap_mismatch = {dbg_mm_rd_q, dbg_mm_wr_q};
-    assign dbg_strobe_anom  = {dbg_extra_cnt_q, dbg_miss_cnt_q};
-    assign dbg_tap_last     = dbg_tap_last_q;
-    assign dbg_ghost_write  = {dbg_ghost_cnt_q, dbg_ghost_addr_q};
+    logic [5:0]  dbg_short_window_q;
+    logic        dbg_majority_q;
+    assign dbg_short_edges = dbg_short_cnt_q;
 
     always_ff @(posedge clk) begin
+        dbg_majority_q <= phi0_ones >= 3'd3;
         if (!rstn || dbg_clear) begin
-            dbg_ring_prev_q  <= 1'b0;
-            dbg_ring_cnt_q   <= 16'd0;
-            dbg_short_cnt_q  <= 16'd0;
-            dbg_mm_rd_q      <= 16'd0;
-            dbg_mm_wr_q      <= 16'd0;
-            dbg_extra_cnt_q  <= 16'd0;
-            dbg_miss_cnt_q   <= 16'd0;
-            dbg_edge_gap_q   <= 7'd127;
-            dbg_den_seen_q   <= 2'd0;
-            dbg_early_data_q <= 8'd0;
-            dbg_self_drive_q <= 1'b0;
-            dbg_tap_last_q   <= 32'd0;
-            dbg_ghost_cnt_q  <= 16'd0;
-            dbg_ghost_addr_q <= 16'd0;
-        end else begin
-            /* Ghost-write meter: R/W sampled low, at the production data
-             * tap, in a cycle a bus master owns but does not drive. R/W
-             * residue only decays downward on this bus, so a low sample
-             * here covers every possible low at the earlier DRAM CAS
-             * decision point. */
-            if (data_phase_snap_bus && dbg_dma_owned &&
-                !ab_write.wr_addr_rw_en && !rw_clean) begin
-                if (dbg_ghost_cnt_q != 16'hFFFF) begin
-                    dbg_ghost_cnt_q <= dbg_ghost_cnt_q + 16'd1;
-                end
-                dbg_ghost_addr_q <= addr_clean;
+            dbg_short_cnt_q <= 16'd0;
+            dbg_short_window_q <= 6'd0;
+        end else if (dbg_majority_q != (phi0_ones >= 3'd3)) begin
+            if (dbg_short_window_q != 0 && dbg_short_cnt_q != 16'hFFFF) begin
+                dbg_short_cnt_q <= dbg_short_cnt_q + 16'd1;
             end
-            // PHI0 majority-window ringing, one count per burst.
-            dbg_ring_prev_q <= dbg_ringing;
-            if (dbg_ringing && !dbg_ring_prev_q &&
-                dbg_ring_cnt_q != 16'hFFFF) begin
-                dbg_ring_cnt_q <= dbg_ring_cnt_q + 16'd1;
-            end
-
-            // Filtered-edge spacing.
-            if (phi0_rise || phi0_fall) begin
-                if (dbg_edge_gap_q < 7'd40 &&
-                    dbg_short_cnt_q != 16'hFFFF) begin
-                    dbg_short_cnt_q <= dbg_short_cnt_q + 16'd1;
-                end
-                dbg_edge_gap_q <= 7'd0;
-            end else if (dbg_edge_gap_q != 7'd127) begin
-                dbg_edge_gap_q <= dbg_edge_gap_q + 7'd1;
-            end
-
-            // data_en pulses per PHI0 period (fall to fall).
-            if (phi0_fall) begin
-                if (dbg_den_seen_q == 2'd0 &&
-                    dbg_miss_cnt_q != 16'hFFFF) begin
-                    dbg_miss_cnt_q <= dbg_miss_cnt_q + 16'd1;
-                end else if (dbg_den_seen_q > 2'd1 &&
-                             dbg_extra_cnt_q != 16'hFFFF) begin
-                    dbg_extra_cnt_q <= dbg_extra_cnt_q + 16'd1;
-                end
-                dbg_den_seen_q <= {1'b0, ab_read_r.data_en};
-            end else if (ab_read_r.data_en && dbg_den_seen_q != 2'd3) begin
-                dbg_den_seen_q <= dbg_den_seen_q + 2'd1;
-            end
-
-            // Two-tap data-window probe (self-served cycles excluded).
-            if (dbg_snap_early) begin
-                dbg_early_data_q <= data_clean;
-                dbg_self_drive_q <= dbg_data_enable;
-            end
-            if (dbg_snap_late && !dbg_self_drive_q &&
-                data_clean != dbg_early_data_q) begin
-                dbg_tap_last_q <= {ab_read_r.addr, dbg_early_data_q,
-                                   data_clean};
-                if (ab_read_r.rw) begin
-                    if (dbg_mm_rd_q != 16'hFFFF) begin
-                        dbg_mm_rd_q <= dbg_mm_rd_q + 16'd1;
-                    end
-                end else if (dbg_mm_wr_q != 16'hFFFF) begin
-                    dbg_mm_wr_q <= dbg_mm_wr_q + 16'd1;
-                end
-            end
+            dbg_short_window_q <= 6'd39;
+        end else if (dbg_short_window_q != 0) begin
+            dbg_short_window_q <= dbg_short_window_q - 1'b1;
         end
     end
 

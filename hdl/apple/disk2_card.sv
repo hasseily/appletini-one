@@ -56,8 +56,6 @@ module disk2_card (
     localparam logic [7:0] D2_REG_CONTROL      = 8'h01;
     localparam logic [7:0] D2_REG_PSRAM_BASE   = 8'h02;
     localparam logic [7:0] D2_REG_UNDERRUNS    = 8'h03;
-    localparam logic [7:0] D2_REG_LAST_IO      = 8'h04;
-    localparam logic [7:0] D2_REG_IO_COUNT     = 8'h05;
     localparam logic [7:0] D2_REG_TRACK_INFO   = 8'h06;
     localparam logic [7:0] D2_REG_TRACK_LENGTH = 8'h07;
     localparam logic [7:0] D2_REG_TRACK_INDEX  = 8'h08;
@@ -141,7 +139,9 @@ module disk2_card (
 
     logic [31:0] control_q;
     logic [31:0] psram_base_q;
-    logic [31:0] underrun_count_q;
+    // Sticky: the bit stream ran dry one time or more. A write to
+    // D2_REG_UNDERRUNS clears it.
+    logic        underrun_seen_q;
     logic        underrun_event_q;
     logic [31:0] drive_info_q [0:1];
     logic [31:0] drive_size_q [0:1];
@@ -159,8 +159,6 @@ module disk2_card (
     logic [3:0] step_delay_q;
     logic       q6_q;
     logic       q7_q;
-    logic [7:0] last_io_q;
-    logic [31:0] io_access_count_q;
     logic [7:0] drive_phase_q [0:1];
     logic [7:0] drive_qtrack_q [0:1];
     logic       track_loaded_q;
@@ -964,7 +962,7 @@ module disk2_card (
         if (!rstn) begin
             control_q <= 32'h0000_0000;
             psram_base_q <= D2_PSRAM_BASE_RESET;
-            underrun_count_q <= 32'h0000_0000;
+            underrun_seen_q <= 1'b0;
             underrun_event_q <= 1'b0;
             drive_info_q[0] <= 32'h0000_0000;
             drive_info_q[1] <= 32'h0000_0000;
@@ -988,8 +986,6 @@ module disk2_card (
             step_delay_q <= 4'd0;
             q6_q <= 1'b0;
             q7_q <= 1'b0;
-            last_io_q <= 8'h00;
-            io_access_count_q <= 32'h0000_0000;
             drive_phase_q[0] <= 8'h00;
             drive_phase_q[1] <= 8'h00;
             drive_qtrack_q[0] <= 8'h00;
@@ -1136,11 +1132,11 @@ module disk2_card (
 
             /* These are status/control events, not sequencer data. Register
              * them once so the wide controller condition trees do not drive
-             * a 32-bit counter CE or the spin counter's full update mux. */
+             * the spin counter's full update mux. */
             underrun_event_q <= 1'b0;
             standard_spin_reload_q <= 1'b0;
             if (underrun_event_q)
-                underrun_count_q <= underrun_count_q + 32'd1;
+                underrun_seen_q <= 1'b1;
 
             ab_write_q <= ab_write_d;
             vtw_resp_valid <= 1'b0;
@@ -1383,9 +1379,6 @@ module disk2_card (
             end
 
             if (io_read || io_write) begin
-                last_io_q <= {4'hC, io_idx};
-                io_access_count_q <= io_access_count_q + 32'd1;
-
                 case (io_idx)
                     IO_PHASE0_OFF, IO_PHASE0_ON,
                     IO_PHASE1_OFF, IO_PHASE1_ON,
@@ -1829,17 +1822,8 @@ module disk2_card (
                         write_req_q <= 1'b0;
                     end
                     D2_REG_UNDERRUNS: begin
-                        underrun_count_q <= globals::apply_wstrb(
-                            underrun_count_q, as_common.wdata, as_common.wstrb);
+                        underrun_seen_q  <= 1'b0;
                         underrun_event_q <= 1'b0;
-                    end
-                    D2_REG_LAST_IO: begin
-                        if (as_common.wstrb[0])
-                            last_io_q <= as_common.wdata[7:0];
-                    end
-                    D2_REG_IO_COUNT: begin
-                        io_access_count_q <= globals::apply_wstrb(
-                            io_access_count_q, as_common.wdata, as_common.wstrb);
                     end
                     D2_REG_TRACK_INFO: if (ps_track_info_hit && !new_write_v) begin
                         if (as_common.wstrb[0] && as_common.wdata[0] == 1'b0) begin
@@ -2178,9 +2162,7 @@ module disk2_card (
                 end
                 D2_REG_CONTROL:    as_client_rdata_q <= control_q;
                 D2_REG_PSRAM_BASE: as_client_rdata_q <= psram_base_q;
-                D2_REG_UNDERRUNS:  as_client_rdata_q <= underrun_count_q;
-                D2_REG_LAST_IO:    as_client_rdata_q <= {24'h000000, last_io_q};
-                D2_REG_IO_COUNT:   as_client_rdata_q <= io_access_count_q;
+                D2_REG_UNDERRUNS:  as_client_rdata_q <= {31'd0, underrun_seen_q};
                 D2_REG_TRACK_INFO: begin
                     as_client_rdata_q <= track_info_word();
                 end

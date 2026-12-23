@@ -60,8 +60,7 @@ module tb_onee_ssi263_clock;
         .ab_read(bus), .serve_data(bus.data), .sss(sss), .slot_assign(3'd4),
         .pan(48'h888888888888), .ssi_pan(8'hF0),
         .audio_control(32'h10000000), .audio_sample_tick(audio_tick),
-        .ab_write(card_write), .audio_l(audio_l), .audio_r(audio_r),
-        .dbg_ssi_irq(), .dbg_ssi_backend_done(), .dbg_ssi_enable_ints()
+        .ab_write(card_write), .audio_l(audio_l), .audio_r(audio_r)
     );
 
     task automatic require(input logic condition, input string message);

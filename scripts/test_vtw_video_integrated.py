@@ -6,7 +6,7 @@ import test_vtw
 def main():
     test_vtw.OUT_DIR = test_vtw.ROOT / "build" / "vtw_video_integrated_sim"
     test_vtw.OUT_DIR.mkdir(parents=True, exist_ok=True)
-    sources = [s for s in test_vtw.SOURCES if not s.startswith("hdl/sim/")]
+    sources = [s for s in test_vtw.SOURCES if not s.startswith("hdl/sim/tb_")]
     sources.append("hdl/sim/tb_vtw_turbo.sv")
     test_vtw.run([test_vtw.vivado_tool("xvlog"), "--sv",
                   *(str(test_vtw.ROOT / s) for s in sources)],

@@ -80,7 +80,6 @@ typedef struct {
     uint8_t write_dirty;
     uint8_t write_drive;
     uint8_t write_qtrack;
-    uint32_t io_count;
     uint32_t read_count;
     uint32_t write_count;
 } disk2_activity_t;

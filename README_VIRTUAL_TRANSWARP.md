@@ -289,10 +289,15 @@ in stock mode). The wrapper now holds the majority-filtered PHI0 level for
 48 clocks (360 ns) after every accepted edge. The accepted edge itself is
 not delayed, so every `TAP_*` constant holds; the shortest legal half-period
 is 65 clocks, so no real edge can fall inside the window. The DMA write
-phaser's raw-rise start is gated by the same window. Verification:
-`busdbg clear`, run at Warp, `busdbg` must show `short edges=0` and
-`extra/missing data_en=0` while ring events keep counting
-(`tb_phi0_edge_lockout`).
+phaser uses the same window to qualify each rise.
+
+Run `busdbg clear`, run at Warp, then read `busdbg`. The short-edge count
+measures changes at the majority filter output less than 40 clocks
+(300 ns) apart, including edges the lockout rejects. A clean PHI0 gives
+zero. A nonzero count alone cannot tell you whether the bus saw an extra
+cycle. In simulation, `tb_phi0_edge_lockout` checks that the counter sees
+the injected ringing while the wrapper still issues one set of strobes
+and one DMA write window per period.
 
 **SSI-263 Q3 input (`ssi263_xck_ce.sv`):** a reported Phasor.hdv fault
 raises the speech demo's Pitch (FF) with vTW at 1 MHz, while stock mode
@@ -354,9 +359,10 @@ the early-assert contract the serve path was built for.
    $Cxxx access (slot scan, boot menu, disk boot) happens over the real bus.
 4. $C074 writes are seen by the core wrapper (it issues them) and mirrored
    to a status register for the ARM/menu; semantics per §2.
-5. Diagnostics: `vtw status` on the UART console — speed mode,
-   executed-cycle counters, posted-queue depth/high-water, soft-switch
-   state, post-reset soft-switch trail, $C1xx–$CFFF sync-cycle trail.
+5. Diagnostics: `vtw status` on the UART console — speed mode, core PC,
+   posted-queue depth/high-water, soft-switch state. The cycle counters
+   and the soft-switch and sync-cycle trails left the FPGA on December 23,
+   2026; the benches have their own monitors.
 
 ## 6. No slot
 

@@ -53,8 +53,7 @@ module tb_iigs_phasor;
         .ab_read(card_bus), .serve_data(host.data), .sss, .slot_assign(location2 ? 3'd2 : 3'd4),
         .pan(48'd0), .ssi_pan(8'd0), .audio_control(32'd0),
         .audio_sample_tick(1'b0), .ab_write(card_reply),
-        .audio_l(), .audio_r(), .dbg_ssi_irq(), .dbg_ssi_backend_done(),
-        .dbg_ssi_enable_ints()
+        .audio_l(), .audio_r()
     );
 
     always @(posedge clk) begin

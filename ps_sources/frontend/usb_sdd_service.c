@@ -736,11 +736,9 @@ void usb_sdd_service_print_status(uint32_t uart_base)
                    (unsigned long)(SddTxSubmitted - SddTxCompleted));
     uart_puts(uart_base, line);
     (void)snprintf(line, sizeof(line),
-                   "sdd: pl prod=%08lx cons=%08lx recs=%lu gaps=%lu freeze=%lu\r\n",
+                   "sdd: pl prod=%08lx cons=%08lx freeze=%lu\r\n",
                    (unsigned long)REG_READ(SDD_REG_STAT_PRODUCER_PTR),
                    (unsigned long)SddConsumerPtr,
-                   (unsigned long)REG_READ(SDD_REG_STAT_RECORDS),
-                   (unsigned long)REG_READ(SDD_REG_STAT_GAP_MARKERS),
                    (unsigned long)((REG_READ(SDD_REG_CFG_ENABLE) >> 8) & 3U));
     uart_puts(uart_base, line);
     (void)snprintf(line, sizeof(line),

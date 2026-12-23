@@ -45,8 +45,6 @@ module tb_psram_owned;
     vtw_bus_engine #(.POST_DEPTH_LOG2(3)) engine (
         .clk(clk), .rstn(resetn), .enable(enable), .host_is_iiplus(1'b0),
         .ab_read(ab_read), .ab_write(engine_write),
-        .data_drive_in(1'b0), .data_drive_value_in(8'd0),
-        .dbg_clear(1'b0), .dbg_trace_freeze(1'b0),
         .sync_req_valid(1'b0), .sync_req_addr(16'd0),
         .sync_req_rw(1'b1), .sync_req_wdata(8'd0),
         .post_we(1'b0), .post_addr(16'd0), .post_wdata(8'd0),
@@ -61,7 +59,21 @@ module tb_psram_owned;
     logic [7:0] psram_cmd;
     logic [23:0] psram_addr;
     logic [63:0] psram_wdata, psram_rdata;
-    logic [31:0] misses, drops, reads;
+    // Bench counts of serves, deadline misses and lost queue writes.
+    integer reads = 0, writes = 0, misses = 0, drops = 0;
+    always @(posedge clk) begin
+        if (resetn) begin
+            if (dut.serve_read_start) begin
+                reads = reads + 1;
+                if (!dut.fwd_hit && dut.state != dut.S_IDLE &&
+                    dut.state != dut.S_RMW_WRITE_ISSUE) misses = misses + 1;
+            end
+            if (dut.write_pending_q && dut.ab_read.data_en) begin
+                writes = writes + 1;
+                if (dut.wq_full) drops = drops + 1;
+            end
+        end
+    end
     psram_simple dut (
         .clk(clk), .resetn(resetn), .ab_read(ab_read), .sss(sss),
         .aux_provide_en(1'b1), .vtw_bus_owned(owned), .ab_write(service_write),
@@ -74,8 +86,7 @@ module tb_psram_owned;
         .psram_valid(psram_valid), .psram_ready(psram_ready),
         .psram_cmd(psram_cmd), .psram_addr(psram_addr),
         .psram_wdata(psram_wdata), .psram_rvalid(psram_rvalid),
-        .psram_rdata(psram_rdata), .dbg_aux_read_count(reads),
-        .dbg_deadline_miss_count(misses), .dbg_wq_drop_count(drops)
+        .psram_rdata(psram_rdata)
     );
     psram_driver driver (
         .clk(clk), .resetn(resetn), .valid(psram_valid), .ready(psram_ready),

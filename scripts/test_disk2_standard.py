@@ -1223,10 +1223,10 @@ def test_pl_pending_track_and_standard_miss_are_retryable() -> None:
     require("underrun_event_q <= 1'b1;" in miss_branch and
             "disk_latch_q" not in miss_branch and
             "stream_pos_next" not in miss_branch,
-            "a cache miss must be counted without changing the latch or byte position")
+            "a cache miss must be flagged without changing the latch or byte position")
     require("if (underrun_event_q)\n"
-            "                underrun_count_q <= underrun_count_q + 32'd1;" in source,
-            "the registered underrun event must update the diagnostic counter")
+            "                underrun_seen_q <= 1'b1;" in source,
+            "the registered underrun event must set the sticky underrun flag")
 
 
 def test_qtrack_mapping_leaves_outer_tracks_unavailable() -> None:

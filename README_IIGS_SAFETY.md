@@ -140,7 +140,15 @@ it advances once per PHI0, including internal cycles. The controller
 bypasses both caches and parks at `$BFD2` on internal cycles. Each disk
 switch restarts the 128-cycle handback count. The controller defers
 periodic handback while Q7 stays high. It still honors reset and lost
-grant. Bank changes and native Sound GLU calls still need extra cycles.
+grant. Bank changes still take extra cycles.
+
+For SCC and Sound GLU writes, vTW starts in bank `$E0` or `$E1` with A14
+low, then raises A14 nine fabric clocks after the filtered PHI0 rise.
+The internal IWM uses this sequence for mode writes to `$C0EF` with
+either drive selected. Timed 5.25-inch writes and external slot 6 keep
+`$C0EF` from the start of the write. The wrapper samples the address at
+tap 20 only for writes that switch A14. This keeps the temporary `$80xx`
+address out of video memory capture. Other cycles keep tap 8.
 
 The bus wrapper samples read data at tap 47 for this path. That lets
 the next CPU request reach the controller before PHI0 falls. The normal
@@ -152,7 +160,10 @@ write loops on the motherboard and vTW at 975 ns per PHI0. Each CPU
 wrote all 195 bytes with 32 PHI0 cycles between bytes in each loop.
 `python scripts/test_slot7_pads.py` checks nine writes with slot 6
 internal and nine with it external. Only the latter reach Appletini's
-Disk II. These tests check bus timing. Board validation still needs
+Disk II. It also checks the first Q7 store with the motor off for both
+values of `DISKREG.6` with internal and external slot 6. It verifies
+that video capture records a real `$8039` write but skips the temporary
+addresses of SCC, Sound GLU and IWM writes. Board validation still needs
 a B1, a spare disk, and readback on the motherboard CPU after a write.
 
 ## B1 IIgs SmartPort block DMA
@@ -201,7 +212,14 @@ size. The simulation does not measure file throughput.
 
 ## B1 read probe
 
-The B1 DMA probe in `hdl/apple/apple_gs_dma_probe.sv` tests the grant
+**Removed on December 23, 2026.** The probe module
+`hdl/apple/apple_gs_dma_probe.sv`, its registers `0xC9` to `0xCB` and
+the commands `dma gs read`, `scratch`, `block`, `bank`, `handoff` and
+`cpu` are no longer in the source. `dma gs status` and `dma gs boot`
+remain, and register `0xC8` still arms the IIgs bus masters. The text
+below records the probe and the bench tests that used it.
+
+The B1 DMA probe in `hdl/apple/apple_gs_dma_probe.sv` tested the grant
 chain and `/DMA` timing at the connector.
 The [ROM 01 bench run](#rom-01-bench-run) checked reads over UART.
 The timings below still come from simulation.
@@ -1299,6 +1317,9 @@ The ROM 01 motherboard model reaches `$FF/A134` at row 231. It pushes `$A1`
 and `$36` at rows 234–235 and pulls `$36` and `$A1` at rows 246–247.
 
 ### Probe registers
+
+Words `0xC9`, `0xCA` and `0xCB` left the source with the probe. Bits 7:5
+of the `0xC8` read word now read zero.
 
 | Word index | Address | Access | Fields |
 | --- | --- | --- | --- |

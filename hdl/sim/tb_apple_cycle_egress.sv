@@ -25,10 +25,26 @@ module tb_apple_cycle_egress;
     logic [31:0] cfg_producer_ptr_addr = 32'h3F01_0000;
     logic [31:0] cfg_consumer_ptr = 32'd0;
     logic [31:0] stat_producer_ptr;
-    logic [31:0] stat_records_written;
-    logic [31:0] stat_gap_markers;
-    logic [31:0] stat_bursts_issued;
-    logic [31:0] stat_full_stall_cycles;
+    integer stat_records_written = 0;
+    integer stat_gap_markers = 0;
+    integer stat_full_stall_cycles = 0;
+    // Bench counts of ring records, gap markers and stalled drain clocks.
+    always @(posedge clk) begin
+        if (!dut.resetn || dut.reset_now) begin
+            stat_records_written = 0;
+            stat_gap_markers = 0;
+            stat_full_stall_cycles = 0;
+        end else begin
+        if (dut.state_q == dut.S_W && dut.axi_hp0_write.wready &&
+            dut.aw_kind_q == dut.K_RING) stat_records_written = stat_records_written + 1;
+        if (dut.stage_pull && dut.cycle_capture_data == '0) stat_gap_markers = stat_gap_markers + 1;
+        if (dut.state_q == dut.S_B && dut.axi_hp0_write.bvalid &&
+            dut.aw_kind_q == dut.K_GAP) stat_gap_markers = stat_gap_markers + 1;
+        if (dut.state_q == dut.S_DRAIN &&
+            (dut.gap_pending_q || (dut.ring_full_for_records_q && dut.ring_burst_trigger)))
+            stat_full_stall_cycles = stat_full_stall_cycles + 1;
+        end
+    end
     Axi3_write_if #(.ADDR_WIDTH(32), .DATA_WIDTH(64)) axi_write();
 
     int failures = 0;
@@ -74,10 +90,6 @@ module tb_apple_cycle_egress;
         .cfg_producer_ptr_addr(cfg_producer_ptr_addr),
         .cfg_consumer_ptr(cfg_consumer_ptr),
         .stat_producer_ptr(stat_producer_ptr),
-        .stat_records_written(stat_records_written),
-        .stat_gap_markers(stat_gap_markers),
-        .stat_bursts_issued(stat_bursts_issued),
-        .stat_full_stall_cycles(stat_full_stall_cycles),
         .axi_hp0_write(axi_write)
     );
 

@@ -44,10 +44,6 @@ module apple_cycle_egress
 
     // Status
     output logic [31:0]                 stat_producer_ptr,
-    output logic [31:0]                 stat_records_written,
-    output logic [31:0]                 stat_gap_markers,
-    output logic [31:0]                 stat_bursts_issued,
-    output logic [31:0]                 stat_full_stall_cycles,
     // The consumer is 8192 records (64 KiB) or more behind. A source that
     // can wait must stop, so the records that cannot wait keep their space.
     // Not set from 512 KiB until the level is below 64 KiB again.
@@ -390,11 +386,6 @@ module apple_cycle_egress
             idle_settle_q                 <= 4'd0;
             flush_timer_q                 <= 12'd0;
             drop_ack_q                    <= 1'b0;
-
-            stat_records_written          <= 32'h0;
-            stat_gap_markers              <= 32'h0;
-            stat_bursts_issued            <= 32'h0;
-            stat_full_stall_cycles        <= 32'h0;
         end else begin
             // Defaults each cycle
             drop_ack_q <= 1'b0;
@@ -404,9 +395,6 @@ module apple_cycle_egress
             // Stage-fill from capture FIFO (FWFT: data is valid on the
             // same cycle rd_en is asserted; it advances on next clock).
             if (stage_pull) begin
-                // Renderer capture queues its own ordered loss markers.
-                if (cycle_capture_data == '0)
-                    stat_gap_markers <= stat_gap_markers + 32'd1;
                 stage_q[stage_wr_idx_q] <= cycle_capture_data;
                 stage_wr_idx_q          <= stage_wr_idx_q + 4'd1;
                 stage_count_q           <= stage_count_q + 5'd1;
@@ -437,11 +425,6 @@ module apple_cycle_egress
                 gap_pending_q <= 1'b1;
                 gap_source_q  <= 1'b1; // FIFO-drop source
             end
-
-            // Stall counter
-            if (state_q == S_DRAIN &&
-                (gap_pending_q || (ring_full_for_records_q && ring_burst_trigger)))
-                stat_full_stall_cycles <= stat_full_stall_cycles + 32'd1;
 
             // ---------------- State transitions ----------------
             unique case (state_q)
@@ -518,7 +501,6 @@ module apple_cycle_egress
                 S_AW: begin
                     if (axi_hp0_write.awready) begin
                         burst_remaining_q  <= aw_burst_size_q;
-                        stat_bursts_issued <= stat_bursts_issued + 32'd1;
                         state_q <= S_W;
                     end
                 end
@@ -526,10 +508,8 @@ module apple_cycle_egress
                 S_W: begin
                     if (axi_hp0_write.wready) begin
                         burst_remaining_q <= burst_remaining_q - 5'd1;
-                        if (aw_kind_q == K_RING) begin
-                            stage_rd_idx_q       <= stage_rd_idx_q + 4'd1;
-                            stat_records_written <= stat_records_written + 32'd1;
-                        end
+                        if (aw_kind_q == K_RING)
+                            stage_rd_idx_q <= stage_rd_idx_q + 4'd1;
                         if (burst_remaining_q == 5'd1)
                             state_q <= S_B;
                     end
@@ -553,7 +533,6 @@ module apple_cycle_egress
                             K_GAP: begin
                                 producer_ptr_q   <= (producer_ptr_q + 32'd8) & ring_mask;
                                 notify_value_q   <= (producer_ptr_q + 32'd8) & ring_mask;
-                                stat_gap_markers <= stat_gap_markers + 32'd1;
                                 gap_pending_q    <= 1'b0;
                                 drain_after_gap_q <= 1'b1;
                                 if (gap_source_q)

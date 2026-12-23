@@ -10,7 +10,7 @@ The PC Transporter uses virtual slot 5. It provides a V30 guest CPU, shared RAM,
 2. Use an enhanced Apple //e with physical slot 5 empty.
 3. Select **PC Transporter** under **Processor card**. Enable slot 5.
 4. Boot your original AE system disk. Use the 2.0.5 disk identified in the study for comparison with the reference trace.
-5. Enter `pct status` in the Appletini UART console. Record the status, transfer, guest address and fault counters.
+5. Enter `pct status` in the Appletini UART console. Record the status, transfer, guest address and fault flags.
 
 The ProDOS hard disk file must contain a bootable DOS volume. Use a copy for tests that write data. The distributed utility volume and a DOS boot disk serve different purposes. [Media details](docs/PC_TRANSPORTER_STUDY.md#storage-and-operating-modes)
 
@@ -74,7 +74,7 @@ The card takes a held read when the CPU does: RDY high at the PHI0 fall. The bus
 
 The card pulls RDY in PHI1 before it knows whether RAM will reply in time. If the byte is in hand at the late address sample, about 130 ns after the PHI0 rise, the card lets go at once and the CPU finishes in that cycle. Otherwise it holds RDY through the fall and lets go in a later PHI1, so the read takes two cycles or more. Apple IIe Technical Note #4 gives 200 ns as the time RDY must be steady before the end of PHI2 on the II+ and the original //e, on release as well as on assert. The early release leaves about 145 ns for the FPGA pad, the board driver and the pull-up to bring the line high before that window opens; none of the three is measured. A read without the hold (RDY not allowed, or not seen low on the pin) uses one fixed window of 24 clocks after the late address sample, the same on every host. Apple asks for the byte at the slot 117 ns before PHI0 falls on a II+ and 62 ns on a //e. In the pin simulation the last reply the window accepts is valid at the FPGA pins 169 ns before the fall; the output delay and the level translator are not measured. Earlier builds gave the //e 32 clocks (109 ns at the pins, too late for a II+) and the II+ 12. The pin simulation checks the byte 137 ns before the fall on both hosts and both boards.
 
-Three counters record reply timing for shared-RAM reads from the physical bus, and the UART status prints them: `ram_reads` (all), `ready_at_serve` (reply in hand at the late address sample) and `late_band` (reply on clocks 25 to 32, which a 32-clock window would take and the 24-clock one does not). No card run has recorded them yet.
+Three counters recorded reply timing for shared-RAM reads from the physical bus (`ram_reads`, `ready_at_serve`, `late_band`). They left the card image on December 23, 2026. No card run recorded them.
 
 The last completed Transporter-only route missed the 10 ns RDY limit by
 0.302 ns on B1. The combined dev14 sources include both RDY pads in the
@@ -89,7 +89,7 @@ still needs a physical option 1 boot, on a //e and on a II+.
 - The FPGA uses the existing C8 ownership and slot isolation logic. The pointer and page windows address the reserved DDR section at `0x3F900000`. The ARM maps this section without caching.
 - The Apple and guest share one backing store for `$BF000–$BF3FF` and the `$C800` port window. Confirm this alias on original hardware.
 - Disk II has priority when both clients request HP3. The bridge checks the early Apple address against the later sample before it uses prefetched data. A response that misses the deadline cannot drive a later bus cycle.
-- The FPGA counts late reads, dropped writes and DDR errors. The ARM stops the guest when it detects a memory fault. It also reports an unsupported guest opcode and its address.
+- The FPGA keeps one sticky flag each for a late read, a dropped write and a DDR error (counts until December 23, 2026). The ARM stops the guest when it detects a memory fault. It also reports an unsupported guest opcode and its address.
 - The candidate pointer wraps at 24 bits. The candidate routing logic uses the patent's direction bits and combines the two word lanes with OR. Confirm both choices on original hardware.
 - Port window and port RAM reads reply three fabric clocks after the address sample. Other reads reply one clock after it. The physical bus drives card data 16 clocks after that sample, so these delays do not change Apple bus timing.
 - The generic control bytes use distributed RAM with one write port. An Apple write to one of these bytes reaches the RAM one clock after its commit. A timer read returns the count from one clock earlier.

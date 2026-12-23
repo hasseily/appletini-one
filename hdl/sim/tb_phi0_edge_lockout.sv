@@ -16,8 +16,7 @@
 //      same with and without ringing;
 //   3. the ringing really reached the filter (majority output toggled
 //      more than twice per period), so the test is not vacuous;
-//   4. busdbg: short edges = 0, extra/missing data_en = 0, lost cycles = 0
-//      while ring events count up;
+//   4. busdbg counts the extra majority transitions before lockout;
 //   5. the DMA write phaser starts once per period (a phantom rise inside
 //      the lockout must not start the data drive early).
 
@@ -37,7 +36,8 @@ module tb_phi0_edge_lockout;
     logic      phi0_real = 1'b0;
     logic      glitch = 1'b0;
     logic      ring_en = 1'b0;
-    wire       apple_phi0_pin = phi0_real ^ glitch;
+    logic      manual_mode = 1'b0, manual_phi0 = 1'b0;
+    wire       apple_phi0_pin = manual_mode ? manual_phi0 : phi0_real ^ glitch;
     tri        apple_inh_pin;
     tri        apple_res_pin;
     tri        apple_irq_pin;
@@ -76,9 +76,8 @@ module tb_phi0_edge_lockout;
     logic tini_oe_pin;
     logic tini_addr_dir_pin;
     logic tini_data_dir_pin;
-    logic [31:0] dbg_lost_cycle_count;
-    logic [31:0] dbg_bus_quality;
-    logic [31:0] dbg_strobe_anom;
+    logic [15:0] dbg_short_edges;
+    logic dbg_clear = 0;
     globals::AppleBus_read ab_read;
     globals::AppleBus_write ab_write = '0;
 
@@ -87,13 +86,8 @@ module tb_phi0_edge_lockout;
         .rstn(rstn),
         .physical_bus_isolate(1'b0),
         .res_filtered_out(),
-        .dbg_lost_cycle_count(dbg_lost_cycle_count),
-        .dbg_bus_quality(dbg_bus_quality),
-        .dbg_tap_mismatch(),
-        .dbg_strobe_anom(dbg_strobe_anom),
-        .dbg_tap_last(),
-        .dbg_ghost_write(),
-        .dbg_clear(1'b0),
+        .dbg_short_edges(dbg_short_edges),
+        .dbg_clear(dbg_clear),
         .inh_allowed(1'b1),
         .physical_slave_select_ok(1'b1),
         .physical_irq_allowed(1'b1),
@@ -129,7 +123,7 @@ module tb_phi0_edge_lockout;
 
     // Strobe and edge counters over a measurement window.
     int unsigned sss_cnt, data_cnt, addr_cnt;
-    int unsigned maj_toggle_cnt, phase_start_cnt;
+    int unsigned maj_toggle_cnt, phase_start_cnt, short_before;
     logic        maj_prev;
     logic [5:0]  phase_prev;
     logic        counting = 1'b0;
@@ -173,14 +167,13 @@ module tb_phi0_edge_lockout;
         // the DMA phase start ~30 ns after the rise. Nothing from the
         // closing rise can land before the window shuts.
         @(posedge phi0_real);
+        short_before = dbg_short_edges;
         counting = 1'b1;
         repeat (periods) @(posedge phi0_real);
         counting = 1'b0;
     endtask
 
     int unsigned clean_spacing, ring_spacing;
-    int unsigned clean_ring_events;
-    logic [31:0] clean_strobe_anom, clean_lost_cycles;
 
     initial begin
         repeat (10) @(posedge clk);
@@ -207,12 +200,8 @@ module tb_phi0_edge_lockout;
               $sformatf("clean: majority toggles %0d != 400", maj_toggle_cnt));
         check(phase_start_cnt == 200,
               $sformatf("clean: DMA phase starts %0d != 200", phase_start_cnt));
+        check(dbg_short_edges == 0,"clean: unexpected short PHI0 edge");
         measure_fall_to_sss(clean_spacing);
-        clean_ring_events = dbg_bus_quality[31:16];
-        // The bench's first PHI0 period after reset has no data_en yet
-        // (tap 59 lands after the next fall), so compare deltas.
-        clean_strobe_anom = dbg_strobe_anom;
-        clean_lost_cycles = dbg_lost_cycle_count;
 
         // ---- Ringing on every edge -------------------------------------
         ring_en = 1'b1;
@@ -223,6 +212,9 @@ module tb_phi0_edge_lockout;
         check(maj_toggle_cnt > 400,
               $sformatf({"ring: majority output toggled only %0d times; ",
                          "bursts did not reach the filter"}, maj_toggle_cnt));
+        check(dbg_short_edges - short_before == maj_toggle_cnt - 400,
+              $sformatf("ring: short edges %0d, expected %0d",
+                        dbg_short_edges - short_before, maj_toggle_cnt - 400));
         check(sss_cnt == 200,  $sformatf("ring: sss_en %0d != 200", sss_cnt));
         check(data_cnt == 200, $sformatf("ring: data_en %0d != 200", data_cnt));
         check(addr_cnt == 200, $sformatf("ring: addr_en %0d != 200", addr_cnt));
@@ -236,27 +228,16 @@ module tb_phi0_edge_lockout;
         $display("fall->sss_en spacing: %0d clocks (clean and ringing)",
                  clean_spacing);
 
-        check(dbg_bus_quality[31:16] > clean_ring_events,
-              "ring: busdbg ring events must count the bursts");
-        check(dbg_bus_quality[15:0] == 16'd0,
-              $sformatf("ring: busdbg short edges %0d != 0",
-                        dbg_bus_quality[15:0]));
-        check(dbg_strobe_anom == clean_strobe_anom,
-              $sformatf("ring: busdbg extra/missing data_en %08x != clean %08x",
-                        dbg_strobe_anom, clean_strobe_anom));
-        check(dbg_lost_cycle_count == clean_lost_cycles,
-              $sformatf("ring: lost cycles %0d != clean %0d",
-                        dbg_lost_cycle_count, clean_lost_cycles));
-
         // ---- Back to clean: nothing sticks -----------------------------
         ring_en = 1'b0;
         repeat (4) @(negedge phi0_real);
+        @(negedge clk); dbg_clear = 1;
+        @(negedge clk); dbg_clear = 0;
         window(100);
         check(sss_cnt == 100 && data_cnt == 100 && addr_cnt == 100,
               "post-ring: strobes must return to one per period");
-        check(dbg_bus_quality[15:0] == 16'd0 &&
-              dbg_strobe_anom == clean_strobe_anom,
-              "post-ring: forensics must stay clean");
+        check(dbg_short_edges == 16'd0,
+              "post-ring: the short-edge count must stay zero");
 
         // Drop the request for one clock at every phase, including the
         // qualifying rise. Restoring it cannot reopen the window until
@@ -275,6 +256,16 @@ module tb_phi0_edge_lockout;
             end
         end
 
+        // The first transition starts the window. Only the next transition
+        // at 39 clocks qualifies. Exactly 40 clocks and longer must pass.
+        @(negedge phi0_real);
+        manual_mode = 1;
+        repeat (65) @(negedge clk); manual_phi0 = 1;
+        repeat (39) @(negedge clk); manual_phi0 = 0;
+        repeat (40) @(negedge clk); manual_phi0 = 1;
+        repeat (41) @(negedge clk); manual_phi0 = 0;
+        repeat (10) @(negedge clk);
+        check(dbg_short_edges == 1,"short-edge threshold must exclude 40 clocks");
         $display("PHI0 EDGE LOCKOUT PASS");
         $finish;
     end

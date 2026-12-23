@@ -54,9 +54,7 @@ module tb_vtw_disk2_speed_matrix;
 
     apple_bus_wrapper wrapper_i (
         .clk(clk), .rstn(rstn), .physical_bus_isolate(1'b0),
-        .res_filtered_out(), .dbg_lost_cycle_count(), .dbg_clear(1'b0),
-        .dbg_bus_quality(), .dbg_tap_mismatch(), .dbg_strobe_anom(),
-        .dbg_tap_last(), .dbg_ghost_write(),
+        .res_filtered_out(), .dbg_clear(1'b0),
         .inh_allowed(1'b1), .physical_slave_select_ok(1'b1),
         .physical_irq_allowed(1'b1), .gs_m2_qualify(1'b0),
         .m2sel_active_high(1'b0),
@@ -122,7 +120,6 @@ module tb_vtw_disk2_speed_matrix;
     logic [31:0] cnt_bus_cycles;
     logic        video_phase_1mhz;
     logic [15:0] dbg_last_sync_addr;
-    logic [7:0]  dbg_last_sync_data;
     logic        dbg_last_sync_rw;
 
     logic        expected_native_check_en = 1'b0;
@@ -157,8 +154,7 @@ module tb_vtw_disk2_speed_matrix;
         .ignore_c074(1'b0),
         .irq_assert_in(1'b0),
         .data_drive_in(vtw_ab_write.wr_data_en),
-        .data_drive_value_in(vtw_ab_write.wr_data),
-        .dbg_clear(1'b0), .iiplus_buttons_zero(1'b0),
+         .iiplus_buttons_zero(1'b0),
         .usb_joystick_active(1'b0), .usb_joystick_buttons(3'd0),
         .usb_joystick_paddles(32'h80808080),
         .slow_region_en(10'd0), .slow_duration(16'd0),
@@ -199,19 +195,15 @@ module tb_vtw_disk2_speed_matrix;
         .arm_rw_flush_done(), .arm_rw_hold_state(),
         .c074_state(), .bus_owned(),
         .video_phase_1mhz(video_phase_1mhz),
-        .dbg_core_pc(), .cnt_core_cycles(cnt_core_cycles),
-        .cnt_bus_cycles(cnt_bus_cycles), .cnt_posted_writes(),
-        .post_fill(), .post_high_water(), .cnt_post_drops(),
-        .cnt_invalid_routes(),
-        .dbg_vsss(), .dbg_last_sync_addr(dbg_last_sync_addr),
-        .dbg_last_sync_data(dbg_last_sync_data),
-        .dbg_last_sync_rw(dbg_last_sync_rw), .dbg_irq_edges(),
-        .dbg_cxxx_ring(), .dbg_c0_ring(),
-        .dbg_sync_write_check(), .dbg_sync_write_addr(),
-        .dbg_c000_context(), .dbg_c000_counts(),
-        .dbg_pc_trace(), .dbg_io_trace(), .dbg_trace_status(),
-        .dbg_bus_faults()
+        .dbg_core_pc(),
+        .post_fill(), .post_high_water(),
+        .dbg_vsss()
     );
+    // Counts from the bench-side monitor.
+    assign cnt_core_cycles = dut.probe.cnt_core_cycles;
+    assign cnt_bus_cycles = dut.engine_i.probe.cnt_sync_cycles;
+    assign dbg_last_sync_addr = dut.engine_i.probe.last_sync_addr;
+    assign dbg_last_sync_rw = dut.engine_i.probe.last_sync_rw;
 
     // ---- Program loading ----
     localparam logic [17:0] ROM_BASE = 18'h20000;

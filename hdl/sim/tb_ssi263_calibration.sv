@@ -36,8 +36,9 @@ module tb_ssi263_calibration;
             .ssi_wdata(write_data), .ssi_d7(d7[chip]),
             .votrax_write_strobe(1'b0), .votrax_wdata(8'b0), .via_pcr(8'b0),
             .via_ifr_set(), .via_ifr_clr(), .audio(audio[chip]),
-            .direct_irq(irq[chip]), .dbg_backend_done(done[chip]), .dbg_enable_ints()
+            .direct_irq(irq[chip])
         );
+        assign done[chip] = voice.bus_wrapper_i.backend_done;
         assign registers[chip][0] = voice.bus_wrapper_i.duration_phoneme_q;
         assign registers[chip][1] = voice.bus_wrapper_i.inflection_q;
         assign registers[chip][2] = voice.bus_wrapper_i.rate_inflection_q;

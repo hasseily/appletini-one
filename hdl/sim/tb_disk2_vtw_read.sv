@@ -8,6 +8,9 @@ module tb_disk2_vtw_read;
     logic rstn = 1'b0;
     logic [2:0] slot_assign = 3'd6;
     always #3.75 clk = ~clk;
+    // Bench count of Disk II soft-switch accesses.
+    int io_accesses = 0;
+    always @(posedge clk) if (rstn && (dut.io_read || dut.io_write)) io_accesses++;
 
     globals::AppleBus_read ab_read;
     globals::SoftSwitchState sss;
@@ -213,7 +216,7 @@ module tb_disk2_vtw_read;
         sss.slot_access = 1'b0;
         @(posedge clk);
         #1;
-        check(!ab_write.wr_data_en && dut.io_access_count_q == 32'd0,
+        check(!ab_write.wr_data_en && io_accesses == 0,
               "live handoff bypass escaped the slot-ROM response path");
         @(negedge clk);
         rom_serve_en = 1'b0;

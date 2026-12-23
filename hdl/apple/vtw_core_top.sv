@@ -193,8 +193,6 @@ module vtw_core_top (
      * term is kept so real slot cards still interrupt the core. */
     input  logic                    irq_assert_in,
     input  logic                    data_drive_in,
-    input  logic [7:0]              data_drive_value_in,
-    input  logic                    dbg_clear,
 
     /* Serve $C061-$C063 Apple-key reads internally as $00 (not pressed).
      * An accelerated session presents as an Enhanced //e, so software
@@ -292,58 +290,17 @@ module vtw_core_top (
     output logic                    arm_rw_flush_done,
     output logic                    arm_rw_hold_state,
 
-    // Status / diagnostics (`:vtw status`).
+    // Status (`vtw status`).
     output logic [1:0]              c074_state,
     output logic                    bus_owned,
     output logic                    video_phase_1mhz,
     output logic [15:0]             dbg_core_pc,
-    output logic [31:0]             cnt_core_cycles,
-    output logic [31:0]             cnt_bus_cycles,
-    output logic [31:0]             cnt_posted_writes,
     output logic [9:0]              post_fill,
     output logic [9:0]              post_high_water,
-    output logic [31:0]             cnt_post_drops,
-    output logic [31:0]             cnt_invalid_routes,
-
-    /* Bench forensics: private //e switch state and the last completed
-     * bus cycle -- `vtw status` prints both. dbg_vsss packing:
+    /* Private //e switch state. Packing:
      * {intcxrom, slotc3rom, intc8rom, lc_read, lc_write, lc_bank2,
      *  altzp, ramrd, ramwrt, 80store, text}. */
-    output logic [10:0]             dbg_vsss,
-    output logic [15:0]             dbg_last_sync_addr,
-    output logic [7:0]              dbg_last_sync_data,
-    output logic                    dbg_last_sync_rw,
-    /* Saturating count of IRQ assertions the core observed (falling
-     * edges of the filtered line). Distinguishes "sampling fix worked,
-     * no interrupts" from "a card is genuinely pulling IRQ". */
-    output logic [6:0]              dbg_irq_edges,
-    /* Last eight $C1xx-$CFFF bus cycles, newest in [15:0]. */
-    output logic [8*16-1:0]         dbg_cxxx_ring,
-    /* Last eight $C00x/$C01x soft-switch cycles with data (see engine). */
-    output logic [8*16-1:0]         dbg_c0_ring,
-    output logic [31:0]             dbg_sync_write_check,
-    output logic [15:0]             dbg_sync_write_addr,
-    output logic [31:0]             dbg_c000_context,
-    output logic [31:0]             dbg_c000_counts,
-    /* Event-frozen forensic traces, re-armed by `busdbg clear`.
-     * PC entries are instruction-fetch addresses; I/O entries are packed
-     * by vtw_bus_engine. TRACE_STATUS: [0] frozen, [2:1] reason
-     * (2=$C000 bit7, 3=internal $C600). RESET source is recorded
-     * independently and the rings continue through RESET so they retain
-     * the post-reset ROM path. */
-    output logic [16*16-1:0]        dbg_pc_trace,
-    output logic [16*32-1:0]        dbg_io_trace,
-    output logic [31:0]             dbg_trace_status,
-    output logic [31:0]             dbg_bus_faults,
-    output logic [415:0]            turbo_perf,
-    // Diagnostic counters of the video path and the ARM hold:
-    // [31:0] full video drains, [63:32] clocks in a drain, [95:64] clocks
-    // the CPU waited because the record queue to the ARM was full,
-    // [127:96] ARM holds, [159:128] clocks in an ARM hold,
-    // [191:160] waits for the record queue (number), [223:192] the longest
-    // of those waits in clocks, [255:224] the longest drain in clocks,
-    // [287:256] video records sent to the renderer.
-    output logic [287:0]            video_diag
+    output logic [10:0]             dbg_vsss
 );
 
     import globals::*;
@@ -693,22 +650,6 @@ module vtw_core_top (
                        vsss.sw_altzp, vsss.sw_ramrd, vsss.sw_ramwrt,
                        vsss.sw_80store, vsss.sw_text};
 
-    logic [6:0] irq_edge_cnt_q;
-    logic       irq_prev_q;
-    always_ff @(posedge clk) begin
-        if (!rstn) begin
-            irq_edge_cnt_q <= '0;
-            irq_prev_q     <= 1'b1;
-        end
-        else begin
-            irq_prev_q <= ab_read.irq;
-            if (irq_prev_q && !ab_read.irq && irq_edge_cnt_q != 7'h7F) begin
-                irq_edge_cnt_q <= irq_edge_cnt_q + 7'd1;
-            end
-        end
-    end
-    assign dbg_irq_edges = irq_edge_cnt_q;
-
     // ------------------------------------------------------------------
     // Routing: translate the stable core outputs during X_CAPTURE and save
     // the complete result beside the raw cycle. X_ROUTE maps that registered
@@ -996,17 +937,6 @@ module vtw_core_top (
     wire         engine_enable = enable || video_mirror_pending;
     logic [15:0] eng_post_addr;
     logic [7:0]  eng_post_wdata;
-    logic        eng_bad_c000_pulse;
-    logic [15:0] dbg_pc_trace_q [0:15];
-    logic        dbg_trace_frozen_q;
-    logic [1:0]  dbg_trace_reason_q;
-    logic        dbg_trace_event_pending_q;
-    logic [15:0] dbg_trace_pc_pending_q;
-    logic        dbg_trace_freeze_pending_q;
-    logic [1:0]  dbg_trace_reason_pending_q;
-    wire dbg_trace_selftest_event =
-        core_en && core_sync && core_bank_zero && (core_addr == 16'hC600) &&
-        vsss.sw_intcxrom;
 
     logic        fsm_req_valid;
     logic        arm_owns_bus;
@@ -1056,10 +986,6 @@ module vtw_core_top (
         .host_is_iiplus(host_is_iiplus),
         .ab_read(ab_read),
         .ab_write(eng_ab_write),
-        .data_drive_in(data_drive_in),
-        .data_drive_value_in(data_drive_value_in),
-        .dbg_clear(dbg_clear),
-        .dbg_trace_freeze(dbg_trace_selftest_event),
         .sync_req_valid(eng_req_valid),
         .sync_req_ready(eng_req_ready),
         .sync_req_addr(eng_req_addr),
@@ -1074,102 +1000,8 @@ module vtw_core_top (
         .post_fill(post_fill),
         .post_idle(eng_post_idle), .post_cycle(eng_post_cycle),
         .bus_owned(bus_owned),
-        .cnt_sync_cycles(cnt_bus_cycles),
-        .cnt_posted_writes(cnt_posted_writes),
-        .post_high_water(post_high_water),
-        .cnt_post_drops(cnt_post_drops),
-        .dbg_last_sync_addr(dbg_last_sync_addr),
-        .dbg_last_sync_data(dbg_last_sync_data),
-        .dbg_last_sync_rw(dbg_last_sync_rw),
-        .dbg_cxxx_ring(dbg_cxxx_ring),
-        .dbg_c0_ring(dbg_c0_ring),
-        .dbg_sync_write_check(dbg_sync_write_check),
-        .dbg_sync_write_addr(dbg_sync_write_addr),
-        .dbg_c000_context(dbg_c000_context),
-        .dbg_c000_counts(dbg_c000_counts),
-        .dbg_io_trace(dbg_io_trace),
-        .dbg_bad_c000_pulse(eng_bad_c000_pulse),
-        .dbg_bus_faults(dbg_bus_faults)
+        .post_high_water(post_high_water)
     );
-
-    generate
-        for (genvar pi = 0; pi < 16; pi++) begin : dbg_pc_trace_pack
-            assign dbg_pc_trace[pi*16 +: 16] = dbg_pc_trace_q[pi];
-        end
-    endgenerate
-    assign dbg_trace_status = {29'b0, dbg_trace_reason_q,
-                               dbg_trace_frozen_q};
-
-    /* Instruction history is passive and event-frozen. Queue the PC and
-     * freeze reason together so Disk II readiness does not drive all 256
-     * history clock enables. The queue accepts one fetch per clock and adds
-     * only one debug clock; it does not pace the core. It deliberately drains
-     * across Apple RESET so a later $C600 trigger preserves the reset-handler
-     * path. A phantom keyboard strobe wins over the later consequence of
-     * entering self-test. */
-    always_ff @(posedge clk) begin
-        if (!rstn) begin
-            for (int i = 0; i < 16; i++) begin
-                dbg_pc_trace_q[i] <= '0;
-            end
-            dbg_trace_frozen_q <= 1'b0;
-            dbg_trace_reason_q <= 2'd0;
-            dbg_trace_event_pending_q <= 1'b0;
-            dbg_trace_pc_pending_q <= 16'd0;
-            dbg_trace_freeze_pending_q <= 1'b0;
-            dbg_trace_reason_pending_q <= 2'd0;
-        end
-        else if (dbg_clear) begin
-            for (int i = 0; i < 16; i++) begin
-                dbg_pc_trace_q[i] <= '0;
-            end
-            dbg_trace_frozen_q <= 1'b0;
-            dbg_trace_reason_q <= 2'd0;
-            dbg_trace_event_pending_q <= 1'b0;
-            dbg_trace_pc_pending_q <= 16'd0;
-            dbg_trace_freeze_pending_q <= 1'b0;
-            dbg_trace_reason_pending_q <= 2'd0;
-        end
-        else begin
-            if (!dbg_trace_frozen_q) begin
-                if (dbg_trace_event_pending_q) begin
-                    for (int i = 15; i > 0; i--) begin
-                        dbg_pc_trace_q[i] <= dbg_pc_trace_q[i-1];
-                    end
-                    dbg_pc_trace_q[0] <= dbg_trace_pc_pending_q;
-                end
-
-                if (dbg_trace_freeze_pending_q) begin
-                    dbg_trace_frozen_q <= 1'b1;
-                    dbg_trace_reason_q <= dbg_trace_reason_pending_q;
-                end
-            end
-
-            /* A pending freeze commits on this edge. Do not accept the next
-             * fetch behind it: the old direct path was already frozen then. */
-            if (dbg_trace_frozen_q || dbg_trace_freeze_pending_q) begin
-                dbg_trace_event_pending_q <= 1'b0;
-                dbg_trace_pc_pending_q <= 16'd0;
-                dbg_trace_freeze_pending_q <= 1'b0;
-                dbg_trace_reason_pending_q <= 2'd0;
-            end
-            else begin
-                dbg_trace_event_pending_q <= core_en && core_sync;
-                dbg_trace_pc_pending_q <= core_addr;
-                dbg_trace_freeze_pending_q <=
-                    eng_bad_c000_pulse || dbg_trace_selftest_event;
-                if (eng_bad_c000_pulse) begin
-                    dbg_trace_reason_pending_q <= 2'd2;
-                end
-                else if (dbg_trace_selftest_event) begin
-                    dbg_trace_reason_pending_q <= 2'd3;
-                end
-                else begin
-                    dbg_trace_reason_pending_q <= 2'd0;
-                end
-            end
-        end
-    end
 
     always_ff @(posedge clk) begin
         if (!rstn || !ab_read.res || eng_resp_valid) begin
@@ -1382,8 +1214,6 @@ module vtw_core_top (
      * edge. status_video_vbl retains the physical //e's one-cycle lag. */
     logic        status_vbl_data_phase_q;
     logic        status_vbl_sampled_q;
-    logic [31:0] cnt_core_q;
-    logic [31:0] cnt_invalid_q;
 
     /* Per-region slowdown one-shot: nonzero => this and the following
      * cycles pace at 1 MHz. Region classification is combinational off the
@@ -2395,60 +2225,6 @@ module vtw_core_top (
           (xstate_q == X_RW_FILL) || video_mirror_pending);
 
     assign c074_state      = c074_q;
-    assign cnt_core_cycles = cnt_core_q;
-    assign cnt_invalid_routes = cnt_invalid_q;
-
-    // Read-only performance counters. Register the predicates before the
-    // adders so diagnostics do not lengthen the CPU completion paths.
-    // The tick count comes from d2_cycle_ticks, which is the same value
-    // in the same clock. A second register of core_cycle_ticks was a
-    // second set of endpoints on the path from the opcode decode.
-    // Counters 9 to 12 show the cost of the real bus: clocks in a bus
-    // step, bus steps, clocks in a slowdown window, bus steps in $C0xx.
-    logic [12:0] perf_events_q;
-    logic perf_invalidate_q;
-    logic [31:0] perf_count [0:12];
-    always_ff @(posedge clk) begin
-        if (!rstn || dbg_clear) begin
-            perf_events_q <= '0;
-            perf_invalidate_q <= 1'b0;
-            for (int n = 0; n < 13; n++) perf_count[n] <= '0;
-        end else begin
-            perf_events_q <= {
-                core_en && (xstate_q == X_BUS_DONE) &&
-                    (cycle_addr_q[15:8] == 8'hC0),
-                core_active && slow_active,
-                core_en && (xstate_q == X_BUS_DONE),
-                core_active && ((xstate_q == X_BUS) ||
-                                (xstate_q == X_BUS_DONE)),
-                pf_accept,
-                core_active && ((xstate_q == X_POST_STALL) ||
-                    (xstate_q == X_VIDEO_WAIT) ||
-                    (xstate_q == X_CAPTURE && video_barrier)),
-                core_active && !d2_time_ready,
-                core_active && turbo_invalidate && !perf_invalidate_q,
-                core_active && xstate_q == X_TURBO_DONE && !turbo_hit && !turbo_invalidate,
-                core_en && ((xstate_q == X_TURBO_DONE && cycle_rw_q) ||
-                            xstate_q == X_CAPTURE),
-                core_en,
-                core_en,
-                core_active
-            };
-            perf_invalidate_q <= turbo_invalidate;
-            for (int n = 0; n < 13; n++) begin
-                if (perf_events_q[n])
-                    perf_count[n] <= perf_count[n] +
-                        ((n == 2) ? {28'b0, d2_cycle_ticks} : 32'd1);
-            end
-        end
-    end
-    for (genvar n = 0; n < 13; n++) begin : perf_readback
-        assign turbo_perf[32*n +: 32] = perf_count[n];
-    end
-
-    // The diagnostic counters of the flicker work are removed. The port
-    // stays so that the register map does not change.
-    assign video_diag = '0;
 
     always_ff @(posedge clk) begin
         if (!rstn) begin
@@ -2500,8 +2276,6 @@ module vtw_core_top (
             cycle_video_force_active_q <= 1'b0;
             cycle_video_mirror_active_q <= 1'b0;
             shr_post_main_wide_q <= 1'b0;
-            cnt_core_q          <= '0;
-            cnt_invalid_q       <= '0;
             rwc_valid_q         <= 1'b0;
             rwc_dirty_q         <= 1'b0;
             rwc_line_q          <= '0;
@@ -2671,7 +2445,6 @@ module vtw_core_top (
                 pace_cnt_q          <= (!legacy_cpu_q && eff_mode == SPEED_DIVIDED &&
                                         pace_cnt_q >= pace_divider) ? 16'd1 : 16'd0;
                 pace_tick_pending_q <= 1'b0;
-                cnt_core_q          <= cnt_core_q + 32'd1;
             end
 
             // $C074: decoded from the core's own write cycles. A write of
@@ -2934,8 +2707,7 @@ module vtw_core_top (
                     end
                     else if (!xl_shadow_valid) begin
                         /* Non-bus route with no shadow backing and RamWorks
-                         * disarmed: unreachable. Serve $FF and count it. */
-                        cnt_invalid_q  <= cnt_invalid_q + 32'd1;
+                         * disarmed: unreachable. Serve $FF. */
                         core_data_in_q <= 8'hFF;
                         xstate_q       <= X_DEAD;
                     end

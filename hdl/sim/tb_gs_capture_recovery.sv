@@ -9,7 +9,18 @@ module tb_gs_capture_recovery;
     always #3.75 clk = !clk;
     AppleCycleRecord record;
     logic empty, pop, dropped, ack;
-    logic [31:0] consumer, records, gaps;
+    logic [31:0] consumer;
+    // Bench counts of ring records and gap markers.
+    integer records = 0, gaps = 0;
+    always @(posedge clk) begin
+        if (resetn) begin
+            if (writer.state_q == writer.S_W && writer.axi_hp0_write.wready &&
+                writer.aw_kind_q == writer.K_RING) records = records + 1;
+            if (writer.stage_pull && writer.cycle_capture_data == '0) gaps = gaps + 1;
+            if (writer.state_q == writer.S_B && writer.axi_hp0_write.bvalid &&
+                writer.aw_kind_q == writer.K_GAP) gaps = gaps + 1;
+        end
+    end
     logic [31:0] dest;
     logic [3:0] last_border;
     Axi3_write_if #(.ADDR_WIDTH(32), .DATA_WIDTH(64)) axi();
@@ -32,8 +43,7 @@ module tb_gs_capture_recovery;
         .cycle_capture_empty(empty), .capture_drop_sticky(1'b0), .capture_drop_ack(ack),
         .reset_request(1'b0), .cfg_enable(1'b1), .cfg_lossless(1'b0), .cfg_ring_base_addr(32'h3F20_0000),
         .cfg_ring_size_log2(5'd12), .cfg_producer_ptr_addr(32'h3F00_0000),
-        .cfg_consumer_ptr(consumer), .stat_records_written(records),
-        .stat_gap_markers(gaps), .axi_hp0_write(axi)
+        .cfg_consumer_ptr(consumer), .axi_hp0_write(axi)
     );
 
     // Accept each burst, including the producer notification. The reader

@@ -50,6 +50,29 @@ module tb_pc_transporter_card;
     logic [7:0] virtual_resp_data;
     logic [15:0] virtual_address = 16'hCE00;
     logic pct_virtual_hold, pct_virtual_wait;
+    // Bench count of virtual-bus capture holds and of the longest hold.
+    int hold_count = 0, hold_run = 0, hold_max = 0;
+    always @(posedge clk) begin
+        // The diagnostic clear of the card starts a new count.
+        if (dut.ps_diag_write && dut.as_common.wdata[0]) begin
+            hold_count = 0;
+            hold_max = 0;
+        end
+        if (pct_virtual_wait) begin
+            if (hold_run == 0) hold_count++;
+            hold_run++;
+            if (hold_run > hold_max) hold_max = hold_run;
+        end else begin
+            hold_run = 0;
+        end
+    end
+    task automatic expect_holds(input int count, input int longest);
+        // Six clocks: the time of the two register reads this check replaced.
+        repeat (6) @(negedge clk);
+        if (hold_count != count || hold_max != longest)
+            $fatal(1, "Virtual holds %0d (longest %0d), expected %0d (longest %0d)",
+                   hold_count, hold_max, count, longest);
+    endtask
     logic model_rsp_valid = 1'b0, model_rsp_error = 1'b0;
     logic [63:0] model_rsp_data;
     logic hp3_ready, hp3_done, hp3_error;
@@ -87,7 +110,7 @@ module tb_pc_transporter_card;
         .mem_req_addr(mem_req_addr), .mem_req_wdata(mem_req_wdata),
         .mem_req_wstrb(mem_req_wstrb), .mem_rsp_valid(mem_rsp_valid),
         .mem_rsp_rdata(mem_rsp_rdata), .mem_rsp_error(mem_rsp_error),
-        .virtual_capture_wait(pct_virtual_wait), .virtual_data_hold(pct_virtual_hold),
+        .virtual_data_hold(pct_virtual_hold),
         .ab_write(ab_write)
     );
 
@@ -809,9 +832,9 @@ module tb_pc_transporter_card;
         expect_quiet(READ_WAIT + 4);
         finish_cycle('0);
         expect_axi(8'h05, 32'd1);
-        expect_axi(8'h12, {2'b10, 10'h304, 20'h00001});
+        repeat (3) @(negedge clk);
         axi_write(8'h08, 32'd1);
-        expect_axi(8'h12, 32'd0);
+        expect_axi(8'h05, 32'd0);
 
         // The two registers map the same RAM byte. The card must compare the
         // Apple address as well. The early CF03 sample must not increment it.
@@ -862,18 +885,15 @@ module tb_pc_transporter_card;
         apple_write(16'hCF0F, 8'h01);
         virtual_hp3_read(16'hCE00, 121, 8'hA5);
         expect_axi(8'h05, 32'd0);
-        expect_axi(8'h0E, 32'd0);
-        expect_axi(8'h0F, 32'd0);
+        expect_holds(0, 0);
         virtual_hp3_read(16'hCE00, 122, 8'hA5);
-        expect_axi(8'h0E, 32'd1);
-        expect_axi(8'h0F, 32'd1);
+        expect_holds(1, 1);
         virtual_hp3_read(16'hCE02, 130, 8'hC7);
         pointer(24'h020101);
         virtual_hp3_read(16'hCF03, 250, 8'hB6, 1'b1);
         expect_read(16'hCF00, 8'h02);
         expect_axi(8'h05, 32'd0);
-        expect_axi(8'h0E, 32'd3);
-        expect_axi(8'h0F, 32'd129);
+        expect_holds(3, 129);
 
         // No HP3 response until after timeout. A subsequent CPU read must
         // succeed on the same running bus and get its own lane's data.
@@ -882,11 +902,9 @@ module tb_pc_transporter_card;
         expect_axi(8'h05, 32'd1);
         expect_axi(8'h06, 32'd0);
         expect_axi(8'h07, 32'd0);
-        expect_axi(8'h0E, 32'd4);
-        expect_axi(8'h0F, 32'd512);
+        expect_holds(4, 512);
         axi_write(8'h08, 32'd1);
-        expect_axi(8'h0E, 32'd0);
-        expect_axi(8'h0F, 32'd0);
+        repeat (6) @(negedge clk);
         virtual_read_after_write();
         expect_axi(8'h05, 32'd0);
 

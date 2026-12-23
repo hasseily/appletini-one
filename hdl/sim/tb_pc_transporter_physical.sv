@@ -3,6 +3,20 @@
 module tb_pc_transporter_physical;
     logic clk = 0, phi0 = 0, rstn = 0, b1 = 0, iiplus = 0;
     int base_misses = 0;
+    // Bench counts of the card's late-reply, served-read and ready-at-serve
+    // events.
+    int read_misses = 0, ram_reads = 0, ready_reads = 0;
+    always @(posedge clk) begin
+        if (!rstn) begin
+            read_misses = 0;
+            ram_reads = 0;
+            ready_reads = 0;
+        end else begin
+            if (card.read_miss) read_misses++;
+            if (card.census_read) ram_reads++;
+            if (card.native_ready) ready_reads++;
+        end
+    end
     always #3.75 clk = !clk;
     logic [15:0] address = 16'h0800;
     logic rw = 1;
@@ -91,7 +105,7 @@ module tb_pc_transporter_physical;
         .native_phi0(bus.phi0), .native_rdy_fall_n(sensed_ready_fall),
         .as_client(axi), .mem_req_valid(request), .mem_req_ready(1'b1),
         .mem_rsp_valid(reply), .mem_rsp_rdata({8{8'hD4}}), .mem_rsp_error(1'b0),
-        .virtual_capture_wait(1'b0), .ab_write(card_reply)
+        .ab_write(card_reply)
     );
     always @(posedge clk) begin
         reply <= 0;
@@ -278,29 +292,28 @@ module tb_pc_transporter_physical;
                 #(1.25 * phase);
                 delay_clocks = 23;
                 cycle(16'hCF04, 1, 1, 8'hD4);
-                if (card.read_misses_q !== phase) $fatal(1, "Timely read counted late");
+                if (read_misses !== phase || card.read_miss_seen_q !== (phase != 0))
+                    $fatal(1, "Timely read counted late");
                 delay_clocks = 24;
                 cycle(16'hCF04, 1, 0);
-                if (card.read_misses_q !== phase + 1) $fatal(1, "Late physical reply went uncounted");
+                if (read_misses !== phase + 1 || !card.read_miss_seen_q)
+                    $fatal(1, "Late physical reply went uncounted");
             end
-            base_misses = card.read_misses_q;
+            base_misses = read_misses;
             wait_allowed = 1;
             native_read(2, 0, 1, 100.0, 490.0, 0, took);
             // Consecutive CF03 reads have the same address but must issue
             // separate RAM requests and consume consecutive pointer bytes.
             native_read(190, 0, 1, 100.0, 490.0, 0, took);
-            // Census: every held read counts once. A reply that comes after
-            // the 24-clock window but inside 32 clocks also counts in the band.
+            // Every held read has one serve.
             begin
-                logic [31:0] reads0, band0;
-                reads0 = card.ram_reads_q;
-                band0 = card.band_reads_q;
+                int reads0;
+                reads0 = ram_reads;
                 native_read(28, 0, 1, 100.0, 490.0, 0, took);
                 native_read(8, 0, 1, 100.0, 490.0, 0, took);
                 native_read(40, 0, 1, 100.0, 490.0, 0, took);
-                if (card.ram_reads_q !== reads0 + 3) $fatal(1, "Census lost or repeated a held read");
-                if (card.band_reads_q !== band0 + 1) $fatal(1, "Band census counted %0d", card.band_reads_q - band0);
-                if (card.ready_reads_q !== 0) $fatal(1, "Census counted a late reply as ready at serve");
+                if (ram_reads !== reads0 + 3) $fatal(1, "A held read was lost or served twice");
+                if (ready_reads !== 0) $fatal(1, "A late reply showed as ready at serve");
             end
             native_read(42, 4, 1, 100.0, 490.0, 0, took);
             // One increment for each read the CPU accepts: every FPGA clock
@@ -349,9 +362,9 @@ module tb_pc_transporter_physical;
                 native_read(0, 1, 1, -(cpu_setup_ns + 2.0), 490.0, 1, took);
                 request_delay = -1;
             end
-            if (card.read_misses_q !== base_misses) $fatal(1, "Held reads counted as failures");
+            if (read_misses !== base_misses) $fatal(1, "Held reads counted as failures");
             native_read(600, 0, 0, 100.0, 490.0, 0, took);
-            if (card.read_misses_q !== base_misses + 1) $fatal(1, "Unresponsive backend escaped deadline");
+            if (read_misses !== base_misses + 1) $fatal(1, "Unresponsive backend escaped deadline");
             cycle(16'h0800, 1, 0);
             if (b1) begin
                 // This cycle starts with a valid C8 owner. With no IOSTRB

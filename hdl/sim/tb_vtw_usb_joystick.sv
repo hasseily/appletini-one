@@ -58,7 +58,7 @@ module tb_vtw_usb_joystick;
 
     apple_bus_wrapper wrapper_i (
         .clk(clk), .rstn(rstn), .physical_bus_isolate(1'b0),
-        .res_filtered_out(), .dbg_lost_cycle_count(), .dbg_clear(1'b0),
+        .res_filtered_out(), .dbg_clear(1'b0),
         .inh_allowed(1'b1), .physical_slave_select_ok(1'b1),
         .physical_irq_allowed(1'b1), .gs_m2_qualify(1'b0),
         .m2sel_active_high(1'b0),
@@ -92,7 +92,6 @@ module tb_vtw_usb_joystick;
     logic [7:0]  sh_wdata = '0;
     logic [7:0]  sh_rdata;
     logic [31:0] cnt_core_cycles;
-    logic [31:0] cnt_bus_cycles;
     logic        video_phase_1mhz;
     logic        disk2_active = 1'b0;
     logic        disk2_req_valid;
@@ -125,8 +124,6 @@ module tb_vtw_usb_joystick;
         .ignore_c074(1'b0),
         .irq_assert_in(1'b0),
         .data_drive_in(vtw_ab_write.wr_data_en || virtual_motherboard),
-        .data_drive_value_in(virtual_motherboard ? ab_read.data : vtw_ab_write.wr_data),
-        .dbg_clear(1'b0),
         .iiplus_buttons_zero(iiplus_buttons_zero),
         .usb_keyboard_write, .usb_keyboard_word, .usb_keyboard_pending,
         .usb_joystick_active(usb_joystick_active), .usb_joystick_buttons(usb_joystick_buttons),
@@ -171,14 +168,12 @@ module tb_vtw_usb_joystick;
         .arm_rw_flush_done(), .arm_rw_hold_state(),
         .c074_state(), .bus_owned(),
         .video_phase_1mhz(video_phase_1mhz),
-        .dbg_core_pc(), .cnt_core_cycles(cnt_core_cycles),
-        .cnt_bus_cycles(cnt_bus_cycles), .cnt_posted_writes(),
-        .post_fill(), .post_high_water(), .cnt_post_drops(),
-        .cnt_invalid_routes(),
-        .dbg_vsss(), .dbg_last_sync_addr(), .dbg_last_sync_data(),
-        .dbg_last_sync_rw(), .dbg_irq_edges(),
-        .dbg_cxxx_ring(), .dbg_c0_ring()
+        .dbg_core_pc(),
+        .post_fill(), .post_high_water(),
+        .dbg_vsss()
     );
+    // Counts from the bench-side monitor.
+    assign cnt_core_cycles = dut.probe.cnt_core_cycles;
 
     logic [7:0] mb_rdata;
     always_comb begin

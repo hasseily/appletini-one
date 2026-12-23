@@ -87,27 +87,7 @@ module psram_simple (
     output logic [23:0]              psram_addr,
     output logic [63:0]              psram_wdata,
     input  logic                     psram_rvalid,
-    input  logic [63:0]              psram_rdata,
-
-    // ---- Debug ----
-    output logic [31:0]              dbg_aux_read_count,
-    output logic [31:0]              dbg_aux_write_count,
-    output logic [31:0]              dbg_deadline_miss_count,
-    output logic [31:0]              dbg_dma_admit_count,
-    output logic [31:0]              dbg_dma_complete_count,
-    /* Serve-latency sentinels. QPI latency is fixed-cycle and refresh is
-     * hidden by tCEM. The late counter must remain zero and the observed
-     * watermark should remain near 28 fclk cycles. */
-    output logic [31:0]              dbg_serve_late_count,
-    output logic [31:0]              dbg_serve_max_latency,
-    /* Writes dropped because the queue was full. MUST stay zero. */
-    output logic [31:0]              dbg_wq_drop_count,
-    /* Live queue/FSM state: {state[4:0], wq_count[3:0], rd[2:0],
-     * wr[2:0], write_pending}. A stuck-full count with an idle FSM
-     * means the count leaked (phantom push / lost retire). */
-    output logic [15:0]              dbg_wq_state,
-    /* Last deadline-miss context: {state[7:0], apple_addr[15:0]}. */
-    output logic [23:0]              dbg_miss_ctx
+    input  logic [63:0]              psram_rdata
 );
 
     import globals::*;
@@ -142,7 +122,7 @@ module psram_simple (
     // Ring order IS age order: rd_ptr = oldest, (wr_ptr-1) = newest.
     // ------------------------------------------------------------------
     /* Chained RMW drains one byte per free window. Eight entries cover
-     * interrupt bursts and in-flight lag; dbg_wq_drop_count must stay zero. */
+     * interrupt bursts and in-flight lag; the queue must never fill. */
     localparam int WQ_DEPTH = 8;
     logic [23:0] wq_addr [WQ_DEPTH];
     logic [7:0]  wq_data [WQ_DEPTH];
@@ -226,10 +206,6 @@ module psram_simple (
 
     state_e state;
 
-    /* xvlog requires the state declaration before this debug assignment. */
-    assign dbg_wq_state = {2'b0, 4'(state), wq_count,
-                           wq_rd_ptr, wq_wr_ptr, write_pending_q};
-
     // One background admission per bus cycle, armed shortly after the
     // serve decision point and only within a bounded window. Background
     // pressure can make the FSM idle at any phase, so an armed level alone
@@ -257,8 +233,6 @@ module psram_simple (
         (!owned_drain_q && admit_armed_q && admit_window_q != 6'd0);
 
     logic [2:0]  serve_lane_q;   // byte lane of in-flight serve read
-    logic [7:0]  serve_age_q;    // clk cycles since serve issue
-    localparam [7:0] SERVE_LATE_THRESHOLD = 8'd75;
     // Queue-update events; a push (data_en) and a head retire
     // (S_RMW_WRITE) can land on the same clock, so wq_count gets ONE
     // unified update from these flags instead of two racing writes.
@@ -296,16 +270,6 @@ module psram_simple (
             rmw_hit_q       <= '0;
             rmw_data_q      <= 64'd0;
             rmw_park_q      <= 1'b0;
-            dbg_miss_ctx    <= 24'd0;
-            dbg_aux_read_count      <= 32'd0;
-            dbg_aux_write_count     <= 32'd0;
-            dbg_deadline_miss_count <= 32'd0;
-            dbg_dma_admit_count     <= 32'd0;
-            dbg_dma_complete_count  <= 32'd0;
-            dbg_serve_late_count    <= 32'd0;
-            dbg_serve_max_latency   <= 32'd0;
-            dbg_wq_drop_count       <= 32'd0;
-            serve_age_q             <= 8'd0;
             for (int i = 0; i < WQ_DEPTH; i++) begin
                 wq_addr[i] <= 24'd0;
                 wq_data[i] <= 8'd0;
@@ -359,7 +323,6 @@ module psram_simple (
                 serve_lane_q  <= sss.addr_decode[2:0];
                 ab_write.assert_inh <= 1'b1;
                 ab_write.wr_data_en <= 1'b1;
-                dbg_aux_read_count  <= dbg_aux_read_count + 32'd1;
                 if (fwd_hit) begin
                     // Newest queued write wins; no PSRAM op needed.
                     ab_write.wr_data <= fwd_data;
@@ -382,13 +345,9 @@ module psram_simple (
                     psram_addr  <= {sss.addr_decode[23:3], 3'b000};
                     state       <= S_SERVE_READ;
                 end else begin
-                    // PSRAM op genuinely in flight. Count it and latch
-                    // context: which state and address missed.
+                    // A PSRAM operation is in flight: this serve misses
+                    // its deadline.
                     serve_fwd_q <= 1'b1;
-                    dbg_deadline_miss_count <=
-                        dbg_deadline_miss_count + 32'd1;
-                    dbg_miss_ctx <= {8'(state),
-                                     sss.addr_decode[15:0]};
                 end
             end
 
@@ -401,33 +360,17 @@ module psram_simple (
             wq_push_now = 1'b0;
             if (write_pending_q && ab_read.data_en) begin
                 write_pending_q <= 1'b0;
-                dbg_aux_write_count <= dbg_aux_write_count + 32'd1;
                 if (!wq_full) begin
                     wq_addr[wq_wr_ptr] <= write_pending_addr_q;
                     wq_data[wq_wr_ptr] <= ab_read.data;
                     wq_valid_q[wq_wr_ptr] <= 1'b1;
                     wq_wr_ptr   <= wq_wr_ptr + 3'd1;
                     wq_push_now = 1'b1;
-                end else begin
-                    /* With the bounded-window drain this must be
-                     * unreachable; if it ever counts, writes ARE
-                     * being lost again. */
-                    dbg_wq_drop_count <= dbg_wq_drop_count + 32'd1;
                 end
+                /* The bounded-window drain keeps the queue from filling.
+                 * A full queue here loses the write. */
             end
             wq_retire_now = 1'b0;
-
-            // Keep serve latency accounting out of the forwarding decision.
-            // A forwarded read may clear a stale age value, which has no
-            // functional effect. A real in-flight serve keeps aging even if
-            // another cycle misses its deadline.
-            if (serve_read_start &&
-                ((state == S_IDLE) || (state == S_RMW_WRITE_ISSUE))) begin
-                serve_age_q <= 8'd0;
-            end else if ((state == S_SERVE_READ) &&
-                         (serve_age_q != 8'hFF)) begin
-                serve_age_q <= serve_age_q + 8'd1;
-            end
 
             // ---- FSM ----
             case (state)
@@ -485,7 +428,6 @@ module psram_simple (
                             psram_wdata <= vtw_wline;
                             state       <= S_VTW_OP;
                         end else if (dma_valid) begin
-                            dbg_dma_admit_count <= dbg_dma_admit_count + 32'd1;
                             /* MC-port rw is BUS-style on BOTH clients:
                              * 1 = read, 0 = write (apple_dma_engine's
                              * S_W_MC_WRITE drives rw=0). Not to be
@@ -511,13 +453,6 @@ module psram_simple (
                         if (!serve_fwd_q) begin
                             ab_write.wr_data <=
                                 psram_rdata[8*serve_lane_q +: 8];
-                        end
-                        if ({24'd0, serve_age_q} > dbg_serve_max_latency) begin
-                            dbg_serve_max_latency <= {24'd0, serve_age_q};
-                        end
-                        if (serve_age_q > SERVE_LATE_THRESHOLD) begin
-                            dbg_serve_late_count <=
-                                dbg_serve_late_count + 32'd1;
                         end
                         state <= S_IDLE;
                     end
@@ -557,7 +492,6 @@ module psram_simple (
                 S_DMA_OP: if (psram_rvalid) begin
                     dma_rdata  <= psram_rdata;
                     dma_rvalid <= 1'b1;
-                    dbg_dma_complete_count <= dbg_dma_complete_count + 32'd1;
                     state      <= S_IDLE;
                 end
 

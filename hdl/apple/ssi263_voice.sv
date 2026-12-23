@@ -28,11 +28,7 @@ module ssi263_voice #(
 
     output logic signed [15:0] audio,
     output logic               audio_valid,
-    output logic               direct_irq,
-
-    // Debug taps routed up for freeze diagnosis.
-    output logic               dbg_backend_done,
-    output logic               dbg_enable_ints
+    output logic               direct_irq
 );
 
     ssi263_bus_wrapper #(
@@ -57,9 +53,7 @@ module ssi263_voice #(
         .via_ifr_clr(via_ifr_clr),
         .audio(audio),
         .audio_valid(audio_valid),
-        .direct_irq(direct_irq),
-        .dbg_backend_done(dbg_backend_done),
-        .dbg_enable_ints(dbg_enable_ints)
+        .direct_irq(direct_irq)
     );
 
 endmodule

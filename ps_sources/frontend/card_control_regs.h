@@ -159,44 +159,10 @@
  * SHADOW_ADDR/DATA expose the 144 KB shadow through an auto-incrementing
  * byte port; SYNC_CMD/STATUS issue single real bus cycles while the core is
  * held (the boot-time ROM copy path). */
-/* Interrupt-chain debug (II+ mouse/Phasor freeze diagnosis). Read-only.
- * Saturating 8-bit counts of each link plus mode/flag snapshots. Counts
- * reset with the card-emulation reset (power-on / config reset). */
-#define CARD_CTRL_IRQDBG_MOUSE_REG         CARD_CTRL_REG_ADDR(0x2BU)
-#define CARD_CTRL_IRQDBG_PHASOR_REG        CARD_CTRL_REG_ADDR(0x2CU)
-/* Mouse word: [31:24] VBL-pulse count, [23:16] assert_irq count,
- * [9] vbl_pending, [8] irq_pending, [3:0] mouse mode register. */
-#define CARD_CTRL_IRQDBG_MOUSE_VBL_SHIFT   24U
-#define CARD_CTRL_IRQDBG_MOUSE_IRQ_SHIFT   16U
-#define CARD_CTRL_IRQDBG_MOUSE_VBLPEND_BIT 0x0200U
-#define CARD_CTRL_IRQDBG_MOUSE_IRQPEND_BIT 0x0100U
-#define CARD_CTRL_IRQDBG_MOUSE_MODE_MASK   0x0FU
-/* Phasor word: [31:24] SSI backend-done count, [23:16] SSI direct_irq count,
- * [15:8] CPU $FFFE IRQ/BRK-vector fetch count, [0] SSI ints-enabled flag. */
-#define CARD_CTRL_IRQDBG_SSI_BACKEND_SHIFT 24U
-#define CARD_CTRL_IRQDBG_SSI_IRQ_SHIFT     16U
-#define CARD_CTRL_IRQDBG_VEC_SHIFT         8U
-#define CARD_CTRL_IRQDBG_SSI_ENABLE_BIT    0x0001U
-#define CARD_CTRL_IRQDBG_COUNT_MASK        0xFFU
-
-/* Bus-capture forensics (II+ ghost-write investigation). Read-only
- * except 0x2D: writing anything there clears every counter and the
- * mouse write ring. All counters saturate at 0xFFFF.
- *   QUALITY  {PHI0 ring events[31:16], short (<300ns) edges[15:0]}
- *   TAPMM    {read tap-mismatches[31:16], write tap-mismatches[15:0]}
- *   STROBE   {extra data_en[31:16], missing data_en[15:0]}
- *   TAPLAST  {addr[31:16], early byte[15:8], late byte[7:0]}
- *   MRING0-3 last 8 mouse DEVSEL ($C0A0-AF) writes, 2 per register,
- *            entry {4'b0, addr[3:0], data[7:0]}, newest in MRING0[15:0]. */
+/* Bits [15:0] count PHI0 majority transitions less than 40 fabric clocks
+ * (300 ns) apart, including those the lockout rejects. The count stops at
+ * 0xFFFF. A write of any value clears it. */
 #define CARD_CTRL_BUSDBG_QUALITY_REG       CARD_CTRL_REG_ADDR(0x2DU)
-#define CARD_CTRL_BUSDBG_TAPMM_REG         CARD_CTRL_REG_ADDR(0x2EU)
-#define CARD_CTRL_BUSDBG_STROBE_REG        CARD_CTRL_REG_ADDR(0x2FU)
-#define CARD_CTRL_BUSDBG_TAPLAST_REG       CARD_CTRL_REG_ADDR(0x30U)
-#define CARD_CTRL_BUSDBG_MRING_REG(n)      CARD_CTRL_REG_ADDR(0x31U + (n))
-/* {ghost writes[31:16], last ghost address[15:0]}: owned-but-undriven bus
- * cycles whose R/W sampled low -- floating residue that matured into a
- * write no master issued. Cleared with the other busdbg counters. */
-#define CARD_CTRL_BUSDBG_GHOSTWR_REG       CARD_CTRL_REG_ADDR(0x3AU)
 
 /* SHR paged-mode fallback: bit 0 widens the vTW posted-write window to main
  * $6000-$9FFF. The vTW core tracks aux $9DF8 directly during accelerated
@@ -204,57 +170,13 @@
  * and recovery start with the right window. */
 #define CARD_CTRL_VIDEO_POST_WIDE_REG      CARD_CTRL_REG_ADDR(0x35U)
 
-/* vTW physical-transaction forensics; cleared with "busdbg clear".
- * WR_CHECK {mismatch_count[15:0], expected[7:0], observed[7:0]}
- * WR_ADDR  last mismatching synchronous-write address in [15:0]
- * C000_CTX {previous address[15:0], kind[1:0], rw, data_drive, 4'b0,
- *           last $C000 byte[7:0]}; kind 0=park, 1=posted,
- *           2=sync read, 3=sync write
- * C000_CNT {bit7-high reads[15:0], total reads[15:0]} */
-#define CARD_CTRL_VTW_WR_CHECK_REG         CARD_CTRL_REG_ADDR(0x36U)
-#define CARD_CTRL_VTW_WR_ADDR_REG          CARD_CTRL_REG_ADDR(0x37U)
-#define CARD_CTRL_VTW_C000_CTX_REG         CARD_CTRL_REG_ADDR(0x38U)
-#define CARD_CTRL_VTW_C000_CNT_REG         CARD_CTRL_REG_ADDR(0x39U)
-
 #define CARD_CTRL_VTW_CTRL_REG             CARD_CTRL_REG_ADDR(0x70U)
 #define CARD_CTRL_VTW_SHADOW_ADDR_REG      CARD_CTRL_REG_ADDR(0x71U)
 #define CARD_CTRL_VTW_SHADOW_DATA_REG      CARD_CTRL_REG_ADDR(0x72U)
 #define CARD_CTRL_VTW_SYNC_CMD_REG         CARD_CTRL_REG_ADDR(0x73U)
 #define CARD_CTRL_VTW_SYNC_STATUS_REG      CARD_CTRL_REG_ADDR(0x74U)
 #define CARD_CTRL_VTW_STATUS_REG           CARD_CTRL_REG_ADDR(0x75U)
-#define CARD_CTRL_VTW_CNT_CORE_REG         CARD_CTRL_REG_ADDR(0x76U)
-#define CARD_CTRL_VTW_CNT_BUS_REG          CARD_CTRL_REG_ADDR(0x77U)
-#define CARD_CTRL_VTW_CNT_POSTED_REG       CARD_CTRL_REG_ADDR(0x78U)
 #define CARD_CTRL_VTW_POST_STATS_REG       CARD_CTRL_REG_ADDR(0x79U)
-#define CARD_CTRL_VTW_CNT_INVALID_REG      CARD_CTRL_REG_ADDR(0x7AU)
-#define CARD_CTRL_VTW_LAST_SYNC_REG        CARD_CTRL_REG_ADDR(0x7BU)
-/* Last eight $C1xx-$CFFF vTW bus cycles: two 16-bit addresses per
- * register, newest address in RING0[15:0]. */
-#define CARD_CTRL_VTW_CXXX_RING_REG(n)     CARD_CTRL_REG_ADDR(0x7CU + (n))
-/* Last eight $C00x/$C01x soft-switch cycles with latched data, two
- * 16-bit entries per register, newest in RING0[15:0]. Entry format:
- * {2'b0, rw, addr[4:0], data[7:0]}. */
-#define CARD_CTRL_VTW_C0_RING_REG(n)       CARD_CTRL_REG_ADDR(0x6CU + (n))
-
-/* Event-frozen II+ diagnostics, re-armed by "busdbg clear".
- * TRACE_STATUS: bit0 frozen, [2:1] reason
- *   2 = $C000 read with bit7 high,
- *   3 = instruction fetch from internal $C600 self-test.
- * RESET does not freeze these rings: the post-reset path remains visible,
- * while CARD_CTRL_RESET_FORENSICS_REG records the reset and its source.
- * BUS_FAULTS: {address mismatch count[15:0],
- *              self-drive data mismatch count[7:0],
- *              observed DMA-released count[7:0]}.
- * IO_TRACE entry (newest n=0):
- *   {rw, self_drive, dma_released, addr_bad, data_bad, 3'b0,
- *    requested_addr[15:0], sampled_data[7:0]}.
- * PC_TRACE packs two 16-bit instruction-fetch PCs per register, newest in
- * the low half of register 0. */
-#define CARD_CTRL_VTW_TRACE_STATUS_REG      CARD_CTRL_REG_ADDR(0x80U)
-#define CARD_CTRL_VTW_TRACE_OMITTED_BIT     (1UL << 31)
-#define CARD_CTRL_VTW_BUS_FAULTS_REG        CARD_CTRL_REG_ADDR(0x81U)
-#define CARD_CTRL_VTW_IO_TRACE_REG(n)       CARD_CTRL_REG_ADDR(0x82U + (n))
-#define CARD_CTRL_VTW_PC_TRACE_REG(n)       CARD_CTRL_REG_ADDR(0x92U + (n))
 /* CPU0 may inject a video write into the vTW's normal posted queue while the
  * core waits for a SmartPort response. PUSH packs {data[7:0],addr[15:0]} in
  * bits [23:0]. STATUS bit31 is ready and [30:0] counts accepted pushes. */
@@ -324,21 +246,6 @@
 #define CARD_CTRL_IIGS_CONFIRMED_BIT     (1U << 0)
 #define CARD_CTRL_IIGS_PROFILE_ID_FAULT_BIT   (1U << 1)
 
-/* TURBO performance counters, cleared with busdbg clear: fabric clocks,
- * accepted CPU steps, classic guest cycles, cached read hits, read misses,
- * invalidation events, Disk II wait clocks, and video/post wait clocks. */
-#define CARD_CTRL_TURBO_PERF_REG(n)             CARD_CTRL_REG_ADDR(0xA3U + (n))
-/* Read completions that used the prefetched byte (one fabric clock). */
-#define CARD_CTRL_TURBO_PREFETCH_REG            CARD_CTRL_REG_ADDR(0xB8U)
-/* n = 0: clocks in a bus step, 1: bus steps, 2: clocks in a slowdown
- * window, 3: bus steps in $C0xx. */
-#define CARD_CTRL_TURBO_BUS_PERF_REG(n)         CARD_CTRL_REG_ADDR(0xC2U + (n))
-/* Diagnostic counters, 32 bits each: 0 full video drains, 1 clocks in a
- * drain, 2 clocks the CPU waited for the record queue, 3 ARM holds,
- * 4 clocks in an ARM hold, 5 number of waits for the record queue,
- * 6 the longest of those waits (clocks), 7 the longest drain (clocks),
- * 8 video records sent to the renderer. A fabric clock is 7.5 ns. */
-#define CARD_CTRL_VIDEO_DIAG_REG(n)             CARD_CTRL_REG_ADDR(0xB9U + (n))
 /* USB joystick override for vTW on a physical Apple II. PADDLES stages
  * PDL0..3 in bits 7:0 through 31:24. A CONTROL write with byte 0 enabled
  * commits those paddles and bits 3:0 together: present, then raw PB0..2.
@@ -367,11 +274,6 @@
 #define CARD_CTRL_SLOT2_PRESENT_SHIFT         4U
 #define CARD_CTRL_SLOT2_STATE_MASK            0xF7U
 #define CARD_CTRL_SLOT2_PHASOR_PRESENT_BIT    (1U << 9)
-#define CARD_CTRL_VTW_TRACE_FROZEN_BIT      (1UL << 0)
-#define CARD_CTRL_VTW_TRACE_REASON_SHIFT    1U
-#define CARD_CTRL_VTW_TRACE_REASON_MASK     0x3UL
-#define CARD_CTRL_VTW_TRACE_REASON_C000     2U
-#define CARD_CTRL_VTW_TRACE_REASON_C600     3U
 
 /* Per-region slowdown (mirrors the physical TransWarp's DIP block 2): after
  * the core touches an enabled timing-sensitive region it drops to
@@ -448,13 +350,6 @@
 #define CARD_CTRL_VTW_STATUS_VSSS_SHIFT    5U
 #define CARD_CTRL_VTW_STATUS_VSSS_MASK     0x7FFUL
 #define CARD_CTRL_VTW_STATUS_PC_SHIFT      16U
-/* VTW_LAST_SYNC: [15:0] address, [23:16] data, [24] rw (1=read),
- * [31:25] saturating count of IRQ assertions the vTW core observed. */
-#define CARD_CTRL_VTW_LAST_SYNC_DATA_SHIFT 16U
-#define CARD_CTRL_VTW_LAST_SYNC_RW_BIT     (1UL << 24)
-#define CARD_CTRL_VTW_LAST_SYNC_IRQ_SHIFT  25U
-#define CARD_CTRL_VTW_LAST_SYNC_IRQ_MASK   0x7FUL
-
 #define RESET_RELEASE_CPU0_READY_BIT       (1UL << 0)
 
 #define CARD_CTRL_DISK2_SOUND_ENABLE_BIT       (1UL << 0)
@@ -513,33 +408,15 @@
 #define CARD_CTRL_SOFTSW_RAMWORKS_BANK_SHIFT  14U
 #define CARD_CTRL_SOFTSW_RAMWORKS_BANK_MASK   0xFFU
 
-/* IIgs DMA probe (hdl/apple/apple_gs_dma_probe.sv). B1 boards only.
+/* IIgs bus master permission. B1 boards only. The GS_PROBE names come
+ * from the test master that first used this register.
  * CTRL write: key in 31:16, bit 0 arms. The FPGA arms only on a valid B1
  *   with a confirmed IIgs and no fault, and disarms when any of those go.
- * CTRL read:  7 banked CPU, 6 extended, 5 scratch, 4 allowed, 3 fault, 2 B1, 1 IIgs, 0 armed.
- * CMD write:  31 go, 30:22 zero for reads, 21:16 count, 15:0 address.
- *             Diagnostics require an exact command word.
- * CMD read:   31 busy, 30 done, 29 write attempted, 26:24 error, 21:16 count.
- *             10:8 accepted mode, 7:0 uncached CPU read count.
- * DATA write: sample index. DATA read: 9 M2B0, 8 /M2SEL, 7:0 byte. */
-enum gs_probe_mode {
-    GS_PEEK, GS_SCRATCH, GS_BLOCK, GS_BANK, GS_HANDOFF, GS_CPU, GS_BANKCPU
-};
+ * CTRL read:  8 reset available, 4 allowed, 3 fault, 2 B1, 1 IIgs, 0 armed. */
 #define CARD_CTRL_GS_PROBE_CTRL_REG        CARD_CTRL_REG_ADDR(0xC8U)
-#define CARD_CTRL_GS_PROBE_CMD_REG         CARD_CTRL_REG_ADDR(0xC9U)
-#define CARD_CTRL_GS_PROBE_DATA_REG        CARD_CTRL_REG_ADDR(0xCAU)
 #define CARD_CTRL_GS_PROBE_ARM_KEY         0x65D30000UL
 #define CARD_CTRL_GS_PROBE_ARM_BIT         (1UL << 0)
 #define CARD_CTRL_GS_PROBE_ALLOWED_BIT     (1UL << 4)
-#define CARD_CTRL_GS_PROBE_SCRATCH_CAP     (1UL << 5)
-#define CARD_CTRL_GS_PROBE_SCRATCH_CMD     0xED090340UL
-#define CARD_CTRL_GS_PROBE_EXTENDED_CAP    (1UL << 6)
-#define CARD_CTRL_GS_PROBE_BLOCK_CMD       0xD11822F8UL
-#define CARD_CTRL_GS_PROBE_BANK_CMD        0xD2090340UL
-#define CARD_CTRL_GS_PROBE_HANDOFF_CMD     0xD31822F8UL
-#define CARD_CTRL_GS_PROBE_CPU_CMD         0xD41822F8UL
-#define CARD_CTRL_GS_PROBE_BANKCPU_CAP     (1UL << 7)
-#define CARD_CTRL_GS_PROBE_BANKCPU_CMD     0xD51822F8UL
 #define CARD_CTRL_GS_RESET_AVAILABLE_BIT   (1UL << 8)
 #define CARD_CTRL_GS_BOOT_REG              CARD_CTRL_REG_ADDR(0xCCU)
 #define CARD_CTRL_GS_BOOT_FETCH_REG        CARD_CTRL_REG_ADDR(0xCDU)
@@ -559,14 +436,5 @@ enum gs_probe_mode {
 #define CARD_CTRL_GS_BOOT_STOP             0x47531900UL
 #define CARD_CTRL_GS_RESET_HOLD            0x47531902UL
 #define CARD_CTRL_GS_RESET_RELEASE         0x47531903UL
-#define CARD_CTRL_GS_PROBE_ATTEMPTED_BIT   (1UL << 29)
-#define CARD_CTRL_GS_PROBE_GO_BIT          (1UL << 31)
-#define CARD_CTRL_GS_PROBE_BUSY_BIT        (1UL << 31)
-#define CARD_CTRL_GS_PROBE_DONE_BIT        (1UL << 30)
-#define CARD_CTRL_GS_PROBE_ERROR_SHIFT     24U
-#define CARD_CTRL_GS_PROBE_ERROR_MASK      0x7U
-#define CARD_CTRL_GS_PROBE_COUNT_SHIFT     16U
-#define CARD_CTRL_GS_PROBE_COUNT_MASK      0x3FU
-#define CARD_CTRL_GS_PROBE_MAX_BYTES       32U
 
 #endif

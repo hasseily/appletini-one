@@ -139,7 +139,7 @@ def main() -> int:
     for source in vtw.MEM_FILES:
         shutil.copyfile(vtw.ROOT / source, vtw.OUT_DIR / Path(source).name)
     sources = [source for source in vtw.SOURCES
-               if not source.startswith("hdl/sim/") and
+               if not source.startswith("hdl/sim/tb_") and
                not source.endswith("vtw_shadow_host_port.sv")]
     sources.extend(f"hdl/sim/{bench}.sv" for bench, _ in BENCHES
                    if bench not in ("tb_disk2_time_ready", "tb_disk2_woz_cell_due"))

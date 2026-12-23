@@ -204,25 +204,34 @@ SAVE    LDA ADDRL,Y
         DEY
         BPL SAVE
 
-        ; GET ADDRESS OF PARAMETERS AND ADJUST STACK
-        CLC
+        ; The saved JSR address points just before the inline command.
         INX
         LDA $0100,X
         STA ADDRL
-        ADC #<$0003     ; SIZE OF PARAMETERS
-        STA $0100,X
         INX
         LDA $0100,X
         STA ADDRH
-        ADC #>$0003     ; SIZE OF PARAMETERS
-        STA $0100,X
-
-        ; CHECK BEFORE PUSHING THE RETURN ADDRESS OR WRITING THE FIFO
         LDY #$01
         LDA (ADDRL),Y
+        TAY
+        AND #$40        ; Skip the whole pointer even on a bad command.
+        BEQ SPSHORT
+        LDA #$02
+SPSHORT CLC
+        ADC #$03
+        DEX
+        ADC ADDRL
+        STA $0100,X
+        INX
+        LDA ADDRH
+        ADC #$00
+        STA $0100,X
+
+        ; Check before pushing the return address or writing the FIFO.
+        TYA
         CMP #$0A
         BCC SPVALID
-        JMP RETURN
+        JMP EXTENDED
 SPVALID TAX
         LDA #>$C800
         PHA
@@ -389,35 +398,6 @@ WRPAGE  LDA (ADDRL),Y
         BNE WRPAGE
         RTS
 
-; B1 IIgs with either CPU. Keep its DMA bank at zero across all
-; bursts. The card leaves both FIFO positions intact on a failed transfer.
-GSDMA   PHP
-        SEI
-        TAX
-        LDA $C068
-        AND #$30        ; RAMRD / RAMWRT may redirect the CPU copy
-        BNE GSEXIT
-        LDA $C037
-        PHA
-        LDA #$00
-        STA $C037
-        LDA $C037
-        BNE GSREST
-        LDA ADDRL
-        STA $CFF3
-        LDA ADDRH
-        STA $CFF4
-        STX $CFF5
-GSPOLL  LDA $CFF5
-        BMI GSPOLL
-        EOR #$01        ; only an explicit success can skip the CPU copy
-        TAX
-GSREST  PLA
-        STA $C037
-GSEXIT  PLP
-        TXA             ; zero on success, nonzero retries the CPU copy
-        RTS
-
 ;;;;;;;;;;;;;;;;
 ; BOOT HANDLER ;
 ;;;;;;;;;;;;;;;;
@@ -478,6 +458,115 @@ ERR     LDA ERRTEXT,X
         JMP QUIT
 
 ERRTEXT DFB 'R'|$80, 'O'|$80, 'R'|$80, 'R'|$80, 'E'|$80, ' '|$80, 'D'|$80, 'D'|$80, 'H'|$80
+
+; IIgs extended STATUS / READBLOCK / WRITEBLOCK. Stay in emulation
+; mode for the transfers. The 65816 long pointer uses $44..$46, all
+; saved by SMARTPORT. Keep the pointer intact until DMA commits.
+EXTENDED CMP #$40
+        BCC EXTDONE
+        CMP #$43
+        BCS EXTDONE
+        STA SIZEH
+        LDA #$00
+        DFB $1A         ; INC A on CMOS, one-byte NOP on NMOS
+        BEQ EXTDONE
+        CLC
+        DFB $FB         ; XCE on 65816, NOP on 65C02
+        BCC EXTDONE
+        DFB $FB         ; restore emulation mode
+
+        LDY #$04        ; bank of the parameter list
+        LDA (ADDRL),Y
+        STA SIZEL
+        LDY #$02
+        JSR SETADDR     ; low word of the parameter list
+        LDX SIZEH       ; command
+        LDY #$00
+        DFB $B7,ADDRL   ; LDA [ADDRL],Y
+        CMP #$03
+        BEQ EXTLIST
+        TSX
+        LDA #$04        ; bad parameter count
+        STA $0105,X
+EXTDONE JMP RETURN
+
+EXTLIST STX DATA
+        LDA #$07        ; status ends at the selector
+        CPX #$40
+        BEQ EXTCOUNT
+        LDA #$0A        ; block calls include all four block bytes
+EXTCOUNT STA SIZEH
+EXTSEND DFB $B7,ADDRL   ; LDA [ADDRL],Y
+        STA DATA
+        INY
+        CPY SIZEH
+        BNE EXTSEND
+
+        LDY #$02        ; replace the list pointer with the buffer
+        DFB $B7,ADDRL   ; LDA [ADDRL],Y
+        PHA
+        INY
+        DFB $B7,ADDRL
+        PHA
+        INY
+        DFB $B7,ADDRL
+        STA SIZEL
+        PLA
+        STA ADDRH
+        PLA
+        STA ADDRL
+        CPX #$42
+        BNE EXTEXEC
+        LDA #$D2
+        JSR EXTDMA
+        BEQ EXTPOST
+        LDY #$00
+        JSR EXTWRITE
+        JSR EXTNEXT
+        JSR EXTWRITE
+EXTPOST JMP FORMAT      ; same status-only reply as a standard write
+
+EXTEXEC JSR GETSTS
+        BNE EXTDONE
+        LDY #$00
+        LDA SIZEH
+        CMP #$07
+        BEQ EXTSTAT
+        LDA #$D1
+        JSR EXTDMA
+        BEQ EXTOK
+        LDY #$00
+        LDX #$00
+        JSR EXTREAD
+        JSR EXTNEXT
+        JSR EXTREAD
+EXTOK   LDX #$00
+        LDY #$02        ; Y:X = 512
+        JMP RETURN
+EXTSTAT LDX DATA        ; controller and unit records fit in one page
+        STX DPOP
+        STA DPOP        ; discard count high
+        JSR EXTREAD
+        DFB $BB         ; TYX
+        LDY #$00
+        JMP RETURN
+
+EXTNEXT INC ADDRH
+        BNE EXTRET
+        INC SIZEL       ; carry into the next bank
+EXTRET  RTS
+EXTREAD LDA DATA
+        STA DPOP
+        DFB $97,ADDRL   ; STA [ADDRL],Y
+        INY
+        DEX
+        BNE EXTREAD
+        RTS
+EXTWRITE DFB $B7,ADDRL  ; LDA [ADDRL],Y
+        STA DATA
+        INY
+        BNE EXTWRITE
+        RTS
 
         ; While idle even a declined bank request returns safely.
         .RES $CB80-*

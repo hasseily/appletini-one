@@ -68,6 +68,7 @@ module apple_bus_wrapper #(
     input  logic                  gs_boot_write = 1'b0,
     input  logic                  gs_scc_cycle = 1'b0,
     input  logic                  gs_sp_write = 1'b0,
+    input  logic [7:0]            gs_sp_bank = 8'd0,
     input  logic [7:0]            gs_scratch_data = 8'd0,
     input  logic [2:0]            gs_mode = 3'd0,
     /* Final physical-pad policy. The upstream physical arbiter already
@@ -535,8 +536,13 @@ module apple_bus_wrapper #(
     wire phi0_clean_rise = phi0_clean && !phi0_clean_q;
     // Independent address and data limits at the final physical wrapper.
     // No CPU or UART payload reaches this path unchecked.
+    // The same offsets that select I/O in banks 00/01 are linear RAM
+    // in 02..DF. Keep the low-bank limits and exclude slow RAM and ROM.
+    wire gs_sp_ram = gs_sp_bank < 2 ?
+        (ab_write.wr_addr >= 16'h0200 && ab_write.wr_addr < 16'hC000) :
+        gs_sp_bank < 8'hE0;
     wire gs_target_ok =
-        (gs_mode == 0 && gs_sp_write && ab_write.wr_addr >= 16'h0200 && ab_write.wr_addr < 16'hC000) ||
+        (gs_mode == 0 && gs_sp_write && gs_sp_ram) ||
         (gs_mode == 7 && gs_boot_write) ||
         (gs_mode == 1 && ab_write.wr_addr == 16'h0344 && gs_scratch_data == 8'hA5) ||
         (gs_mode == 2 && ab_write.wr_addr >= 16'h22FC && ab_write.wr_addr <= 16'h230B) ||

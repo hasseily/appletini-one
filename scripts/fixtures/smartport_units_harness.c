@@ -1,50 +1,21 @@
-/* Run production SmartPort and ProDOS requests up to the response FIFO. */
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include "smartport_service.h"
-#include "memory_api.h"
-#include "glyph_api.h"
-#include "net_service.h"
-#include "net_transport_test.h"
-#include "onewww.h"
+#include "smartport_host.h"
 
-#define CHECK(test) do { if (!(test)) { \
-    fprintf(stderr, "SmartPort line %d: %s\n", __LINE__, #test); exit(1); \
-} } while (0)
+static uint8_t disk_block[SP_BLOCK_SIZE];
+static uint32_t disk_address;
 
-typedef int FIL, FATFS;
-typedef uint64_t XTime;
-static uint32_t family, request_length, origin, ready;
-#define XTime_GetTime(p) (*(p) = 0)
-#define REG_READ(reg) ((reg) == SP_R_CONTROL ? family : 0U)
-#define sp_hw_status() (request_length | origin)
-#define sp_drain(buf, max, count) (count) /* request already in g_cmd_buf */
-#define sp_ctl(bits) (ready = (bits))
-#define sp_response_commit(accel) ((void)(accel))
-#define memory_api_hw_prepare(accel) ((void)(accel))
-#define memory_api_hw_response_valid() 1
+static int host_read(uint32_t block, uint8_t *buffer)
+{
+    CHECK(block == disk_address);
+    memcpy(buffer, disk_block, SP_BLOCK_SIZE);
+    return 0;
+}
 
-/* These requests should complete without any data transfer or private API. */
-static unsigned unexpected(void) { CHECK(0); return 0; }
-#define memory_api_status(...) unexpected()
-#define glyph_api_status(...) unexpected()
-#define onewww_status(...) unexpected()
-#define net_service_status(...) unexpected()
-#define net_transport_test_status(...) unexpected()
-#define memory_api_execute(...) unexpected()
-#define glyph_api_execute(...) unexpected()
-#define net_service_control(...) unexpected()
-#define onewww_control(...) unexpected()
-#define sp_vtw_direct_source_eligible(addr, sss) ((void)(addr), (void)(sss), 1U)
-#define sp_vtw_direct_read_block(addr, ...) ((void)(addr), unexpected())
-#define sp_vtw_direct_write_source(addr, ...) ((void)(addr), unexpected())
-#define sp_read_command_block(dev, block, vtw, addr, next) (*(addr) = 0, unexpected())
-#define sp_write_block_to_image(...) unexpected()
-#define cache_ptr_from_addr(addr) ((void)(addr), g_scratch)
-#define sp_crclog_add(...) unexpected()
-#define sp_prefetch_next(...) unexpected()
-#include "commands.h"
+static int host_write(uint32_t block, const uint8_t *buffer)
+{
+    CHECK(block == disk_address);
+    memcpy(disk_block, buffer, SP_BLOCK_SIZE);
+    return 0;
+}
 
 static void request(unsigned protocol, unsigned cmd, unsigned unit, unsigned selector)
 {
@@ -113,6 +84,7 @@ static void scan(unsigned mounted)
             if (selector) {
                 CHECK(g_response[7] == 12);
                 CHECK(!memcmp(g_response + 8, "Appletini HD    ", 16));
+                CHECK(g_response[3 + 22] == 0xA0);
             }
             if (!online) {
                 error_reply(SP_FAMILY_SP, 1, unit, 0x2F);
@@ -122,10 +94,65 @@ static void scan(unsigned mounted)
     }
 }
 
+static void extended(uint8_t cmd, uint8_t unit, uint32_t arg, unsigned len, uint8_t result)
+{
+    family = SP_FAMILY_SP;
+    request_length = len;
+    /* A 16-bit shortcut would treat this buffer as bank zero at $4200. */
+    uint8_t header[] = {cmd, 3, unit, 0x00, 0x42, 0x09, 0, arg, arg >> 8, arg >> 16, arg >> 24};
+    memcpy(g_cmd_buf, header, sizeof(header));
+    if (cmd == 0x42) {
+        for (unsigned i = 0; i < 512; ++i) g_cmd_buf[11 + i] = (uint8_t)(i ^ (i >> 8));
+    }
+    execute_command();
+    CHECK(ready == (SP_CTL_SET_READY | SP_CTL_ACK_EXEC | SP_CTL_CLR_IN));
+    CHECK(!g_response_overflow && !g_vtw_write_preflight.active);
+    CHECK(g_response[0] == result);
+    if (result || cmd == 0x42) CHECK(g_response_len == 1);
+}
+
+static void test_extended(void)
+{
+    memset(g_devices, 0, sizeof(g_devices));
+    g_devices[0].image_open = 1;
+    g_devices[0].image_blocks = 0x01234568;
+    disk_address = 0x01234567;
+    extended(0x40, 0, 0, 8, 0);
+    CHECK(g_response_len == 11 && g_response[1] == 8 && g_response[3] == 8);
+    extended(0x40, 0, 3, 8, 0);
+    CHECK(g_response_len == 32 && g_response[1] == 29 && g_response[3] == 8);
+    extended(0x40, 1, 0, 8, 0);
+    CHECK(g_response_len == 8 && g_response[1] == 5 && g_response[3] == 0xF8);
+    CHECK(le32_load(g_response + 4) == disk_address + 1);
+    extended(0x40, 1, 3, 8, 0);
+    CHECK(g_response_len == 29 && g_response[1] == 26 && g_response[8] == 12);
+    CHECK(!memcmp(g_response + 9, "Appletini HD    ", 16));
+    CHECK(g_response[25] == 2 && g_response[26] == 0xA0);
+    extended(0x40, 2, 0, 8, 0);
+    CHECK(g_response[3] == 0xE8 && !le32_load(g_response + 4));
+    extended(0x40, 0, MEMORY_API_SELECTOR, 8, 0x21);
+    extended(0x40, 9, 0, 8, 0x28);
+    extended(0x41, 2, 0, 11, 0x2F);
+    extended(0x42, 1, disk_address + 1, 523, 0x27);
+    extended(0x41, 1, disk_address + 1, 11, 0x27);
+    g_devices[0].read_only = 1;
+    extended(0x42, 1, disk_address, 523, 0x2B);
+    g_devices[0].read_only = 0;
+    extended(0x40, 1, 0, 7, 0x21);
+    extended(0x41, 1, 0, 10, 0x21);
+    extended(0x42, 1, 0, 522, 0x21);
+    extended(0x42, 1, 0, 524, 0x21);
+    extended(0x42, 1, disk_address, 523, 0);
+    extended(0x41, 1, disk_address, 11, 0);
+    CHECK(g_response_len == 513);
+    for (unsigned i = 0; i < 512; ++i) CHECK(g_response[1 + i] == (uint8_t)(i ^ (i >> 8)));
+}
+
 int main(void)
 {
     for (unsigned vtw = 0; vtw <= 1; ++vtw) {
         origin = vtw ? SP_ST_EXEC_VTW : 0;
+        test_extended();
         memset(g_devices, 0, sizeof(g_devices));
         scan(0);
         for (unsigned i = 0; i < 8; ++i) {
@@ -162,6 +189,6 @@ int main(void)
             error_reply(SP_FAMILY_PRODOS, 2, drive, 0x2F);
         }
     }
-    puts("PASS native and vTW SmartPort discovery across 256 mount masks, offline media and ProDOS");
+    puts("PASS native and vTW extended SmartPort, 256 mount masks, offline media and ProDOS");
     return 0;
 }

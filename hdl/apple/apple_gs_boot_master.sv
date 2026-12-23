@@ -31,7 +31,13 @@ module apple_gs_boot_master (
     input logic sp_request, sp_copy, sp_finished, sp_write,
     input logic [15:0] sp_addr,
     input logic [7:0] sp_wdata,
-    output logic sp_zero, sp_grant,
+    output logic sp_bank_valid, sp_grant,
+    output logic [7:0] sp_bank,
+    input logic sp_local = 1'b0, sp_local_valid = 1'b0, sp_local_last = 1'b0,
+    input logic [23:0] sp_local_addr = 24'd0,
+    input logic [7:0] sp_payload = 8'd0,
+    output logic sp_local_ready,
+    output logic [7:0] sp_local_byte,
     input logic valid, active, rw, vpa, vda, vector_n,
     input logic [23:0] address,
     input logic [7:0] wdata,
@@ -83,7 +89,9 @@ module apple_gs_boot_master (
     wire fast_range = fast_enabled && (!address[23] ||
                       (fast_extended && address[23:21] != 3'b111));
     wire slow_video_bank = video_local && address[23:17] == 7'h70;
-    wire capture = state == DISPATCH && valid && !ack && !disk_pending && !sp_request;
+    wire sp_draining;
+    wire capture = state == DISPATCH && valid && !ack && !disk_pending &&
+                   !sp_request && !sp_local && !sp_draining;
     logic issue_mapped, issue_io, issue_ram_marker;
     logic [1:0] patch_operand;
     logic [7:0] raw_data;
@@ -103,6 +111,9 @@ module apple_gs_boot_master (
         .io_cycle(issue_io), .address, .wdata, .rw, .vector_n, .ramrd, .ramwrt, .flat_low,
         .local_cycle(fast_cycle), .mirror, .all_banks, .ready(fast_ready), .rdata(fast_data),
         .sp_copy, .sp_write(sp_write || (video_local && sp_to_ram)), .data_tick, .sp_addr, .sp_wdata,
+        .sp_local, .sp_local_valid(sp_local_valid && state == DISPATCH && !disk_hold),
+        .sp_local_addr, .sp_local_last, .sp_payload, .sp_to_ram,
+        .sp_local_ready, .sp_local_byte, .sp_draining,
         .sh_en, .sh_we, .sh_word_we, .sh_addr, .sh_wdata, .sh_rdata,
         .line_valid, .line_rw, .line_addr, .line_wdata, .line_accept, .line_done, .line_rdata
     );
@@ -221,16 +232,17 @@ module apple_gs_boot_master (
 `endif
     // Only a fresh guest bank write qualifies the ROM's block request.
     // Physical $C037 writes from the native helper are bank switches only.
+    assign sp_bank = driver_bank;
     always_ff @(posedge clk) begin
-        if (!rstn || !run || sp_finished) sp_zero <= 0;
+        if (!rstn || !run || sp_finished) sp_bank_valid <= 0;
         else if (state == ISSUE && fall && valid && mapped_io &&
-                 issue_addr[15:0] == 16'hC037 && !issue_rw) sp_zero <= issue_data == 0;
+                 issue_addr[15:0] == 16'hC037 && !issue_rw) sp_bank_valid <= 1;
     end
     // Reserve room for the whole 64-byte burst before our 128-cycle
     // handback. Leave the B1 grant and all pad enables under this master.
     assign sp_grant = state == DISPATCH && !disk_hold && sp_request &&
                       (sp_copy ? !(stopping && fall) :
-                       !stopping && !stop && !ramrd && !ramwrt && bank == 0 &&
+                       !stopping && !stop && !ramrd && !ramwrt && bank == driver_bank &&
                        (!video_local || video_ready) && grant_cycles[7:6] == 0);
     assign write_cycle = sp_copy ? sp_write : cpu_write;
     assign write_data = sp_copy ? sp_wdata : cpu_wdata;
@@ -537,20 +549,20 @@ module apple_gs_boot_master (
                 end
                 DISPATCH: if (sp_request && !disk_hold) begin
                     // Freeze the guest FIFO while the shared block engine
-                    // uses the parked bus. Select bank 00 after each yield.
+                    // uses the parked bus. Reselect the guest bank after each yield.
                     if (!sp_copy) begin
-                        if (grant_cycles[7:6] != 0 || (bank != 0 && bank != 8'hE0))
+                        if (grant_cycles[7:6] != 0 || (bank != driver_bank && bank != 8'hE0))
                             state <= YIELD_BUS;
                         else if (bank == 8'hE0 && fall) begin
                             bus_addr <= 16'hC037;
-                            cpu_wdata <= 0;
+                            cpu_wdata <= driver_bank;
                             cpu_write <= 1;
                             state <= SELECT_BANK;
                         end
                     end
                 end else if (grant_cycles[7] && !disk_write) begin
                     state <= YIELD_BUS;
-                end else if (valid && !ack && !sp_request) begin
+                end else if (valid && !ack && !sp_request && !sp_local && !sp_draining) begin
                     if ((fast_range || slow_video_bank) && bus_cycle) state <= CACHE_LOOKUP;
                     else if (disk_timing) state <= ISSUE;
                     else if (!bus_cycle) begin

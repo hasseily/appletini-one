@@ -34,6 +34,34 @@ shows BD3 on pin 27 and BD4 on pin 28. The `$08` mismatch masks caught
 D3 only. They do not establish that D4 works. The `$08` at `$C035` above
 is a register value, independent of the latch tests.
 
+## F1.4.0dev55 test image, 23 December 2026
+
+The internal IWM uses the A14 switch for `$C0EF` mode writes with either
+drive selected. In XSim the 3.5-inch test first reproduced a write that
+held `$C0EF` for the whole cycle. With the fix, the guest set or cleared
+`$C031` bit 6 and both cases drove `$80EF` first, raised A14 at clock 9
+and sampled `$C0EF` once at tap 20. External slot 6 kept `$C0EF` from the
+start and received one Disk II write in each case. The video FIFO recorded
+the real `$8039` write and skipped the temporary device addresses.
+
+At 975 ns per PHI0 the native CPU and all three guest RAM modes each
+completed 195 floppy writes with 32 cycles between bytes in each loop.
+These checks used simulation. The image still needs a board test.
+
+Vivado 2025.2 built commit `7bfe06be` from scratch. Run
+`20261223T200452Z-7bfe06be-full` used a temporary 0.320 ns starting
+margin and passed on its first route. With nominal limits it had
+**+137 ps setup, +52 ps hold and +265 ps pulse width**. The IRQ pad
+took 9.658 ns against its 10 ns limit. Routing, bus skew and constraint
+checks passed.
+
+Commit `f795e5c6` changed only the firmware label. Vitis rebuilt both
+ARM programs and the FSBL from the selected XSA. The audit matched all
+four partitions, the CPU1 image and the XSA bitstream. The A3 and B1
+boot validators accepted dev55 with Golden B2.0.8.
+
+Firmware SHA-256 `1fe719e8e5647afa0c55295afa1911b44d411022987e2db09b90b20bc5465f00`.
+
 ## F1.4.0dev54 test image, 22 December 2026
 
 Vivado 2025.2 built `v54c231` from commit `e371c02e` with fresh

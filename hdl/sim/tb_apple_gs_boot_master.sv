@@ -50,8 +50,11 @@ module tb_apple_gs_boot_master;
     wire host_ce=phase==period-1 && !bus_out.assert_dma;
     logic [7:0] native_data, memory_data, reply;
     logic [15:0] sp_base;
-    wire crossing = sp_base == 16'hFFF7;
-    wire [23:0] sp_target = {crossing ? 8'h04 : 8'h00, sp_base};
+    logic [7:0] sp_base_bank;
+    wire [23:0] sp_target = {sp_base_bank, sp_base};
+    wire crossing = sp_target == 24'h04FFF7;
+    wire aux_block = sp_base_bank == 1;
+    int aux_commits, aux_retries, aux_video;
     wire [23:0] sp_local_addr;
     wire [7:0] sp_local_byte;
     wire sp_local, sp_local_valid, sp_local_last, sp_local_ready, sp_next_bank;
@@ -61,7 +64,7 @@ module tb_apple_gs_boot_master;
     bit saved_block;
     bit pio, fault, floppy, native_floppy, sizing, sizing_rom3;
     logic [1:0] ram_mode;
-    bit private_video;
+    bit private_video, video_rom01;
     wire video_local, video_valid;
     wire [16:0] video_addr;
     wire [7:0] video_data;
@@ -187,7 +190,7 @@ module tb_apple_gs_boot_master;
         bus_in.data=mem_rw ? memory_data : byte_out;
         if (corrupt_doc_sample && doc && !owns && !mem_rw) bus_in.data=~byte_out;
         bus_in.m2sel=!(io || selected[7:1]==7'h70);
-        if (fault && !crossing && sp_to_ram && sp_copy && sp_bytes==91) bus_in.m2sel=0;
+        if (fault && sp_target==24'h000800 && sp_to_ram && sp_copy && sp_bytes==91) bus_in.m2sel=0;
         bus_in.serve_en=phase==period-6 && !bus_in.m2sel;
         bus_in.data_en=phase==period-2 && !bus_in.m2sel && (owns || host_vda || host_vpa) &&
                        !(drop_doc_sample && doc && !mem_rw);
@@ -235,9 +238,9 @@ module tb_apple_gs_boot_master;
         else if (phase==0) owns<=1;
         sp_start <= 0;
         if (sp_step) begin
-            if (!sp_to_ram && crossing && sp_byte !== block0[sp_bytes])
-                $fatal(1,"cross-bank write mismatch at byte %d",sp_bytes);
-            if (!sp_to_ram && !crossing && (sp_byte !== local_main[sp_base+sp_bytes] ||
+            if (!sp_to_ram && (crossing || aux_block) && sp_byte !== block0[sp_bytes])
+                $fatal(1,"block write mismatch at %h byte %d",sp_target,sp_bytes);
+            if (!sp_to_ram && !crossing && !aux_block && (sp_byte !== local_main[sp_base+sp_bytes] ||
                                main_ram[sp_base+sp_bytes] !== 0))
                 $fatal(1,"bad save byte %0d: local=%h sent=%h",sp_bytes,local_main[sp_base+sp_bytes],sp_byte);
             sp_bytes <= sp_bytes+1;
@@ -249,8 +252,19 @@ module tb_apple_gs_boot_master;
                 if (!sp_success || sp_bytes!=512 || sp_bursts!=(fast ? 0 : 9))
                     $fatal(1,"cross-bank DMA bytes=%0d bursts=%0d",sp_bytes,sp_bursts);
                 cross_commits++;
+            end else if (aux_block) begin
+                if (sp_base == 16'hBDE1) begin
+                    if (sp_success || sp_bytes || sp_bursts) $fatal(1,"DMA touched the handoff loop");
+                    aux_retries++;
+                end else begin
+                    if (!sp_success || sp_bytes!=512 || sp_bursts!=8 ||
+                        aux_video != (private_video && sp_to_ram ?
+                            (sp_base == 16'h9F00 ? 256 : sp_base == 16'h0BEE && !video_rom01 ? 18 : 0) : 0))
+                        $fatal(1,"aux DMA %h bytes=%0d bursts=%0d video=%0d",sp_target,sp_bytes,sp_bursts,aux_video);
+                    aux_commits++;
+                end
             end else if (sp_success && sp_to_ram) sp_commits++;
-            if (!crossing && !sp_to_ram) begin
+            if (!crossing && !aux_block && !sp_to_ram) begin
                 if (!sp_success || sp_bytes!=512 || sp_bursts!=8 || local_main['h1000]!==8'h5C ||
                     local_main['h1040]!==8'h81 || local_main['h11FF]!==8'hDA)
                     $fatal(1,"private block save failed");
@@ -261,6 +275,11 @@ module tb_apple_gs_boot_master;
         end
         if (video_valid && video_ready) begin
             if (!private_video) $fatal(1,"unexpected private write");
+            if (sp_busy && aux_block) begin
+                if (video_addr !== sp_target + aux_video || video_data !== block0[aux_video])
+                    $fatal(1,"wrong auxiliary video store %h at %0d",video_addr,aux_video);
+                aux_video++;
+            end
             if (video_addr=='h2400 && video_data=='h72) local_graphics++;
             if (video_addr=='h400 && video_data=='h35) local_text++;
             if (video_addr=='h19E00 && video_data=='h7B) local_palette++;
@@ -272,6 +291,10 @@ module tb_apple_gs_boot_master;
         if (sp_copy && (!owns || !run || write_cycle!=(sp_to_ram && !video_local) || ack ||
                         {dma_bank,offset} != sp_target+sp_bytes+sp_step || dut.grant_cycles[7]))
             $fatal(1,"bad delegated copy at %h:%h, byte %0d",dma_bank,offset,sp_bytes);
+        if (sp_copy && fast && phase==period-2 &&
+            (!sh_en || sh_addr !== {dma_bank[0],offset} || sh_we != sp_to_ram ||
+             (sp_to_ram && sh_wdata !== block0[sp_bytes])))
+            $fatal(1,"bad private DMA port at %h:%h, %h",dma_bank,offset,sh_addr);
         if (sp_bus.assert_dma || sp_bus.wr_addr_rw_en) $fatal(1,"second GS master");
         if (bus_out.wr_addr_rw_en && !owns) $fatal(1,"drive without ownership");
         if (normal_bus.assert_dma || normal_bus.wr_addr_rw_en) $fatal(1,"legacy vTW drove bus");
@@ -342,10 +365,13 @@ module tb_apple_gs_boot_master;
                     16'hCFF4: sp_base[15:8]<=byte_out;
                     16'hCFF5: begin
                         if (!slot || !sp_bank_valid || sp_busy ||
-                            !((crossing && sp_bank==4 && (byte_out==8'hD1 || byte_out==8'hD2)) ||
+                            !((sp_base==16'hFFF7 && sp_bank==4 && (byte_out==8'hD1 || byte_out==8'hD2)) ||
+                              (sp_bank==1 && (byte_out==8'hD1 || byte_out==8'hD2)) ||
                               (byte_out==8'hD1 && sp_base==16'h0800) ||
                               (fast && byte_out==8'hD2 && sp_base==16'h1000)))
                             $fatal(1,"invalid slot ROM setup");
+                        sp_base_bank <= sp_bank;
+                        aux_video=0;
                         sp_bytes <= 0;
                         sp_bursts=0;
                         sp_to_ram<=byte_out==8'hD1;
@@ -492,6 +518,7 @@ module tb_apple_gs_boot_master;
     initial begin
         ram_mode=$test$plusargs("FAST14") ? 2 : $test$plusargs("FAST8") ? 1 : 0;
         private_video=$test$plusargs("PRIVATE_VIDEO");
+        video_rom01=$test$plusargs("VIDEO_ROM01");
         floppy=$test$plusargs("FLOPPY");
         native_floppy=floppy && $test$plusargs("NATIVE");
         pio=$test$plusargs("PIO");
@@ -525,8 +552,8 @@ module tb_apple_gs_boot_master;
             $readmemh("private_rom_fe.mem",rom_fe);
         end else begin
             if (ram_mode!=0) begin
-                rom_ff['hFB59]=3;
                 $readmemh("gs_fast_fixture.mem",rom_ff,16'hF800);
+                if (video_rom01) rom_ff['hFB59]=1;
                 for (int i=0;i<29;i++) rom_ff['h301+i]=8'hEA;
                 rom_ff['h301]='hA9; rom_ff['h302]='h7F;
                 rom_ff['h313]='hA9; rom_ff['h314]='h7F;
@@ -577,6 +604,8 @@ module tb_apple_gs_boot_master;
                 end else begin
                     wait(last_fetch==24'h000801);
                     if (cross_commits != (pio ? 0 : 2)) $fatal(1,"missing cross-bank DMA");
+                    if (aux_commits != (pio ? 0 : 4) || aux_retries != (pio ? 0 : 1))
+                        $fatal(1,"aux DMA completed %d retries %d",aux_commits,aux_retries);
                     $display("TIMING SmartPort CTRL to $0801 pio=%b fault=%b elapsed_ns=%0d",
                              pio,fault,$time-disk_start);
                     if (sp_busy || (pio ? sp_bytes!=0 : fault ? sp_bytes!=91 : sp_bytes!=512) ||
@@ -587,7 +616,8 @@ module tb_apple_gs_boot_master;
                         $fatal(1,"boot block differs at %d",i);
                     if (ram_mode!=0) begin
                         if (video_local!=private_video || (private_video &&
-                            (local_graphics!=1 || local_text!=1 || local_palette!=1 || local_dma!=512 ||
+                            (local_graphics!=1 || local_text!=1 || local_palette!=1 ||
+                             local_dma!=(video_rom01 ? 0 : 512) ||
                              slow_ram['h2400]!==0 || main_ram['h800]!==0)))
                             $fatal(1,"private video count mismatch gfx=%d text=%d palette=%d DMA=%d",
                                    local_graphics,local_text,local_palette,local_dma);
@@ -658,7 +688,9 @@ module tb_apple_gs_boot_master;
                 $finish;
             end
             begin
-                repeat(4000000+(rom_goal*16+30000)*period) @(posedge clk);
+                // With DMA disabled the ROM loops over five additional
+                // auxiliary blocks. Allow one million fabric clocks each.
+                repeat(4000000+(pio ? 5000000 : 0)+(rom_goal*16+30000)*period) @(posedge clk);
                 $fatal(1,"timeout status=%h bus=%h/%h host=%h guest=%h fetch=%h count=%d irq=%h nmi=%h disk=%d byte=%d",
                     status,dma_bank,offset,host_address,address,last_fetch,transfers,main_ram['h300],main_ram['h301],disk_commands,data_index);
             end

@@ -18,10 +18,9 @@ module apple_gs_fast_ram (
     output logic local_cycle, mirror, all_banks, ready,
     output logic [7:0] rdata,
     input  logic sp_copy, sp_write, data_tick,
-    input  logic [15:0] sp_addr,
+    input  logic [23:0] sp_addr,
     input  logic [7:0] sp_wdata,
     input  logic sp_local, sp_local_valid, sp_local_last, sp_to_ram,
-    input  logic [23:0] sp_local_addr,
     input  logic [7:0] sp_payload,
     output logic sp_local_ready, sp_draining,
     output logic [7:0] sp_local_byte,
@@ -120,7 +119,6 @@ module apple_gs_fast_ram (
     wire text1 = address[15:10] == 1;
     wire text2 = address[15:10] == 2;
     wire hgr1 = address[15:13] == 1;
-    wire hgr2 = address[15:13] == 2;
     wire shr = address[15:13] >= 1 && address[15:13] <= 4;
     wire use_page = store80 && (text1 || (hires && hgr1));
     wire use_aux = address[15:9] == 0 || lc || cxxx ? altzp :
@@ -129,14 +127,20 @@ module apple_gs_fast_ram (
     wire odd = (bank[0] && (!slow || bank_latch)) ||
                ((mapped || slow) && use_aux && !(base && flat_low && cxxx));
     wire fold = (base && flat_low && (cxxx || dxxx)) || (iolc && dxxx && !lcram2);
-    wire display_write = (text1 && !inhibit[0]) || (text2 && !inhibit[5] && (rom3 || !video_local)) ||
-        (((hgr1 && !inhibit[1]) || (hgr2 && !inhibit[2])) && (!odd || !inhibit[4])) ||
-        (odd && shr && !inhibit[3]);
+    // CPU and SmartPort stores obey the same SHADOW bits. In auxiliary
+    // RAM either the HGR or the SHR rule can enable the video copy.
+    function automatic logic display_write(input logic [15:0] offset, input logic aux);
+        return (offset[15:10] == 1 && !inhibit[0]) ||
+               (offset[15:10] == 2 && !inhibit[5] && (rom3 || !video_local)) ||
+               (((offset[15:13] == 1 && !inhibit[1]) || (offset[15:13] == 2 && !inhibit[2])) &&
+                (!aux || !inhibit[4])) ||
+               (aux && offset[15:13] >= 1 && offset[15:13] <= 4 && !inhibit[3]);
+    endfunction
 
     logic [23:0] phys;
     logic low_q, read_q, slow_q, video_store_q, shadow_q;
     wire slow_video = video_local && slow && (text1 || text2 || shr);
-    wire shadow_write = enabled && mapped && !rw && display_write;
+    wire shadow_write = enabled && mapped && !rw && display_write(address[15:0], odd);
     logic [7:0] data_q;
     typedef enum logic [2:0] {IDLE, BRAM, SEND, WAIT_LINE, MERGE, DONE, DMA_LOOKUP} state_t;
     state_t state;
@@ -145,10 +149,10 @@ module apple_gs_fast_ram (
     always_ff @(posedge clk) begin
         if (dma_load) begin
             // Expansion RAM has no low-bank MMU or video aliases here.
-            phys <= sp_local_addr;
+            phys <= sp_addr;
             read_q <= !sp_to_ram;
             data_q <= sp_payload;
-            flush_line <= &sp_local_addr[2:0] || sp_local_last;
+            flush_line <= &sp_addr[2:0] || sp_local_last;
         end else if (capture) begin
             local_cycle <= slow_video || (enabled && installed &&
                 !(iolc && (cxxx || (lc && (rw ? (rdrom || !vector_n) : !lc_write)))));
@@ -162,7 +166,7 @@ module apple_gs_fast_ram (
         end
     end
 
-    // The slot ROM has already checked main RAM mapping for DMA. Mirror
+    // The slot ROM has already checked the low-bank mapping for DMA. Mirror
     // disk reads at the physical sample tick. Disk writes sample this port
     // at PHI0 fall, after the synchronous read has settled.
     wire low_access = lookup && local_cycle && low_q && state == IDLE;
@@ -170,7 +174,7 @@ module apple_gs_fast_ram (
     assign sh_word_we = clearing;
     assign sh_we = clearing || (sp_copy ? sp_write && data_tick : !read_q);
     assign sh_addr = clearing ? {clear_index[14:0], 2'b00} :
-                     sp_copy ? {1'b0, sp_addr} : phys[16:0];
+                     sp_copy ? sp_addr[16:0] : phys[16:0];
     assign sh_wdata = sp_copy ? sp_wdata : data_q;
 
     // Slow video RAM has its own copy. A write to an inhibited fast page
@@ -179,17 +183,14 @@ module apple_gs_fast_ram (
     (* ram_style = "block" *) logic [8:0] graphics [0:65535];
     (* ram_style = "block" *) logic [8:0] text_pages [0:4095];
     logic [8:0] graphics_q, text_q;
-    wire [16:0] screen = sp_copy ? {1'b0, sp_addr} : phys[16:0];
+    wire [16:0] screen = sp_copy ? sp_addr[16:0] : phys[16:0];
     // $2000-$9FFF spans exactly 32 KiB. Dropping A15 gives a unique
     // index even across $7FFF/$8000. The same holds for $0400-$0BFF.
     wire [15:0] gfx_index = clearing ? clear_index : {screen[16],screen[14:0]};
     wire [11:0] txt_index = clearing ? clear_index[11:0] : {screen[16],screen[10:0]};
     wire [8:0] screen_byte = clearing ? 9'd0 : {1'b1, sh_wdata};
     wire dma_video = sp_copy && sp_write && data_tick &&
-        ((sp_addr[15:10] == 1 && !inhibit[0]) ||
-         (sp_addr[15:10] == 2 && rom3 && !inhibit[5]) ||
-         (sp_addr[15:13] == 1 && !inhibit[1]) ||
-         (sp_addr[15:13] == 2 && !inhibit[2]));
+                     display_write(sp_addr[15:0], sp_addr[16]);
     wire cpu_video = lookup && local_cycle && state == IDLE && video_store_q && !video_valid;
     wire video_write = video_local && (cpu_video || dma_video);
     wire [8:0] slow_byte = phys[15:13] == 0 ? text_q : graphics_q;

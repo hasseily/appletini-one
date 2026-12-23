@@ -4,6 +4,7 @@
     .a8
     .i8
     .code
+fixture_start:
     jml $FFF804
     clc
     xce
@@ -260,26 +261,61 @@ wait_save:
 .endif
     ; Run the production slot entry in bank zero before booting. The
     ; first nine bytes are in bank 04 and the remaining 503 in bank 05.
+sp_entry = $1400                 ; keep clear of the cache probe at $1234
     ldx #sp_end-sp_test-1
 copy_sp:
     lda f:$FF0000+sp_test,x
-    sta $1200,x
+    sta sp_entry,x
     dex
-    bpl copy_sp
+    cpx #$FF
+    bne copy_sp
     sec
     xce
     ldx #$FF
     txs
-    jml $001200
+    jml sp_entry
+.ifdef FAST
+    ; The resident helper reads the ROM version here to select TEXT2
+    ; shadowing. Keep the copied program and its lists past that byte.
+    .res $359-(*-fixture_start), $DB
+    .byte 3                       ; $FF:FB59
+.endif
 sp_test:
     jsr $C70D
     .byte $41
-    .dword $1200+sp_list-sp_test
+    .dword sp_entry+sp_list-sp_test
     bcs sp_failed
     jsr $C70D
     .byte $42
-    .dword $1200+sp_list-sp_test
+    .dword sp_entry+sp_list-sp_test
     bcs sp_failed
+    ; Cross the end of SHR, then check the TEXT2 tail used by GS/OS.
+    jsr $C70D
+    .byte $41
+    .dword sp_entry+shr_list-sp_test
+    bcs sp_failed
+    jsr $C70D
+    .byte $42
+    .dword sp_entry+shr_list-sp_test
+    bcs sp_failed
+    jsr $C70D
+    .byte $41
+    .dword sp_entry+text_list-sp_test
+    bcs sp_failed
+    lda #$18                     ; inhibit both auxiliary HGR and SHR
+    sta $C035
+    jsr $C70D
+    .byte $41
+    .dword sp_entry+inhibit_list-sp_test
+    bcs sp_failed
+    ; The final byte must reach guest RAM via CPU fallback, never the
+    ; motherboard CPU's resident opcode at the same address.
+    jsr $C70D
+    .byte $41
+    .dword sp_entry+helper_list-sp_test
+    bcs sp_failed
+    lda f:$01BFE0
+    bne sp_failed                ; last byte of the ProDOS boot block
     jmp $C700
 sp_failed:
     sta $C04F
@@ -287,7 +323,20 @@ sp_failed:
 sp_list:
     .byte 3,1
     .dword $04FFF7,0
+shr_list:
+    .byte 3,1
+    .dword $019F00,0
+text_list:
+    .byte 3,1
+    .dword $010BEE,0
+inhibit_list:
+    .byte 3,1
+    .dword $012000,0
+helper_list:
+    .byte 3,1
+    .dword $01BDE1,0
 sp_end:
+    .assert sp_end-sp_test <= 256, error, "copy_sp uses a byte index"
 failed:
     sta f:$E0C04F
     bra failed

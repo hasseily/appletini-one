@@ -110,9 +110,10 @@ module apple_gs_boot_master (
         .capture, .lookup(state == CACHE_LOOKUP), .retire(ack && valid && bus_cycle),
         .io_cycle(issue_io), .address, .wdata, .rw, .vector_n, .ramrd, .ramwrt, .flat_low,
         .local_cycle(fast_cycle), .mirror, .all_banks, .ready(fast_ready), .rdata(fast_data),
-        .sp_copy, .sp_write(sp_write || (video_local && sp_to_ram)), .data_tick, .sp_addr, .sp_wdata,
+        .sp_copy, .sp_write(sp_write || (video_local && sp_to_ram)), .data_tick,
+        .sp_addr(sp_local_addr), .sp_wdata,
         .sp_local, .sp_local_valid(sp_local_valid && state == DISPATCH && !disk_hold),
-        .sp_local_addr, .sp_local_last, .sp_payload, .sp_to_ram,
+        .sp_local_last, .sp_payload, .sp_to_ram,
         .sp_local_ready, .sp_local_byte, .sp_draining,
         .sh_en, .sh_we, .sh_word_we, .sh_addr, .sh_wdata, .sh_rdata,
         .line_valid, .line_rw, .line_addr, .line_wdata, .line_accept, .line_done, .line_rdata

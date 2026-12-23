@@ -240,11 +240,11 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     // Start the real guest 65816 at $F800. The CPU issues the same
     // $C037 and $CFF3-5 sequence as GSDMA against the prepared FIFO.
     // Stand in for the resident native helper during each handback.
-    task automatic guest_block(input bit to_ram, input logic [15:0] base);
+    task automatic guest_block(input bit to_ram, input logic [15:0] base, input logic [7:0] bank);
         int cycles, bytes, bursts, span;
         bit complete;
         guest_code = '{
-            8'h78, 8'hA9, 8'h00, 8'h8D, 8'h37, 8'hC0,  // SEI, bank zero
+            8'h78, 8'hA9, bank, 8'h8D, 8'h37, 8'hC0,  // SEI, select buffer bank
             8'hA9, base[7:0], 8'h8D, 8'hF3, 8'hCF,
             8'hA9, base[15:8], 8'h8D, 8'hF4, 8'hCF,
             8'hA9, to_ram ? 8'hD1 : 8'hD2, 8'h8D, 8'hF5, 8'hCF,
@@ -267,7 +267,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                 if (span == 0) bursts++;
                 span++;
                 if (!dir_a || b1_dma_n || !incoming_grant || card.gs_sp_bus.assert_dma ||
-                    card.gs_sp_bus.wr_addr_rw_en || card.gs_boot_status[23:16] != 0 ||
+                    card.gs_sp_bus.wr_addr_rw_en || card.gs_boot_status[23:16] !== bank ||
                     addr !== base+bytes || bus_rw !== !to_ram || dir_d !== to_ram ||
                     data !== block_byte(addr) || span > 64)
                     $fatal(1, "guest block byte %d pad %h rw=%b dir=%b data=%h",bytes,addr,bus_rw,dir_d,data);
@@ -365,19 +365,19 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         $display("PASS GS floppy pads external=%b 9 bytes, 32 cycles each",external_slot);
     endtask
     task automatic gs_sp_block(input bit to_ram, input int fault, input bit accelerated = 0,
-                               input bit crossing = 0);
+                               input bit crossing = 0, input bit aux = 0);
         logic [15:0] base;
         logic [7:0] frame[0:10], bank;
         logic [23:0] target;
         int header, bytes, bursts, cycles, burst_bytes;
         bit owned;
-        base = crossing ? 16'hFFF7 : fault == 1 ? 16'hBE01 : 16'h4823;
-        bank = crossing ? (fault == 7 ? 8'hDF : 8'h04) : 0;
+        base = aux ? 16'h0BEE : crossing ? 16'hFFF7 : fault == 1 ? 16'hBE01 : 16'h4823;
+        bank = aux ? 8'h01 : crossing ? (fault == 7 ? 8'hDF : 8'h04) : 0;
         target = {bank, base};
-        header = crossing ? 11 : to_ram ? 6 : 10;
+        header = (crossing || aux) ? 11 : to_ram ? 6 : 10;
         for (int i = 0; i < header; i++) frame[i] = i;
         frame[0] = to_ram ? 1 : 2;
-        if (crossing) begin
+        if (crossing || aux) begin
             frame[0] |= 8'h40;
             frame[1] = 3;
             frame[3] = base[7:0];
@@ -389,7 +389,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         for (int i = 0; i < header; i++)
             write_byte('hCFF0, frame[i]);
         if (to_ram) begin
-            write_byte('hCFF1, crossing ? 2 : 1);
+            write_byte('hCFF1, (crossing || aux) ? 2 : 1);
             cycle('h4000, 1, 0, 0);
             if (!card.smartport_card_i.dma_read_frame_q)
                 $fatal(1, "GS SmartPort read frame missing, header=%d cmd=%h ctrl=%h",
@@ -416,7 +416,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                    card.smartport_card_i.out_count_q,card.smartport_card_i.exec_pending_q);
         // READY stays set from the last PS reply until the next EXEC.
         read_byte('hCFF1, 'h90);
-        if (accelerated) guest_block(to_ram, base);
+        if (accelerated) guest_block(to_ram, base, bank);
         else begin
             write_byte('hC037, fault == 2 ? 1 : bank);
             write_byte('hCFF3, base[7:0]);
@@ -645,6 +645,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                 gs_sp_block(1, 7, 0, 1); // crossing into bank $E0
                 gs_sp_block(1, 0, 1);
                 gs_sp_block(0, 0, 1);
+                gs_sp_block(1, 0, 1, 0, 1);
+                gs_sp_block(0, 0, 1, 0, 1);
                 guest_floppy(0);
                 guest_floppy(1);
             end

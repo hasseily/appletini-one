@@ -156,6 +156,7 @@ if __name__ == "__main__":
                     print(mode, next(line for line in output.splitlines() if line.startswith("PASS GS sizing")))
             for mode, other in (("FAST8", []), ("FAST14", []), ("FAST14", ["--testplusarg", "SP_FAULT"]),
                                 ("FAST8", ["--testplusarg", "PRIVATE_VIDEO"]),
+                                ("FAST8", ["--testplusarg", "PRIVATE_VIDEO", "--testplusarg", "VIDEO_ROM01"]),
                                 ("FAST14", ["--testplusarg", "PRIVATE_VIDEO"])):
                 output = run("xsim", bench + "_snap", *phi, "--testplusarg", mode, *other, "--runall")
                 if "PASS GS fast RAM" not in output or "Fatal:" in output:

@@ -239,12 +239,16 @@ module apple_gs_boot_master #(
     wire read_due = state == COMPLETE_READ || (state == ACCESS_READ && fall && !data_tick);
     wire can_retire = !stop && !stopping && rstn && allowed && bus_in.res && !bus_in.b1_dma_abort;
     wire accept_read = read_due && sampled_ok && valid && can_retire;
-    wire cache_fill = accept_read && cache_read;
-    wire [10:0] rom_waddr = rom_wiping ? rom_index : address[10:0];
-    wire [14:0] rom_wdata = rom_wiping ? 15'd0 : {1'b1, address[16:11], read_byte};
-    wire [9:0] cache_waddr = wiping ? wipe_index : address[9:0];
+    logic issue_cache_read;
+    always_ff @(posedge clk)
+        if (capture) issue_cache_read <= cache_read;
+
+    wire cache_fill = accept_read && issue_cache_read;
+    wire [10:0] rom_waddr = rom_wiping ? rom_index : issue_addr[10:0];
+    wire [14:0] rom_wdata = rom_wiping ? 15'd0 : {1'b1, issue_addr[16:11], read_byte};
+    wire [9:0] cache_waddr = wiping ? wipe_index : issue_addr[9:0];
     wire [29:0] cache_wdata = wiping ? 30'd0 :
-                              {address[23:10], generation, read_byte};
+                              {issue_addr[23:10], generation, read_byte};
 `ifndef SYNTHESIS
     always @(negedge clk) begin
         if (rstn && busy !== (state != IDLE))
@@ -280,13 +284,19 @@ module apple_gs_boot_master #(
     end
     // Keep resets and the generation comparator off the block RAM ports.
     always_ff @(posedge clk) begin
-        rom_q <= rom_lines[address[10:0]];
+        // The empty FIFO head can change on the CPU clock. A 7-series
+        // BRAM needs a stable address even for reads (UG473 Table 1-20).
+        // Read only when accepting a settled request. Use its registered
+        // address for a later fill. Neither change adds a lookup cycle.
+        if (capture) begin
+            rom_q <= rom_lines[address[10:0]];
+            line_q <= lines[address[9:0]];
+        end
         rom_ready <= !rom_wiping;
-        if (rom_wiping || (cache_fill && fixed_rom))
+        if (rom_wiping || (cache_fill && issue_rom))
             rom_lines[rom_waddr] <= rom_wdata;
-        line_q <= lines[address[9:0]];
         line_ready <= !wiping;
-        if (wiping || (cache_fill && !fixed_rom))
+        if (wiping || (cache_fill && !issue_rom))
             lines[cache_waddr] <= cache_wdata;
     end
     always_ff @(posedge clk) begin

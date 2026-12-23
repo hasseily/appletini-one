@@ -19,6 +19,8 @@ def main():
                          help="build the two-CPU SCC selector test for a B1")
     targets.add_argument("--park", action="store_true",
                          help="vary the byte before the B1 SCC selector write")
+    targets.add_argument("--iwm", action="store_true",
+                         help="compare native and guest IWM status after a DMA mode write")
     args = parser.parse_args()
     if args.e1watch:
         name = "E1WATCH2"
@@ -28,6 +30,10 @@ def main():
         name = "GSIRQ"
         source = HERE.parent / "gs_dma_probe/gsirq.a65"
         out = OUT.with_name("gs_irq")
+    elif args.iwm:
+        name = "IWMSPLIT"
+        source = HERE.parent / "gs_dma_probe/iwmsplit.a65"
+        out = OUT.with_name("gs_iwm")
     elif args.split or args.park:
         name = "SCCPARK" if args.park else "SCCSPLIT"
         source = HERE.parent / "gs_dma_probe/sccsplit.a65"

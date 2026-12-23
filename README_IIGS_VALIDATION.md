@@ -108,7 +108,8 @@ setup. These estimates cannot establish either on a physical board.
 
 ### Comparing boards
 
-Dev54 still needs a physical test on both board types.
+Run the same comparison on each board. The ROM 01 results below
+cover one B1 and one host.
 
 1. On each B1 host, leave both serial ports idle. Cold boot
    [GSIRQ](#gsirq-on-a-b1-and-rom-01) twice with 8 MB, video mirroring on
@@ -120,6 +121,908 @@ Dev54 still needs a physical test on both board types.
    [SCCSPLIT](#sccsplit-on-dev53) to separate the writer from the reader.
 3. Set 14 MB, keep mirroring on and check for `00DF 00DF 0001` in
    GSPROBE. Then boot System 6.0.1 and check that Finder responds.
+
+### Dev54 on B1 and ROM 01
+
+The owner reached Finder on System 6.0.1 with 14 MB and reported
+that Finder saw all the RAM. AppleWorks GS froze after its splash
+screen. CPU0 reported `F1.4.0dev54`. The live configuration read
+`47000037` (14 MB, mirroring on, Max, vTW running). Both SmartPort
+samples showed 2,803 reads, 29 writes and no pending request.
+
+The startup trace had already triggered at `$02/151F`. The slot
+recorder caught 161 complete interrupt passes during the freeze.
+All 162 jumps read `5C CC B7 FF` at offsets `$0010–13`. The vTW
+fetch samples place the entry in bank E1. The capture showed 163
+`03` writes to `$C039`. The following reads gave 150 × `6C`, 7 ×
+`06` and 6 × `E8`. None gave zero. This matches the dev52 AppleWorks
+loop. The dev53 Finder loop had a different jump and no SCC access.
+
+With IRQ held, the saved register values and the captured SCC bytes,
+XSim replayed all 4,830 compared accesses in order. The comparison
+covers the low address, direction and data at the jump, register
+save area and SCC. Replacing one `6C` with zero let the ROM fall
+through at `$FF/B85C` and read `$C068` and `$C018`. The replay
+explains the loop once it starts. It does not identify the original
+interrupt source.
+
+On the same host, [SCCPARK](#sccpark-on-dev53) ran with 8 MB,
+mirroring on and Max. The motherboard read each result. Two reads
+of the 384 sample bytes agreed with each other and the screen.
+
+| Park byte | Selector | Returned 6C | Returned 06 | Returned 00 |
+|---|---|---:|---:|---:|
+| 00 | 03 | 54 | 1 | 9 |
+| 01 | 03 | 43 | 18 | 3 |
+| 03 | 03 | 42 | 0 | 22 |
+| 00 | 01 | 60 | 0 | 4 |
+| 01 | 01 | 39 | 21 | 4 |
+| 03 | 01 | 36 | 0 | 28 |
+
+Using the native RR3 and RR1 values of `00` and `06`, dev54 matched
+55 of 384 times and dev53 matched 63. In all 367 trials retained
+in the ring, the slot recorder saw the intended selector and the
+native read and store matched the log. The reads at `$BFD2` **on
+both sides** of each write returned the same park byte. This test
+cannot distinguish stale data at the start of the write from a
+problem at its end. Check the data at the SCC pins through the
+whole /WR pulse, including buffer direction, enable and /CE.
+
+### SCCPARK edge isolation in simulation
+
+**Check the start of the write first.** The [classic 8530 samples
+data when /WR falls with /CE low](https://media.digikey.com/pdf/Data%20Sheets/ZiLOG%20PDFs/Z80C30_Z85C30_Z80230_Z85230_Z85233%20SCC-ESCC%20User%20Manual.pdf#page=30).
+The [timing table, rows 29 and 30](https://media.digikey.com/pdf/Data%20Sheets/ZiLOG%20PDFs/Z80C30_Z85C30_Z80230_Z85230_Z85233%20SCC-ESCC%20User%20Manual.pdf#page=173)
+calls for 10 ns of setup and stable data through /WR rise.
+
+Both CPUs ran the SCCPARK boot block in XSim. The normal model
+passed all 384 selections. Forcing the SCC to use either adjacent
+RAM read gave the same screen. To separate them, a second test
+changed only the following RAM byte and timed all 384 writes through
+the dev54 bus master and pad logic. It used selected routed delays.
+The motherboard delays below are assumptions.
+
+| Test | Result |
+|---|---|
+| /WR falls 75.5 ns after slot PHI0 rise, UF2 takes 12 ns | At least 32.5 ns setup at both PHI0 low widths. |
+| /WR falls at 50 ns, same UF2 | 149/384 below 10 ns setup at 480 ns low, none at 488.9 ns low. |
+| /WR falls at 35 ns, or UF2 passes data at 85 ns with /WR at 75.5 ns | All writes start before the selector arrives. A previous byte can win if it persists. |
+| /WR rises 60 ns after PHI0 fall, earliest release with zero external delay | All writes lose hold. None see the next RAM byte. |
+
+The earliest estimated drive release was 48 ns after PHI0 fell.
+The fixture supplied the next RAM byte 844–853 ns after that fall.
+Even moving it to the next PHI0 rise leaves at least 480 ns.
+Early release can leave the pins undefined. It cannot supply the
+following byte in these cases.
+
+The errors recur roughly every 10.37 rounds. A model fit to the
+dev53 `13` and `31` trials used the park byte for 30% of each
+9,893-record period and selected RR0 otherwise. With the same phase
+on dev54, the results followed the park byte in 30/37 trials inside
+that window and 16/91 outside it. Each `#` marks a result that
+followed the park byte despite a different requested selector.
+
+```text
+13 Dev53 ##.....##........###........##........###.......####.......###..
+13 Model .......###.......###........###.......###.......###........###..
+13 Dev54 .......###........##........###.....#####........###........##..
+31 Dev53 ......###........##.#......###...####.##........###........##...
+31 Model ......###.......####.......###.......###........###.......###...
+31 Dev54 ......###.#.#..##########...##........###........##.....##.####.
+```
+
+Feeding those selectors to XSim matched 321/384 dev54 bytes.
+Always returning `6C` matched 274. The model gave `00 00 13 00 00 13`
+against `09 03 16 04 04 1C` on hardware. Nine reads fit none of RR0,
+the park byte or the requested selector. The fit captures part of
+the pattern. It cannot identify the clock or circuit behind it.
+
+On [ROM 01 sheet 4](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/schematics/Apple%20IIgs%20schematic.pdf#page=4),
+trigger on UE15 /WR falling (pin 40) with /CE low (pin 38).
+Compare D0/D1 at the slot and UE15 through /WR rise. Check
+[UF2 direction and enable](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/schematics/Apple%20IIgs%20schematic.pdf#page=7)
+before advancing the B1 drive again.
+
+### SCCPARK and the video scan
+
+The 10.37-round estimate above used slot records as a clock. The
+[slot tap](hdl/apple/sdd_bus_tap.sv) sees only qualified data cycles.
+It misses bank 01 instruction fetches and DMA bank writes. Counting
+the missing cycles points to **one NTSC frame**.
+
+XSim ran both CPUs through the [SCCPARK loop](software/gs_dma_probe/sccsplit.a65)
+with 130 fabric clocks per PHI0. Between selector writes the native
+helper took 112, 117, 122, 127, 132 and 132 cycles. The six cases
+take different branches when storing the result. For each case the
+slot log already includes 13 native cycles. Add one unrecorded B1
+write to `$C037` to select bank E1. This adds 100, 105, 110, 115,
+120 and 120 cycles to the recorded gaps. A typical round takes
+`6 × 159 + 670 = 1,624` cycles. A frame takes `65 × 262 = 17,030`
+cycles, or **10.49 rounds**. This estimate assumes a slow host and
+no extra idle cycles at handoff.
+
+I used the actual gaps where available and 159 for the missing start
+of each log. [Apple TN 39](https://apple2.gs/technotes/tn-iigs-039/)
+gives 40 visible columns and 192 visible text lines. I used only
+the first 192 trials of each boot to estimate the initial scan
+position. I scored the 17,030 possible starting positions by park
+matches in vertical blanking and the concentration of reads other
+than `6C` in horizontal blanking. The next vertical blank starts
+10,271 ticks after trial one on dev53 and 11,002 ticks after it on
+dev54 in this model. The recorder has no beam timestamp. These counts
+cover the **remaining 192 trials** on each firmware.
+
+| Predicted interval | dev53 | dev54 |
+|---|---:|---:|
+| Visible text, returned `6C` | 73/76 | 85/85 |
+| Horizontal blank on a text line, returned `6C` | 40/65 | 32/56 |
+| Vertical blank, followed the park byte in cases `13` and `31` | 15/17 | 15/16 |
+
+As a check I kept the same vertical windows and varied the horizontal
+timing by one tick per trial. Dev54 went from zero exceptions during
+visible text to 13 with a tick less and 11 with a tick more.
+
+On the [256K schematic](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/schematics/Apple%20IIgs%20schematic.pdf#page=7),
+UF2 connects the slot (A) to the motherboard data bus (B). A write
+needs DIR high (Mega II MDIN/OUT, TP31) and /OE low (Slotmaker
+EN245.L, TP23). [Apple TN 68](https://apple2.gs/technotes/tn-iigs-068/)
+describes the video fetch during PHI0 low. If the SCC samples before
+the selector reaches it, the last byte on the motherboard bus may
+be a screen space (`A0`, low bits zero) or the park byte during blanking.
+
+I replayed 384 dev54 pad timings in XSim. With 12 ns of propagation,
+both controls ready at the rise and /WR falling at +75.5 ns, all
+selectors met setup. Delaying either control's effect until +85 ns
+or moving /WR to +35 ns left the selector absent at the sample in
+every case. With late enable, even ideal slot data at the rise failed.
+The model needs the last byte to persist to explain the pattern.
+A floating bus alone gives an unknown value. The model treats
+visible text as spaces, ignores the short title and leaves horizontal
+blanking unspecified. It cannot distinguish late DIR, late /OE, early
+/WR or bus contention. The board needs a measurement of all three
+signals and data on both sides of UF2 at the write edge.
+
+The **SCCVID3** diagnostic changes only the title and the screen fill
+in the SCCPARK boot block. The fill changes from `A0` to `03` (inverse
+C). Use the same two-CPU setup as SCCPARK. If the SCC sees the screen
+byte, the zero counts should rise even in columns `01` and `11`, where
+neither the park byte nor the selector is `03`. Compare against dev54's
+`04` and `04`. The normal two-CPU control gave zero in both columns.
+Replaying the dev54 scan positions with a held `03` on visible text
+gave `20` and `1A` hex when I assigned RR0 to unknown horizontal
+blanking samples. Look for the direction of the change. A fresh
+boot can start at a different scan position.
+
+### SCCVID3 on dev54
+
+On the same ROM 01 with 8 MB, mirroring on and Max, the motherboard
+CPU read the SCC after each guest write. Two reads of all 384 results
+agreed with each other and the screen. The recorder reported no gaps.
+In all 378 trials still in the ring, it saw the intended selector at
+`$C039`, the same park byte on both sides and the native read and
+store that match the log.
+
+| Zero reads per 64 trials, hex | 03 | 13 | 33 | 01 | 11 | 31 |
+|---|---:|---:|---:|---:|---:|---:|
+| SCCPARK, fill `A0` | 09 | 03 | 16 | 04 | 04 | 1C |
+| SCCVID3, fill `03` | 1D | 1D | 37 | 26 | 27 | 34 |
+
+In columns `01` and `11`, zero reads rose from **8 to 77 of 128**.
+Both request RR1 (`06`). Only the screen fill suggests RR3 (`00`).
+
+I used the same scan model and scored the first 192 trials with
+`00` as the expected visible result. Four start positions tied.
+The same tie rule as above put vertical blank at tick 9,398.
+In the remaining 192 trials, **94 of 95** predicted visible reads
+returned `00`. The one `FF` fell on the first text row, near the
+title. In columns `01` and `11`, all 40 visible reads returned
+`00` and all 17 in vertical blank followed the park byte.
+Across the four ties, 40 of 40 or 40 of 41 visible reads in those
+two columns returned `00`.
+
+This points to the SCC sampling a previous motherboard bus value
+at the start of the write. The slot trace cannot tell whether UF2
+changes direction or enables too late, /WR falls too early, or
+two devices drive the bus at once. Check those signals at the
+motherboard before changing the B1 write timing again.
+
+### Native SCC writes in simulation
+
+I tested a copy of dev54 with the motherboard CPU writing
+[`$C038–$C03B`](https://www.applelogic.org/files/GSHARDWAREREF.pdf#page=93)
+through the Sound GLU helper. Reads still used DMA. This experiment
+has no hardware result.
+
+- The loop still takes 32 bytes. Only `CPX #8` and the base of
+  `STA $E0C038,X` changed. The slot image still takes 120 bytes.
+- The controller sent commands 1–8 and checked all three address
+  bits and the data before acknowledging the store. It used the
+  SCC timing signal only for reads. The payload goes to RAM at
+  `$01/BFF3` and needs normal RAM write timing.
+- Sound GLU now uses commands 5–8. The old SCCPARK disk timed out
+  on the first sound write. Rebuild the slot ROM, GSBOOT and the
+  helper copies in SCCSPLIT, SCCPARK, SCCVID3, GSIRQ and E1WATCH
+  together with the FPGA change.
+
+XSim exercised all four SCC addresses, flat and expansion RAM
+at `$C039`, and the seven Sound GLU writes. Corrupt and missing
+Sound GLU samples still stopped the controller without retry.
+
+The two-CPU fixture ran the updated diagnostic blocks at 975 ns
+per PHI0. For every guest SCC store the bench checked one native
+write to the right address with the right byte, command clear and
+one acknowledgment. The register model assumes native writes work.
+
+| Diagnostic | Screen counts, hex | Raw bytes matching the expected result |
+|---|---|---:|
+| SCCSPLIT | `40 40 40 40 00 00` | 384/384 |
+| SCCPARK | `40 40 40 00 00 00` | 384/384 |
+| SCCVID3 | `40 40 40 00 00 00` | 384/384 |
+
+The last three columns of both park tests contained only `06`.
+The diagnostic helpers do extra work. SCCPARK and SCCVID3 took
+96.45 µs per guest store with bank E1 selected. The first run hit
+the old 95 ms bench timeout. Extending that deadline let the
+unchanged diagnostic finish.
+
+At 975 ns per PHI0, a 12-byte `LDA #imm` / `STA $C03B` sequence
+with the regular slot helper and 8 MB gave these times. The test
+measured physical stores and skipped transmitter polling.
+
+| Guest code | Store request to acknowledgment | Between native stores |
+|---|---:|---:|
+| Local RAM, DMA bank E0 | 47.3 µs | 47.775 µs |
+| ROM, DMA bank FF | 74.0 µs | 85.8 µs |
+
+The 23 µs SPEEDO figure covers an idle handoff. A write also needs
+the payload, command, native store, command clear and a new grant.
+Starting in bank FF costs another handoff. Even the local loop
+exceeds the 34.7 µs per eight bits at
+[LocalTalk's 230.4 kbit/s](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/advertisements/misc/localtalk-cabling-system-8710.pdf#page=3).
+
+The ordinary Disk II test passed all 195 writes. In the Q7-high
+loop I replaced two NOPs with one four-cycle `STA $C039`. Dev54
+kept 32 PHI0 cycles between disk bytes. The helper released the
+bus and stretched that interval to **108**. This case requires
+an SCC write inside the timed loop. It says nothing about SCC
+traffic outside the loop.
+
+### Private video and the mouse
+
+The owner reported a stalled cursor with working mouse input and
+occasional stalls at the end of the 6.0.1 Welcome screen. The
+[private RAM path](hdl/apple/apple_gs_fast_ram.sv) keeps the scan
+control bytes at `$E1/9D00–9DC7` on the card. The physical VGC still
+generates the interrupts. [Apple TN 39](https://apple2.gs/technotes/tn-iigs-039/)
+describes QuickDraw's use of scan-line interrupts for the cursor.
+
+I ran Finder under KEGS 1.38 with ROM 01, the dev54 bank count and
+the local **6.0.4** disk. Twenty ADB movements produced the same
+`$C024` displacement (+100, +40) in all movement tests. Only the scan
+interrupt source changed. Counts cover frames 1,700–1,899.
+
+| Physical scan flags | Scan handler calls | Changed SHR pixel bytes |
+|---|---:|---:|
+| Follow guest | 20 | 46 |
+| All clear | 0 | 0 |
+| Follow guest bit 6 only | 20 | 46 |
+| All set | 5,391 | 46 |
+
+With all flags clear, the guest requested an interrupt on line 40.
+Restoring bit 6 after movement stopped produced a call and a redraw
+without more input. Following bit 6 from boot gave the same final
+pixels as full mirroring. All 46 changes fell in the old and new
+cursor rows (16–26 and 39–49). The no-motion control changed zero pixels.
+This reproduces the cursor fault. All runs reached Finder. The
+[combined startup test](#scc-and-scan-line-interrupts) remains relevant
+to the loading stall. Keep mirroring on for now. A focused fix would
+forward the 200 control bytes, including clears and shadow writes,
+and keep the bulk pixel data private.
+
+### System 6.1 boot on dev54
+
+ROM 01, Appletini 8 MB, SP1 `GSOS61_Clean_HardDisk_32MB`. Both
+private-video stops left vTW running with error zero.
+
+**7 MHz, mirroring off.** From power on, SmartPort saw zero reads.
+In 350 samples the boot controller reported only `$FF/6A63` and
+`$FF/6A64`. Slot 6 was internal. ROM loads Y with `07` at `$FF/65BF`
+and calls `$FF/6A54`. With the motor off and Q6 high it writes the
+IWM mode at `$C0EF` and compares the low five
+[status bits](https://www.applelogic.org/files/GSHARDWAREREF.pdf#page=90)
+at `$C0EE` with Y. The slot saw 424 writes of `07`. All 424 reads
+failed the compare (`80` × 313, `9F` × 96, `92` × 12, `9E` × 2,
+`8B` × 1). The same loop persisted minutes later.
+
+In XSim I ran the ROM routine with the dev54 controller, 8 MB,
+private video and 975 ns PHI0. At 7 MHz and Max it returned to
+`$FF/65C4` after one write when the IWM model reflected the byte.
+Replaying the captured status values forced 424 writes at each
+speed. The first `87` then let the ROM return. After the first pass
+each retry took 67 PHI0 cycles at 7 MHz and 66 at Max. This explains
+the blue screen. It leaves open what the IWM latched and whether
+DMA read it correctly.
+
+**Max, mirroring off.** The Welcome bar stopped two-thirds of the
+way through, with 2,252 SmartPort reads, zero writes and none pending.
+All 135 IRQ entries had the intact `$E1/0010` jump to `$FF/B7CC`.
+After selecting RR3, 85 reads returned `6C`. The other 50 returned
+`00` and all reached the scan handler at `$E1/0028` (`JML $FE404E`).
+Each read `E2` or `EA` at `$C023` and wrote `DF` to `$C032` to
+[clear the scan interrupt](https://www.applelogic.org/files/GSHARDWAREREF.pdf#page=42).
+The Appletini copy of all 200 scan control bytes held `80`, with
+no interrupt requests. The trace cannot show the physical scan
+bytes or distinguish a missed clear from a new interrupt.
+
+**Max, mirroring on.** System 6.1 loaded. The boot controller showed
+153 distinct fetch addresses in 224 samples, up from four. The
+recorder saw no scan handler calls or scan clears. Both reads of
+`$C023` (`4A`, `42`) had bit 5 clear. RR3 still looked wrong
+(`2C` × 43, `E8` × 2, `00` × 2). The SCC issue can coexist with
+a working desktop. The two Max tests support forwarding the scan
+control bytes in private mode.
+
+The B1 stayed up across the first three captures. Its boot counter
+advanced from 1 to 2 to 3 and the display frame count kept rising.
+The SmartPort read count of 4,867 on the desktop includes the
+earlier 2,252. Treat this as a comparison of guest starts.
+
+**7 MHz, mirroring on.** After a power cycle the B1 showed boot 1,
+zero SmartPort reads and the same ROM loop. The recorder saw 426
+writes of `07`. None of 427 reads matched (`80` × 310, `9F` × 101,
+`92` × 12, `9E` × 2, `8B` × 2). Both 7 MHz traces contained the
+same 14 slot records per retry apart from the status byte.
+
+The status pattern repeated after 256 reads. The bytes matched
+161/168 times with mirroring off and 169/171 with it on. I aligned
+the two captures on the first `9E` in each. Repeating the first 256
+private samples matched 408/427 mirrored samples. Only `80` and
+`9F` differed. The slot tap lacks a video timestamp, so the period
+alone cannot identify the source. The following test separates
+the two sides of the transfer with the motor off.
+
+### IWMSPLIT on dev54
+
+**None of 128 mode writes gave the requested status.** On the same ROM 01, both guest
+status reads and the motherboard CPU returned identical bytes on
+every trial. Changing the text fill changed the mode bits that all
+three reads saw. This puts the error before the guest samples the
+status. The test measures the mode register, not floppy data writes.
+
+Build [IWMSPLIT](software/gs_dma_probe/iwmsplit.a65) with
+`python software/gs_native_check/build.py --iwm`. Use a B1, less than
+8 MB of physical RAM, **internal slot 6 and no floppy media**.
+Cold boot the disk on SP1 with vTW off, 8 MB selected, video
+mirroring on and Max. At **IWMSPLIT 1 WAIT**, keep SP1 mounted,
+enable vTW with `:vtw on` and run `:dma gs boot start` once.
+The native helper checks slot 6, turns the motor off, sets Q6
+and checks the motor bit before permitting a mode write. `E` means
+the test stopped early. **Power-cycle before using a floppy.**
+The test changes IWM mode and `:vtw on` saves the setting.
+
+The guest alternates `0F` and `07` at `$E1/C0EF`. The first read
+at `$E1/C0EE` lowers Q7 and uses the early disk reply. The next
+uses the normal sample, 12 fabric clocks later in the cycle.
+The motherboard CPU reads `$E0/C0EE` on the next handoff. Each
+column counts matches in the low five bits, in hex. The 128-byte
+logs start at `$E0/2000` (MB), `$E0/2080` (G1) and `$E0/2100` (G2).
+
+| Case | MB | G1 | G2 |
+|---|---:|---:|---:|
+| XSim, normal register | 80 | 80 | 80 |
+| XSim, wrong early reply only | 80 | 00 | 80 |
+| XSim, wrong DMA reads only | 80 | 00 | 00 |
+| XSim, IWM takes the fill byte on each write | 00 | 00 | 00 |
+| ROM 01, dev54, boot 3 | 00 | 00 | 00 |
+
+XSim also blocked mode writes with external slot 6 or a stuck
+motor bit. On hardware the guest reached the done loop at
+`$00/096B`. Two JTAG dumps of the 384 bytes agreed. The three
+columns had the same distribution and matched trial by trial.
+
+| Text fill | Status byte × count across 64 trials |
+|---|---|
+| `01` | `81` × 28, `80` × 28, `9F` × 6, `94` × 1, `92` × 1 |
+| `03` | `83` × 30, `80` × 29, `9F` × 3, `92` × 1, `9E` × 1 |
+
+The slot recorder ran past the end of the test and overwrote the
+mode writes. It reported two gaps. The counts above come from the
+three RAM logs. The earlier System 6.1 captures independently show
+850 writes of `07` with a `$BFD2` read of `00` on each side.
+
+### Direct DMA writes to the SCC, IWM and Sound GLU
+
+These devices share [UF2 and the motherboard data bus](https://www.applelogic.org/files/GSHARDWAREREF.pdf#page=102).
+The [ROM 01 schematic](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/schematics/Apple%20IIgs%20schematic.pdf#page=6)
+shows Slotmaker generating C038-F.L, INTDEV6.L and UF2 enable.
+Mega II sets UF2 direction. The SCC needs the byte by the falling
+edge of /WR. The [IWM specification](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/storage/disks/Apple%202%20IWM%20Spec%201982.pdf#page=17)
+requires 50 ns setup and 10 ns hold at the rising edge of
+`Q3 OR /DEV`. With normal select timing this falls near the end
+of PHI0 high. We lack a measured Sound GLU sampling edge.
+
+I used a simulation copy of dev54 with direct Sound GLU stores.
+The second version extended the early SCC drive to the other two
+devices on writes only. XSim used selected routed delays and
+96 writes per address at each of two PHI0 widths. These figures
+describe the connector model, **not measured pin timings**.
+
+| Target | First valid data after PHI0 rise | With early drive |
+|---|---:|---:|
+| SCC `$C039` | 23.8–25.8 ns | unchanged |
+| IWM `$C0EF` | 74.2–81.6 ns | 23.8–25.8 ns |
+| Direct Sound GLU `$C03C–F` | 74.1–81.7 ns | 23.8–25.8 ns |
+| RAM `$BFD2` | 74.1–81.7 ns | unchanged |
+
+The slot model held data at least 66.6 ns past PHI0 fall. For
+the motherboard model I varied when UF2 could first pass data.
+I treated the previous bus byte as a separate input. An undriven
+bus alone gives no defined byte.
+
+- With UF2 passing data at +120 ns, the SCC missed a +75.5 ns
+  /WR edge. The IWM still met setup at both widths. ROM 01
+  returned at `$FF/65C4` after one mode write at 7 MHz and Max.
+  The IWM timing check also passed with 8–35 ns propagation,
+  enable or direction ready by +200 ns and sample skew of ±10 ns.
+- Keeping the old byte through the write reproduced the SCC screen
+  dependence and the IWM retry loop even with early drive. In the
+  ROM test, twelve held `A0` bytes caused twelve retries. Passing
+  the next write let the ROM return. On the SCC trials held back
+  from the scan fit, the screen byte predicted 179 of 180 visible
+  reads. The requested selector predicted 46.
+- In the direct Sound GLU model, early drive helped at a hypothetical
+  +70 ns sample only if UF2 was ready. With a held `A0` or `66`,
+  bit 5 enabled increment and the first three pointer values
+  matched the [dev19 observations](README_IIGS_SAFETY.md#rom-01-sound-glu-capture-on-dev19).
+  A held `FF` gave `22` after 35 reads. The model assumes these
+  bytes. It checks only pointer increments. It does not predict
+  the observed `3F` control value or the full DOC data stream.
+- Both Disk II simulations kept 32 PHI0 cycles between bytes in
+  each of three 65-byte streams, including the case with 65 SCC
+  stores inside the loop. This checks the schedule only.
+
+**Keep dev54 timing for now.** An ordinary delay at the start of
+the write fails to explain the IWM result. The leading common
+suspect is a missing or interrupted path from the slot to MDBUS
+during internal I/O writes. Check TP31 (DIR), TP23 (/OE) and
+both sides of UF2 across a full write. Compare a working slow
+RAM store with `$C039` and `$C0EF`. On IWMSPLIT, D2 is high in
+both requested modes and low in both fills. On SCCPARK, D0 is
+high in both selectors and low in the `A0` fill. Check /CE and
+/WR at the SCC, and Q3 and /DEV at the IWM. The traces cannot
+distinguish a disabled buffer, wrong direction, contention or
+an unexpected sampling edge.
+
+### SCCA14 and IWMA14 on a slim dev54 image
+
+**A write that starts at a RAM address and gets A14 during PHI0 high
+reached the SCC and the IWM every time. Plain DMA writes in the same
+runs mostly did not.** Each disk ran once on the B1 and ROM 01.
+
+| Write | SCC `$C039` correct | IWM `$C0EF` correct |
+|---|---:|---:|
+| Plain DMA write | 8 of 48 | 0 of 16 |
+| Test write, seven delays | 336 of 336 | 112 of 112 |
+
+The test image is dev54 with a test mode in the boot master. The
+guest sets it with a store to its private byte at `$01/BFFE`:
+bits 7–6 = `10`, bits 5–0 = delay *n*. For an SCC write or an IWM
+write to `$C0EF`, the card then uses three PHI0 cycles in bank E0
+or E1. It reads the RAM byte at the device address minus `$4000`.
+It starts a write of the device byte at that RAM address and raises
+only A14 *n* fabric clocks into PHI0 high. It then writes the saved
+byte back. In the connector model, data reaches the slot 74–82 ns
+after the PHI0 rise and A14 rises at about `80 + 7.5 n` ns. These
+are **not measured pin timings**. In XSim a test write took 3.83 µs
+and a plain write 1.88 µs.
+
+To leave timing margin, the image has no Mockingboard, mouse card,
+Appli-Card, PC Transporter, Uthernet II, Disk II card, 65C02 core
+or TURBO cache, and it refuses ONE//e mode. Run `sa14b_m215` closed
+at **+158 ps setup and +57 ps hold**. The image carries the dev54
+ARM programs and reports `F1.4.0dev54`. Firmware SHA-256
+`bbb1d0224814aa6b57a4831950b98d96fe24deaed6d3dc4576264aad34d17a0e`.
+The sources, disks, logs and JTAG dumps are in `build/scc_a14`,
+outside the repository.
+
+The procedure is that of [IWMSPLIT](#iwmsplit-on-dev54). Cold boot
+the disk on SP1 with vTW off. At **SCCA14 3 W** or **IWMA14 3 WAIT**
+run `:vtw on` and `:dma gs boot start` once. The title ends in `D`
+when the test is done. Both runs ended with controller error 0.
+I read the text page and the logs at `$E0/2000` over JTAG.
+
+**SCCA14** follows SCCPARK. In each trial the guest stores a park
+byte at `$E1/BFD2`, checks it, and stores selector 3 or 1 at
+`$E1/C039`. The motherboard CPU reads `$C039` on the next handoff.
+The wanted reply is `00` for selector 3 and `06` for selector 1.
+Each setting has eight rounds of six cases.
+
+| Delay *n* | A14 rise after PHI0 rise (model) | Correct of 48 |
+|---|---:|---:|
+| Plain write | — | 8 |
+| 4 | 110 ns | 48 |
+| 8 | 140 ns | 48 |
+| 12 | 170 ns | 48 |
+| 16 | 200 ns | 48 |
+| 20 | 230 ns | 48 |
+| 28 | 290 ns | 48 |
+| 36 | 350 ns | 48 |
+
+| Park byte | Selector | Wanted | Plain write, replies in eight rounds |
+|---|---|---|---|
+| `00` | 3 | `00` | `6C` × 7, `00` × 1 |
+| `01` | 3 | `00` | `6C` × 5, `06` × 3 |
+| `03` | 3 | `00` | `6C` × 4, `00` × 4 |
+| `00` | 1 | `06` | `6C` × 6, `00` × 2 |
+| `01` | 1 | `06` | `6C` × 5, `06` × 3 |
+| `03` | 1 | `06` | `6C` × 4, `00` × 4 |
+
+With a plain write, park byte `01` gave the selector 1 reply on three
+of eight rounds for either selector. Park byte `03` gave `00` on four
+of eight. `6C` is the register 0 reply, which the `A0` text fill
+selects. The 336 test writes returned `00` × 168 and `06` × 168.
+`$E1/8039` held its `5A` at all 384 checks. `$E1/D039` held `5A`
+in both language card banks at the end.
+
+**IWMA14** follows IWMSPLIT with the same three reads. The guest
+alternates `0F` and `07` at `$E1/C0EF`, eight writes per setting,
+first with text fill `01` and then with `03`.
+
+| Text fill | Plain write, status bytes | Test writes correct |
+|---|---|---:|
+| `01` | `80` × 4, `81` × 3, `94` × 1 | 56 of 56 |
+| `03` | `83` × 6, `80` × 2 | 56 of 56 |
+
+The motherboard CPU and both guest reads agreed on all 128 trials.
+`$E1/80EF` held its `5A`. The Sound GLU, IWM data writes under disk
+timing and a reset during the three cycles were not part of either test.
+
+**The guest started without ROM code.** In version 3 of both disks
+the native part selects the bank 00 language card RAM, copies the
+boot block there so that a 20-byte loader lies at `$FA62`, and
+leaves that RAM selected. The guest still pulls its reset vector
+from `$FF/FFFC`. Its fetch at `$00/FA62` is a physical read, so it
+gets the loader. The loader copies the block to guest RAM and
+jumps into it. The helper has no Sound GLU part. XSim gave the
+board digits before the board runs: `000000` then `888888` per
+setting for the SCC and `0888888808888888` for the IWM.
+
+### SCCA14 and IWMA14 version 4, write cycle only
+
+**The write cycle alone, with no RAM read before it and no write
+after it, reached the SCC and the IWM at every delay I tried, in
+bank E1 and in bank 00. The RAM byte at the start address changed
+at some delays in bank E1 and at none of the four delays in
+bank 00.** Each disk ran once on the B1 and ROM 01.
+
+The test image adds two modes to the byte at `$01/BFFE`. Bits 7–6
+= `11` run only the write cycle, in bank E0 or E1. Bits 7–6 = `01`
+run only the write cycle in the bank of the guest address, here
+bank 00. Run `sa14c_m215` closed at **+185 ps setup and +41 ps
+hold**. Firmware SHA-256
+`5346035fee57d7836cd43b4b2d302d8e63fa4bc71fc64e2221aad17c15ec4d18`.
+It also reports `F1.4.0dev54`. The disks show `SCCA14   4` and
+`IWMA14   4`.
+
+Before each write the RAM byte at the start address holds `5A`:
+`$8039` for the SCC and `$80EF` for the IWM, in bank E1 and in
+bank 00. After each write the guest reads the bank E1 byte and the
+motherboard CPU reads the bank 00 byte. Each setting has 48 SCC
+stores and 8 IWM mode writes.
+
+| Write | Delay *n* | A14 rise (model) | SCC correct | IWM correct | RAM byte at the start address |
+|---|---|---:|---:|---:|---|
+| Plain | — | — | 8 of 48 | 0 of 8 | `5A` |
+| Three cycles | 16 | 200 ns | 48 | 8 | `5A` |
+| Write only, E1 | 0 | 80 ns | 48 | 8 | `5A` |
+| Write only, E1 | 2 | 95 ns | 48 | 8 | `FF`, every write |
+| Write only, E1 | 4, 8, 12 | 110–170 ns | 48 each | 8 each | `5A` |
+| Write only, E1 | 16, 20, 28, 36 | 200–350 ns | 48 each | 8 each | The device byte, every write |
+| Write only, bank 00 | 4, 12, 20, 28 | 110–290 ns | 48 each | 8 each | `5A` |
+
+At *n* = 2 the byte read `FF` after all 48 SCC stores and all 8
+IWM writes. The device bytes were `03`, `01`, `0F` and `07`. At
+*n* = 16 and above the RAM byte equalled the device byte each time.
+The plain SCC stores returned `6C` × 32, `00` × 9 and `06` × 7.
+The plain IWM writes returned status `80` × 8.
+
+The two disks read only the start address. They do not show whether
+a different RAM cell changed. Bank 00 has four delays and bank E1
+nine. XSim predicted a failed device write at *n* = 0, where its
+model raises A14 before the data. The board wrote the device at
+*n* = 0.
+
+### IWMA14 versions 5 and 6, delay sweep and RAM cells
+
+**With A14 raised in the first 100 ns of PHI0 high, Mega II RAM
+cells changed to `FF`. With a bank E1 access before the write cycle,
+no watched cell changed only for delays 4 to 13. In bank 00 no
+watched cell changed for delays 10 to 37.** Version 5 ran three
+times and version 6 once on the B1 and ROM 01, with the version 4
+image.
+
+Both disks run only the write cycle, at every delay *n* from 0 to
+39, with eight IWM mode writes per delay. After each write the
+motherboard CPU reads RAM cells and puts `5A` back: `$80EF`, and
+`$D0EF` with language card bank 1 selected. In the Apple IIe layout
+that cell is the RAM cell of `$C0EF`, the start address plus `$4000`.
+I did not check that layout on this motherboard. Version 5 reads
+the two cells in banks 00 and E1. Version 6 also reads bank E0.
+
+In version 5 the write cycle follows the write to the bank register
+`$C037` and one parked read. In version 6 the guest first makes an
+access in the bank of the write cycle: a read of `$C0EE` (parts 0
+and 2) or a write of `5A` to `$E1/80EF`, the version 4 order
+(part 1). In version 6 the guest also reads `$E1/80EF` through DMA
+after each write. That read equalled the motherboard CPU's read on
+all 960 writes.
+
+**Bank E1 after a bank E1 access** (version 6; parts 0 and 1 agree):
+
+| Delay *n* | A14 rise (model) | IWM write | RAM cells |
+|---|---:|---|---|
+| 0 to 2, 3 on some writes | 80–102 ns | Correct | `FF` in `$80EF` or in `$D0EF`, in E0 and E1 on the same write |
+| 4 to 13 | 110–178 ns | Correct | No change |
+| 14 | 185 ns | 3 of 8 and 2 of 8 correct; status `9A`, `8B` | No change |
+| 15 to 39 | 192–372 ns | Correct | `$E1/80EF` = the device byte, every write |
+
+**Bank E1 directly after the bank register write** (version 5, three
+runs): the cells at *n* = 0 to 3 changed as above. From *n* = 4 to
+39 the IWM write was correct and neither bank E1 cell changed.
+Version 5 did not read bank E0.
+
+**Bank 00** (version 5 three times and version 6 part 2 agree):
+
+| Delay *n* | A14 rise (model) | IWM write | RAM cells |
+|---|---:|---|---|
+| 0 to 2, 3 on some writes | 80–102 ns | Correct | `FF` in `$E1/D0EF`, and in `$E0/D0EF` where read |
+| 4, 5 | 110–118 ns | Correct | No change |
+| 6 to 9 | 125–148 ns | Correct | `$00/80EF` = `00` and `$00/D0EF` = `FF` on the same write: all at 7 and 8, some at 6 and 9 |
+| 10 to 37 | 155–358 ns | Correct | No change |
+| 38 | 365 ns | 4 or 5 of 8 | No change |
+| 39 | 373 ns | 4 of 8 | `$00/80EF` = the device byte on 3 or 4 of 8 |
+
+The runs differ only in the counts at the edges of each range. The
+disks read six cells at most. They do not show changes in other
+cells. I do not know where the version 5 write cycle in bank E1 put
+the byte from *n* = 15, or whether it wrote it at all.
+
+### A14WIDE and A14WSWP, wide RAM check of the write cycle in bank 00
+
+**The write cycle alone in bank 00 wrote the IWM and the SCC at
+delays 0 to 37, but at every delay it destroyed RAM in banks E0 and
+E1. From delay 4 the lost cells are the whole page whose number is
+the low byte of the device address: `$39xx` for `$C039` and `$EFxx`
+for `$C0EF`.** Four disks ran once each on the B1 and ROM 01, with
+the version 4 image.
+
+Each round is: read `$C0EE`, write the IWM mode to `$C0EF` (`0F`,
+`07` in turn), read `$C0EE`, write `01` to `$C039`, all in bank 00.
+The motherboard CPU then reads the IWM status and SCC read register
+1. A round is good when both match. Before the rounds the
+motherboard CPU puts `5A` in a range of pages of each bank, with
+language card bank 1 RAM selected. After the rounds it reads the
+same pages and reports each cell that is not `5A`. The motherboard
+CPU does the fill and the check, so they do not depend on DMA.
+
+| Disk | Test mode | Rounds | Pages checked | Good rounds | Changed cells |
+|---|---|---:|---|---:|---|
+| A14WIDE 24 | Delay 24 | 4096 | `$10-$BB`, `$D0-$F8` of 00, 01, 02, 03, E0, E1 | 4096 | 512 in E1, 512 in E0, 0 in the other banks |
+| A14W2 n=24 | Delay 24 | 4096 | `$40-$BB`, `$D0-$F8` of the same banks | 4096 | `$EF00-$EFFF` in E1 and in E0, 0 in the other banks |
+| A14W2 PLN | Off (plain writes) | 4096 | As A14W2 | 0 | 0 |
+| A14WSWP 00 | Delays 0 to 39 | 1024 per delay | `$34-$BB`, `$D0-$F8` of 00, 01, E0, E1 | See below | See below |
+
+In `$EF00-$EFFF` each even offset held `FF` and each odd offset
+`00`, in both banks. These are not the written bytes. The first
+disk gave counts only. The second disk does not read page `$39`;
+the difference of 256 cells per bank between the two disks fits
+that page, and the fourth disk found it changed.
+
+A14WSWP checks the four banks after each delay, logs the first six
+changed cells of each bank and puts `5A` back:
+
+| Delay *n* | A14 rise (model) | Good rounds | Changed cells |
+|---|---:|---:|---|
+| 0 to 2 | 80–95 ns | 1024 | 256 in E1 and 256 in E0, from `$D000`: the RAM cells of `$C0xx` |
+| 3 | 102 ns | 1024 | 2304 in E1 from `$3800`, 2560 in E0 from `$3900` |
+| 4, 5 | 110–118 ns | 1024 | 512 in E1 and 512 in E0, from `$3900` |
+| 6 to 9 | 125–148 ns | 1024 | E1 and E0 from `$3900`; 98 cells in bank 00 and 98 in bank 01 at each delay, at `$xx39` and `$xxEF` |
+| 10 | 155 ns | 1024 | E1 and E0 from `$3900`; `$00/8039` = `DA` |
+| 11 to 33 | 163–328 ns | 1024 | E1 and E0 from `$3900`; none in banks 00 and 01 |
+| 34 to 37 | 335–358 ns | 1024 | E1 and E0 from `$3900`; 68 and 109 more cells at delay 34 |
+| 38 | 365 ns | 536 | E1 and E0 from `$3900` |
+| 39 | 373 ns | 305 | E1 and E0 from `$3900`; `$00/8039` = `01`, `$00/80EF` = `07` |
+
+At `$3900` the cells held `00`, `FF` in turn. The bank 00 cells at
+delays 6 to 9 held `FF` and `00` in turn by page.
+
+The bank 00 damage at delays 6 to 9 reached the test's own code in
+bank 00 (`$08EF` and `$0939` are on the damaged lines). From delay
+6 the scan no longer cleared its count, so the log holds the low
+byte of a running sum. Read as differences, the E0 and E1 counts
+from delay 6 are multiples of 256 and the bank 00 and 01 counts are
+as in the table. The logged cell addresses do not depend on the
+count. Above delay 5 this run therefore shows that page `$39`
+changed in E0 and E1 at each delay, not how many pages changed.
+
+IWMA14 versions 5 and 6 read only cells in pages `$80` and `$D0`.
+That is why they showed no change in bank 00 mode at delays 10 to
+37.
+
+### A14WSWP E1, wide RAM check of the write cycle in bank E1
+
+**With the write cycle in bank E1, after a bank E1 access, delays 4
+to 13 wrote the IWM and the SCC on all 1024 rounds and changed no
+checked RAM cell.** One run on the B1 and ROM 01. The image is the
+version 4 image with the Sound GLU added to the test path
+(`build/scc_a14/fw3`); its place and route differs from the image
+of the bank 00 runs.
+
+The disk is the A14WSWP disk above with the device addresses in
+bank E1 and the test mode that keeps the write cycle in bank E0 or
+E1. Each round reads `$E1/C0EE` before each of the two write cycles.
+The check covers pages `$34-$BB` and `$D0-$F8` of banks 00, 01, E0
+and E1. No test code was damaged in this run.
+
+| Delay *n* | A14 rise (model) | Good rounds | Changed cells |
+|---|---:|---:|---|
+| 0 | 80 ns | 1024 | 256 in E1 and 256 in E0, from `$D000` |
+| 1 | 87 ns | 1024 | 512 in E1 and 512 in E0, from `$8000` |
+| 2 | 95 ns | 1024 | 512 in E1 from `$8000`, 256 in E0 from `$8000` |
+| 3 | 102 ns | 1024 | 256 in E1 and 256 in E0, from `$8000` |
+| 4 to 13 | 110–178 ns | 1024 | None |
+| 14 | 185 ns | 0 | None |
+| 15 | 192 ns | 964 | `$E1/8039` = `01`, `$E1/80EF` = `07` |
+| 16 to 39 | 200–372 ns | 1024 | `$E1/8039` = `01`, `$E1/80EF` = `07` |
+
+The changed cells at delays 0 to 3 held `FF`, `00` in turn. Banks
+00 and 01 had no changed cell at any delay. The check does not cover
+pages `$00-$33`, `$BC-$CF` and `$F9-$FF`, or banks 02 and above.
+
+### A14WSWP GL, Sound GLU write cycle in bank E0
+
+**The Sound GLU took the write cycle at every delay. Delays 4 to 13
+changed no checked RAM cell, as for the IWM and the SCC.** One run
+on the B1 and ROM 01 with the `build/scc_a14/fw3` image.
+
+Each round reads the Sound GLU address pointer low at `$E1/C03E`,
+writes it (`96`, `69` in turn) with the write cycle, and the
+motherboard CPU reads `$C03E` back. For `$C000-$C06F` the controller
+keeps the slow bank that is in use, so the read and the write cycle
+ran in bank E0. The run did not test the Sound GLU data register
+`$C03D`.
+
+| Delay *n* | A14 rise (model) | Good rounds | Changed cells |
+|---|---:|---:|---|
+| 0 | 80 ns | 1024 | 256 in E1 and 256 in E0, from `$D000` |
+| 1 | 87 ns | 1024 | 512 in E1 and 512 in E0, from `$8000` |
+| 2 | 95 ns | 1024 | 512 in E1 from `$8000`, 256 in E0 from `$8000` |
+| 3 | 102 ns | 1024 | 256 in E1 and 256 in E0, from `$8000` |
+| 4 to 13 | 110–178 ns | 1024 | None |
+| 14 | 185 ns | 1024 | `$E0/803E` = `ED` |
+| 15 to 39 | 192–372 ns | 1024 | `$E0/803E` = `69` |
+
+### A14VPLN on the `fw4` image, plain writes with a fixed delay
+
+**Plain guest writes reached the IWM mode register and the SCC in
+4096 of 4096 rounds, and no checked RAM cell changed.** One run on
+the B1 and ROM 01.
+
+The `build/scc_a14/fw4` image has the sources of commit `62ba04e`
+with the slim stand-ins. Its controller sends each guest write to the
+SCC, the IWM mode register and the Sound GLU as one write cycle in
+bank E0 or E1, with A14 raised at delay 9 (about 148 ns after the
+PHI0 rise in the model). It has no test byte. The same disk gave 0
+good rounds on the `fw2` image, where plain writes had no A14 step.
+
+| Check | Result |
+|---|---|
+| Good rounds (IWM mode byte and SCC byte, read by the motherboard CPU) | 4096 of 4096 |
+| Changed cells, pages `$40-$BB` and `$D0-$F8` of banks 00, 01, 02, 03, E0, E1 | 0 |
+| Controller status at the end | `19E00020`, as in simulation |
+
+The disk does not write the Sound GLU. FPGA timing of the image:
+setup +0.169 ns, hold +0.027 ns (`build/sa14f_hd_m215`).
+
+### GS/OS start on the fw4 and fw5 slim images
+
+Two slim test images started GS/OS from the card. Each run ended in a crash
+during the GS/OS start. The slim images have no full-image GS/OS run on record.
+
+- fw4 (commit `62ba04e`, final write cycle): screen `Fatal system error-> 0681`.
+  The frozen guest trace shows ROM 01 at `$FF/2126` doing `JSL $00C7A1`, the
+  internal slot 7 firmware entry. The guest read the card's SmartPort ROM at
+  that address and ran into `BRK` at `$C7AE`.
+- fw5 (commit `c606060`, final write cycle): the GS/OS loader at `$00/748A`
+  called SetHeartBeat `$1203` and IntSource `$2303`. The tool dispatcher wrote
+  `03 00` to `$FE/012F`. ROM 01 has `C7 05` (`CMP [$05]`) at `$FE/00E2`; the
+  guest ran `87 05` (`STA [$05]`), which is `C7` with bit 6 lost. The dispatcher
+  then left with "tool not found", and the loader returned into `BRK` at
+  `$74BA`.
+
+The fw5 trace matches the bad cached ROM byte of the next section: one lost
+1 bit in a ROM opcode. The fw4 trace does not prove the same cause.
+
+### Guest ROM boot on the slim image
+
+**Two guest ROM boots on the slim image stopped on a ROM byte with
+one lost 1 bit. Both bytes came from the controller ROM cache.**
+Version 2 of the disks let the guest run the ROM boot, as IWMSPLIT
+does. On this image the screen stayed at the ROM title and SmartPort
+served no block. I read two of the frozen 512-row traces.
+
+| Boot | First traced request | Address | Read | ROM 01 | Result |
+|---|---:|---|---|---|---|
+| 3 | 350,852 | `$FF/9F90` | `D2` | `F2` | `PEA $9FF2` pushed `9FD2`. The return ran data and hit BRK at `$FF/00D3`. |
+| 5 | 373,946 | `$FE/0139` | `EF` | `FF` | The tool set 2 pointer became `$EF/0000`. The dispatcher read `FF FF` there, returned to `$FF/0002` and hit BRK. |
+
+| Trace | FE/FF reads | Physical | From cache | Differ from ROM 01 |
+|---|---:|---:|---:|---:|
+| Boot 3 | 106 | 37 | 69 | 1, from cache |
+| Boot 5 | 59 | 25 | 34 | 1, from cache |
+
+Neither window holds the read that filled the bad cache entry.
+The two dev51 cold boots in `build/dev51_live` failed the same way:
+D1 missing at `$FE/013D` and D2 missing at `$FF/01C9`, both on
+cache hits. Across the four captures, no physical FE/FF read in a
+window differs from ROM 01.
+
+The routed slim and dev54 designs agree at the pads.
+
+| Path | Slim `sa14b_m215` | Dev54 candidate |
+|---|---:|---:|
+| Data, R/W and PHI0 pads to their first register | 1.38–1.46 ns | 1.38–1.46 ns |
+| PHI0 pad to data pads D0, D4, D5, D7, slowest | 8.72–9.66 ns | 9.12–9.95 ns |
+| PHI0 pad to data pads, fastest | 2.99–3.46 ns | 3.22–3.64 ns |
+| PHI0 pad to DIR_D, slowest | 7.14 ns | 7.51 ns |
+
+Neither build log reports an unbound constraint. Dev54 with the
+full fabric ran IWMSPLIT through the same guest ROM boot. The
+cause of the bad cache bytes is not known.
+
+### SPEEDO on the IIgs
+
+The owner saw 5.88 MHz at 7 MHz with all cycle checks passing and
+11.77 MHz at 14 MHz and above with few checks passing. XSim ran
+SPEEDO 1.02's assembled loops at their original addresses with
+the GSBOOT helper, 14 MB, 100 MHz CPU clock and 975 ns PHI0.
+These figures use 126 passes per loop and include native handoffs.
+They exclude the dashboard's frame polling and calibration.
+
+| Preset | Mixed MHz | SCREEN WR mirrored MHz | SCREEN WR private MHz |
+|---|---:|---:|---:|
+| 7 MHz | 5.85 | 1.88 | 5.84 |
+| 14 MHz | 11.49 | 1.93 | — |
+| 28 MHz | 12.02 | 1.93 | — |
+| Max | 12.02 | 1.93 | 9.31 |
+
+The [CPU cache](hdl/apple/vtw_acc_island.sv) accepts fixed ROM hits
+in GS mode. Each mixed pass used 77 CPU cycles, 17 local idle cycles
+and zero local cache hits. The other 60 accesses waited for the
+controller. A handoff after 128 PHI0 cycles costs about 23 µs in
+the native loop. At Max a NOP can finish its idle cycle locally.
+An immediate load needs a second RAM read. Both still retire two
+CPU cycles. SPEEDO uses half the elapsed NOP time as a cycle, so
+those unequal waits change the reported counts.
+
+Mirroring changed the mixed result by less than 0.01 MHz. The
+mirrored SCREEN WR result matches the reported 1.94 MHz closely.
+The private run exceeded the reported 3.87 MHz. The fixture supplies
+a ready signal in place of the full capture FIFO and ARM renderer.
+Check actual video wait time and the active preset before assigning
+the difference to either.
+
+With **Motherboard RAM** the owner reported 0.54 MHz. XSim at Max
+ran 64 passes of the same mixed loop in 9,153.3 µs. That gives
+`64 × 77 / 9,153.3 = 0.5384 MHz`. The register loop gave 0.6564 MHz.
+
+The mixed loop had zero RAM cache hits. Each pass made 53 physical
+reads (42 from the code page) and seven writes. The [boot master](hdl/apple/apple_gs_boot_master.sv)
+invalidates the whole RAM cache on stores, including the six writes
+per pass to the stack and zero page. Of 9,388 PHI0 cycles, 3,840
+carried guest reads or writes, 4,023 read the parking address,
+1,464 went to the native helper and 61 selected the DMA bank.
+The processor spent most of its time waiting for the slot bus.
 
 ## F1.4.0dev53 test image, 22 December 2026
 

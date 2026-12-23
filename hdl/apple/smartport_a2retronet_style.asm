@@ -848,43 +848,8 @@ GSEXIT: PLP
 ;;;;;;;;;;;;;;;;
 ; BOOT HANDLER ;
 ;;;;;;;;;;;;;;;;
-BOOT1: LDX #$FF
-RETRY: LDA KBD
-        BMI HAVEKEY
-        INX
-        STX DATA
-        LDA #$40        ; CONFIG
-        JSR WRCMD
-        BNE DOBOOT
-        LDA DATA
-        STA DPOP
-        STA $07F7
-        BNE RETRY       ; ALWAYS
-HAVEKEY: STA KBDSTRB
-        CLV             ; NO ERROR TEXT
-        CMP #'C'+$80
-        BEQ DOCFG
-        CMP #'c'+$80
-        BEQ DOCFG
-        CMP #'N'+$80
-        BEQ DONE
-        CMP #'n'+$80
-        BEQ DONE
-        CMP #'1'+$80
-        BCC DOBOOT
-        CMP #'9'+$80
-        BCS DOBOOT
-        LDY #$64        ; SET BOOT
-        STY DATA
-        STA DATA
-        LDA #$40        ; CONFIG
-        JSR WRCMD
-        BEQ DOBOOT
-        BNE RETRY       ; ALWAYS
-
-DOCFG: JSR CFGHDLR
-
-DOBOOT: LDX #$01
+; The boot menu handles input. Always read block 0 of SP1.
+BOOT1: LDX #$01
         STX CMD
         LDA MSLOT
         ASL
@@ -900,8 +865,7 @@ DOBOOT: LDX #$01
         STX BLOCKH
         JMP PDBOOT      ; CALL PRODOS HANDLER
 
-BOOT2: BIT ERRTEXT     ; "SEV" -> ERROR TEXT
-        BCS DONE
+BOOT2: BCS DONE
         LDX $0800       ; NUMBER OF DISK II SECTORS TO READ
         DEX
         BNE DONE        ; ... MUST BE 1
@@ -925,85 +889,22 @@ DONE: LDA LOC0        ; POTENTIAL AUTOSTART SCAN ROM PTR LO
         PHA
         JMP QUIT        ; LOOKS LIKE AUTOSTART SCAN SO CONTINUE SCAN
 
-EXIT: PHP             ; SAVE V
-        JSR SETSCR
+EXIT: JSR SETSCR
         JSR SETKBD
         JSR SETTXT
         JSR HOME
-        PLP             ; RESTORE V
-        BVC COLD
         LDX #$08        ; 'HDD ERROR'
 ERR: LDA ERRTEXT,X
         JSR COUT
         DEX
         BPL ERR
-COLD: LDA #>(BASIC-1)
+        LDA #>(BASIC-1)
         PHA
         LDA #<(BASIC-1)
         PHA
         JMP QUIT
 
 ERRTEXT: .byte 'R'|$80, 'O'|$80, 'R'|$80, 'R'|$80, 'E'|$80, ' '|$80, 'D'|$80, 'D'|$80, 'H'|$80
-
-;;;;;;;;;;;;;;;;;;
-; CONFIG HANDLER ;
-;;;;;;;;;;;;;;;;;;
-CFGHDLR: STA $C051       ; TEXT
-        STA $C054       ; PAGE 1
-        LDA $FBB3
-        CMP #$38        ; APPLE ][
-        BEQ UPPER
-        CMP #$EA        ; APPLE ][+
-        BEQ UPPER
-        LDA $FBC0
-        CMP #$EA        ; APPLE //e
-        BEQ UPPER
-        LDA $C01E       ; CHARSET?
-        PHA
-        STA $C00F       ; ALT CHARSET
-        LDA $C01F       ; COLS?
-        PHA
-        STA $C00C       ; 40 COLS
-        LDA #$66        ; LOWERCASE
-        PHP
-        BNE LOOP        ; ALWAYS
-UPPER: PHP
-        LDA #$65        ; UPPERCASE
-
-LOOP: STA DATA
-        LDA #$40        ; CONFIG
-        JSR WRCMD
-        BNE SCRN        ; QUIT?
-
-        PLP
-        BEQ NOCHAR
-        PLA             ; COLS
-        BPL NOCOLS      ; 40 COLS?
-        STA $C00D       ; 80 COLS
-NOCOLS: PLA             ; CHARSET
-        BMI NOCHAR      ; ALT CHARSET?
-        STA $C00E       ; PRI CHARSET
-NOCHAR: JSR HOME
-        RTS
-
-SCRN: LDX #$00
-LINE: TXA
-        JSR BASCALC
-        LDY #$00
-CHAR: LDA DATA
-        STA DPOP
-        STA (BASL),Y
-        INY
-        CPY #$28        ; COLS
-        BCC CHAR
-        INX
-        CPX #$18        ; ROWS
-        BCC LINE
-
-GETKEY: LDA KBD
-        BPL GETKEY
-        STA KBDSTRB
-        BMI LOOP
 
         ; While idle even a declined bank request returns safely.
         .res $CB80-*
@@ -1067,11 +968,8 @@ RDBLOCK: JMP RDBLK1      ; Appletini has an unbanked C8 image so the
 ;;;;;;;;;;
 ; CONFIG ;
 ;;;;;;;;;;
-CFG: LDA #$01        ; SMARTPORT FIRMWARE
-        STA BANKSET
-        JSR CFGHDLR
-        STA BANKCLR
-        RTS
+CFG: RTS             ; a2retronet config tool is not supported
+        .res $CF2E-*    ; Keep the slot page's BINIT target fixed.
 
 ;;;;;;;;;;;;;;;;;;;;;;;;
 ; BASIC INITIALIZATION ;

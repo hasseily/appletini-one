@@ -8,7 +8,7 @@ split) with SLOT=1 and SSC=1 into two .mem images for hdl/apple/ssc_card.sv:
 
 The a2retronet CF00 tail banks between SSC and SmartPort firmware. The
 Appletini SSC card serves one unbanked image with no disk function, so the
-banked entries (BOOT/PDBOOT/COMMON/QUIT/RDBLOCK/CFG) are stubbed to RTS.
+banked entries (BOOT/PDBOOT/COMMON/QUIT/RDBLOCK) are stubbed to RTS.
 Everything else, including the whole serial core and command processor, is
 the reference source untouched.
 
@@ -70,7 +70,7 @@ STATE_ROUTINES = ["STATERR", "CSTATE1", "CSTATE2", "CSTATE4", "CDONE"]
 def stub_a2retronet_banked_entries(cf00_lines: list[str]) -> list[str]:
     """Replace the banked SmartPort hand-offs with RTS stubs.
 
-    The SSC image has no bank 1, so the BOOT1/SWITCH/CFGHDLR targets do not
+    The SSC image has no bank 1, so the BOOT1/SWITCH targets do not
     exist. The exact-match blocks keep this loud if the reference moves.
     """
     lines = cf00_lines
@@ -121,18 +121,6 @@ def stub_a2retronet_banked_entries(cf00_lines: list[str]) -> list[str]:
         ],
         ["RDBLOCK RTS             ; no block driver on the SSC card"],
         "RDBLOCK dispatch",
-    )
-    lines = replace_exact_block(
-        lines,
-        [
-            "CFG     LDA #$01        ; SMARTPORT FIRMWARE",
-            "        STA BANKSET",
-            "        JSR CFGHDLR",
-            "        STA BANKCLR",
-            "        RTS",
-        ],
-        ["CFG     RTS             ; a2retronet config tool is not supported"],
-        "CFG bank hand-off",
     )
     return lines
 

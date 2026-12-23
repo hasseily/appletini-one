@@ -411,11 +411,9 @@ drive the physical Apple bus.
   The routine needs the larger C8 ROM described under the host report.
   Check the C7 entry addresses against the slot-7 contract. Golden and
   the FSBL do not run the Apple-side ID routine.
-- Keep the existing SmartPort ROM, including `CFGHDLR`. Its
-  `$FBB3/$FBC0` checks select its text display setup, including case,
-  character set and column mode. The boot-menu ROM supplies the host ID
-  used for physical bus permissions.
-  [SmartPort configuration handler](6502_SMARTPORT.S)
+- The boot-menu ROM supplies the host ID for physical bus permissions
+  and handles keyboard input. The [SmartPort ROM](6502_SMARTPORT.S)
+  reads the SP1 boot block directly after handoff.
 
 ## Verification and release
 

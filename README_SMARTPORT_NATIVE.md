@@ -16,13 +16,19 @@ An empty drive answers STATUS and GETDIB with the online bit clear and zero
 blocks. Reads and writes return `$2F` (offline). STATUS, GETDIB, reads and writes
 return `$28` (no device) for an invalid drive number. The older ProDOS
 interface still addresses SP1 and SP2. Its status call also returns `$2F`
-for an empty drive. During a slot scan the ROM tries SP1 and resumes the
-scan at `$FABA` if that read fails.
+for an empty drive.
+
+The boot menu handles keyboard input. The SmartPort ROM leaves pending
+keys alone and reads block 0 of SP1 into `$0800`. It starts at `$0801` if
+the first byte is `$01` and the second is nonzero. If the read or either
+check fails, autostart resumes the slot scan at `$FABA`. A manual `PR#7`
+instead prints `HDD ERROR` and returns to BASIC. Neither path tries SP2–SP8.
 
 Run `python scripts/test_smartport_service.py` with a host C compiler to
 check native and vTW requests across all 256 drive combinations. Run
-`python scripts/test_smartport_rom.py` to check how the 6502 ROM handles
-an empty boot drive. These host tests do not cover physical bus timing.
+`python scripts/test_smartport_rom.py` to check SP1 boot, pending keys,
+slot scan fallback and manual boot errors. These host tests do not cover
+physical bus timing.
 
 ## How the ROM chooses a transfer
 

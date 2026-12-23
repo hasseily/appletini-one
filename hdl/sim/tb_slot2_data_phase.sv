@@ -425,6 +425,8 @@ module tb_slot2_data_phase;
         // changes bytes before and during its own data phase.
         physical_write(16'hC0A1, 8'hA7);
         physical_write(16'hC0A2, 8'hB6);
+        // The card commits a new position on the write to Y high.
+        physical_write(16'hC0A4, 8'h00);
         check(consumers[1].mouse_i.mouse_x_q === 16'hB6A7,
               "physical Mouse data was replaced by virtual captured data");
         physical_write(16'hCA0F, 8'h5C);
@@ -440,6 +442,7 @@ module tb_slot2_data_phase;
         settle();
         pal = 1'b1;
         cpu_write(16'hC0A1, 8'h6D);
+        cpu_write(16'hC0A4, 8'h00);
         cpu_expect(16'hC0A1, 8'h6D);
         @(negedge clk); bus_enabled = 1'b0;
         cpu_write(16'hC0A1, 8'hEE);
@@ -448,6 +451,7 @@ module tb_slot2_data_phase;
         check(consumers[1].mouse_i.mouse_x_q === 16'd0,
               "disabled Mouse consumed a virtual write");
         cpu_write(16'hC0A1, 8'h42);
+        cpu_write(16'hC0A4, 8'h00);
         cpu_expect(16'hC0A1, 8'h42);
 
         // Actual top-level policy: boot-menu strobes are off in ONE//e.

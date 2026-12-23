@@ -1,0 +1,268 @@
+; IWMSPLIT, ROM 01. SP1 test, internal slot 6, no physical floppy media.
+; Only the guest writes the IWM. The native loop reads the same status.
+; This test changes IWM mode. Power off before using any floppy drive.
+    .setcpu "65816"
+    .a8
+    .i8
+    .code
+gate = $BCFC
+request = $BCFD
+native = $2000
+guest1 = $2080
+guest2 = $2100
+    .byte 1
+    sei
+    cld
+    sec
+    xce
+    ldx #$FF
+    txs
+    phk
+    plb
+    stz $C000
+    stz $C002
+    stz $C004
+    stz $C008
+    stz $C00C
+    stz $C00E
+    bit $C051
+    bit $C054
+    lda #1
+    sta $C029
+    ldx #0
+    lda #$01                    ; Neither fill matches a requested mode.
+clear:
+    sta f:$E00400,x
+    sta f:$E00500,x
+    sta f:$E00600,x
+    sta f:$E00700,x
+    inx
+    bne clear
+    ldx #title_end-title-1
+heading:
+    lda title,x
+    ora #$80
+    sta f:$E00400,x
+    dex
+    bpl heading
+    lda #$E0
+    pha
+    plb
+    lda f:$E11624               ; ROM fast RAM bank count
+    cmp #$80
+    beq guest
+
+    ; Install the native half in physical bank 01 before the guest
+    ; resets. It also services the normal Sound GLU handoff during boot.
+    ldx #end_code-idle-1
+copy:
+    lda f:idle,x
+    sta f:$01BFE0-(poll-idle),x
+    dex
+    cpx #$FF
+    bne copy
+    stz gate
+    stz request
+    lda $C036
+    and #$6F
+    sta $C036
+    lda $C035
+    and #$BF
+    sta $C035
+    sta $C007
+    lda $C082
+    lda f:$FFFB59
+    tax
+    lda $BFD6,x
+    ldy #0
+    jml $01BFE0
+title:
+    .byte "IWMSPLIT 1 WAIT"
+title_end:
+guest:
+    stz request
+    lda $C02D
+    and #$40
+    bne blocked
+    lda #$D6
+    sta gate
+    lda #$A0
+    jsr handoff               ; native verifies internal slot 6 and motor off
+    ldx #0
+sample:
+    txa
+    and #1
+    asl
+    asl
+    asl
+    eor #$0F
+    sta f:$E1C0EF             ; Q6 high, motor off. Write 0F then 07.
+    lda f:$E1C0EE             ; Q7 low. First read uses the early disk reply.
+    sta guest1,x
+    lda f:$E1C0EE             ; Second read uses the normal data sample.
+    sta guest2,x
+    lda #$A1
+    jsr handoff
+    inx
+    cpx #64
+    bne next
+    lda #3
+    ldy #0
+fill:
+    sta $0400,y
+    sta $0500,y
+    sta $0600,y
+    sta $0700,y
+    iny
+    bne fill
+next:
+    cpx #128
+    bne sample
+    stz gate
+    bra totals
+blocked:
+    stz gate
+    lda #$C5                  ; E
+stop:
+    sta $040B
+    bra *
+handoff:
+    sta request
+    eor #$FF
+    ldy #0
+check:
+    cmp request
+    beq ack
+    dey
+    bne check
+    bra blocked
+ack:
+    rts
+
+; Print each column's match count in hex. Compare only the five mode bits.
+; The long EOR operand advances to the next 128-byte column after each count.
+totals:
+    phk
+    plb
+    ldx #0
+show:
+    lda caption,x
+    ora #$80
+    sta f:$E00400,x
+    inx
+    cpx #tail-caption
+    bne show
+    ldx #0
+column:
+    stz $00
+    ldy #0
+check_mode:
+    tya
+    and #1
+    asl
+    asl
+    asl
+    eor #$0F
+    phx
+    tyx
+value:
+    eor f:$E00000+native,x
+    plx
+    and #$1F
+    bne miss
+    inc $00
+miss:
+    iny
+    cpy #128
+    bne check_mode
+    lda $00
+    lsr
+    lsr
+    lsr
+    lsr
+    jsr print
+    lda $00
+    jsr print
+    inx
+    clc
+    lda value+1
+    adc #128
+    sta value+1
+    bcc :+
+    inc value+2
+:
+    cpx #9
+    bne column
+    lda #$C4
+    sta f:$E0040B
+    bra *
+print:
+    and #15
+    cmp #10
+    bcc num
+    adc #6
+num:
+    clc
+    adc #$B0
+    sta f:$E00480,x
+    inx
+    rts
+caption: .byte "MB G1 G2   ."
+tail:
+
+; Executed by the real CPU with DBR E0. No writes to the IWM.
+idle:
+    lda gate
+    cmp #$D6
+    bne poll
+    lda request
+    cmp #$A1
+    beq observe
+    cmp #$A0
+    bne poll
+    lda $C02D
+    and #$40
+    bne poll
+    bit $C0EE                 ; Lower Q7 before setting Q6.
+    bit $C0E8                 ; Motor off
+    bit $C0ED                 ; Q6 high
+    lda $C0EE
+    bra confirm
+observe:
+    lda $C0EE
+    sta native,y
+    iny
+confirm:
+    and #$20                  ; Never allow another write with the motor on.
+    bne poll
+reply:
+    lda request
+    eor #$FF
+    sta request
+    bra poll
+sound:
+    dex
+    cpx #4
+    bcc store
+poll:
+    lda #$E0
+    sta $C037
+    lda $BFD4
+    lda $BFD5
+    ldx #0
+command = *-1
+    beq idle
+    bra sound
+    nop
+store:
+    lda #0
+payload = *-1
+    sta f:$E0C03C,x
+    lda #0
+    sta f:$01BFEC
+    bra poll
+end_code:
+    .assert command-poll = 12, error, "Sound GLU command moved"
+    .assert payload-poll = 19, error, "Sound GLU data moved"
+    .assert end_code-poll = 32, error, "poll must end at 01/BFFF"
+    .assert end_code-idle <= 256, error, "helper copy too long"

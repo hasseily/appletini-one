@@ -53,11 +53,10 @@ RDBLOCK JMP RDBLK1      ; Appletini has an unbanked C8 image so the
 ;;;;;;;;;;
 ; CONFIG ;
 ;;;;;;;;;;
-CFG     LDA #$01        ; SMARTPORT FIRMWARE
-        STA BANKSET
-        JSR CFGHDLR
-        STA BANKCLR
-        RTS
+CFG     RTS             ; a2retronet config tool is not supported
+.IF 1-SSC
+        .RES $CF2E-*    ; Keep the slot page's BINIT target fixed.
+.ENDIF
 
 ;;;;;;;;;;;;;;;;;;;;;;;;
 ; BASIC INITIALIZATION ;

@@ -178,30 +178,77 @@ class SmartportMemory:
         self.data[address] = value & 0xFF
 
 
-def test_empty_boot_drive_resumes_slot_scan() -> None:
-    class BootMemory(SmartportMemory):
-        def __setitem__(self, address: int, value: int) -> None:
-            if address == 0xCFF1:
-                # The service declines CONFIG, then reports an offline SP1.
-                self.response = {0x40: b"\x21", 1: b"\x2F"}[value]
-            super().__setitem__(address, value)
+class BootMemory(SmartportMemory):
+    def __init__(self, response: bytes, key: int = 0):
+        super().__init__(0, b"", response=response)
+        self.data[0xC700:0xC800] = read_mem(SLOT_MEM)
+        self.data[0xC800:0xD000] = read_mem(CONT_MEM)
+        self.data[0:2] = b"\x00\xC7"
+        self.data[0xC000] = key
 
-    memory = BootMemory(0, b"")
-    memory.data[0xC700:0xC800] = read_mem(SLOT_MEM)
-    memory.data[0xC800:0xD000] = read_mem(CONT_MEM)
-    memory.data[0:2] = b"\x00\xC7"
+    def __getitem__(self, address: int) -> int:
+        require(address not in (0xC000, 0xC010), "SmartPort boot polled the keyboard")
+        return super().__getitem__(address)
+
+    def __setitem__(self, address: int, value: int) -> None:
+        require(address != 0xC010, "SmartPort boot cleared the keyboard strobe")
+        super().__setitem__(address, value)
+
+
+def run_boot(memory: BootMemory, target: int) -> MPU:
     cpu = MPU(memory=memory, pc=0xC700)
     cpu.sp = 0xFF
-    for _ in range(1000):
-        if cpu.pc == 0xFABA:
+    for _ in range(10000):
+        if cpu.pc == target:
             break
         cpu.step()
-    require(cpu.pc == 0xFABA and cpu.sp == 0xFF,
-            "Offline SP1 must return to SLOOP with the stack restored")
-    require(memory.ctrl_writes == [0x40, 1] and
-            memory.command == b"\x00\x01\x70\x00\x08\x00\x00" and
-            memory.pops == 2 and not memory.fifo and not memory.dry_pops and
-            not memory.dry_reads, "Offline boot must stop after the SP1 read error")
+    require(cpu.pc == target and cpu.sp == 0xFF,
+            f"Boot must reach {target:#06x} with the stack restored")
+    require(memory.ctrl_writes == [1] and memory.command == b"\x01\x70\x00\x08\x00\x00",
+            "Boot must issue only a read of SP1 block 0 into $0800")
+    require(not memory.fifo and not memory.dry_pops and not memory.dry_reads,
+            "Boot must consume the exact SP1 response")
+    return cpu
+
+
+def test_boot_ignores_pending_keys() -> None:
+    block = b"\x01\x4C" + bytes(510)
+    for key in [0, *(ord(c) | 0x80 for c in "CcNn12345678")]:
+        memory = BootMemory(b"\x00" + block, key)
+        cpu = run_boot(memory, 0x0801)
+        require(cpu.x == 0x70 and memory.data[0x800:0xA00] == block,
+                "Boot must pass SP1 in X and load the full block")
+
+
+def test_empty_boot_drive_resumes_slot_scan() -> None:
+    for response in (b"\x2F", b"\x00\x02\x4C" + bytes(510), b"\x00\x01" + bytes(511)):
+        run_boot(BootMemory(response), 0xFABA)
+
+
+def test_manual_boot_error() -> None:
+    memory = BootMemory(b"\x2F")
+    memory.data[0:2] = b"\x00\x00"  # No autostart slot pointer.
+    _, _, symbols = generated_roms()
+    for routine in ("SETSCR", "SETKBD", "SETTXT", "HOME"):
+        memory.data[symbols[routine]] = 0x60  # RTS
+    cout = symbols["COUT"]
+    memory.data[cout:cout + 4] = b"\x9D\x00\x04\x60"  # STA $0400,X / RTS
+    run_boot(memory, symbols["BASIC"])
+    require(bytes(c & 0x7F for c in memory.data[0x400:0x409][::-1]) == b"HDD ERROR",
+            "Manual boot failure must print HDD ERROR before returning to BASIC")
+
+
+def test_config_entry_returns() -> None:
+    memory = BootMemory(b"")
+    cpu = MPU(memory=memory, pc=0xC7F0)
+    cpu.sp = 0xFD
+    memory.data[0x1FE:0x200] = b"\xFF\x05"  # Return to $0600.
+    for _ in range(20):
+        if cpu.pc == 0x0600:
+            break
+        cpu.step()
+    require(cpu.pc == 0x0600 and cpu.sp == 0xFF and not memory.ctrl_writes,
+            "The reserved $C7F0 entry must return without issuing CONFIG")
 
 
 def run_rdbblk2(direct: bool) -> tuple[SmartportMemory, bytearray, int]:
@@ -485,7 +532,10 @@ TESTS = [
     test_generated_mem_files_are_current,
     test_rom_layout,
     test_prodos_and_smartport_entries,
+    test_boot_ignores_pending_keys,
     test_empty_boot_drive_resumes_slot_scan,
+    test_manual_boot_error,
+    test_config_entry_returns,
     test_block_helpers_preserve_prodos_buffer_page,
     test_vtw_direct_block_rom_contract,
     test_vtw_write_preflight_rom_contract,

@@ -130,6 +130,8 @@ static void ui_sync_usb_menu_capture(config_menu_t *menu) { (void)menu; ++captur
 static void screenshot_service_show_notice(const char *notice) { (void)notice; ++notices; }
 /* MENU_CLOSE */
 static void ui_save_screenshot(unsigned kind) { (void)kind; ++screenshots; }
+static uint8_t config_menu_physical_iigs(const config_menu_t *menu) { (void)menu; return 0; }
+static const char *boot_menu_service_gs_speed_key(int8_t dir) { (void)dir; assert(0); return ""; }
 static void vtw_service_speed_toggle(void) { ++speed_actions; }
 static void vtw_service_speed_step(int delta) { (void)delta; ++speed_actions; }
 static void vtw_service_slug_toggle(void) { ++speed_actions; }

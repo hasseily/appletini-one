@@ -4141,6 +4141,7 @@ static void ui_sync_usb_menu_capture(config_menu_t *menu)
 {
     onee_input_service_set_vtw_keys(menu->vtw_keys);
     ui_sync_onee_standby(menu);
+    const uint8_t gs = config_menu_physical_iigs(menu);
     if (!config_menu_is_active(menu)) {
         g_usb_menu_owned = 0U;
     }
@@ -4156,6 +4157,7 @@ static void ui_sync_usb_menu_capture(config_menu_t *menu)
     {
         uint32_t gamepad_bindings = 0U;
         for (uint32_t i = 0U; i < CONFIG_MENU_USB_BIND_ACTION_COUNT; ++i) {
+            if (gs && i == CONFIG_MENU_USB_BIND_ACTION_VTW_SLUG_TOGGLE) continue;
             const usb_hid_menu_source_t source = menu->usb_menu_bindings[i];
             if (usb_hid_menu_source_is_gamepad(source) != 0U) {
                 gamepad_bindings |= 1UL << (source - USB_HID_MENU_SOURCE_GAMEPAD_BASE);
@@ -4178,7 +4180,7 @@ static void ui_sync_usb_menu_capture(config_menu_t *menu)
             menu, CONFIG_MENU_USB_BIND_ACTION_VTW_SPEED_UP);
         vtw_sources[2] = config_menu_usb_vtw_binding_source(
             menu, CONFIG_MENU_USB_BIND_ACTION_VTW_SPEED_DOWN);
-        vtw_sources[3] = config_menu_usb_vtw_binding_source(
+        vtw_sources[3] = gs ? USB_HID_MENU_SOURCE_NONE : config_menu_usb_vtw_binding_source(
             menu, CONFIG_MENU_USB_BIND_ACTION_VTW_SLUG_TOGGLE);
         usb_hid_service_set_vtw_sources(vtw_sources);
     }
@@ -4384,6 +4386,20 @@ static void ui_handle_usb_menu_event(ui_state_t *s,
          config_menu_ethernet_ftp_sd_remote_active(menu) != 0U)) {
         screenshot_service_show_notice("STOP SD SHARING FIRST");
         s->input_seq++;
+        return;
+    }
+    /* The same three bindings control the physical IIgs through its slot
+     * register. ONE//e still uses the vTW controller on every host. */
+    if (event->action >= USB_HID_MENU_ACTION_VTW_SPEED_TOGGLE &&
+        event->action <= USB_HID_MENU_ACTION_VTW_SLUG_TOGGLE &&
+        config_menu_physical_iigs(menu)) {
+        if (event->action != USB_HID_MENU_ACTION_VTW_SLUG_TOGGLE) {
+            const int8_t step = event->action == USB_HID_MENU_ACTION_VTW_SPEED_UP ? 1 :
+                                event->action == USB_HID_MENU_ACTION_VTW_SPEED_DOWN ? -1 : 0;
+            char notice[40];
+            (void)snprintf(notice, sizeof(notice), "GS: %s", boot_menu_service_gs_speed_key(step));
+            screenshot_service_show_notice(notice);
+        }
         return;
     }
     switch (event->action) {

@@ -475,7 +475,8 @@ void config_menu_toggle(config_menu_t *menu);
 void config_menu_set_usb_bindings_editable(config_menu_t *menu, uint8_t editable);
 void config_menu_set_usb_owned(config_menu_t *menu, uint8_t usb_owned);
 uint8_t config_menu_handle_input(config_menu_t *menu, ui_input_t input);
-const char *config_menu_usb_binding_action_text(uint32_t action);
+uint8_t config_menu_physical_iigs(const config_menu_t *menu);
+const char *config_menu_usb_binding_action_text(const config_menu_t *menu, uint32_t action);
 const char *config_menu_usb_binding_source_text(usb_hid_menu_source_t source);
 uint8_t config_menu_usb_binding_capture_action(const config_menu_t *menu);
 uint8_t config_menu_capture_usb_binding(config_menu_t *menu,

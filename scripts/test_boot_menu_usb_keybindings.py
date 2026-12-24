@@ -309,7 +309,8 @@ def test_onee_draws_fixed_controls_and_editable_bindings() -> None:
             "config_menu_usb_binding_source_text(menu->usb_menu_bindings[action])" in tabs and
             tabs.count("if (menu->usb_bindings_editable != 0U)") == 4,
             "ONE//e must draw saved values and keep every binding column editable")
-    require("case CONFIG_TAB_BOOT_SETTINGS:\n"
+    require("case CONFIG_TAB_BOOT_SETTINGS:" in source and
+            "if (config_menu_physical_iigs(menu)) return CONFIG_MENU_BOOT_ITEM_COUNT - 1U;" in source and
             "        return CONFIG_MENU_BOOT_ITEM_COUNT;" in source and
             "config_menu_onee_fixed_bindings_active(menu) == 0U &&\n"
             "        menu->item_focus >= CONFIG_MENU_BOOT_USB_BIND_FIRST_ITEM" not in source and

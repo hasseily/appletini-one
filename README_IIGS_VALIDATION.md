@@ -1,5 +1,131 @@
 # Apple IIgs support validation
 
+## Shared 133 MHz clock experiment
+
+The 65816 and its two caches use the fabric clock. Both shadow RAM ports,
+the request and reply queues and the PSRAM controller use that clock too.
+A cache lookup registers the word before decode. A second read port looks
+up the next program word. Only a matching bank and address can use it.
+Stores and invalidations discard the buffered word. This read port never
+issues a bus cycle. The IIgs still orders all stores and paces timed disk
+accesses with PHI0.
+
+Run `python scripts/test_vtw.py` to check both queue sizes, microcode
+steps and random programs. Run `python scripts/test_gs_dma_probe.py --phi975`
+to check both RAM sizes, SmartPort, disk timing and live speed changes.
+The expansion RAM loop checks 30 ns, 352.5 ns and 7.5 ns per guest cycle
+as the divider changes from 4 to 47 to Max. A taken branch at the end of
+a word must keep the loop in the buffer.
+
+Use these Vivado checks from the project root. The first measures internal
+paths in the CPU and caches alone. For the second, pass the final candidate
+checkpoint from the timing run. The check covers both ports of the shadow
+RAMs and the PSRAM output clock.
+
+```powershell
+vivado -mode batch -source scripts/check_65816_timing.tcl -tclargs build/cpu_timing
+vivado -mode batch -source scripts/check_onee_cpu_clock.tcl -tclargs build/F1.4.0dev62/inputs/candidate.dcp build/board_clock
+```
+
+These Max measurements use the same simulated loops on both revisions.
+The RAM figures count the clocks from the local request through completion.
+The line read includes the PSRAM driver and uses a memory model for the
+data pins.
+
+| Measurement | dev61 | Shared clock |
+|---|---:|---:|
+| Bank-zero store | 30 ns | 22.5 ns |
+| Expansion store that hits a local line | 50 ns | 37.5 ns |
+| Streaming expansion read that fetches a line, median | 340 ns | 300 ns |
+| Speedo mixed loop, guest cycles per microsecond | 84.48 | 88.40 |
+| Speedo register loop, guest cycles per microsecond | 96.67 | 122.75 |
+
+Both revisions matched the guest cycle counts in all 42 Speedo cases.
+At 33 MHz the estimate from elapsed time also matched all 42. At Max
+that estimate matched 24 cases on dev61 and 7 here. Memory waits and
+handoffs affect each loop differently. These figures describe simulation.
+Measure GS/OS boot time and Speedo on the board separately.
+
+### IIgs speed keys in dev62
+
+Boot Settings uses the same USB bindings as the //e. Assign **GS 2.8MHz**,
+**GS SPEED+** and **GS SPEED-** there. On a running IIgs, the first key
+switches between 2.8 MHz and the speed saved under Acceleration. The other
+two step from 1 MHz to Max and stop at each end. Reset restores the saved
+speed. The keys leave the RAM size and video mirror setting alone. The
+0.05 MHz binding stays available on the //e only.
+
+New profiles and profiles without a valid IIgs speed start at 2.8 MHz.
+Existing profiles keep their speed, including Max at index zero. The host
+tests in `test_profile_usb_text.py` send USB keyboard reports through the
+menu handler. `test_transwarp_cpu_selector.py` checks the live register,
+reset and menu navigation with a simulated IIgs.
+
+### IIgs DMA timing in the dev62 slot test
+
+XSim ran the production Apple bus and B1 pad logic with a temporary
+monitor on the device-write cases in `tb_slot7_pads.sv`. Eight PH0 offsets
+covered 42 grants, 308 read address changes outside the parking cycles and
+106 writes. This model connects the /DMA driver directly to the sense pin.
+It excludes routed delays, external buffers and the rise time of /DMA.
+
+| Interval | FPGA logic in XSim |
+|---|---:|
+| PH0 fall to /DMA assertion | 52.51–59.99 ns |
+| /DMA assertion to first address and R/W, a read of `$BFD2` | 37.50 ns |
+| PH0 fall to that first address | 90.01–97.49 ns |
+| PH0 fall to a subsequent read or write address | 52.51–59.99 ns |
+| PH0 rise to DIR_D driving a write | 52.51–59.99 ns |
+| PH0 rise to deliberate A14 change on selected device writes | 120.01–127.49 ns |
+| PH0 fall to DIR_D releasing write data | 45.01–52.49 ns |
+| Final PH0 fall to release of address and R/W | 52.51–59.99 ns |
+| Final PH0 fall to release of /DMA | 60.01–67.49 ns |
+
+The controller keeps /DMA low across transfers. In the first trace it
+drove a parking read, then put the bank register `$C037` on the bus
+1,950 ns after asserting /DMA. Across the sweep the earliest write
+address came 1,942.5 ns after /DMA. The 18-clock delay in the wrapper
+belongs to legacy DMA. IIgs stores use filtered PH0. The direct
+PH0-to-DIR_D timing limit on card replies does not set the duration
+of a GS DMA write.
+
+### Apple II and II+ release checks
+
+The physical machine ID 1 selects the same path for the Apple II and
+II+. A wrapper simulation swept 15 clock phases. Synchronous vTW writes
+and posted writes released DIR_D at the raw PH0 fall in RTL. The separate
+DMA-only write window closed 159.75–166.75 ns before the fall. The FPGA
+route and transceiver add delay.
+
+When Appletini supplied a read byte, the saved-byte hold kept DIR_D high
+for 52.75–59.75 ns after the fall. This applied to both native CPU reads
+and vTW reads of a card on Appletini. A read from the motherboard leaves
+the data bus as an input. Check the two read holds on a physical II+
+before changing their timing.
+
+### F1.4.0dev62 timing results
+
+Vivado 2025.2 routed the full design with a 7.499 ns fabric period.
+The first route of this placement missed setup by 0.025 ns at seven
+endpoints. One further AggressiveExplore pass used 0.035 ns of extra
+setup margin. With the temporary margin removed, the board had
++0.037 ns setup, +0.023 ns hold and +0.265 ns pulse width slack. The
+test build meets the positive-slack gate. The usual release gate calls
+for +0.050 ns setup.
+
+On the final checkpoint the CPU and local memory met setup by 0.060 ns
+and hold by 0.091 ns. The clock check covered the CPU, both queues,
+1,311 local RAM write clocks, both ports of 36 shadow RAMs and the PSRAM
+output register. Both GS cache read enables matched the request capture
+enable. The RAM enable had +1.484 ns setup and +1.341 ns hold. The ROM
+enable had +1.598 ns setup and +1.303 ns hold.
+
+The raw PH0 input to DIR_D path took 7.421 ns against the project limit
+of 8 ns. This exceeds a 7 ns target by 0.421 ns at the FPGA pins. The
+IIgs write override to DIR_D took 6.788 ns and the filtered PH0 register
+to DIR_D took 6.797 ns. Those last two delays start at a clocked register.
+They exclude PH0 filtering. All three figures exclude external buffers.
+
 ## F1.4.0dev61 private RAM
 
 During a GS takeover the 100 MHz 65816 uses port A of main and auxiliary

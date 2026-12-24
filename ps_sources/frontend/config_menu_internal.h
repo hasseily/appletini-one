@@ -109,6 +109,7 @@ uint8_t config_menu_slot2_player_count(uint8_t card);
 /* This is a help-table key, not a selectable row. The live ONE//e standard
  * shares the normal boot-menu reset index, whose help remains distinct. */
 #define CONFIG_MENU_BOOT_ONEE_STANDARD_HELP_ITEM CONFIG_MENU_BOOT_ITEM_COUNT
+#define CONFIG_MENU_BOOT_GS_SPEED_HELP_ITEM (CONFIG_MENU_BOOT_ITEM_COUNT + 1U)
 #define CONFIG_TRANSWARP_ITEM_ENABLE       0U
 #define CONFIG_TRANSWARP_ITEM_SPEED        1U
 #define CONFIG_TRANSWARP_ITEM_CPU          2U

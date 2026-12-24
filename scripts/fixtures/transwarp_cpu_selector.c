@@ -18,6 +18,7 @@ uint8_t boot_menu_service_machine_mode(void) { return host; }
 static uint8_t gs_divider, speed_dim, speed_focus, busy, g_gs_boot_rom_installed = 1;
 static uint32_t g_gs_options, gs_control = 1;
 static unsigned gs_writes;
+static uint8_t g_boot_menu_open_reported, reject_gs_write;
 /* Model the read-only status bits and write fields at BM_REG_GS_VTW. */
 static uint32_t read_gs(uint32_t address)
 {
@@ -27,6 +28,8 @@ static uint32_t read_gs(uint32_t address)
 static void write_gs(uint32_t address, uint32_t value)
 {
     assert(address == 0x40040020U);
+    assert((value & ~0xff59U) == 0U);
+    if (reject_gs_write) return;
     gs_control = value & 0xff59U;
     gs_divider = gs_control >> 8;
     ram = (gs_control >> 3) & 3U;
@@ -206,8 +209,70 @@ int main(void)
         assert(saves == saved + 2 + sizeof(dividers) && gs_control == old_control);
     }
     menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_SPEED;
+    /* Keys use the live request register and never save a profile. */
+    const unsigned before_keys = saves;
+    assert(vtw_gs_speeds[VTW_GS_DEFAULT_INDEX].divider == 47U);
+    for (unsigned mode = GS_RAM_MOTHERBOARD; mode <= GS_RAM_14MB; ++mode) {
+        boot_menu_service_set_gs_options(mode, 0, 4);
+        uint32_t saved_control = gs_control;
+        assert(!strcmp(boot_menu_service_gs_speed_key(0), "2.8 MHz") && gs_divider == 47);
+        assert(!strcmp(boot_menu_service_gs_speed_key(0), "33 MHz") && gs_control == saved_control);
+        for (unsigned i = 5; i > 0; --i) {
+            boot_menu_service_gs_speed_key(-1);
+            assert(gs_divider == dividers[i - 1]);
+        }
+        boot_menu_service_gs_speed_key(-1);
+        assert(gs_divider == 130);
+        for (unsigned i = 1; i < sizeof(dividers); ++i) {
+            boot_menu_service_gs_speed_key(1);
+            assert(gs_divider == dividers[i] && (gs_control & 0xff) == (saved_control & 0xff));
+        }
+        boot_menu_service_gs_speed_key(1);
+        assert(gs_divider == 0);
+        boot_menu_service_gs_speed_key(-1);
+        assert(gs_divider == 3);
+        boot_menu_service_apple_reset();
+        assert(gs_control == saved_control && saves == before_keys);
+        reject_gs_write = 1;
+        assert(strstr(boot_menu_service_gs_speed_key(1), "FAILED") && gs_control == saved_control);
+        reject_gs_write = 0;
+        boot_menu_service_set_gs_options(mode, 1, 0);
+        boot_menu_service_gs_speed_key(0);
+        assert(gs_divider == 47);
+        boot_menu_service_gs_speed_key(0);
+        assert(gs_divider == 0 && mirror);
+        boot_menu_service_set_gs_options(mode, 1, 47);
+        boot_menu_service_gs_speed_key(0);
+        assert(gs_divider == 47);
+        boot_menu_service_gs_speed_key(1);
+        assert(gs_divider == 19);
+        boot_menu_service_set_gs_options(mode, 1, 9);
+        boot_menu_service_gs_speed_key(0);
+        assert(gs_divider == 47);
+        boot_menu_service_gs_speed_key(0);
+        assert(gs_divider == 9);
+    }
+    menu.tab = CONFIG_TAB_BOOT_SETTINGS;
+    menu.item_focus = CONFIG_MENU_BOOT_ITEM_COUNT - 2U;
+    assert(config_menu_tab_item_count(&menu) == CONFIG_MENU_BOOT_ITEM_COUNT - 1U);
+    assert(config_menu_boot_usb_binding_move_vertical(&menu, 1) && menu.item_focus == 0);
+    host = CARD_MACHINE_MODE_IIE;
+    menu.item_focus = CONFIG_MENU_BOOT_ITEM_COUNT - 2U;
+    assert(config_menu_tab_item_count(&menu) == CONFIG_MENU_BOOT_ITEM_COUNT);
+    assert(config_menu_boot_usb_binding_move_vertical(&menu, 1) && menu.item_focus == CONFIG_MENU_BOOT_ITEM_COUNT - 1U);
+    host = CARD_MACHINE_MODE_IIGS;
+    menu.tab = CONFIG_TAB_TRANSWARP;
+    menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_SPEED;
+    boot_menu_service_set_gs_vtw(0);
     unsigned writes = gs_writes;
+    assert(!strcmp(boot_menu_service_gs_speed_key(1), "OFF") && gs_writes == writes);
+    boot_menu_service_set_gs_vtw(1);
+    writes = gs_writes;
+    busy = 0;
+    assert(!strcmp(boot_menu_service_gs_speed_key(0), "OFF") && gs_writes == writes);
+    busy = 1;
     b1 = 0;
+    assert(!strcmp(boot_menu_service_gs_speed_key(-1), "OFF") && gs_writes == writes);
     config_menu_adjust_gs_options(&menu, 1);
     assert(config_menu_tab_item_count(&menu) == 1 && gs_writes == writes);
     b1 = 1;

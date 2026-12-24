@@ -343,6 +343,11 @@ void config_menu_draw_boot_settings(uint16_t *fb,
 
     for (uint32_t i = 0U; i < (sizeof(right_actions) / sizeof(right_actions[0])); ++i) {
         const uint32_t action = right_actions[i];
+        const uint8_t gs_key = action >= CONFIG_MENU_USB_BIND_ACTION_VTW_SPEED_TOGGLE &&
+                               config_menu_physical_iigs(menu);
+        if (gs_key && action == CONFIG_MENU_USB_BIND_ACTION_VTW_SLUG_TOGGLE) continue;
+        const char *label = gs_key ? config_menu_usb_binding_action_text(menu, action) :
+                                     usb_binding_draw_label(action);
         const char *value;
         const uint8_t focused =
             (uint8_t)(menu->item_focus ==
@@ -364,7 +369,7 @@ void config_menu_draw_boot_settings(uint16_t *fb,
                 column_w,
                 focused,
                 0U,
-                usb_binding_draw_label(action),
+                label,
                 right_label_w,
                 value);
         } else {
@@ -375,7 +380,7 @@ void config_menu_draw_boot_settings(uint16_t *fb,
                 column_w,
                 focused,
                 1U,
-                usb_binding_draw_label(action),
+                label,
                 right_label_w,
                 value);
         }

@@ -20,19 +20,17 @@ typedef struct {
     int count;
 } vtw_ladder_t;
 
-/* The divider is the length of one guest cycle in 133.33 MHz fabric
- * clocks: 47 gives 2.84 MHz, 5 gives 26.7 MHz and 3 gives 44.4 MHz. The
- * bus controller paces the 65C02 and, from 16 clocks up, the 65816. Under
- * 16 clocks and at 33 MHz the 65816 runs from its own cache and paces
- * itself to the same mean. Divider 3 is the shortest cycle the 65816
- * holds: 2.25 of its 100 MHz clocks, which leaves it time to catch up
- * after a wait. The 65C02 has no such pacer and stops at 33 MHz. The
- * labels are nominal speed settings. */
+/* Dividers count 133.33 MHz clocks per guest cycle. A divider of 47
+ * gives 2.84 MHz, 5 gives 26.7 MHz and 3 gives 44.4 MHz. The 65816
+ * can make up some time after a wait. Labels give nominal speeds. */
 #define VTW_IIGS_DIVIDER 47U
 #define VTW_65816_DEFAULT_SPEED { CARD_CTRL_VTW_SPEED_DIVIDED, VTW_IIGS_DIVIDER }
 
-/* The physical IIgs has its own saved index. Zero keeps the original
- * uncapped cache speed for profiles without this setting. */
+/* Keep saved IIgs indices stable. Max sorts above the last divided
+ * speed for the USB keys. New profiles and the toggle use 2.8 MHz. */
+#define VTW_GS_MAX_INDEX 0U
+#define VTW_GS_MIN_INDEX 1U
+#define VTW_GS_DEFAULT_INDEX 2U
 typedef struct {
     uint8_t divider;
     const char *name;

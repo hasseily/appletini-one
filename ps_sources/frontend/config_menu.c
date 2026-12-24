@@ -272,9 +272,9 @@ static const char * const k_compact_tab_labels[CONFIG_TAB_COUNT] = {
     "Net", "TW", "Clock", "RAM", "USB", "Print", "About"
 };
 
-static uint8_t config_menu_physical_iigs(const config_menu_t *menu)
+uint8_t config_menu_physical_iigs(const config_menu_t *menu)
 {
-    return menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
+    return menu != NULL && menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
            boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS;
 }
 
@@ -2096,10 +2096,15 @@ static void config_menu_joystick_config_line(const config_menu_t *menu,
         (unsigned)paddle, (unsigned)config->deadzone_percent);
 }
 
-const char *config_menu_usb_binding_action_text(uint32_t action)
+const char *config_menu_usb_binding_action_text(const config_menu_t *menu, uint32_t action)
 {
     if (action >= CONFIG_MENU_USB_BIND_ACTION_COUNT) {
         return "";
+    }
+    if (config_menu_physical_iigs(menu)) {
+        if (action == CONFIG_MENU_USB_BIND_ACTION_VTW_SPEED_TOGGLE) return "GS 2.8MHz";
+        if (action == CONFIG_MENU_USB_BIND_ACTION_VTW_SPEED_UP) return "GS SPEED+";
+        if (action == CONFIG_MENU_USB_BIND_ACTION_VTW_SPEED_DOWN) return "GS SPEED-";
     }
     return k_usb_binding_action_text[action];
 }
@@ -2192,7 +2197,7 @@ uint8_t config_menu_capture_usb_binding(config_menu_t *menu,
         (void)snprintf(text,
                        sizeof(text),
                        "%s REQUIRES USB INPUT",
-                       config_menu_usb_binding_action_text(action));
+                       config_menu_usb_binding_action_text(menu, action));
         config_menu_set_status(menu, 1U, text);
         return 1U;
     }
@@ -2203,7 +2208,7 @@ uint8_t config_menu_capture_usb_binding(config_menu_t *menu,
     (void)snprintf(text,
                    sizeof(text),
                    "USB %s: %s",
-                   config_menu_usb_binding_action_text(action),
+                   config_menu_usb_binding_action_text(menu, action),
                    config_menu_usb_binding_source_text(source));
     config_menu_set_status(menu, 0U, text);
     return 1U;
@@ -4010,8 +4015,10 @@ static void config_menu_parse_key_value(config_menu_t *menu, const char *key, co
     } else if (strcmp(key, "vtw.iigs.video_mirror") == 0) {
         menu->vtw_iigs_video_mirror = !config_menu_str_ieq(value, "off");
     } else if (strcmp(key, "vtw.iigs.speed") == 0) {
-        unsigned long speed = strtoul(value, NULL, 10);
-        menu->vtw_iigs_speed = speed < VTW_GS_SPEED_COUNT ? (uint8_t)speed : 0U;
+        char *end;
+        unsigned long speed = strtoul(value, &end, 10);
+        menu->vtw_iigs_speed = end != value && *end == '\0' && speed < VTW_GS_SPEED_COUNT ?
+                                (uint8_t)speed : VTW_GS_DEFAULT_INDEX;
     } else if (strcmp(key, "vtw.cpu") == 0) {
         menu->vtw_cpu = config_menu_str_ieq(value, "65C02") ? VTW_CPU_65C02 :
                         strcmp(value, "65816") == 0 ? VTW_CPU_65816 : VTW_CPU_DEFAULT;
@@ -4893,7 +4900,7 @@ static void config_menu_load_settings(config_menu_t *menu)
 
     config_menu_t *live = menu;
     menu = config_menu_stage_settings(live);
-    menu->vtw_iigs_speed = 0U;
+    menu->vtw_iigs_speed = VTW_GS_DEFAULT_INDEX;
     menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
     menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
@@ -5192,7 +5199,7 @@ static void config_menu_reset_settings_only(config_menu_t *menu)
     menu->slot5_processor = CONFIG_DEFAULT_SLOT5_PROCESSOR;
     menu->applicard_resource_max = 0U;
     menu->vtw_enabled = CONFIG_DEFAULT_VTW_ENABLED;
-    menu->vtw_iigs_speed = 0U;
+    menu->vtw_iigs_speed = VTW_GS_DEFAULT_INDEX;
     menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
     menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
@@ -5332,7 +5339,7 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
         config_menu_reset_settings_only(menu);
     }
 
-    menu->vtw_iigs_speed = 0U;
+    menu->vtw_iigs_speed = VTW_GS_DEFAULT_INDEX;
     menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
     menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
@@ -6193,6 +6200,8 @@ static uint32_t config_menu_tab_item_count(const config_menu_t *menu)
 
     switch (menu->tab) {
     case CONFIG_TAB_BOOT_SETTINGS:
+        /* The slug key is the last binding in the right column. */
+        if (config_menu_physical_iigs(menu)) return CONFIG_MENU_BOOT_ITEM_COUNT - 1U;
         return CONFIG_MENU_BOOT_ITEM_COUNT;
     case CONFIG_TAB_PROFILES:
         return CONFIG_MENU_PROFILE_ITEM_COUNT;
@@ -6341,6 +6350,9 @@ static uint8_t config_menu_boot_usb_binding_move_vertical(config_menu_t *menu,
 
     first_row = k_boot_usb_binding_column_row_first[column];
     last_row = first_row + k_boot_usb_binding_column_count[column] - 1U;
+    if (column == CONFIG_MENU_BOOT_USB_BIND_COLUMN_COUNT - 1U && config_menu_physical_iigs(menu)) {
+        --last_row;
+    }
     if (delta < 0) {
         menu->item_focus = (row == first_row) ?
             CONFIG_MENU_BOOT_USB_BIND_RESET_ITEM :
@@ -8358,7 +8370,7 @@ static void config_menu_activate_item(config_menu_t *menu)
             (void)snprintf(text,
                            sizeof(text),
                            "PRESS USB INPUT FOR %s",
-                           config_menu_usb_binding_action_text(action));
+                           config_menu_usb_binding_action_text(menu, action));
             config_menu_set_status(menu, 0U, text);
             break;
         }
@@ -8919,7 +8931,7 @@ void config_menu_init(config_menu_t *menu)
     menu->slot5_processor = CONFIG_DEFAULT_SLOT5_PROCESSOR;
     menu->applicard_resource_max = 0U;
     menu->vtw_enabled = CONFIG_DEFAULT_VTW_ENABLED;
-    menu->vtw_iigs_speed = 0U;
+    menu->vtw_iigs_speed = VTW_GS_DEFAULT_INDEX;
     menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
     menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
@@ -10506,6 +10518,11 @@ static void config_menu_draw_help(uint16_t *fb,
                     CONFIG_TRANSWARP_GS_SPEED_HELP :
                     menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_RAM ?
                     CONFIG_TRANSWARP_GS_RAM_HELP : CONFIG_TRANSWARP_GS_ENABLE_HELP;
+    }
+    if (menu->tab == CONFIG_TAB_BOOT_SETTINGS && config_menu_physical_iigs(menu) &&
+        menu->item_focus >= CONFIG_MENU_BOOT_USB_BIND_FIRST_ITEM &&
+        config_menu_boot_usb_binding_action_for_item(menu->item_focus) >= CONFIG_MENU_USB_BIND_ACTION_VTW_SPEED_TOGGLE) {
+        help_item = CONFIG_MENU_BOOT_GS_SPEED_HELP_ITEM;
     }
     if (menu->tab == CONFIG_TAB_BOOT_SETTINGS &&
         help_item == CONFIG_MENU_BOOT_ONEE_STANDARD_ITEM &&

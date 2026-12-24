@@ -19,6 +19,7 @@ module apple_gs_cpu_ram (
     input logic [63:0] rline,
     output logic done, fill,
     output logic [31:0] word,
+    output logic [7:0] rbyte,
     input logic retire
 );
     typedef enum logic [3:0] {IDLE, ROUTE, BRAM, LOOKUP, ACCESS_LINE, REFILL,
@@ -88,7 +89,9 @@ module apple_gs_cpu_ram (
             end
             // Register the synchronous BRAM output before the CPU ALU.
             BRAM: begin
+                // Select the opcode lane before the microcode ROM.
                 result <= sh_word;
+                rbyte <= sh_word[8*a[1:0] +: 8];
                 state <= COMPLETE;
             end
             COMPLETE: if (retire) state <= IDLE;
@@ -132,6 +135,7 @@ module apple_gs_cpu_ram (
                 end else if (valid_bytes[lane]) begin
                     // A just-written byte is readable without fetching
                     // its neighbors. L0 needs all four bytes of its word.
+                    rbyte <= bytes[8*lane +: 8];
                     result <= a[2] ? bytes[63:32] : bytes[31:0];
                     can_fill <= a[2] ? &valid_bytes[7:4] : &valid_bytes[3:0];
                     state <= COMPLETE;

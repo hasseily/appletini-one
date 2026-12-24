@@ -1,24 +1,14 @@
 `timescale 1ns / 1ps
-// The 65816 on its own clock, with a private read cache.
+// The CPU, local cache and both bus queues use the fabric clock.
+// Requests preserve the order of posted stores, ticks and blocking cycles.
+// The return queue holds replies and invalidation notices.
 //
-// The CPU clock cclk is unrelated to the bus controller's clock clk as far
-// as this module is concerned. Two FIFOs cross between them:
-//   requests (CPU to controller): one entry per bus cycle the controller
-//     must see, in order. Each carries the guest cycles spent since the
-//     entry before it.
-//   messages (controller to CPU): the reply to a blocking request, or a
-//     notice that cached bytes may be old.
+// A program hit in the current word or an internal cycle can complete
+// every clock. Other cache reads register the lookup first. The //e can
+// post writable stores. With permit low each cycle waits for the bus.
 //
-// While the controller permits (free mode) the CPU runs from its cache:
-// a cached read or an internal cycle takes one clock and sends nothing,
-// and a bank-zero RAM store goes into the request FIFO without a wait.
-// Anything else is a blocking request: the CPU stops until the reply.
-// Without the permit (locked mode) every cycle is a blocking request and
-// the controller paces the CPU cycle by cycle.
-//
-// pace_clocks sets a speed for free mode: one guest cycle for that many
-// controller clocks, on average. A cycle that waited for a reply is made
-// up by the cycles after it, up to twelve CPU clocks of lost time.
+// pace_clocks sets the average clocks per guest cycle. A stall can
+// save up to sixteen clocks of credit beyond the next guest period.
 //
 // The //e caches bank zero outside $Cxxx in 128 low words and 256
 // tagged words. The IIgs uses both for bank-zero fast RAM. Its tagged
@@ -27,14 +17,9 @@
 module vtw_acc_island #(
     parameter bit STAGE_ADDRESS = 1'b1,
     // Take an address operand along with its opcode when both sit in one
-    // cached word. This adds 1.3 ns to the path from the cache into the
-    // microcode register, too much for a 100 MHz clock on a Zynq-7020.
+    // cached word. Leave this off to keep the decode path short.
     parameter bit FOLD_OPERANDS = 1'b0
 ) (
-    // CPU domain.
-    input  logic        cclk,
-
-    // Controller domain.
     input  logic        clk,
     input  logic        res_n,          // low holds the CPU in reset
     input  logic        nmi_n,
@@ -44,11 +29,9 @@ module vtw_acc_island #(
     // and that every request sent before it has reached the controller.
     input  logic        permit,
     output logic        locked,
-    // Controller clocks for one guest cycle; 0 runs every CPU clock. The
-    // CPU clock is taken as 4/3 of the controller clock period (100 and
-    // 133.33 MHz). Held steady; a change may take a few clocks to apply.
+    // Fabric clocks per guest cycle in free mode. Zero runs flat out.
     input  logic [7:0]  pace_clocks,
-    // High once both sides are out of reset.
+    // High after the synchronized reset releases the CPU and queues.
     output logic        ready,
 
     // Head of the request FIFO. req_pop retires it.
@@ -83,59 +66,36 @@ module vtw_acc_island #(
     output logic [7:0]  sh_wdata,
     input  logic [31:0] sh_word = 32'd0,
     input  logic        reply_gs = 1'b0, // boot master only, never the diagnostic probe
-    // Any clock: bytes the CPU may have cached changed, or the map did.
+    // Bytes the CPU may have cached changed, or the map did.
     input  logic        invalidate
 );
     // ------------------------------------------------------------------
-    // Resets. The CPU side leaves reset last and the controller side of
-    // the FIFOs waits for it.
-    // ------------------------------------------------------------------
+    // Release reset on a clock edge. Only the external interrupt lines
+    // still need synchronizers.
     wire crst_n;
-    reset_sync cpu_reset_sync_i (.clk(cclk), .arst_n(res_n), .srst_n(crst_n));
-    wire cpu_alive;
-    cdc_bit_sync cpu_alive_sync_i (.clk(clk), .resetn(res_n), .din(crst_n), .dout(cpu_alive));
-    wire fab_rstn = res_n && cpu_alive;
-    assign ready = fab_rstn;
-
-    wire permit_c, nmi_c, irq_c, locked_raw;
-    cdc_bit_sync permit_sync_i (.clk(cclk), .resetn(crst_n), .din(permit), .dout(permit_c));
-    // Interrupt lines idle high; the synchronizers reset low, which the
-    // CPU ignores while it is itself in reset.
-    cdc_bit_sync nmi_sync_i (.clk(cclk), .resetn(1'b1), .din(nmi_n), .dout(nmi_c));
-    cdc_bit_sync irq_sync_i (.clk(cclk), .resetn(1'b1), .din(irq_n), .dout(irq_c));
-    cdc_bit_sync locked_sync_i (.clk(clk), .resetn(fab_rstn), .din(locked_raw), .dout(locked));
-
-    // The speed setting changes rarely. Take a new value only when two
-    // samples in a row agree, so a change of several bits lands whole.
-    wire [7:0] pace_sync;
-    for (genvar bit_index = 0; bit_index < 8; bit_index++) begin : g_pace_sync
-        cdc_bit_sync pace_sync_i (.clk(cclk), .resetn(crst_n),
-                                  .din(pace_clocks[bit_index]), .dout(pace_sync[bit_index]));
-    end
-    logic [7:0] pace_seen_q, pace_clocks_q;
+    reset_sync cpu_reset_sync_i (.clk(clk), .arst_n(res_n), .srst_n(crst_n));
+    wire fab_rstn = crst_n;
+    assign ready = crst_n;
+    wire nmi_c, irq_c, locked_raw;
+    wire permit_c = permit;
+    assign locked = locked_raw;
+    cdc_bit_sync nmi_sync_i (.clk(clk), .resetn(1'b1), .din(nmi_n), .dout(nmi_c));
+    cdc_bit_sync irq_sync_i (.clk(clk), .resetn(1'b1), .din(irq_n), .dout(irq_c));
+    logic [7:0] pace_clocks_q;
     logic pace_changed_q;
-    always_ff @(posedge cclk) begin
-        pace_seen_q <= pace_sync;
-        pace_changed_q <= crst_n && pace_seen_q == pace_sync && pace_clocks_q != pace_sync;
-        if (!crst_n)
-            pace_clocks_q <= 8'd0;
-        else if (pace_seen_q == pace_sync)
-            pace_clocks_q <= pace_sync;
+    always_ff @(posedge clk) begin
+        pace_clocks_q <= crst_n ? pace_clocks : 8'd0;
+        pace_changed_q <= crst_n && pace_clocks_q != pace_clocks;
     end
 
-    // ------------------------------------------------------------------
-    // FIFOs.
-    // ------------------------------------------------------------------
     localparam int REQ_WIDTH = 65 + 1 + 24 + 16 + 8 + 5 + 4;
     logic                 c2f_push;
     logic [REQ_WIDTH-1:0] c2f_data;
     wire                  c2f_full;
     wire [REQ_WIDTH-1:0]  req_head;
-    cdc_async_fifo #(.WIDTH(REQ_WIDTH), .ADDR_BITS(4)) request_fifo_i (
-        .wr_clk(cclk), .wr_rstn(crst_n), .wr_en(c2f_push), .wr_data(c2f_data),
-        .wr_full(c2f_full), .wr_room(),
-        .rd_clk(clk), .rd_rstn(fab_rstn), .rd_valid(req_valid), .rd_data(req_head),
-        .rd_pop(req_pop)
+    vtw_cycle_queue #(.WIDTH(REQ_WIDTH), .ADDR_BITS(4)) request_fifo_i (
+        .clk, .rstn(crst_n), .push(c2f_push), .data(c2f_data),
+        .full(c2f_full), .room_for_two(), .valid(req_valid), .head(req_head), .pop(req_pop)
     );
     assign {req_line, req_wline, req_respond, req_addr, req_pc, req_wdata,
             req_rw, req_vpa, req_vda, req_active, req_vector_n, req_ticks} = req_head;
@@ -161,11 +121,9 @@ module vtw_acc_island #(
     wire [MSG_WIDTH-1:0]  msg_head;
     logic                 msg_pop;
     // A notice needs two free slots, so a reply always has room.
-    cdc_async_fifo #(.WIDTH(MSG_WIDTH), .ADDR_BITS(2), .ROOM(2)) message_fifo_i (
-        .wr_clk(clk), .wr_rstn(fab_rstn), .wr_en(reply_valid || inv_push), .wr_data(f2c_wdata),
-        .wr_full(), .wr_room(f2c_room),
-        .rd_clk(cclk), .rd_rstn(crst_n), .rd_valid(msg_valid), .rd_data(msg_head),
-        .rd_pop(msg_pop)
+    vtw_cycle_queue #(.WIDTH(MSG_WIDTH), .ADDR_BITS(2)) message_fifo_i (
+        .clk, .rstn(crst_n), .push(reply_valid || inv_push), .data(f2c_wdata),
+        .full(), .room_for_two(f2c_room), .valid(msg_valid), .head(msg_head), .pop(msg_pop)
     );
     globals::gs_ram_map_t msg_map, ram_map_q;
     wire [63:0] line_data;
@@ -180,8 +138,8 @@ module vtw_acc_island #(
     wire [23:0] line_addr;
     wire [63:0] line_wdata;
     wire [31:0] local_word;
-    logic [1:0] local_lane;
-    wire [7:0] msg_byte = local_q ? local_word[8*local_lane +: 8] : bus_byte;
+    wire [7:0] local_byte;
+    wire [7:0] msg_byte = local_q ? local_byte : bus_byte;
     wire [31:0] msg_word = local_q ? local_word : bus_word;
     wire msg_fill = local_q ? local_fill : bus_fill;
     wire msg_old = !local_q && bus_old;
@@ -191,6 +149,8 @@ module vtw_acc_island #(
     // ------------------------------------------------------------------
     wire [23:0] a;
     wire [15:0] pc;
+    wire [7:0] pbr;
+    wire pc_cycle, pc_sequential;
     wire [7:0]  wdata;
     wire        rw, vpa, vda, active, address_ready, fold, vector_n;
     logic       ce;
@@ -198,7 +158,7 @@ module vtw_acc_island #(
     wire [7:0]  l0_byte, l0_next;
     wire        l0_next_valid;
     P65C816 #(.SPLIT_READ(1), .STAGE_ADDRESS(STAGE_ADDRESS)) accelerator_cpu (
-        .CLK(cclk), .RST_N(crst_n), .CE(ce), .RDY_IN(1'b1),
+        .CLK(clk), .RST_N(crst_n), .CE(ce), .RDY_IN(1'b1),
         .NMI_N(nmi_c), .IRQ_N(irq_c), .ABORT_N(1'b1),
         // A cycle finishes from the cache or from a reply, never both, and
         // sent_q says which before the cycle's address is known.
@@ -208,7 +168,8 @@ module vtw_acc_island #(
         .OPND_VALID_L0(l0_next_valid), .OPND_VALID_OTHER(1'b0), .FOLD_ADDRESS(fold),
         .ADDRESS_READY(address_ready), .D_OUT(wdata), .A_OUT(a), .WE(rw),
         .VPA(vpa), .VDA(vda), .MLB(), .VPB(vector_n), .RDY_OUT(), .I_FLAG(),
-        .DEBUG_PC(pc), .BUS_ACTIVE(active)
+        .DEBUG_PC(pc), .PROGRAM_BANK(pbr), .PROGRAM_ADDRESS(pc_cycle),
+        .PROGRAM_SEQUENTIAL(pc_sequential), .BUS_ACTIVE(active)
     );
 
     // ------------------------------------------------------------------
@@ -219,7 +180,7 @@ module vtw_acc_island #(
     logic       wiping_q = 1'b0;
     logic [7:0] wipe_index_q = 8'd0;
 
-    // The first blocking reply carries the session type across the FIFO.
+    // The first blocking reply sets the session type.
     // Do not run locally until the tags have been cleared for their new use.
     logic gs_q = 1'b0;
     wire        low = a[15:9] == 7'd0 && (!gs_q || a[23:17] == 0);
@@ -232,7 +193,10 @@ module vtw_acc_island #(
     wire        fixed_rom = gs_q && a[23:17] == 7'h7F && vector_n;
     // The main index folds in the tag, so that two buffers at the same
     // offset in different pages do not share an entry.
-    wire [7:0]  main_slot = {a[9:4] ^ a[15:10], a[3:2]};
+    function automatic logic [7:0] slot(input logic [15:2] offset);
+        return {offset[9:4] ^ offset[15:10], offset[3:2]};
+    endfunction
+    wire [7:0]  main_slot = slot(a[15:2]);
     wire [6:0]  low_index = wiping_q ? wipe_index_q[6:0] : a[8:2];
     wire [7:0]  main_index = wiping_q ? wipe_index_q : main_slot;
 
@@ -251,39 +215,77 @@ module vtw_acc_island #(
     // bank tag and the four epoch bits as individual byte enables.
     wire        same_rom_word = main_entry[11] && main_entry[10:4] == a[16:10];
     wire        rom_hit = same_rom_word && main_entry[a[1:0]];
-    wire        present = !wiping_q && (fixed_rom ? rom_hit :
+    wire        cache_match = !wiping_q && (fixed_rom ? rom_hit :
                           (cacheable || gs_ram) && (low ? low_hit : main_hit));
     wire        writable = low ? low_entry[4] : main_entry[10];
 
     logic       fill_write, store_write, drop_write;
-    wire [31:0] low_word, main_word;
+    // Each fill and each store holds its address for at least one
+    // clock. Decode the target before driving the RAM write enables.
+    logic low_q, fixed_rom_q, cacheable_q, gs_base_q, gs_ram_q;
+    logic [1:0] write_lane_q;
+    always_ff @(posedge clk) begin
+        low_q <= low;
+        fixed_rom_q <= fixed_rom;
+        cacheable_q <= cacheable;
+        gs_base_q <= gs_base;
+        gs_ram_q <= gs_ram;
+        write_lane_q <= a[1:0];
+    end
+    // A second L0 read port looks up the following program word. It
+    // cannot issue a bus request or touch an I/O switch. A taken branch
+    // or a new bank must match the full registered address below.
+    wire [15:2] ahead_pc = pc[15:2] + 14'd1;
+    wire [7:0] ahead_slot = slot(ahead_pc);
+    wire [19:0] ahead_entry = main_meta[ahead_slot];
+    wire [4:0] ahead_low_entry = low_meta[ahead_pc[8:2]];
+    wire ahead_low = pbr == 0 && ahead_pc[15:9] == 0;
+    wire ahead_hit = ahead_low ? ahead_low_entry[3:0] == epoch_q :
+        !ahead_entry[11] && ahead_entry[3:0] == epoch_q &&
+        ahead_entry[19:12] == pbr && ahead_entry[9:4] == ahead_pc[15:10];
+    wire [31:0] low_word, main_word, ahead_word;
     for (genvar lane = 0; lane < 4; lane++) begin : g_lane
         (* ram_style = "distributed" *) logic [7:0] low_mem [0:127];
         (* ram_style = "distributed" *) logic [7:0] main_mem [0:255];
-        wire lane_write = (fill_write && !fixed_rom) ||
-                          ((store_write || fill_write) && a[1:0] == 2'(lane));
-        wire [7:0] lane_wdata = fixed_rom ? msg_byte : fill_write ? msg_word[8*lane +: 8] : wdata;
+        wire lane_write = (fill_write && !fixed_rom_q) ||
+                          ((store_write || fill_write) && write_lane_q == 2'(lane));
+        wire [7:0] lane_wdata = fixed_rom_q ? msg_byte : fill_write ? msg_word[8*lane +: 8] : wdata;
+        assign ahead_word[8*lane +: 8] = ahead_low ? low_mem[ahead_pc[8:2]] : main_mem[ahead_slot];
         assign low_word[8*lane +: 8] = low_mem[a[8:2]];
         assign main_word[8*lane +: 8] = main_mem[main_slot];
-        always_ff @(posedge cclk) begin
-            if (lane_write && low)
+        always_ff @(posedge clk) begin
+            if (lane_write && low_q)
                 low_mem[a[8:2]] <= lane_wdata;
-            if (lane_write && !low)
+            if (lane_write && !low_q)
                 main_mem[main_slot] <= lane_wdata;
         end
     end
-    wire [31:0] word = low ? low_word : main_word;
-    assign l0_byte = word[8*a[1:0] +: 8];
-    assign l0_next = a[1] ? word[31:24] : a[0] ? word[23:16] : word[15:8];
+    // Register both the tag decision and the word before decode. A
+    // program fetch can keep reading the same word directly from the
+    // fetch register. Compare PC and PBR before the data address mux.
+    logic [31:0] word_q;
+    logic [21:0] word_tag_q;
+    logic [1:0] lane_q;
+    logic probed_q, hit_q, stream_q;
+    wire take_ahead = pc_cycle && pc_sequential && &pc[1:0];
+    wire stream = stream_q && hit_q && pc_cycle && vector_n && word_tag_q == {pbr, pc[15:2]};
+    wire present = (probed_q && hit_q) || stream;
+    wire [1:0] lane_sel = pc_cycle ? pc[1:0] : lane_q;
+    assign l0_byte = word_q[8*lane_sel +: 8];
+    assign l0_next = lane_sel[1] ? word_q[31:24] : lane_sel[0] ? word_q[23:16] : word_q[15:8];
 
     wire meta_write = wiping_q || fill_write || drop_write;
     wire [3:0] meta_epoch = (wiping_q || drop_write) ? 4'd0 : epoch_q;
-    wire [3:0] rom_mask = (same_rom_word ? main_entry[3:0] : 4'd0) | (4'b0001 << a[1:0]);
-    always_ff @(posedge cclk) begin
-        if (meta_write && (wiping_q || low))
+    // A fixed ROM fill always follows a blocking request. Read the
+    // previous mask while the request is outstanding.
+    logic [3:0] rom_mask;
+    always_ff @(posedge clk)
+        rom_mask <= (same_rom_word ? main_entry[3:0] : 4'd0) | (4'b0001 << a[1:0]);
+    always_ff @(posedge clk) begin
+        if (meta_write && (wiping_q || low_q))
             low_meta[low_index] <= {msg_writable, meta_epoch};
-        if (meta_write && (wiping_q || !low))
-            main_meta[main_index] <= fixed_rom && !wiping_q ? {8'd0, 1'b1, a[16:10], rom_mask} :
+        if (meta_write && (wiping_q || !low_q))
+            main_meta[main_index] <= fixed_rom_q && !wiping_q ? {8'd0, 1'b1, a[16:10], rom_mask} :
                                      {a[23:16], 1'b0, msg_writable, a[15:10], meta_epoch};
     end
 
@@ -302,31 +304,25 @@ module vtw_acc_island #(
     wire tick_report = tick_q >= 4'd8;
     wire tick_block = tick_q >= 4'd12 && c2f_full;
 
-    // Pacing, in quarters of a CPU clock. Each clock earns four; a guest
-    // cycle costs three for each controller clock it should last. The
-    // balance stops at one cycle plus twelve clocks. Both outcomes of this
-    // clock are worked out before ce selects one.
-    localparam int PACE_SPARE = 48;
-    // The GS uses this pacer down to 1 MHz. Even the largest divider
-    // fits in ten bits including spare credit and the next four quarters.
-    logic [9:0] pace_cost_q, pace_credit_q;
+    // One fabric clock earns one tick. Keep up to sixteen ticks of
+    // credit beyond the guest period, the same 120 ns as before.
+    localparam int PACE_SPARE = 16;
+    logic [8:0] pace_cost_q, pace_credit_q;
     logic       pace_ok_q;
-    wire [9:0]  pace_cap = pace_cost_q + 10'(PACE_SPARE);
-    wire [9:0]  pace_sum = pace_credit_q + 10'd4;
-    wire [9:0]  pace_gain = (pace_sum > pace_cap) ? pace_cap : pace_sum;
-    wire [9:0]  pace_spent = pace_gain - pace_cost_q;
+    wire [8:0] pace_cap = pace_cost_q + 9'(PACE_SPARE);
+    wire [8:0] pace_gain = pace_credit_q < pace_cap ? pace_credit_q + 1'b1 : pace_cap;
+    wire [8:0] pace_spent = pace_gain - pace_cost_q;
     logic       slow_q;
     wire        pace_off = pace_clocks_q == 0 && !slow_q;
     wire        response = msg_valid && !msg_notice;
     wire        reply_now = sent_q && (local_q ? local_done : response) && !wiping_q && pace_ok_q;
     wire        bus_reply = reply_now && !local_q;
     wire        slow_next = bus_reply ? msg_gs && msg_writable : slow_q;
-    always_ff @(posedge cclk) begin
+    always_ff @(posedge clk) begin
         slow_q <= crst_n && slow_next;
-        pace_cost_q <= slow_next ? 10'd390 :
-                       10'(pace_clocks_q) + {1'b0, pace_clocks_q, 1'b0};
+        pace_cost_q <= slow_next ? 9'd130 : {1'b0, pace_clocks_q};
         if (!crst_n || pace_off) begin
-            pace_credit_q <= 10'(PACE_SPARE);
+            pace_credit_q <= 9'(PACE_SPARE);
             pace_ok_q <= 1'b1;
         end else begin
             pace_credit_q <= ce ? pace_spent : pace_gain;
@@ -343,22 +339,21 @@ module vtw_acc_island #(
     wire can_free = free_q && !sent_q && address_ready && !wiping_q && !tick_block && pace_ok_q;
     wire free_hit = can_free && is_read && present;
     wire free_idle = can_free && is_idle;
-    wire free_store = can_free && is_store && cacheable && !c2f_full;
-    wire wants_store = free_q && is_store && cacheable;
+    wire free_store = can_free && probed_q && is_store && cacheable_q && !c2f_full;
+    wire wants_store = !gs_q && is_store && (!probed_q || cacheable_q);
     wire need_reply = address_ready && !wiping_q && !sent_q &&
-                      !(free_q && ((is_read && present) || is_idle || wants_store));
+                      !(free_q && ((is_read && (!probed_q || present)) || is_idle || wants_store));
     wire use_private = free_q && gs_q && ram_map_q.enabled;
     wire local_start = need_reply && use_private;
     wire send_blocking = ((need_reply && !use_private) || forward_cycle) && !c2f_full;
     wire send_line = line_valid && !c2f_full;
-    always_ff @(posedge cclk) if (local_start) local_lane <= a[1:0];
     apple_gs_cpu_ram cpu_ram_i (
-        .clk(cclk), .rstn(crst_n), .map(ram_map_q), .start(local_start),
+        .clk(clk), .rstn(crst_n), .map(ram_map_q), .start(local_start),
         .rw, .vector_n, .addr(a), .wdata,
         .sh_en, .sh_we, .sh_addr, .sh_wdata, .sh_word,
         .forward_cycle, .line_valid, .line_rw, .line_addr, .line_wdata,
         .accept(!c2f_full), .response(response && local_q), .rline(line_data),
-        .done(local_done), .fill(local_fill), .word(local_word), .retire(reply_now)
+        .done(local_done), .fill(local_fill), .word(local_word), .rbyte(local_byte), .retire(reply_now)
     );
     assign ce = free_hit || free_idle || free_store || reply_now;
 
@@ -377,25 +372,57 @@ module vtw_acc_island #(
             c2f_data = {1'b0, 64'd0, 1'b0, 24'd0, pc, 8'd0, 1'b1, 1'b0, 1'b0, 1'b1, 1'b1, ticks_now};
     end
 
-    // A store that completes updates a cached word it can trust, and
-    // empties one it cannot.
-    wire store_done = ce && is_store && cacheable && present;
-    // An auxiliary store may alias the bank-zero view. Evict its word
-    // even when it came through bank one or a different RAMWRT map.
-    wire gs_store = reply_now && is_store && (gs_base || (gs_ram && msg_fill));
-    assign store_write = (store_done && writable) ||
-                         (gs_store && msg_fill && present);
-    assign drop_write = (store_done && !writable) || (gs_store && !msg_fill);
+    // A posted store needs a probe, and a blocking store always holds
+    // its address for at least one clock before the reply. Register the
+    // metadata in that clock so the tag RAM never drives its own WE.
+    wire flush;
+    logic store_match_q, writable_q;
+    always_ff @(posedge clk) begin
+        store_match_q <= cache_match && !flush;
+        writable_q <= writable;
+    end
+    wire store_done = ce && is_store && cacheable_q && store_match_q;
+    // A bank-one or remapped store can alias the bank-zero view.
+    wire gs_store = reply_now && is_store && (gs_base_q || (gs_ram_q && msg_fill));
+    assign store_write = (store_done && writable_q) ||
+                         (gs_store && msg_fill && store_match_q);
+    assign drop_write = (store_done && !writable_q) || (gs_store && !msg_fill);
     assign fill_write = reply_now && msg_fill && !msg_old && is_read &&
-                        ((local_q || msg_gs) ? (fixed_rom || gs_ram) : cacheable);
+                        ((local_q || msg_gs) ? (fixed_rom_q || gs_ram_q) : cacheable_q);
 
     // A notice at the head is taken at once, also while a reply is awaited.
     wire notice_now = msg_valid && msg_notice && !wiping_q;
     assign msg_pop = bus_reply || notice_now || (response && (local_q || !sent_q) && !wiping_q);
+    assign flush = notice_now || (reply_now && msg_old) || (boot_flush_q && crst_n);
+    // Probe only held cycles. An ordered request, store, reset or
+    // invalidation ends the stream. ROM fills only validate one byte.
+    always_ff @(posedge clk) begin
+        probed_q <= crst_n && address_ready && !sent_q && !ce && !flush && !wiping_q;
+        if (!crst_n || flush || wiping_q || (ce && is_store) || sent_q) begin
+            stream_q <= 0;
+        end else if (free_hit && take_ahead) begin
+            word_tag_q <= {pbr, ahead_pc};
+            word_q <= ahead_word;
+            hit_q <= ahead_hit;
+            stream_q <= 1;
+        end else if (address_ready && !ce) begin
+            word_tag_q <= a[23:2];
+            word_q <= low ? low_word : main_word;
+            lane_q <= a[1:0];
+            hit_q <= cache_match;
+            stream_q <= is_read && !fixed_rom;
+        end
+        if (crst_n && fill_write && !fixed_rom_q && !flush && !wiping_q) begin
+            word_tag_q <= a[23:2];
+            word_q <= msg_word;
+            hit_q <= 1;
+            stream_q <= 1;
+        end
+    end
+
     wire start_gs = bus_reply && msg_gs && !gs_q;
-    wire flush = notice_now || (reply_now && msg_old) || (boot_flush_q && crst_n);
     // A reset during a scrub must finish clearing both interpretations.
-    always_ff @(posedge cclk) begin
+    always_ff @(posedge clk) begin
         if (boot_flush_q && crst_n)
             gs_q <= 1'b0;
         if (bus_reply) begin
@@ -405,7 +432,7 @@ module vtw_acc_island #(
     end
 
     // The generation and the walk keep going through a CPU reset.
-    always_ff @(posedge cclk) begin
+    always_ff @(posedge clk) begin
         if (wiping_q) begin
             wipe_index_q <= wipe_index_q + 8'd1;
             if (wipe_index_q == 8'hFF) begin
@@ -424,7 +451,7 @@ module vtw_acc_island #(
 
     logic [2:0] locked_count_q;
     assign locked_raw = locked_count_q == 3'd7;
-    always_ff @(posedge cclk) begin
+    always_ff @(posedge clk) begin
         if (!crst_n) begin
             sent_q <= 1'b0;
             local_q <= 1'b0;

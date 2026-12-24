@@ -7,14 +7,15 @@ set temporary_phi0_limit [format %.3f [expr {8.000 - $implementation_setup_margi
 
 set fabric_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_1_0]
 set pixel_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_0_0]
-set accelerator_clock [get_clocks -quiet clk_out3_zynq_ps_bd_clk_wiz_1_0]
+set accelerator_clock [get_clocks -quiet [appletini_timing_margin::cpu_group]]
 if {[llength $fabric_clock] != 1 || [llength $pixel_clock] != 1} {
     error "Expected exactly one fabric clock and one pixel clock."
 }
 if {[llength $accelerator_clock] != 1} {error "Expected exactly one accelerator clock."}
 appletini_timing_margin::check_bus_output_limits $fabric_clock 10.000 8.000
 
-set margin_clocks [concat $fabric_clock $pixel_clock $accelerator_clock]
+set margin_clocks [list $fabric_clock $pixel_clock]
+if {$accelerator_clock ne $fabric_clock} {lappend margin_clocks $accelerator_clock}
 foreach margin_clock $margin_clocks {
     set margin_path [get_timing_paths -quiet -delay_type max \
         -from $margin_clock -to $margin_clock -max_paths 1]

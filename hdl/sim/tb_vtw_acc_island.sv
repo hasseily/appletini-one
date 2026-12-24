@@ -6,9 +6,8 @@
 // Each run sets a speed; the CPU must never run ahead of it by more than
 // the cycles the pacer may make up.
 module tb_vtw_acc_island;
-    logic clk = 0, cclk = 0;
+    logic clk = 0;
     always #3.75 clk = !clk;
-    always #5 cclk = !cclk;
 
     logic res_n = 0, permit = 0;
     logic [7:0] pace_clocks = 0;
@@ -23,7 +22,7 @@ module tb_vtw_acc_island;
     logic invalidate = 0;
 
     vtw_acc_island #(.FOLD_OPERANDS(1'b1)) dut (
-        .cclk(cclk), .clk(clk), .res_n(res_n), .nmi_n(1'b1), .irq_n(1'b1),
+        .clk(clk), .res_n(res_n), .nmi_n(1'b1), .irq_n(1'b1),
         .permit(permit), .locked(locked), .ready(ready), .pace_clocks(pace_clocks),
         .req_valid(req_valid), .req_respond(req_respond), .req_addr(req_addr), .req_pc(req_pc),
         .req_wdata(req_wdata), .req_rw(req_rw), .req_vpa(req_vpa), .req_vda(req_vda),
@@ -37,7 +36,7 @@ module tb_vtw_acc_island;
     // A notice can coincide with a local cache cycle. It must never
     // supply a byte to a waiting CPU or a word to the cache.
     int notices = 0, notices_waiting = 0;
-    always @(posedge cclk) begin
+    always @(posedge clk) begin
         if (dut.crst_n && dut.notice_now) begin
             notices++;
             if (dut.sent_q)
@@ -64,6 +63,27 @@ module tb_vtw_acc_island;
         return address[23:16] == 8'h00 && address[15:12] >= 4'hC;
     endfunction
 
+    // A posted store changes the CPU view before the external queue
+    // drains. Check every bypassed byte against that view, including the
+    // first byte of the following word and the target of a taken branch.
+    logic [7:0] cpu_mem [int unsigned];
+    int stream_reads, next_words;
+    always @(posedge clk) if (dut.crst_n && dut.ce) begin
+        if (dut.is_store && !fixed(dut.a))
+            cpu_mem[dut.a] = dut.wdata;
+        if (dut.free_hit && dut.stream) begin
+            stream_reads++;
+            if (dut.a !== {dut.pbr, dut.pc} ||
+                dut.l0_byte !== (cpu_mem.exists(dut.a) ? cpu_mem[dut.a] : image(dut.a)))
+                $fatal(1, "Wrong stream byte at %h", dut.a);
+            if (dut.take_ahead && dut.ahead_hit) next_words++;
+        end
+        if ((dut.store_write || dut.drop_write || dut.fill_write) &&
+            {dut.low_q, dut.fixed_rom_q, dut.write_lane_q} !==
+            {dut.low, dut.fixed_rom, dut.a[1:0]})
+            $fatal(1, "Write target changed at %h", dut.a);
+    end
+
     logic [7:0] dut_mem [int unsigned];
     logic [7:0] ref_mem [int unsigned];
     function automatic logic [7:0] dut_read(input logic [23:0] address);
@@ -80,7 +100,7 @@ module tb_vtw_acc_island;
     wire ref_rw, ref_vda, ref_vpa;
     wire [7:0] ref_in = ref_read(ref_a);
     P65C816 #(.SPLIT_READ(1)) reference_cpu (
-        .CLK(cclk), .RST_N(ref_rst_n), .CE(1'b1), .RDY_IN(1'b1),
+        .CLK(clk), .RST_N(ref_rst_n), .CE(1'b1), .RDY_IN(1'b1),
         .NMI_N(1'b1), .IRQ_N(1'b1), .ABORT_N(1'b1),
         .D_IN(ref_in), .DIN_L0(ref_in), .DIN_OTHER(ref_in), .DIN_USE_L0(1'b1),
         .OPND_L0(8'd0), .OPND_OTHER(8'd0), .OPND_VALID_L0(1'b0), .OPND_VALID_OTHER(1'b0),
@@ -89,7 +109,7 @@ module tb_vtw_acc_island;
         .DEBUG_PC(), .BUS_ACTIVE()
     );
     logic [31:0] ref_stores [$];
-    always @(posedge cclk) begin
+    always @(posedge clk) begin
         if (ref_rst_n && !ref_rw && ref_vda) begin
             ref_stores.push_back({ref_a, ref_d});
             if (!fixed(ref_a))
@@ -118,7 +138,7 @@ module tb_vtw_acc_island;
                 posted++;
             if (ref_stores.size() == 0) begin
                 // The reference may not have reached this store yet.
-                while (ref_stores.size() == 0) @(posedge cclk);
+                while (ref_stores.size() == 0) @(posedge clk);
                 @(posedge clk);
             end
             expected = ref_stores.pop_front();
@@ -161,27 +181,25 @@ module tb_vtw_acc_island;
     end
 
     // Guest cycles against the time the speed setting allows for them.
-    // 64 CPU clocks after the reset the setting has crossed; from there
-    // any stretch of N quarter-clocks holds at most N / cost cycles, and
-    // 48 quarters of saved time on top.
-    longint pace_quarters, pace_spent, pace_peak;
+    // Account for sixteen clocks of saved credit after startup.
+    longint pace_elapsed, pace_spent, pace_peak;
     int pace_settle, paced_runs, pace_failures;
-    always @(posedge cclk) begin
+    always @(posedge clk) begin
         if (!res_n) begin
             pace_settle <= 0;
-            pace_quarters <= 0;
+            pace_elapsed <= 0;
             pace_spent <= 0;
             pace_peak <= 0;
         end else if (pace_settle < 64) begin
             pace_settle <= pace_settle + 1;
         end else if (pace_clocks != 0) begin
-            pace_quarters <= pace_quarters + 4;
+            pace_elapsed <= pace_elapsed + 1;
             if (dut.ce)
-                pace_spent <= pace_spent + longint'(3 * int'(pace_clocks));
+                pace_spent <= pace_spent + longint'(pace_clocks);
             // The most time ever in hand, against the time in hand now.
-            if (pace_quarters - pace_spent > pace_peak)
-                pace_peak <= pace_quarters - pace_spent;
-            if (pace_peak - (pace_quarters - pace_spent) > longint'(48 + 3 * int'(pace_clocks) + 4)) begin
+            if (pace_elapsed - pace_spent > pace_peak)
+                pace_peak <= pace_elapsed - pace_spent;
+            if (pace_peak - (pace_elapsed - pace_spent) > longint'(16 + int'(pace_clocks) + 1)) begin
                 if (pace_failures < 5)
                     $display("FAIL: CPU ahead of its speed at %0t (pace %0d)", $time, pace_clocks);
                 pace_failures <= pace_failures + 1;
@@ -207,12 +225,13 @@ module tb_vtw_acc_island;
                 paced_runs++;
             ref_rst_n = 0;
             dut_mem.delete();
+            cpu_mem.delete();
             ref_mem.delete();
             ref_stores.delete();
             repeat (8) @(posedge clk);
             #0.1;
             res_n = 1;
-            @(posedge cclk);
+            @(posedge clk);
             #0.1;
             ref_rst_n = 1;
             fork : run_window
@@ -231,7 +250,8 @@ module tb_vtw_acc_island;
         $display("island: %0d stores (%0d posted), %0d replies, %0d fills, %0d ticks, %0d failures",
                  stores, posted, replies, fills, ticks, failures);
         $display("island: %0d notices, %0d while awaiting reply", notices, notices_waiting);
-        if (failures == 0 && pace_failures == 0 && paced_runs > 40 && notices_waiting > 0 &&
+        $display("island: %0d stream reads, %0d next words", stream_reads, next_words);
+        if (stream_reads > 0 && next_words > 0 && failures == 0 && pace_failures == 0 && paced_runs > 40 && notices_waiting > 0 &&
             stores > 10000 && posted > 1000 && fills > 1000)
             $display("VTW ACC ISLAND PASS");
         else

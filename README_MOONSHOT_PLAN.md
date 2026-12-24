@@ -138,8 +138,9 @@ B1 IIgs acceleration still depends on milestone 3.
 Each choice has its own core. The 65C02 is `hdl/apple/w65c02_core.sv` on
 the 133.33 MHz fabric clock. The 65816 is the Multitini 0.9.0 core in
 `third_party/p65c816`, the one Multitini qualified at 100.227 MHz on the
-XC7Z020-2. Here it has its own 100 MHz clock and a private read cache
-in `hdl/apple/vtw_acc_island.sv`. The core held in reset drives nothing.
+XC7Z020-2. The current experiment puts the 65816 and its private read
+cache on the fabric clock in `hdl/apple/vtw_acc_island.sv`. The core
+in reset drives nothing.
 Both use the same shadow memory and bus controller.
 
 A trial with one shared core for both instruction sets passed its
@@ -174,17 +175,24 @@ suite gave 5,119,956 exact matches and the 44 documented WDC cases out of
 4 million cycles of random bus data, interrupts, stalls and resets. The
 65C02 keeps its own suites (`scripts/test_w65c02_*.py`).
 
-### 65816 at 100 MHz
+### 65816 on the shared fabric clock
+
+The CPU, caches, both shadow RAM ports and the PSRAM controller now use
+one clock. The request and reply queues preserve ordering on that clock.
+The CPU registers a cache lookup before decode and reads the next program
+word in parallel. See [IIgs validation](README_IIGS_VALIDATION.md) for
+the timing checks and measured guest speeds.
+
+### Earlier 100 MHz design
 
 Through dev6 the 65816 ran on alternate fabric edges, at 66.67 MHz, and
 read the TURBO cache across that clock boundary. Every cycle needed the
-fabric twice, so the fabric clock set the limit. The routed core cannot
-run at the fabric rate either: its longest path is 11.5 ns.
+fabric twice, so the fabric clock set the limit. That version of the core had an 11.5 ns path.
 
-`vtw_acc_island` now holds the core, a cache and two FIFOs. Its clock is
-a separate 100 MHz output of the clock wizard. The module treats that
-clock and the fabric clock as unrelated; `hdl/cdc_async_fifo.sv` carries
-everything between them.
+The 100 MHz version of `vtw_acc_island` held the core, a cache and
+two FIFOs. The clock wizard supplied a separate CPU clock. The module
+treated the two clocks as unrelated and used `hdl/cdc_async_fifo.sv`
+to move data between them.
 
 - **Requests** go from the CPU to the bus controller, one entry for each
   bus cycle the controller must see, in order. Each entry carries the
@@ -238,10 +246,8 @@ fold on the 66.67 MHz design missed whole-card timing by 0.137 ns.
 The whole-card build closed at +0.097 ns setup and +0.046 ns hold with
 `APPLETINI_POSITIVE_SLACK_ONLY=1` and
 `APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS=0.300`. Paths inside the
-100.013 MHz CPU clock had +0.405 ns. The crossings have a 5 ns bound,
-and 10 ns for a FIFO word, which is written two reader clocks before its
-use. `scripts/check_onee_cpu_clock.tcl` checks the clock and the
-crossings on a routed checkpoint.
+100.013 MHz CPU clock had +0.405 ns. That build allowed 5 ns for the clock crossings
+and 10 ns for a FIFO word.
 
 `hdl/sim/tb_vtw_acc_island.sv` runs the island against a plain core on
 random memory with random reply delays, fills, notices and permit

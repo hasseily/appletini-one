@@ -185,7 +185,7 @@ module tb_onee_video_path;
     logic [31:0] posted_writes;
 
     vtw_core_top core_i (
-        .cpu_clock_source(clk), .clk(clk),
+        .clk(clk),
         .rstn(resetn),
         .enable(vtw_enable),
         .host_is_iiplus(1'b0),

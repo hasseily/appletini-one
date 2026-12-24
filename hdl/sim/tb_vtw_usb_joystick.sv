@@ -114,7 +114,7 @@ module tb_vtw_usb_joystick;
     end
 
     vtw_core_top dut (
-        .cpu_clock_source(clk), .clk(clk), .rstn(rstn), .enable(enable),
+        .clk(clk), .rstn(rstn), .enable(enable),
         .host_is_iiplus(host_is_iiplus), .virtual_motherboard(virtual_motherboard), .cpu_65c02(!virtual_motherboard),
         .core_run(core_run),
         .pause(pause),

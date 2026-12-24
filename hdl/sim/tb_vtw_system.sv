@@ -233,7 +233,7 @@ module tb_vtw_system #(
     end
 
     vtw_core_top dut (
-        .cpu_clock_source(clk), .clk(clk),
+        .clk(clk),
         .rstn(rstn),
         .enable(enable),
         .host_is_iiplus(MENU_REBOOT),

@@ -9,9 +9,9 @@ open_checkpoint $checkpoint
 set fabric [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0]
 if {[llength $fabric] != 1} {error "Expected one fabric clock."}
 appletini_timing_margin::check_bus_output_limits $fabric 10.000 8.000
-foreach {domain clock_name} {fabric clk_out1_zynq_ps_bd_clk_wiz_1_0
-                            accelerator clk_out3_zynq_ps_bd_clk_wiz_1_0
-                            pixel clk_out1_zynq_ps_bd_clk_wiz_0_0} {
+foreach {domain clock_name} [list fabric clk_out1_zynq_ps_bd_clk_wiz_1_0 \
+                                  accelerator [appletini_timing_margin::cpu_group] \
+                                  pixel clk_out1_zynq_ps_bd_clk_wiz_0_0] {
     set clock [get_clocks -quiet $clock_name]
     if {[llength $clock] != 1} {error "Expected one $domain clock."}
     set worst [get_timing_paths -from $clock -to $clock -delay_type max -max_paths 1]

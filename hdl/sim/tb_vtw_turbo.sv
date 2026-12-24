@@ -12,8 +12,6 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
 
     logic clk = 1'b0;
     always #3.75 clk = ~clk;       // 133.333 MHz fabric clock
-    logic cpu_clk = 1'b0;
-    always #5 cpu_clk = ~cpu_clk;  // 100 MHz 65816 clock
 
     logic phi0 = 1'b0;
     always #490 phi0 = ~phi0;      // about 1.02 MHz Apple clock
@@ -211,7 +209,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     end
 
     vtw_core_top dut (
-        .cpu_clock_source(cpu_clk), .clk(clk), .rstn(rstn), .enable(enable),
+        .clk(clk), .rstn(rstn), .enable(enable),
         .host_is_iiplus(host_is_iiplus), .virtual_motherboard(NATIVE_BANK_TEST || ONEE_TURBO_TEST || CPU_SELECT_TEST),
         .cpu_65c02(request_65c02),
         .core_run(core_run),
@@ -285,7 +283,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     integer code_pos;
     integer fabric_cycles = 0;
     integer acc_steps = 0, acc_opcodes = 0;
-    always @(posedge cpu_clk) begin
+    always @(posedge clk) begin
         if (dut.acc_res_n && dut.acc_island_i.accelerator_cpu.EN) begin
             // A folded fetch stands for two guest cycles.
             acc_steps <= acc_steps + (dut.acc_island_i.fold ? 2 : 1);
@@ -584,7 +582,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     always @(posedge clk)
         if (request_65c02 && dut.core_en)
             guest_cycles++;
-    always @(posedge cpu_clk)
+    always @(posedge clk)
         if (!request_65c02 && dut.acc_island_i.ce)
             guest_cycles++;
 
@@ -1376,7 +1374,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         check(marker_value[0] == 8'h11, "first absolute read had the wrong operand");
         patched_folds = 0;
         while (marker_count[0] < 6) begin
-            @(negedge cpu_clk);
+            @(negedge clk);
             if (dut.acc_island_i.accelerator_cpu.EN && dut.acc_island_i.fold &&
                 dut.acc_island_i.a == 24'h006000) begin
                 check(dut.acc_island_i.l0_next == 8'h01, "folded a stale low address byte");
@@ -1404,7 +1402,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         check(marker_value[0] == 8'h11, "initial operand read failed");
         waited = 0;
         do begin
-            @(negedge cpu_clk);
+            @(negedge clk);
             waited++;
         end while (waited < 4096 &&
             !(dut.acc_island_i.a == 24'h006002 && dut.acc_island_i.free_hit &&

@@ -5,7 +5,7 @@
 source [file join [file dirname [info script]] fabric_timing_margin.tcl]
 set fabric_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_1_0]
 set pixel_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_0_0]
-set accelerator_clock [get_clocks -quiet clk_out3_zynq_ps_bd_clk_wiz_1_0]
+set accelerator_clock [get_clocks -quiet [appletini_timing_margin::cpu_group]]
 if {[llength $fabric_clock] != 1 || [llength $pixel_clock] != 1} {
     error "Expected exactly one fabric clock and one pixel clock."
 }
@@ -13,8 +13,10 @@ if {[llength $accelerator_clock] != 1} {error "Expected exactly one accelerator 
 # The normal flow arrives with the routing margin. A fabric-only flow may
 # arrive with the logic optimization margin.
 set implementation_setup_margin [appletini_timing_margin::active_value $fabric_clock]
-set finish_clocks [concat $pixel_clock $accelerator_clock]
-foreach finish_clock [concat $fabric_clock $finish_clocks] expected [list $implementation_setup_margin 0.000 0.000] {
+set finish_clocks $pixel_clock
+if {$accelerator_clock ne $fabric_clock} {lappend finish_clocks $accelerator_clock}
+foreach finish_clock [concat $fabric_clock $finish_clocks] {
+    set expected [format %.3f [expr {$finish_clock eq $fabric_clock ? $implementation_setup_margin : 0.0}]]
     set finish_path [get_timing_paths -quiet -delay_type max \
         -from $finish_clock -to $finish_clock -max_paths 1]
     if {[llength $finish_path] != 1} {
@@ -28,8 +30,7 @@ foreach finish_clock [concat $fabric_clock $finish_clocks] expected [list $imple
     }
 }
 
-# Include the 100 MHz CPU in the existing routed pass. Leave placement
-# and routing focused on the fabric and the Apple outputs.
+# The shared CPU already has the fabric margin.
 set_clock_uncertainty -setup $implementation_setup_margin $finish_clocks
 foreach finish_clock $finish_clocks {
     set finish_path [get_timing_paths -quiet -delay_type max \

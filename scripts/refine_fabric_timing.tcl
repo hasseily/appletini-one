@@ -1,4 +1,4 @@
-# Target setup paths in the 133 MHz fabric or the 100 MHz accelerator.
+# Target setup paths in the 133 MHz fabric or a separate accelerator on older builds.
 # Leave the video clock groups alone and use nominal limits for signoff.
 #
 # Usage:
@@ -95,12 +95,12 @@ proc global_slack {delay_type} {
 }
 
 set fabric_group clk_out1_zynq_ps_bd_clk_wiz_1_0
-set accelerator_group clk_out3_zynq_ps_bd_clk_wiz_1_0
+open_checkpoint $input_dcp
+set accelerator_group [appletini_timing_margin::cpu_group]
 set target_group [expr {$target eq "accelerator" ? $accelerator_group : $fabric_group}]
 set video_group clk_out1_zynq_ps_bd_clk_wiz_0_0
 set dvi_group dvi_clk_out
 
-open_checkpoint $input_dcp
 nominal_clock_user_uncertainty $fabric_group
 nominal_clock_user_uncertainty $video_group
 nominal_clock_user_uncertainty $accelerator_group

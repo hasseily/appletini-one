@@ -1,8 +1,7 @@
 `timescale 1ns/1ps
 module tb_apple_gs_boot_master;
-    logic clk=0, cclk=0, reset_n=0, start=0, stop=0, allowed=1, revoke=0;
+    logic clk=0, reset_n=0, start=0, stop=0, allowed=1, revoke=0;
     always #3.75 clk = !clk;
-    always #5 cclk = !cclk;
     // Keep a short bus period for regression runs. 130 fabric clocks
     // give a 975 ns PHI0 period for the optional boot measurement.
     int period=16, phase=0;
@@ -229,7 +228,7 @@ module tb_apple_gs_boot_master;
     logic [7:0] live_divider = 0;
     vtw_core_top vtw (
         .gs_pace_divider(live_divider),
-        .clk(clk), .rstn(reset_n), .cpu_clock_source(cclk),
+        .clk(clk), .rstn(reset_n),
         .enable(1'b0), .core_run(1'b0), .cpu_65c02(1'b0), .virtual_motherboard(1'b0),
         .pause(1'b0), .assert_apple_res(1'b0), .host_is_iiplus(1'b0),
         .ab_read(bus_in), .ab_write(normal_bus), .gs_test_run(run), .gs_boot_run(run),
@@ -469,25 +468,15 @@ module tb_apple_gs_boot_master;
     int trace_fd, guest_cycles, local_hits, internal_cycles;
     int expansion_opcodes, expansion_data;
     bit high_bank_hit, updated_hit;
-    // Even an ignored read needs a stable address on a 7-series block RAM.
-    // The CPU may replace an empty FIFO head before its valid bit crosses.
+    // Without request capture neither cache may perform a read. This
+    // includes an empty queue, backpressure and CPU-local RAM cycles.
     logic [14:0] prev_rom;
     logic [29:0] prev_line;
-    logic check_hold = 0, was_empty = 0;
-    logic [4:0] prev_ptr;
-    logic [10:0] prev_index;
-    wire fifo_empty = !vtw.acc_island_i.request_fifo_i.rd_valid;
-    wire [4:0] read_ptr = vtw.acc_island_i.request_fifo_i.rd_ptr_q;
+    logic check_hold = 0;
     always @(posedge clk) begin
         if (run && check_hold && (dut.rom_q !== prev_rom || dut.line_q !== prev_line))
-            $fatal(1,"GS cache read while the CPU request FIFO was empty");
-        // Check the registered RAM outputs one clock after the CPU
-        // changes the index at an empty, stationary FIFO head.
-        check_hold <= run && fifo_empty && was_empty && prev_ptr == read_ptr &&
-                      prev_index != address[10:0];
-        was_empty <= run && fifo_empty && !dut.wiping && !dut.rom_wiping;
-        prev_ptr <= read_ptr;
-        prev_index <= address[10:0];
+            $fatal(1,"GS cache read without request capture");
+        check_hold <= run && !dut.capture;
         prev_rom <= dut.rom_q;
         prev_line <= dut.line_q;
     end
@@ -521,7 +510,7 @@ module tb_apple_gs_boot_master;
     endtask
 
     int direct_reads, direct_stores, cpu_lines;
-    always @(posedge cclk) if (run && vtw.acc_island_i.crst_n) begin
+    always @(posedge clk) if (run && vtw.acc_island_i.crst_n) begin
         if (vtw.gs_sh_en) begin
             if (vtw.acc_island_i.c2f_push || disk_timing || sp_copy || sp_local || sh_en)
                 $fatal(1,"conflicting direct access at %h",vtw.gs_sh_addr);
@@ -532,7 +521,7 @@ module tb_apple_gs_boot_master;
     end
     wire [23:0] guest_addr = vtw.acc_island_i.a;
     logic [63:0] expansion_line;
-    always @(posedge cclk) if (run && vtw.gs_sh_en && vtw.gs_sh_we && !vtw.gs_sh_addr[16])
+    always @(posedge clk) if (run && vtw.gs_sh_en && vtw.gs_sh_we && !vtw.gs_sh_addr[16])
         local_main[vtw.gs_sh_addr[15:0]] <= vtw.gs_sh_data;
     int local_ram_hits, local_low_hits, slow_cycles, fast_cycles;
     bit slow_seen, entered_block;
@@ -556,7 +545,7 @@ module tb_apple_gs_boot_master;
     wire [31:0] backing = read_aux ? vtw.shadow_i.mem_aux[guest_addr[15:2]] :
                                      vtw.shadow_i.mem_main[guest_addr[15:2]];
     wire guest_opcode = vtw.acc_island_i.vpa && vtw.acc_island_i.vda && vtw.acc_island_i.rw;
-    always @(posedge cclk) if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce) begin
+    always @(posedge clk) if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce) begin
         guest_cycles++;
         expansion_line = expected_ram[guest_addr[23:3]];
         if (vtw.acc_island_i.local_q && guest_addr[23:17] != 0) begin
@@ -583,7 +572,7 @@ module tb_apple_gs_boot_master;
                 fast_cycles++;
                 if (fast_cycles==32 && $realtime-fast_start>20000)
                     $fatal(1,"C036 fast restore ignored");
-                if (fast_cycles==32 && vtw.acc_island_i.pace_cost_q !== 10'd12)
+                if (fast_cycles==32 && vtw.acc_island_i.pace_cost_q !== 9'd4)
                     $fatal(1,"C036 did not restore the new divider");
             end
         end
@@ -604,7 +593,7 @@ module tb_apple_gs_boot_master;
                 if (guest_opcode) begin
                     expansion_opcodes++;
                     // Change speed in the hot loop without a FIFO miss,
-                    // a CPU reset or a new takeover. Allow CDC settling.
+                    // a CPU reset or a new takeover.
                     if (!real_rom && !sizing && !floppy) case (expansion_opcodes)
                         32, 96, 160: begin
                             pace_start=$realtime;
@@ -612,7 +601,7 @@ module tb_apple_gs_boot_master;
                         end
                         64:  begin check_speed(30.0); live_divider <= 47; end
                         128: begin check_speed(352.5); live_divider <= 0; end
-                        192: check_speed(10.0);
+                        192: check_speed(7.5);
                         default: ;
                     endcase
                 end

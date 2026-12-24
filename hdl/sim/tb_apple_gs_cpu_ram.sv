@@ -11,6 +11,7 @@ module tb_apple_gs_cpu_ram;
     wire [23:0] line_addr;
     wire [63:0] line_wdata;
     wire [31:0] word;
+    wire [7:0] rbyte;
     logic accept = 0, response = 0, retire = 0;
     logic [63:0] rline;
     logic [31:0] sh_word;
@@ -76,7 +77,7 @@ module tb_apple_gs_cpu_ram;
             accept = 1;
         end else begin
             repeat ($urandom_range(0,2)) @(negedge clk);
-            if (!done || (rd && word[a[1:0]*8 +: 8] !== value))
+            if (!done || (rd && (rbyte !== value || word[a[1:0]*8 +: 8] !== value)))
                 $fatal(1,"read %h got %h expected %h",a,word,value);
             if (!rd && a[23:16] == 2)
                 expected[a[8:3]][a[2:0]*8 +: 8] = value;

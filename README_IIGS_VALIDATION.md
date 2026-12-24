@@ -72,8 +72,24 @@ video and 975 ns PHI0. At Max the same 9,702 cycles took 807.00 µs on
 dev57 and 184.56 µs on dev58, including native handoffs. Dev58 served
 6,672 cycles from local RAM. That gives 52.57 MHz equivalent for this
 loop. Speedo's on-screen estimate also depends on frame timing and the
-cost of each instruction. Check it on hardware along with GS/OS Welcome
-and the original Christmas demo.
+cost of each instruction.
+
+XSim replayed all 12,427 captured `$C034` accesses through both versions
+of the controller. The replay kept the original clock controls and used
+the color from each preceding guest read. Dev57 reproduced all 110 color
+changes. Dev58 kept color 6 across all 905 writes.
+
+Build `20261224T081547Z-dfd3ad06-full` used a 0.215 ns setup margin.
+The first route passed at nominal limits with **+56 ps setup, +46 ps
+hold and +265 ps pulse width**. Both cache read enables share the
+capture signal for all 24 address bits. The audit matched all four
+partitions, the CPU1 image and the bitstream in the XSA. The A3 and B1
+host boot checks accepted dev58 with Golden B2.0.8.
+
+The owner reported that dev58 ran well on the IIgs. The Speedo figures,
+border replay and individual demo timing results above come from XSim.
+
+Firmware SHA-256 `9586d1a448fd9b8b1182ed5db86f7e46da72a55b30312923c637f2a7d904eabf`.
 
 ## F1.4.0dev57 test image, 24 December 2026
 

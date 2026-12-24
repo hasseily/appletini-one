@@ -61,6 +61,8 @@ enum {
 };
 void boot_menu_service_set_gs_options(uint8_t mode, uint8_t mirror, uint8_t divider);
 uint8_t boot_menu_service_gs_ram_available(void);
+/* Step down or up, or pass zero to toggle 2.8 MHz and the saved speed. */
+const char *boot_menu_service_gs_speed_key(int8_t direction);
 void boot_menu_service_release_vtw_boot_gate(void);
 uint8_t boot_menu_service_vtw_boot_gate_armed(void);
 uint8_t boot_menu_service_vtw_boot_gate_waiting(void);

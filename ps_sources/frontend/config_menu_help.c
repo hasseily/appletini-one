@@ -120,7 +120,7 @@ HELP(boot_settings,
     "In the ONE//e menu, arrows move, Enter selects, Tab/Shift+Tab changes tabs, and Esc goes back.",
     "These menu keys override saved bindings only in ONE//e. With the menu closed, navigation keys type into the Apple.",
     "A long press of the saved mouse or gamepad OK binding can still open or close the menu.",
-    "TW keys change TransWarp speed any time: toggle 1 MHz, step the preset, toggle the 0.05 MHz slug.");
+    "Speed keys step through presets or toggle the saved speed with 1 MHz on the //e or 2.8 MHz on the IIgs.");
 
 HELP(boot_timeout,
     "How long the boot 'A' prompt shows before the machine boots on its own.",
@@ -188,6 +188,10 @@ HELP(boot_bind_tw_speed,
     "TransWarp speed keys, active at all times: toggle between full speed and 1 MHz,",
     "or step the speed preset up and down. They work only while the TransWarp is enabled.");
 
+HELP(boot_bind_gs_speed,
+    "GS 2.8MHz switches between 2.8 MHz and your saved speed. GS SPEED+ and GS SPEED- step",
+    "from 1 MHz to Max. These keys work while acceleration runs and leave the saved speed alone.");
+
 HELP(boot_bind_tw_slug,
     "Toggles the 0.05 MHz slug speed for debugging, active at all times.",
     "The key works only when the slug debug key is armed on the TransWarp tab.");
@@ -226,6 +230,7 @@ static const help_override_t boot_settings_overrides[] = {
     OVERRIDE(CONFIG_MENU_BOOT_USB_BIND_FIRST_ITEM + 12U, boot_bind_tw_speed),
     OVERRIDE(CONFIG_MENU_BOOT_USB_BIND_FIRST_ITEM + 13U, boot_bind_tw_slug),
     OVERRIDE(CONFIG_MENU_BOOT_ONEE_STANDARD_HELP_ITEM, boot_onee_standard),
+    OVERRIDE(CONFIG_MENU_BOOT_GS_SPEED_HELP_ITEM, boot_bind_gs_speed),
 };
 
 /* ======================================================================== */
@@ -690,7 +695,8 @@ HELP(transwarp_gs_mirror,
     "This choice applies at the next accelerated boot with Appletini RAM.");
 
 HELP(transwarp_gs_speed,
-    "Left and Right change the 65816 speed immediately. Max runs without a cap.",
+    "Left and Right change and save the speed. The IIgs starts at 2.8 MHz by default.",
+    "Set temporary speed keys in Boot Settings. Max runs without a cap.",
     "Software can still select 1 MHz. Motherboard access and disk timing can slow the CPU.");
 
 static const help_override_t transwarp_overrides[] = {

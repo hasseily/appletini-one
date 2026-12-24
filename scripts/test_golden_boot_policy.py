@@ -31,7 +31,9 @@ PREAMBLE = r'''
 #include "framebuffer.h"
 #include "psdma.h"
 static uint32_t boot_status,boot_handoff,sp_status,dma_status;
-static uint8_t g_boot_menu_open_reported;
+static uint8_t g_boot_menu_open_reported, g_gs_boot_rom_installed;
+static uint32_t g_gs_options;
+static void boot_menu_service_set_gs_vtw(uint8_t enabled) { (void)enabled; assert(0); }
 enum {BOOT_MENU_EVENT_NONE, BOOT_MENU_EVENT_OPEN, BOOT_MENU_EVENT_CLOSE, BOOT_MENU_EVENT_INPUT};
 typedef struct { unsigned type, input, raw_key; } boot_menu_event_t;
 static boot_menu_event_t boot_menu_no_event(void) { return (boot_menu_event_t){0}; }

@@ -5,6 +5,7 @@
 #include "boot_menu_rom_patch.h"
 #include "boot_menu_vtw_start_rom.h"
 #include "gs_vtw_slot_rom.h"
+#include "vtw_speed.h"
 #include "card_control_regs.h"
 #include "onee_service.h"
 
@@ -25,8 +26,12 @@
 #define BOOT_MENU_REG_REBOOT           (BOOT_MENU_MMIO_BASE + 0x24U)
 #define BOOT_MENU_REBOOT_KEY           0x424F4F54UL
 #define BOOT_MENU_GS_VTW_SIGNATURE     0x47000000UL
+#define BOOT_MENU_GS_ENABLED           (1UL << 0)
+#define BOOT_MENU_GS_BUSY              (1UL << 1)
+#define BOOT_MENU_GS_AVAILABLE         (1UL << 2)
 #define BOOT_MENU_GS_FAST_RAM          (1UL << 5)
 #define BOOT_MENU_GS_PRIVATE_VIDEO     (1UL << 6)
+#define BOOT_MENU_GS_OPTIONS           (BOOT_MENU_GS_ENABLED | (3UL << 3) | BOOT_MENU_GS_PRIVATE_VIDEO)
 /* Read side of the C8 patch port. The boot ROM publishes the IIgs $C02D
  * slot-owner byte here; writes still patch the C8 ROM as before. */
 #define BOOT_MENU_REG_IIGS_SLOT_CONFIG (BOOT_MENU_MMIO_BASE + 0x1CU)
@@ -254,7 +259,7 @@ void boot_menu_service_init(void)
     g_boot_menu_open_reported = 0U;
     g_vtw_boot_rom_installed = 0U;
     g_gs_boot_rom_installed = 0U;
-    g_gs_options = 0U;
+    g_gs_options = VTW_IIGS_DIVIDER << 8;
     g_vtw_boot_gate_armed = 0U;
     g_native_boot_policy_pending = 0U;
     g_native_c3_select = 0xFFU;
@@ -376,7 +381,51 @@ uint8_t boot_menu_service_gs_ram_available(void)
 
 uint8_t boot_menu_service_gs_vtw_available(void)
 {
-    return g_gs_boot_rom_installed && (REG_READ(BOOT_MENU_REG_GS_VTW) & 4U) != 0U;
+    return g_gs_boot_rom_installed &&
+           (REG_READ(BOOT_MENU_REG_GS_VTW) & BOOT_MENU_GS_AVAILABLE) != 0U;
+}
+
+/* Read the live divider so a menu edit supersedes an override. The
+ * saved options stay intact for a second toggle or the next reset. */
+const char *boot_menu_service_gs_speed_key(int8_t direction)
+{
+    const uint32_t required = BOOT_MENU_GS_ENABLED | BOOT_MENU_GS_BUSY |
+                              BOOT_MENU_GS_AVAILABLE | BOOT_MENU_GS_FAST_RAM;
+    const uint32_t live = g_gs_boot_rom_installed ? REG_READ(BOOT_MENU_REG_GS_VTW) : 0U;
+    if ((live & 0xFF000000UL) != BOOT_MENU_GS_VTW_SIGNATURE || (live & required) != required) {
+        return "OFF";
+    }
+
+    const uint8_t current = (uint8_t)(live >> 8);
+    uint8_t target = current;
+    if (direction == 0) {
+        target = current == VTW_IIGS_DIVIDER ? (uint8_t)(g_gs_options >> 8) : VTW_IIGS_DIVIDER;
+    }
+    unsigned index = 0U;
+    while (index < VTW_GS_SPEED_COUNT && vtw_gs_speeds[index].divider != target) {
+        ++index;
+    }
+    if (index == VTW_GS_SPEED_COUNT) {
+        return "UNKNOWN SPEED";
+    }
+
+    /* The saved order is Max, 1 MHz, 2.8 MHz, ... . Clamp at each end. */
+    if (direction > 0 && index != VTW_GS_MAX_INDEX) {
+        index = index + 1U == VTW_GS_SPEED_COUNT ? VTW_GS_MAX_INDEX : index + 1U;
+    } else if (direction < 0 && index != VTW_GS_MIN_INDEX) {
+        index = index == VTW_GS_MAX_INDEX ? VTW_GS_SPEED_COUNT - 1U : index - 1U;
+    }
+    target = vtw_gs_speeds[index].divider;
+    if (target != current) {
+        const uint32_t next = (live & BOOT_MENU_GS_OPTIONS) | ((uint32_t)target << 8);
+        REG_WRITE(BOOT_MENU_REG_GS_VTW, next);
+        const uint32_t echo = REG_READ(BOOT_MENU_REG_GS_VTW);
+        if ((echo & 0xFF000000UL) != BOOT_MENU_GS_VTW_SIGNATURE || (echo & required) != required ||
+            (echo & (0xFF00U | BOOT_MENU_GS_OPTIONS)) != next) {
+            return "SPEED WRITE FAILED";
+        }
+    }
+    return vtw_gs_speeds[index].name;
 }
 
 void boot_menu_service_release_vtw_boot_gate(void)
@@ -842,6 +891,15 @@ void boot_menu_service_apple_reset(void)
     /* USB enumeration can span RESET and a new ROM menu request. The PL
      * clears the old request on RESET. Let poll deliver the live one. */
     g_boot_menu_open_reported = 0U;
+    /* A USB speed change belongs to the session that just ended. */
+    if (g_gs_boot_rom_installed) {
+        const uint32_t live = REG_READ(BOOT_MENU_REG_GS_VTW);
+        if ((live & 0xFF000000UL) == BOOT_MENU_GS_VTW_SIGNATURE &&
+            (live & BOOT_MENU_GS_ENABLED) && (live & BOOT_MENU_GS_FAST_RAM) &&
+            (uint8_t)(live >> 8) != (uint8_t)(g_gs_options >> 8)) {
+            boot_menu_service_set_gs_vtw(1U);
+        }
+    }
 }
 
 boot_menu_event_t boot_menu_service_poll(void)

@@ -30,9 +30,13 @@ static uint8_t ui_onee_selected(void){return (mock_onee_status&CARD_CTRL_ONEE_ST
 static void ui_sync_onee_menu_pause(config_menu_t *m){(void)m;}
 static void ui_save_screenshot(unsigned kind){(void)kind;++screenshots;}
 static void screenshot_service_show_notice(const char *text){(void)text;}
-static void vtw_service_speed_toggle(void){}
-static void vtw_service_speed_step(int delta){(void)delta;}
-static void vtw_service_slug_toggle(void){}
+static uint8_t physical_gs, gs_steps, vtw_steps;
+static int gs_direction;
+uint8_t config_menu_physical_iigs(const config_menu_t *m){(void)m;return physical_gs;}
+const char *boot_menu_service_gs_speed_key(int8_t step){++gs_steps;gs_direction=step;return "GS";}
+static void vtw_service_speed_toggle(void){++vtw_steps;}
+static void vtw_service_speed_step(int delta){(void)delta;++vtw_steps;}
+static void vtw_service_slug_toggle(void){++vtw_steps;}
 static const char *vtw_service_last_action_text(void){return "speed";}
 uint8_t config_menu_handle_usb_fixed_tab(config_menu_t *m,int direction){(void)m;(void)direction;++tabs;return 1;}
 void config_menu_focus_onee_setup(config_menu_t *m){(void)m;}
@@ -103,7 +107,31 @@ static void keyboard_profile_roundtrip(void)
     assert(config_menu_usb_binding_capture_action(&m) == CONFIG_MENU_USB_BIND_ACTION_COUNT + VTW_KEY_CAPS);
 }
 
+static void test_speed_keys(void){
+    setup(0,0,0);
+    menu.active=0;
+    for (unsigned i=0;i<4;++i)
+        menu.usb_menu_bindings[CONFIG_MENU_USB_BIND_ACTION_VTW_SPEED_TOGGLE+i]=
+            usb_hid_menu_source_from_keyboard_usage(HID_KBD_USAGE_A+i);
+    physical_gs=1;
+    ui_sync_usb_menu_capture(&menu);
+    assert(g_vtw_sources[3]==USB_HID_MENU_SOURCE_NONE);
+    key(HID_KBD_USAGE_A,0);
+    assert(gs_steps==1 && gs_direction==0);
+    key(HID_KBD_USAGE_A+1,0);
+    assert(gs_steps==2 && gs_direction==1);
+    key(HID_KBD_USAGE_A+2,0);
+    assert(gs_steps==3 && gs_direction==-1);
+    key(HID_KBD_USAGE_A+3,0);
+    assert(gs_steps==3 && !vtw_steps);
+    physical_gs=0;
+    ui_sync_usb_menu_capture(&menu);
+    for (unsigned i=0;i<4;++i) key(HID_KBD_USAGE_A+i,0);
+    assert(gs_steps==3 && vtw_steps==4);
+    puts("PASS shared speed keys, GS direction, GS slug exclusion and //e restore");
+}
 int main(void){
+ test_speed_keys();
  setup(1,0,1);
  config_menu_profiles_open_carousel(&menu);
  CHECK(!menu.profile_carousel_active,"empty carousel does not trap input");

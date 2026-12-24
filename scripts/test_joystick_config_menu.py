@@ -215,6 +215,9 @@ static void record_help_panel(uint16_t *fb, const cmui_rect_t *rect, const char 
 #define cmui_help_panel record_help_panel
 """
     code += function(menu, "config_menu_physical_iigs")
+    code += menu[menu.index("static const uint8_t k_boot_usb_binding_action_order"):
+                 menu.index("#define CONFIG_MENU_BOOT_USB_BIND_COLUMN_COUNT")]
+    code += function(menu, "config_menu_boot_usb_binding_action_for_item")
     code += function(menu, "config_menu_draw_help")
     code += "#undef cmui_help_panel\n"
     code += r"""

@@ -38,6 +38,7 @@ def main() -> int:
         loader = extract(source, start, end)
         assert loader.index("menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;") < loader.index("line = strtok(")
         assert loader.index("menu->vtw_turbo_enabled = CONFIG_DEFAULT_VTW_TURBO_ENABLED;") < loader.index("line = strtok(")
+        assert loader.index("menu->vtw_iigs_speed = VTW_GS_DEFAULT_INDEX;") < loader.index("line = strtok(")
         assert loader.index("menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;") < loader.index("line = strtok(")
         assert loader.index("menu->vtw_iigs_video_mirror = 1U;") < loader.index("line = strtok(")
         assert loader.index("config_menu_parse_key_value(menu, key, value);") < loader.index("config_menu_coerce_vtw_speed(menu);")
@@ -155,6 +156,10 @@ def main() -> int:
             assert(strstr(saved, "vtw.iigs.local_ram=14\nvtw.iigs.video_mirror=OFF\n"));
             assert(strstr(saved, "vtw.iigs.speed=2\n"));
             parse_setting(&loaded, "vtw.iigs.speed", "99");
+            assert(loaded.vtw_iigs_speed == VTW_GS_DEFAULT_INDEX);
+            parse_setting(&loaded, "vtw.iigs.speed", "invalid");
+            assert(loaded.vtw_iigs_speed == VTW_GS_DEFAULT_INDEX);
+            parse_setting(&loaded, "vtw.iigs.speed", "0");
             assert(loaded.vtw_iigs_speed == 0);
             parse_setting(&menu, "vtw.iigs.local_ram", "8");
             parse_setting(&menu, "vtw.iigs.video_mirror", "ON");

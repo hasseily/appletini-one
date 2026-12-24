@@ -1408,6 +1408,7 @@ module apple_top(
     wire [1:0] gs_ram_mode;
     wire [7:0] gs_pace_divider;
     wire gs_fast_enabled, gs_fast_extended;
+    wire gs_guest_slow, gs_ram_fill, gs_ram_flush;
     wire gs_sh_en, gs_sh_we, gs_sh_word_we;
     wire [16:0] gs_sh_addr;
     wire [7:0] gs_sh_wdata;
@@ -1533,6 +1534,7 @@ module apple_top(
         .video_valid(gs_video_valid), .video_addr(gs_video_addr),
         .video_data(gs_video_data), .video_ready(gs_video_ready),
         .ram_mode(gs_ram_mode), .fast_enabled(gs_fast_enabled), .fast_extended(gs_fast_extended),
+        .guest_slow(gs_guest_slow), .ram_fill(gs_ram_fill), .ram_flush(gs_ram_flush),
         .sh_en(gs_sh_en), .sh_we(gs_sh_we), .sh_word_we(gs_sh_word_we),
         .sh_addr(gs_sh_addr), .sh_wdata(gs_sh_wdata), .sh_rdata(vtw_sh_rdata),
         .line_valid(gs_line_valid), .line_rw(gs_line_rw), .line_addr(gs_line_addr),
@@ -2787,6 +2789,7 @@ module apple_top(
         .gs_boot_run(gs_boot_run), .gs_disk_timing(gs_disk_timing), .gs_vector_n(gs_vector_n),
         .gs_pace_divider(gs_pace_divider),
         .gs_extended(gs_fast_extended),
+        .gs_guest_slow, .gs_ram_fill, .gs_ram_flush,
         .gs_test_valid(gs_cpu_valid), .gs_test_rw(gs_cpu_rw),
         .gs_test_vpa(gs_cpu_vpa), .gs_test_vda(gs_cpu_vda), .gs_test_active(gs_cpu_active),
         .gs_test_addr(gs_cpu_addr), .gs_test_wdata(gs_cpu_wdata),

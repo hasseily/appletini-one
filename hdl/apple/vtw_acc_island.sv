@@ -21,8 +21,8 @@
 // up by the cycles after it, up to twelve CPU clocks of lost time.
 //
 // The //e caches bank zero outside $Cxxx in 128 low words and 256
-// tagged words. On the IIgs the same tagged words hold fixed ROM bytes.
-// GS RAM, vectors, I/O and all stores still require a controller reply.
+// tagged words. The IIgs uses both for bank-zero fast RAM. Its tagged
+// words can also hold fixed ROM bytes. GS stores always wait for a reply.
 module vtw_acc_island #(
     parameter bit STAGE_ADDRESS = 1'b1,
     // Take an address operand along with its opcode when both sit in one
@@ -197,7 +197,9 @@ module vtw_acc_island #(
     // The first blocking reply carries the session type across the FIFO.
     // Do not run locally until the tags have been cleared for their new use.
     logic gs_q = 1'b0;
-    wire        low = !gs_q && a[15:9] == 7'd0;
+    wire        low = a[15:9] == 7'd0 && (!gs_q || a[23:17] == 0);
+    wire        gs_base = gs_q && a[23:17] == 0 && a[15:12] < 12;
+    wire        gs_ram = gs_base && !a[16] && vector_n;
     wire        cacheable = !gs_q && a[23:16] == 8'h00 && a[15:12] != 4'hC;
     wire        fixed_rom = gs_q && a[23:17] == 7'h7F && vector_n;
     // The main index folds in the tag, so that two buffers at the same
@@ -207,21 +209,22 @@ module vtw_acc_island #(
     wire [7:0]  main_index = wiping_q ? wipe_index_q : main_slot;
 
     (* ram_style = "distributed" *) logic [4:0]  low_meta [0:127];    // {writable, epoch}
-    (* ram_style = "distributed" *) logic [10:0] main_meta [0:255];   // {writable, tag, epoch}
+    (* ram_style = "distributed" *) logic [11:0] main_meta [0:255];   // {ROM, writable, tag, epoch}
     initial begin
         for (int i = 0; i < 128; i++) low_meta[i] = '0;
         for (int i = 0; i < 256; i++) main_meta[i] = '0;
     end
     wire [4:0]  low_entry = low_meta[a[8:2]];
-    wire [10:0] main_entry = main_meta[main_slot];
+    wire [11:0] main_entry = main_meta[main_slot];
     wire        low_hit = low_entry[3:0] == epoch_q;
-    wire        main_hit = main_entry[3:0] == epoch_q && main_entry[9:4] == a[15:10];
+    wire        main_hit = !main_entry[11] && main_entry[3:0] == epoch_q &&
+                           main_entry[9:4] == a[15:10];
     // A GS read supplies one byte. Reuse the writable bit for the
     // bank tag and the four epoch bits as individual byte enables.
-    wire        same_rom_word = main_entry[10:4] == a[16:10];
+    wire        same_rom_word = main_entry[11] && main_entry[10:4] == a[16:10];
     wire        rom_hit = same_rom_word && main_entry[a[1:0]];
     wire        present = !wiping_q && (fixed_rom ? rom_hit :
-                          cacheable && (low ? low_hit : main_hit));
+                          (cacheable || gs_ram) && (low ? low_hit : main_hit));
     wire        writable = low ? low_entry[4] : main_entry[10];
 
     logic       fill_write, store_write, drop_write;
@@ -229,9 +232,9 @@ module vtw_acc_island #(
     for (genvar lane = 0; lane < 4; lane++) begin : g_lane
         (* ram_style = "distributed" *) logic [7:0] low_mem [0:127];
         (* ram_style = "distributed" *) logic [7:0] main_mem [0:255];
-        wire lane_write = (fill_write && !gs_q) ||
+        wire lane_write = (fill_write && !fixed_rom) ||
                           ((store_write || fill_write) && a[1:0] == 2'(lane));
-        wire [7:0] lane_wdata = gs_q ? msg_byte : fill_write ? msg_word[8*lane +: 8] : wdata;
+        wire [7:0] lane_wdata = fixed_rom ? msg_byte : fill_write ? msg_word[8*lane +: 8] : wdata;
         assign low_word[8*lane +: 8] = low_mem[a[8:2]];
         assign main_word[8*lane +: 8] = main_mem[main_slot];
         always_ff @(posedge cclk) begin
@@ -252,8 +255,8 @@ module vtw_acc_island #(
         if (meta_write && (wiping_q || low))
             low_meta[low_index] <= {msg_writable, meta_epoch};
         if (meta_write && (wiping_q || !low))
-            main_meta[main_index] <= gs_q && !wiping_q ? {a[16:10], rom_mask} :
-                                     {msg_writable, a[15:10], meta_epoch};
+            main_meta[main_index] <= fixed_rom && !wiping_q ? {1'b1, a[16:10], rom_mask} :
+                                     {1'b0, msg_writable, a[15:10], meta_epoch};
     end
 
     // ------------------------------------------------------------------
@@ -284,15 +287,26 @@ module vtw_acc_island #(
     wire [9:0]  pace_sum = pace_credit_q + 10'd4;
     wire [9:0]  pace_gain = (pace_sum > pace_cap) ? pace_cap : pace_sum;
     wire [9:0]  pace_spent = pace_gain - pace_cost_q;
-    wire        pace_off = pace_clocks_q == 0;
+    logic       slow_q;
+    wire        pace_off = pace_clocks_q == 0 && !slow_q;
+    wire        reply_now = sent_q && msg_valid && !msg_notice && !wiping_q && pace_ok_q;
+    wire        slow_next = reply_now ? msg_gs && msg_writable : slow_q;
     always_ff @(posedge cclk) begin
-        pace_cost_q <= 10'(pace_clocks_q) + {1'b0, pace_clocks_q, 1'b0};
+        slow_q <= crst_n && slow_next;
+        pace_cost_q <= slow_next ? 10'd390 :
+                       10'(pace_clocks_q) + {1'b0, pace_clocks_q, 1'b0};
         if (!crst_n || pace_off) begin
             pace_credit_q <= 10'(PACE_SPARE);
             pace_ok_q <= 1'b1;
         end else begin
             pace_credit_q <= ce ? pace_spent : pace_gain;
             pace_ok_q <= ce ? (pace_spent >= pace_cost_q) : (pace_gain >= pace_cost_q);
+        end
+        // Start the new rate at the switch. Discard credit from the old
+        // divider, including on return to uncapped operation.
+        if (crst_n && slow_next != slow_q) begin
+            pace_credit_q <= 0;
+            pace_ok_q <= !slow_next && pace_clocks_q == 0;
         end
     end
 
@@ -304,7 +318,6 @@ module vtw_acc_island #(
     wire need_reply = address_ready && !wiping_q && !sent_q &&
                       !(free_q && ((is_read && present) || is_idle || wants_store));
     wire send_blocking = need_reply && !c2f_full;
-    wire reply_now = sent_q && msg_valid && !msg_notice && !wiping_q && pace_ok_q;
     assign ce = free_hit || free_idle || free_store || reply_now;
 
     assign l0_next_valid = FOLD_OPERANDS && !gs_q && free_q && present && !low && a[1:0] != 2'd3;
@@ -323,10 +336,14 @@ module vtw_acc_island #(
     // A store that completes updates a cached word it can trust, and
     // empties one it cannot.
     wire store_done = ce && is_store && cacheable && present;
-    assign store_write = store_done && writable;
-    assign drop_write = store_done && !writable;
+    // An auxiliary store may alias the bank-zero view. Evict its word
+    // even when it came through bank one or a different RAMWRT map.
+    wire gs_store = reply_now && is_store && gs_base;
+    assign store_write = (store_done && writable) ||
+                         (gs_store && msg_fill && present);
+    assign drop_write = (store_done && !writable) || (gs_store && !msg_fill);
     assign fill_write = reply_now && msg_fill && !msg_old && is_read &&
-                        (msg_gs ? fixed_rom : cacheable);
+                        (msg_gs ? (fixed_rom || gs_ram) : cacheable);
 
     // A notice at the head is taken at once, also while a reply is awaited.
     wire notice_now = msg_valid && msg_notice && !wiping_q;
@@ -350,7 +367,7 @@ module vtw_acc_island #(
                 epoch_q <= 4'd1;
             end
         end else if (flush || start_gs) begin
-            if (epoch_q == 4'd15 || start_gs || gs_q) begin
+            if (epoch_q == 4'd15 || start_gs || (gs_q && boot_flush_q)) begin
                 wiping_q <= 1'b1;
                 wipe_index_q <= 8'd0;
             end else begin

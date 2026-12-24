@@ -9,6 +9,7 @@ fixture_start:
     clc
     xce
 .ifdef FAST
+    jsr cache_test
     ; Exercise the sizing operand fetches in both banks. The same bytes
     ; read as data must still be the original $7F/$60.
     jsl $FF0301
@@ -307,6 +308,48 @@ copy_sp:
     ; shadowing. Keep the copied program and its lists past that byte.
     .res $359-(*-fixture_start), $DB
     .byte 3                       ; $FF:FB59
+cache_test:
+    ; Warm the direct page, exercise stores and switch RAMRD independently
+    ; of RAMWRT. A bank-one store can change the cached bank-zero view.
+    lda #$31
+    sta $60
+    lda $60
+    inc $60
+    lda $60
+    cmp #$32
+    jne failed
+    lda #$71
+    sta $1200
+    lda $1200
+    lda #$42
+    sta f:$011200
+    sta $C003
+    lda $1200
+    cmp #$42
+    jne failed
+    sta $1200
+    lda #$43
+    sta f:$011200
+    lda $1200
+    cmp #$43
+    jne failed
+    sta $C002
+    lda $1200
+    cmp #$42
+    jne failed
+    ; Slow one hot loop, then restore the configured speed.
+    stz $C036
+    ldx #12
+slow_loop:
+    dex
+    bne slow_loop
+    lda #$80
+    sta f:$E1C036
+    ldx #12
+fast_loop:
+    dex
+    bne fast_loop
+    rts
 .endif
 sp_test:
     jsr $C70D

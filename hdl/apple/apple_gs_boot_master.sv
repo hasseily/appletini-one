@@ -29,6 +29,7 @@ module apple_gs_boot_master #(
     input logic disk_tick, external_disk,
     input logic [7:0] disk_data,
     output logic disk_timing, scc_cycle, a14_cycle,
+    output logic guest_slow, ram_fill, ram_flush,
     output logic [31:0] disk_status,
     output logic sp_forward_scb,
     output globals::AppleBus_write bus_out,
@@ -124,6 +125,19 @@ module apple_gs_boot_master #(
     );
     always_ff @(posedge clk) begin
         if (capture) begin
+            // The guest owns the shadow BRAM throughout native handbacks.
+            // Cache bank zero below I/O only. A split read/write mapping
+            // cannot use a store to refresh a cached read.
+            ram_fill <= fast_enabled && address[23:16] == 0 && address[15:12] < 12 &&
+                        (rw || ramrd == ramwrt || address[15:9] == 0);
+            // A SmartPort transfer starts at a blocking CFF5 poll. Drop
+            // the old view before the guest can use its next RAM byte.
+            ram_flush <= fast_enabled && bus_cycle &&
+                (address[15:0] == 16'hCFF5 ||
+                 (((map_bank && !flat_low) || address[23:17] == 7'h70) &&
+                  address[15:8] == 8'hC0 &&
+                  ((!rw && (address[7:4] == 0 || address[7:0] == 8'h68)) ||
+                   address[7:2] == 6'h15)));
             issue_mapped <= map_bank && !flat_low;
             issue_io <= ((map_bank && !flat_low) || address[23:17] == 7'h70) &&
                         address[15:8] == 8'hC0;
@@ -151,6 +165,8 @@ module apple_gs_boot_master #(
     // GSBOOT starts the motherboard at 1.024 MHz. Keep it there for DMA,
     // but let the guest read back its own Fast bit across bank handoffs.
     logic guest_fast, guest_ram_valid;
+    logic [3:0] border_color;
+    logic border_valid;
     wire speed_access = mapped_io && issue_addr[7:0] == 8'h36;
     wire scc_access = mapped_io && issue_addr[7:2] == 6'h0E;
     // ROM 01 at $FF/01EE trusts the memory map and its $E1/1688 jump
@@ -158,6 +174,10 @@ module apple_gs_boot_master #(
     // Neither CPU can reuse the other CPU's map. Keep the low bits shared.
     wire [7:0] physical_wdata = {issue_data[7] && !speed_access && !issue_ram_marker, issue_data[6:0]};
     function automatic logic [7:0] guest_read(input logic [7:0] data);
+        // ROM clock traffic reads, masks and writes $C034. Keep live
+        // clock bits but never feed a noisy VGC color back to the guest.
+        if (mapped_io && issue_addr[7:0] == 8'h34 && border_valid)
+            return {data[7:4], border_color};
         return {speed_access ? guest_fast : issue_ram_marker ? guest_ram_valid : data[7], data[6:0]};
     endfunction
     // The internal IWM and an external slot 6 controller use the same
@@ -427,8 +447,24 @@ module apple_gs_boot_master #(
                                     target_bank == bank && scc_access && !a14_write;
     end
     always_ff @(posedge clk) begin
-        if (!rstn || !run) guest_fast <= 0;
-        else if (io_store && speed_access) guest_fast <= issue_data[7];
+        // Use the selected speed until the guest explicitly requests
+        // slow mode. GSBOOT keeps the physical Fast bit clear either way.
+        if (!rstn || !run) begin
+            guest_fast <= 0;
+            guest_slow <= 0;
+        end else if (io_store && speed_access) begin
+            guest_fast <= issue_data[7];
+            guest_slow <= !issue_data[7];
+        end
+        if (!rstn || !run || !bus_in.res) border_valid <= 0;
+        else if (io_store && issue_addr[7:0] == 8'h34) begin
+            border_color <= issue_data[3:0];
+            border_valid <= 1;
+        end else if (!drive && data_tick && !bus_in.m2sel && !bus_in.rw &&
+                     bus_in.addr == 16'hC034) begin
+            border_color <= bus_in.data[3:0];
+            border_valid <= 1;
+        end
         if (!rstn || !run) guest_ram_valid <= 0;
         else if (guest_store && issue_ram_marker) guest_ram_valid <= issue_data[7];
     end

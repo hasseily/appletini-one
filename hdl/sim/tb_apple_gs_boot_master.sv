@@ -652,6 +652,17 @@ module tb_apple_gs_boot_master;
                         $fatal(1,"floppy byte %0d data=%h shifts=%0d",writes,byte_out,shifts);
                     if (writes%65 && tick-previous!=32)
                         $fatal(1,"floppy byte %0d took %0d PHI0 cycles",writes,tick-previous);
+                    // Simulate menu changes during each active stream.
+                    // Even a switch to 1 MHz must not delay the next byte.
+                    if (!native_floppy) case (writes%65)
+                        5:  live_divider <= 4;
+                        15: live_divider <= 47;
+                        25: live_divider <= 130;
+                        35: live_divider <= 19;
+                        45: live_divider <= 3;
+                        55: live_divider <= 0;
+                        default: ;
+                    endcase
                     previous=tick;
                     writes++;
                 end

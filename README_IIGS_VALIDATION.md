@@ -39,7 +39,9 @@ is a register value, independent of the latch tests.
 With acceleration running, Left and Right on the IIgs Speed row
 change the CPU rate without a restart. A guest that clears `$C036.7`
 stays slow until it sets that bit again, then resumes at the latest
-selection. Fast RAM and video mirroring still change at the next boot.
+selection. During timed floppy transfers PHI0 alone sets the pace.
+The latest speed applies when the transfer ends. Fast RAM and video
+mirroring still change at the next boot.
 
 On dev58, System 6.0.1 probed the internal IWM during warm boot.
 The driver set Q6, read `$C0EF` to raise Q7, wrote `$04` to `$C0ED` and

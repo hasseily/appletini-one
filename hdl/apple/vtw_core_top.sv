@@ -517,8 +517,10 @@ module vtw_core_top (
     // In disk time every CPU cycle, including an idle or ROM hit, must
     // wait for one PHI0. The reply FIFO carries the permit change.
     wire island_permit = gs_test_q ? gs_boot_run && !gs_disk_timing : acc_permit;
-    // Both hosts use the island's live divider synchronizer. Keep the
-    // diagnostic CPU unpaced and physical DMA on motherboard time.
+    // Both hosts use the island's live divider synchronizer. During GS
+    // disk timing PHI0 alone paces every reply. Applying a new divider
+    // then could hold a reply past the next disk byte's setup window.
+    wire [7:0] gs_live_pace = gs_boot_run && !gs_disk_timing ? gs_pace_divider : 8'd0;
     // The PSRAM line is stable from MERGE through the blocking reply.
     // Select the word before ACK so the FIFO still crosses 32 data bits.
     logic [31:0] gs_exp_word;
@@ -530,7 +532,7 @@ module vtw_core_top (
         .nmi_n((gs_test_q && !gs_boot_run) || ab_read.nmi),
         .irq_n(gs_test_q ? (!gs_boot_run || ab_read.irq) : core_irq_n),
         .permit(island_permit), .locked(acc_locked), .ready(island_ready),
-        .pace_clocks(gs_test_q ? (gs_boot_run ? gs_pace_divider : 8'd0) : {4'd0, acc_pace_clocks}),
+        .pace_clocks(gs_test_q ? gs_live_pace : {4'd0, acc_pace_clocks}),
         .req_valid(island_valid), .req_respond(req_respond),
         .req_addr(acc_pin_addr), .req_pc(acc_pin_pc), .req_wdata(acc_pin_wdata),
         .req_rw(acc_pin_rw), .req_vpa(acc_pin_vpa), .req_vda(acc_pin_vda),

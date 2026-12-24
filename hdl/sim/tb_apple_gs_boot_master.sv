@@ -212,7 +212,7 @@ module tb_apple_gs_boot_master;
         .ab_read(bus_in), .ab_write(normal_bus), .gs_test_run(run), .gs_boot_run(run),
         .gs_disk_timing(disk_timing),
         .gs_guest_slow(guest_slow), .gs_ram_fill(ram_fill), .gs_ram_flush(ram_flush),
-        .gs_extended(extended),
+        .gs_extended(extended), .gs_ram_line(line_wdata),
         .sh_en, .sh_we, .sh_word_we, .sh_addr({1'b0,sh_addr}), .sh_wdata,
         .sh_wdata32(32'b0), .sh_rdata,
         .gs_vector_n(vector_n), .gs_test_valid(valid), .gs_test_addr(address),
@@ -442,6 +442,8 @@ module tb_apple_gs_boot_master;
     // Count CPU completions, including the cycles that need no FIFO request.
     // Trace only valid bus cycles. The sample includes data and vector pulls.
     int trace_fd, guest_cycles, local_hits, internal_cycles;
+    int expansion_opcodes, expansion_data;
+    bit high_bank_hit, updated_hit;
     // Even an ignored read needs a stable address on a 7-series block RAM.
     // The CPU may replace an empty FIFO head before its valid bit crosses.
     logic [14:0] prev_rom;
@@ -494,6 +496,7 @@ module tb_apple_gs_boot_master;
     endtask
 
     wire [23:0] guest_addr = vtw.acc_island_i.a;
+    wire [63:0] expansion_line = psram[guest_addr[23:3]];
     int local_ram_hits, local_low_hits, slow_cycles, fast_cycles;
     bit slow_seen, entered_block;
     realtime slow_start, fast_start;
@@ -530,6 +533,17 @@ module tb_apple_gs_boot_master;
                 if (guest_addr < 512) local_low_hits++;
                 if (vtw.acc_island_i.l0_byte !== backing[guest_addr[1:0]*8 +: 8])
                     $fatal(1,"stale local RAM at %h aux=%b",guest_addr,read_aux);
+            end else if (fast && guest_addr >= 24'h020000 &&
+                         guest_addr < (extended ? 24'hE00000 : 24'h800000)) begin
+                if (dut.all_banks || !vtw.acc_island_i.vector_n ||
+                    vtw.acc_island_i.l0_byte !== expansion_line[guest_addr[2:0]*8 +: 8])
+                    $fatal(1,"expansion hit at %h got=%h backing=%h mapped=%b vector_n=%b",
+                           guest_addr,vtw.acc_island_i.l0_byte,expansion_line,
+                           dut.all_banks,vtw.acc_island_i.vector_n);
+                if (guest_opcode) expansion_opcodes++;
+                else if (vtw.acc_island_i.vda) expansion_data++;
+                if (guest_addr == 24'h800000) high_bank_hit=1;
+                if (guest_addr == 24'h020105 && vtw.acc_island_i.l0_byte == 8'h76) updated_hit=1;
             end else if (!vtw.acc_island_i.vector_n || guest_addr[23:17] != 7'h7F ||
                 vtw.acc_island_i.l0_byte !== (guest_addr[16] ?
                     rom_ff[guest_addr[15:0]] : rom_fe[guest_addr[15:0]]))
@@ -602,7 +616,7 @@ module tb_apple_gs_boot_master;
                 if (offset==16'hC0EC && mem_rw) shifts++;
                 if (offset==16'hC0ED && !mem_rw) begin
                     expected=writes<65 ? 8'h80+writes : writes<130 ? 8'hD5 : 8'hAA;
-                    if (owns==native_floppy || disk_timing==native_floppy ||
+                    if (owns==native_floppy || disk_timing==native_floppy || (owns && a14_low_start) ||
                         byte_out!==expected || shifts!=writes)
                         $fatal(1,"floppy byte %0d data=%h shifts=%0d",writes,byte_out,shifts);
                     if (writes%65 && tick-previous!=32)
@@ -723,6 +737,10 @@ module tb_apple_gs_boot_master;
                     for (int i=0;i<512;i++) if ((fast ? local_main['h800+i] : main_ram['h800+i])!==block0[i])
                         $fatal(1,"boot block differs at %d",i);
                     if (ram_mode!=0) begin
+                        if (expansion_opcodes < 750 || !expansion_data || !updated_hit ||
+                            high_bank_hit != extended)
+                            $fatal(1,"expansion cache opcodes=%0d data=%0d updated=%b high=%b",
+                                   expansion_opcodes,expansion_data,updated_hit,high_bank_hit);
                         if (local_ram_hits < 20 || local_low_hits < 2 ||
                             slow_cycles < 32 || fast_cycles < 32)
                             $fatal(1,"RAM hits=%0d low=%0d slow=%0d fast=%0d",
@@ -740,7 +758,8 @@ module tb_apple_gs_boot_master;
                             local_main['h320] !== (extended ? 8'hDE : 8'h7F) || nmi_reads!=2 ||
                             doc_stores!=7 || doc_acks!=7 || doc_reads!=35 || disk_commands!=1)
                             $fatal(1,"local RAM mode %d ceiling %h lines %d",ram_mode,local_main['h320],line_ops);
-                        $display("PASS GS fast RAM mode=%d lines=%d physical=%d",ram_mode,line_ops,transfers);
+                        $display("PASS GS fast RAM mode=%d lines=%d physical=%d expansion opcodes=%0d data=%0d",
+                                 ram_mode,line_ops,transfers,expansion_opcodes,expansion_data);
                         $finish;
                     end
                     if (expansion['hC037]!=8'h79 || aux_ram['hBFE0]!=8'hA9 ||

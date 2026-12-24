@@ -576,7 +576,7 @@ HELP(applicard_processor,
     "Z80 Appli-Card runs PCPI CP/M with the firmware's built-in boot ROM.",
     "ALF AD8088 Plus provides an 8088 and 640 KB RAM, including the AD128K-compatible range.",
     "PC Transporter provides a V30 guest CPU with a hard disk file. Floppy drives are not supported.",
-    "Changing the selection resets the selected virtual processor. Turn virtual TransWarp off",
+    "Changing the selection resets the selected virtual processor. Turn acceleration off",
     "while using AD8088 because both processors need to master the Apple bus.");
 
 HELP(applicard_resource,
@@ -765,7 +765,7 @@ static const help_override_t ram_overrides[] = {
 /* ======================================================================== */
 HELP(usb,
     "USB controls USB0 device modes and USB1 joysticks, paddles, keyboards, and mice.",
-    "USB joysticks and paddles need TransWarp on your Apple II. They also work in standalone ONE//e.",
+    "USB joysticks and paddles work with TransWarp on II, II+ or //e and in standalone ONE//e.",
     "By default USB0 is detached. SuperDuperDisplay is persistent; SD Card Remote Mounting is a modal",
     "maintenance mode that should be exited after ejecting the disk on the host.");
 
@@ -782,7 +782,7 @@ HELP(usb_sd_remote,
     "SD Card Remote Mounting is not available while SDD is active.");
 
 HELP(usb_joystick,
-    "USB joysticks and paddles work on your Apple II only while TransWarp is on.",
+    "USB joysticks and paddles work with TransWarp on II, II+ or //e.",
     "They also work in standalone ONE//e mode.",
     "Open these settings to choose the controls, adjust their response, and test them.");
 

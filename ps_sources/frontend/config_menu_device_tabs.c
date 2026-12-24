@@ -142,7 +142,9 @@ static void config_menu_draw_joystick(uint16_t *fb,
         usb_controller_identity_get((uint8_t)selected_slot, &controller) && controller.name[0];
     const uint8_t standalone =
         menu->onee_mode_state == CONFIG_MENU_ONEE_MODE_RUNNING;
-    const uint8_t available = standalone || snapshot.active;
+    const uint8_t physical_iigs = !standalone &&
+        boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS;
+    const uint8_t available = standalone || (!physical_iigs && snapshot.active);
     cmui_title(fb, x, y, "Joystick / Paddles");
     if (snapshot.connected_mask != 0U) {
         unsigned offset = (unsigned)snprintf(line, sizeof(line), "Connected USB inputs:");
@@ -158,6 +160,7 @@ static void config_menu_draw_joystick(uint16_t *fb,
     cmui_caption(fb, x, y + row_h, w, line);
     cmui_text_clipped(fb, x, y + 2 * row_h, w,
                       standalone ? "Available in standalone ONE//e" :
+                      physical_iigs ? "USB joystick input unavailable on IIgs" :
                       snapshot.active ? "Available with TransWarp" :
                           "Unavailable: TransWarp is not active",
                       available ? CMUI_COLOR_SUCCESS : CMUI_COLOR_WARN,
@@ -212,7 +215,12 @@ static void config_menu_draw_joystick(uint16_t *fb,
     hgr_draw_item(fb, x, y + 7 * row_h, controls_w, menu->joystick_focus == 7U,
                   "Back to USB", HGR_WHITE);
 
-    if (!available) {
+    /* The USB paddle bridge belongs to the legacy CPU. The IIgs
+     * Acceleration tab cannot enable it. */
+    if (physical_iigs) {
+        cmui_caption(fb, x, y + 8 * row_h, controls_w,
+                     "You can test the controller here or use it in ONE//e.");
+    } else if (!available) {
         int note_y = y + 8 * row_h;
         if (menu->vtw_enabled) {
             cmui_caption(fb, x, note_y, controls_w,

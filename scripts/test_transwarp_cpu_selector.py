@@ -19,13 +19,18 @@ def main():
     functions = []
     for file, names in [
         ("config_menu_device_tabs.c", ["config_menu_draw_transwarp"]),
-        ("config_menu.c", ["config_menu_vtw_cycle_cpu", "config_menu_adjust_gs_options"]),
+        ("config_menu.c", ["config_menu_physical_iigs", "config_menu_tab_labels",
+                           "config_menu_ad8088_active", "config_menu_set_vtw_enabled",
+                           "config_menu_vtw_cycle_cpu", "config_menu_adjust_gs_options"]),
         ("vtw_service.c", ["vtw_service_set_cpu", "vtw_ctrl_value", "vtw_onee_ctrl_value"]),
     ]:
         source = (FRONT / file).read_text(encoding="utf-8")
         for name in names:
             functions.append(extract_function(source, name)[1])
     source = (FRONT / "config_menu.c").read_text(encoding="utf-8")
+    for name in ("k_tab_labels", "k_compact_tab_labels"):
+        functions.insert(0, re.search(r"static const char \* const " + name +
+                                      r"\[CONFIG_TAB_COUNT\] = \{.*?\n};", source, re.S).group())
     for handler in ("config_menu_adjust_focused_value", "config_menu_activate_item"):
         body = extract_function(source, handler)[1]
         if not re.search(r"menu->item_focus == CONFIG_TRANSWARP_ITEM_CPU\)\s*\{\s*"

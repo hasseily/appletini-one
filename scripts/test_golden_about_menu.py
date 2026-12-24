@@ -376,7 +376,7 @@ static uint64_t render(config_menu_t *menu,unsigned width,unsigned height,unsign
     else { cmui_clear(fb); cmui_header(fb,"Appletini",APPLETINI_FIRMWARE_IMAGE_VERSION_FULL,0); }
     body_x=body.x; body_y=body.y; body_w=body.w; body_h=body.h;
     credit_limit=body.y+body.h;
-    if(!compact && !mode) config_menu_draw_tabs(fb,menu,nav.x,nav.y,nav.w);
+    if(!compact && !mode) config_menu_draw_tabs(fb,menu,nav.x,nav.y,nav.w,k_tab_labels);
     if(mode>=3) config_menu_draw_online_update_modal(fb,menu,&body);
     else if(mode) config_menu_draw_golden_boot_modal(fb,menu,&body);
     else config_menu_draw_about(fb,menu,body.x,body.y,body.w,body.h);

@@ -6172,6 +6172,19 @@ static void config_menu_cogs_handle_input(config_menu_t *menu, ui_key_t key)
 }
 #endif
 
+/* Keep the live speed row ahead of the boot-only settings. Drawing,
+ * navigation and key handling must agree on the last accessible row. */
+uint32_t config_menu_gs_item_count(const config_menu_t *menu)
+{
+    if (!menu->vtw_enabled || !boot_menu_service_gs_ram_available())
+        return CONFIG_TRANSWARP_ITEM_ENABLE + 1U;
+    if (menu->usb_owned)
+        return CONFIG_TRANSWARP_ITEM_GS_SPEED + 1U;
+    if (menu->vtw_iigs_ram == GS_RAM_MOTHERBOARD)
+        return CONFIG_TRANSWARP_ITEM_GS_RAM + 1U;
+    return CONFIG_TRANSWARP_ITEM_GS_MIRROR + 1U;
+}
+
 static uint32_t config_menu_tab_item_count(const config_menu_t *menu)
 {
     if (menu == NULL) {
@@ -6201,12 +6214,7 @@ static uint32_t config_menu_tab_item_count(const config_menu_t *menu)
     case CONFIG_TAB_APPLICARD:
         return 3U;
     case CONFIG_TAB_TRANSWARP:
-        if (boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS &&
-            menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING) {
-            if (!menu->vtw_enabled || menu->usb_owned || !boot_menu_service_gs_ram_available())
-                return 1U;
-            return menu->vtw_iigs_ram == GS_RAM_MOTHERBOARD ? 3U : 4U;
-        }
+        if (config_menu_physical_iigs(menu)) return config_menu_gs_item_count(menu);
         return CONFIG_TRANSWARP_ITEM_COUNT;
     case CONFIG_TAB_RAM:
         return 3U;
@@ -6870,15 +6878,16 @@ static void config_menu_toggle_onee_mode(config_menu_t *menu)
 
 static void config_menu_adjust_gs_options(config_menu_t *menu, int8_t delta)
 {
-    if (!menu->vtw_enabled || menu->usb_owned || !boot_menu_service_gs_ram_available()) {
-        config_menu_set_status(menu, 1U, "ENABLE IIgs ACCELERATION IN THE BOOT MENU");
+    const uint32_t count = config_menu_gs_item_count(menu);
+    if (menu->item_focus == CONFIG_TRANSWARP_ITEM_ENABLE || menu->item_focus >= count) {
+        config_menu_set_status(menu, 1U, count == 1U ?
+            "ENABLE IIgs ACCELERATION IN THE BOOT MENU" : "CHANGE RAM SETTINGS IN THE BOOT MENU");
         return;
     }
     if (menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_SPEED) {
         menu->vtw_iigs_speed = (uint8_t)((menu->vtw_iigs_speed +
             (delta < 0 ? VTW_GS_SPEED_COUNT - 1U : 1U)) % VTW_GS_SPEED_COUNT);
     } else if (menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_MIRROR) {
-        if (menu->vtw_iigs_ram == GS_RAM_MOTHERBOARD) return;
         menu->vtw_iigs_video_mirror ^= 1U;
     } else {
         menu->vtw_iigs_ram = (uint8_t)((menu->vtw_iigs_ram + (delta < 0 ? 2U : 1U)) % 3U);
@@ -6947,9 +6956,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
         return 1U;
     }
 
-    if (menu->tab == CONFIG_TAB_TRANSWARP &&
-        menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
-        boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS) {
+    if (menu->tab == CONFIG_TAB_TRANSWARP && config_menu_physical_iigs(menu)) {
         if (menu->item_focus != CONFIG_TRANSWARP_ITEM_GS_RAM &&
             menu->item_focus != CONFIG_TRANSWARP_ITEM_GS_SPEED) return 0U;
         config_menu_adjust_gs_options(menu, delta);
@@ -8709,13 +8716,12 @@ static void config_menu_activate_item(config_menu_t *menu)
             }
             if (menu->usb_owned != 0U) {
                 config_menu_set_status(menu, 1U,
-                    "ACCELERATION CAN ONLY CHANGE FROM BOOT MENU");
+                    "TURN ACCELERATION ON OR OFF IN THE BOOT MENU");
                 break;
             }
             config_menu_set_vtw_enabled(menu,
                 menu->vtw_enabled ? 0U : 1U);
-        } else if (menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
-                   boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS) {
+        } else if (config_menu_physical_iigs(menu)) {
             config_menu_adjust_gs_options(menu, 1);
         } else if (menu->item_focus == CONFIG_TRANSWARP_ITEM_SPEED) {
             config_menu_vtw_cycle_speed(menu, 1);

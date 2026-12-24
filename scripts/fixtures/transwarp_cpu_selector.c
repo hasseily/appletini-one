@@ -15,16 +15,33 @@ static uint8_t g_disable_disk2_accel, g_onee_pause_requested;
 static uint8_t b1, ram, mirror, ram_dim, mirror_dim, mirror_checked;
 static const char *ram_label;
 uint8_t boot_menu_service_machine_mode(void) { return host; }
-uint8_t boot_menu_service_gs_vtw_available(void) { return b1; }
-uint8_t boot_menu_service_gs_ram_available(void) { return b1; }
-static uint8_t gs_divider;
-void boot_menu_service_set_gs_options(uint8_t mode, uint8_t video, uint8_t div)
-{ ram = mode; mirror = video; gs_divider = div; }
+static uint8_t gs_divider, speed_dim, speed_focus, busy, g_gs_boot_rom_installed = 1;
+static uint32_t g_gs_options, gs_control = 1;
+static unsigned gs_writes;
+/* Model the read-only status bits and write fields at BM_REG_GS_VTW. */
+static uint32_t read_gs(uint32_t address)
+{
+    assert(address == 0x40040020U);
+    return 0x47000020U | (b1 << 2) | (busy << 1) | gs_control;
+}
+static void write_gs(uint32_t address, uint32_t value)
+{
+    assert(address == 0x40040020U);
+    gs_control = value & 0xff59U;
+    gs_divider = gs_control >> 8;
+    ram = (gs_control >> 3) & 3U;
+    mirror = !(gs_control & 0x40U);
+    ++gs_writes;
+}
+#define REG_READ(a) read_gs(a)
+#define REG_WRITE(a,v) write_gs(a,v)
+#define config_menu_slot2_rows(c) 1U
+#define config_menu_phasor_item_count() 1U
 static unsigned vtw_eff_mode(void) { return 0; }
 static unsigned vtw_eff_divider(void) { return 0; }
 
 /* Capture the two real CPU row drawing paths and ignore unrelated rows. */
-static void capture_row(const char *label, const char *value, uint8_t disabled)
+static void capture_row(const char *label, const char *value, uint8_t disabled, uint8_t focus)
 {
     if (strcmp(label, "CPU") == 0) {
         draws++;
@@ -35,6 +52,10 @@ static void capture_row(const char *label, const char *value, uint8_t disabled)
         ram_label = value;
         ram_dim = disabled;
     }
+    if (strcmp(label, "Speed") == 0) {
+        speed_dim = disabled;
+        speed_focus = focus;
+    }
 }
 static void capture_check(const char *label, uint8_t checked, uint8_t disabled) {
     if (strcmp(label, "Mirror video RAM to motherboard") == 0) {
@@ -42,8 +63,8 @@ static void capture_check(const char *label, uint8_t checked, uint8_t disabled) 
         mirror_checked = checked;
     }
 }
-#define hgr_draw_value_item(f,x,y,w,s,l,v) capture_row((l),(v),0)
-#define hgr_draw_value_item_dimmed(f,x,y,w,s,l,v) capture_row((l),(v),1)
+#define hgr_draw_value_item(f,x,y,w,s,l,v) capture_row((l),(v),0,(s))
+#define hgr_draw_value_item_dimmed(f,x,y,w,s,l,v) capture_row((l),(v),1,(s))
 #define hgr_draw_check_item(f,x,y,w,s,c,l) capture_check((l),(c),0)
 #define hgr_draw_check_item_dimmed(f,x,y,w,s,c,l) capture_check((l),(c),1)
 #define hgr_draw_item(...) ((void)0)
@@ -149,6 +170,51 @@ int main(void)
     config_menu_adjust_gs_options(&menu, -1);
     assert(gs_divider == 3);
     check_row(&menu, "65816", 1);
+    /* The USB menu opens on Enable after takeover. Exercise real navigation,
+     * row state and the register write, including the case with private RAM. */
+    menu.tab = CONFIG_TAB_TRANSWARP;
+    menu.usb_owned = 1;
+    busy = 1;
+    for (unsigned mode = GS_RAM_MOTHERBOARD; mode <= GS_RAM_14MB; ++mode) {
+        menu.vtw_iigs_ram = mode;
+        menu.vtw_iigs_video_mirror = mode == GS_RAM_MOTHERBOARD;
+        boot_menu_service_set_gs_options(mode, menu.vtw_iigs_video_mirror, gs_divider);
+        uint32_t old_control = gs_control;
+        unsigned writes = gs_writes, saved = saves;
+        menu.item_focus = CONFIG_TRANSWARP_ITEM_ENABLE;
+        config_menu_next_item(&menu);
+        assert(menu.item_focus == CONFIG_TRANSWARP_ITEM_GS_SPEED);
+        check_row(&menu, "65816", 1);
+        assert(!speed_dim && speed_focus && ram_dim && mirror_dim);
+        config_menu_adjust_gs_options(&menu, 1);
+        assert(gs_control == (old_control & 0xffU) && gs_divider == 0);
+        for (unsigned i = 0; i < sizeof(dividers); ++i) {
+            config_menu_adjust_gs_options(&menu, 1);
+            assert(gs_divider == dividers[i] && (gs_control & 0xffU) == (old_control & 0xffU));
+        }
+        config_menu_next_item(&menu);
+        assert(menu.item_focus == CONFIG_TRANSWARP_ITEM_ENABLE);
+        config_menu_prev_item(&menu);
+        assert(menu.item_focus == CONFIG_TRANSWARP_ITEM_GS_SPEED);
+        config_menu_adjust_gs_options(&menu, -1);
+        assert(gs_control == old_control && gs_divider == 3);
+        menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_RAM;
+        config_menu_adjust_gs_options(&menu, 1);
+        menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_MIRROR;
+        config_menu_adjust_gs_options(&menu, 1);
+        assert(gs_writes == writes + 2 + sizeof(dividers));
+        assert(saves == saved + 2 + sizeof(dividers) && gs_control == old_control);
+    }
+    menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_SPEED;
+    unsigned writes = gs_writes;
+    b1 = 0;
+    config_menu_adjust_gs_options(&menu, 1);
+    assert(config_menu_tab_item_count(&menu) == 1 && gs_writes == writes);
+    b1 = 1;
+    menu.vtw_enabled = 0;
+    config_menu_adjust_gs_options(&menu, 1);
+    assert(config_menu_tab_item_count(&menu) == 1 && gs_writes == writes);
+    busy = menu.usb_owned = 0;
     config_menu_set_vtw_enabled(&menu, 0);
     assert(!strcmp(menu.status, "ACCELERATION OFF - CTRL-RESET TO RESUME"));
     config_menu_set_vtw_enabled(&menu, 1);
@@ -166,6 +232,6 @@ int main(void)
     check_row(&menu, "65C02", 0);
     assert(g_requested_cpu == VTW_CPU_65C02 && g_active_cpu == VTW_CPU_65816);
     assert((vtw_onee_ctrl_value(1,0) & CARD_CTRL_VTW_CTRL_65C02_BIT) == 0);
-    puts("PASS TransWarp CPU rendering, IIgs lock, profile intent and pending restart");
+    puts("PASS TransWarp CPU selection and live IIgs speed navigation, display and register writes");
     return 0;
 }

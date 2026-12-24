@@ -174,6 +174,10 @@ foreach {mode parent} {legacy 1 gs 3} {
             if {[llength $path] != 1 || [get_property SLACK $path] < 0} {
                 error "Missing or failing shadow port path $src to $dst ($kind)"
             }
+            set margin [get_property USER_UNCERTAINTY $path]
+            if {$kind eq "max" && $margin ne "" && $margin != 0} {
+                error "Unexpected shadow setup margin $src to $dst: $margin ns"
+            }
             puts "SHADOW_PORT $src to $dst $kind slack=[get_property SLACK $path]"
         }
     }

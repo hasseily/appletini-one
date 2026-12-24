@@ -54,6 +54,39 @@ proc appletini_timing_margin::active_value {fabric_clock} {
     return [value]
 }
 
+# Before clock routing Vivado estimates about 1.7 ns of skew into the
+# cascaded BUFGMUX, but the routed skew is about 0.2 ns. Reserve that
+# difference at placement so the router gets short paths into port A.
+# The fabric clock's own uncertainty does not cover this generated clock.
+proc appletini_timing_margin::shadow_value {stage} {
+    switch -- $stage {
+        opt - nominal {return 0.000}
+        place {return [format %.3f [expr {[stage_value place] + 1.500}]]}
+        route {return [stage_value route]}
+        default {error "Unknown shadow margin stage: $stage"}
+    }
+}
+
+proc appletini_timing_margin::move_shadow {fabric from_stage to_stage} {
+    set port [get_clocks -quiet shadow_legacy]
+    if {[llength $port] != 1} {error "Expected one legacy shadow clock."}
+    foreach stage [list $from_stage $to_stage] {
+        set expected [shadow_value $stage]
+        if {$stage eq $to_stage} {
+            set_clock_uncertainty -setup -from $fabric -to $port $expected
+        }
+        set path [get_timing_paths -quiet -from $fabric -to $port -delay_type max -max_paths 1]
+        if {[llength $path] != 1} {error "Missing legacy shadow setup path."}
+        set actual [get_property USER_UNCERTAINTY $path]
+        if {$actual eq ""} {set actual 0.000}
+        if {![string is double -strict $actual] ||
+            abs(double($actual) - $expected) > 0.0005} {
+            error "Expected shadow $stage margin $expected ns, got $actual ns."
+        }
+    }
+    puts "Shadow port setup margin for $to_stage: $expected ns"
+}
+
 # Move the fabric margin and the Apple output limits from one stage to the
 # next. The pixel and accelerator clocks stay nominal until routed repair.
 proc appletini_timing_margin::move {from_stage to_stage} {
@@ -85,6 +118,7 @@ proc appletini_timing_margin::move {from_stage to_stage} {
 
     set direction_limit [format %.3f [expr {10.000 - $to}]]
     set phi0_limit [format %.3f [expr {8.000 - $to}]]
+    move_shadow $fabric_clock $from_stage $to_stage
     set_clock_uncertainty -setup $to $fabric_clock
     set_max_delay -datapath_only $direction_limit \
         -from $fabric_clock -to [get_ports $pad_names]

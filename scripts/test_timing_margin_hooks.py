@@ -18,6 +18,7 @@ RESET = ROOT / "scripts/refine_board_reset.tcl"
 MODEL = r"""
 set model_margin 0.2
 set uncertainty 0.0
+set shadow_uncertainty 0.0
 set pixel_uncertainty 0.0
 set accelerator_uncertainty 0.0
 set dir_limit 10.0
@@ -48,6 +49,7 @@ proc get_clocks {args} {
         clk_out1_zynq_ps_bd_clk_wiz_1_0 {set result fabric_clock}
         clk_out1_zynq_ps_bd_clk_wiz_0_0 {set result pixel_clock}
         clk_out3_zynq_ps_bd_clk_wiz_1_0 {set result accelerator_clock}
+        shadow_legacy {set result shadow_clock}
         dvi_clk_out {set result dvi_clock}
         default {error "Unexpected clock selector: $args"}
     }
@@ -66,6 +68,7 @@ proc get_timing_paths {args} {
     if {[lsearch -exact $args -from] < 0} {return worst_path}
     set from [lindex $args [expr {[lsearch -exact $args -from] + 1}]]
     set to [lindex $args [expr {[lsearch -exact $args -to] + 1}]]
+    if {$from eq "fabric_clock" && $to eq "shadow_clock"} {return shadow_path}
     if {$from eq $to} {
         if {$from eq $::missing_clock_path} {return {}}
         if {$from eq $::duplicate_clock_path} {return [list $from $from]}
@@ -77,6 +80,7 @@ proc get_timing_paths {args} {
 }
 proc get_property {name path} {
     if {$name eq "USER_UNCERTAINTY"} {
+        if {$path eq "shadow_path"} {return $::shadow_uncertainty}
         if {$path eq "pixel_clock"} {return $::pixel_uncertainty}
         if {$path eq "fabric_clock"} {return $::uncertainty}
         if {$path eq "accelerator_clock"} {return $::accelerator_uncertainty}
@@ -92,6 +96,12 @@ proc get_property {name path} {
     return $::dir_limit
 }
 proc set_clock_uncertainty {args} {
+    if {[lrange $args 0 4] eq "-setup -from fabric_clock -to shadow_clock"} {
+        if {$::ignore_clock_restore ne "shadow_clock" || [lindex $args end] != 0.0} {
+            set ::shadow_uncertainty [lindex $args end]
+        }
+        return
+    }
     lappend ::clock_writes $args
     set value [lindex $args 1]
     foreach clock [lindex $args end] {
@@ -191,6 +201,7 @@ def expect_failure(interp: tkinter.Tcl, script: Path, expected: str) -> None:
 
 
 def require_nominal(interp: tkinter.Tcl) -> None:
+    assert float(interp.eval("set shadow_uncertainty")) == 0.0
     assert float(interp.eval("set uncertainty")) == 0.0
     assert float(interp.eval("set pixel_uncertainty")) == 0.0
     assert float(interp.eval("set accelerator_uncertainty")) == 0.0
@@ -439,6 +450,7 @@ def main() -> int:
         source(interp, APPLY)
         expect_failure(interp, ROUTE, "Expected the placement margin")
         source(interp, PLACE)
+        assert abs(float(interp.eval("set shadow_uncertainty")) - (base + 1.6)) < 1e-9
         assert abs(float(interp.eval("set uncertainty")) - (base + 0.1)) < 1e-9
         assert abs(float(interp.eval("set dir_limit")) - (9.9 - base)) < 1e-9
         assert abs(float(interp.eval("set phi_limit")) - (7.9 - base)) < 1e-9
@@ -447,6 +459,7 @@ def main() -> int:
         interp.setvar("repair_margin", f"{base - 0.08:.3f}")
         source(interp, ROUTE)
         assert int(interp.eval("llength $preroute_repairs")) == 1
+        assert abs(float(interp.eval("set shadow_uncertainty")) - (base - 0.08)) < 1e-9
         assert abs(float(interp.eval("set uncertainty")) - (base - 0.08)) < 1e-9
         assert abs(float(interp.eval("set dir_limit")) - (10.08 - base)) < 1e-9
         assert abs(float(interp.eval("set phi_limit")) - (8.08 - base)) < 1e-9
@@ -456,6 +469,15 @@ def main() -> int:
         assert int(interp.eval("llength $repairs")) == 1
         assert int(interp.eval("llength $nominal_repairs")) == 0
         assert int(interp.eval("llength $reroutes")) == 0
+
+    interp = model()
+    source(interp, APPLY)
+    interp.setvar("shadow_uncertainty", "0.050")
+    expect_failure(interp, PLACE, "Expected shadow opt margin")
+    interp.setvar("shadow_uncertainty", "0.000")
+    source(interp, PLACE)
+    interp.setvar("ignore_clock_restore", "shadow_clock")
+    expect_failure(interp, CLEAR, "Expected shadow nominal margin")
 
     # First-route trials must preserve a miss for analysis.
     interp = model()

@@ -95,6 +95,7 @@ module smartport_kegs_dma (
         .sp_local(local_active), .sp_local_valid(local_valid),
         .sp_local_last(local_last), .sp_payload(payload), .sp_to_ram(to_ram),
         .sp_local_ready(local_ready), .sp_local_byte(local_byte),
+        .cpu_line(1'b0), .cpu_wline(64'd0), .cpu_ack(), .ram_map(),
         .line_valid, .line_rw, .line_addr, .line_wdata, .line_accept, .line_done, .line_rdata
     );
 endmodule

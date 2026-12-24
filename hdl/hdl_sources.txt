@@ -15,6 +15,7 @@ axi3_read_arbiter_2.sv
 irq_pulse_stretcher.sv
 constraints/appletini_yarz.xdc
 constraints/video_cdc_impl.xdc
+constraints/shadow_clock_impl.xdc
 apple/apple_top.sv
 apple/apple_bus_wrapper.sv
 apple/apple_b1_dma_owner.sv

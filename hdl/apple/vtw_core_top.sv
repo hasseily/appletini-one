@@ -46,6 +46,10 @@ module vtw_core_top (
     input  logic                    gs_test_run = 1'b0,
     input  logic                    gs_boot_run = 1'b0,
     input  logic [7:0]              gs_pace_divider = 8'd0,
+    input  globals::gs_ram_map_t    gs_ram_map = '0,
+    input  logic                    gs_line_ack = 1'b0,
+    output logic                    gs_line_req,
+    output logic [63:0]             gs_cpu_wline,
     input  logic                    gs_extended = 1'b0,
     input  logic                    gs_disk_timing = 1'b0,
     input  logic                    gs_guest_slow = 1'b0,
@@ -449,12 +453,19 @@ module vtw_core_top (
     always_ff @(posedge clk)
         gs_test_q <= rstn && gs_test_run && !enable && !core_res_n && !virtual_motherboard;
     assign req_valid = island_valid && !gs_test_q;
-    assign gs_test_valid = gs_test_q && island_ready && island_valid && req_respond;
+    wire req_line, gs_sh_en, gs_sh_we;
+    wire [16:0] gs_sh_addr;
+    wire [7:0] gs_sh_data;
+    wire [31:0] gs_sh_word;
+    wire gs_request = gs_test_q && island_ready && island_valid && req_respond;
+    assign gs_test_valid = gs_request && !req_line;
+    assign gs_line_req = gs_request && req_line;
     assign gs_test_addr = acc_pin_addr;
     assign gs_test_wdata = acc_pin_wdata;
     assign {gs_test_rw, gs_test_vpa, gs_test_vda, gs_test_active} =
         {acc_pin_rw, acc_pin_vpa, acc_pin_vda, acc_pin_active};
     wire gs_reply = gs_test_valid && gs_test_ack;
+    wire gs_pop = gs_reply || (gs_line_req && gs_line_ack);
     wire [3:0] req_ticks;
     logic acc_respond_q;
     // A request that expects no reply is a cycle the CPU has already
@@ -537,8 +548,11 @@ module vtw_core_top (
         .req_addr(acc_pin_addr), .req_pc(acc_pin_pc), .req_wdata(acc_pin_wdata),
         .req_rw(acc_pin_rw), .req_vpa(acc_pin_vpa), .req_vda(acc_pin_vda),
         .req_active(acc_pin_active), .req_vector_n(gs_vector_n), .req_ticks(req_ticks),
-        .req_pop(gs_test_q ? gs_reply : acc_req_pop),
-        .reply_valid(gs_test_q ? gs_reply : (acc_req_pop && acc_respond_q)),
+        .req_line, .req_wline(gs_cpu_wline), .reply_line(gs_ram_line), .reply_map(gs_ram_map),
+        .sh_en(gs_sh_en), .sh_we(gs_sh_we), .sh_addr(gs_sh_addr),
+        .sh_wdata(gs_sh_data), .sh_word(gs_sh_word),
+        .req_pop(gs_test_q ? gs_pop : acc_req_pop),
+        .reply_valid(gs_test_q ? gs_pop : (acc_req_pop && acc_respond_q)),
         .reply_data(gs_test_q ? gs_test_rdata : (acc_fast_complete ? acc_fast_data : core_data_in)),
         // ROM 01 sizing operands differ on code and data reads in 14 MiB
         // mode. Keep the raw page in the controller only. FC is uncached.
@@ -548,7 +562,7 @@ module vtw_core_top (
         .reply_gs(gs_test_q && gs_boot_run),
         .reply_word(gs_test_q ? (acc_pin_addr[23:17] == 0 ? sh_rdata32 : gs_exp_word) :
                     acc_fast_low_q && !acc_shadow_fill_q ? acc_fast_lword_q : acc_fast_word_q),
-        // GS stores always block. Use the unused writable flag to
+        // A GS bus reply uses the unused writable flag to
         // deliver the speed change with the completed switch access.
         .reply_writable(gs_test_q ? gs_guest_slow && !gs_disk_timing : acc_reply_writable),
         .reply_free(island_permit),
@@ -1074,13 +1088,28 @@ module vtw_core_top (
     // Only the write enable waits for the hit and the retirement guards.
     wire [7:0] shadow_wdata = acc_store_port ? acc_wdata_q : cycle_wdata_q;
 
+    // The GS borrows port A only while the legacy CPU is held in reset.
+    // Switch once at takeover, before the CPU reset synchronizer and L0
+    // scrub finish. Both clocks run continuously. Port B stays on clk.
+    // After a lost grant keep the CPU port selected until its last
+    // synchronous enable has cleared. No legacy cycle runs on a GS.
+    logic [7:0] shadow_release_q = 0;
+    always_ff @(posedge clk)
+        shadow_release_q <= gs_boot_run ? 8'hFF : {shadow_release_q[6:0], 1'b0};
+    wire shadow_gs = shadow_release_q[7];
+    wire shadow_clk;
+    BUFGMUX_CTRL shadow_clock_i (
+        .I0(clk), .I1(cpu_clock_source), .S(shadow_gs), .O(shadow_clk)
+    );
+    wire [3:0] gs_lane = gs_sh_we ? (4'b0001 << gs_sh_addr[1:0]) : 4'd0;
+    assign gs_sh_word = shadow_a_rdata32;
     vtw_shadow shadow_i (
-        .clk(clk),
-        .a_en(shadow_a_en),
-        .a_addr(shadow_a_addr),
-        .a_main_we(shadow_main_we),
-        .a_aux_we(shadow_aux_we),
-        .a_wdata(shadow_wdata),
+        .clk(clk), .a_clk(shadow_clk),
+        .a_en(shadow_gs ? gs_sh_en : shadow_a_en),
+        .a_addr(shadow_gs ? {1'b0, gs_sh_addr} : shadow_a_addr),
+        .a_main_we(shadow_gs ? (gs_sh_addr[16] ? 4'd0 : gs_lane) : shadow_main_we),
+        .a_aux_we(shadow_gs ? (gs_sh_addr[16] ? gs_lane : 4'd0) : shadow_aux_we),
+        .a_wdata(shadow_gs ? gs_sh_data : shadow_wdata),
         .a_rdata(shadow_a_rdata),
         .a_rdata32(shadow_a_rdata32),
         .b_en(sh_en),

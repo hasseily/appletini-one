@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-// Private memory for a B1 GS takeover. All ports use the fabric clock.
+// Fabric port for GS DMA, video, paced accesses and CPU line transfers.
 // The boot master holds the FIFO entry through lookup and any video copy.
 module apple_gs_fast_ram (
     input  logic clk, rstn, start, busy, run,
@@ -29,6 +29,10 @@ module apple_gs_fast_ram (
     output logic [16:0] sh_addr,
     output logic [7:0] sh_wdata,
     input  logic [7:0] sh_rdata,
+    output globals::gs_ram_map_t ram_map,
+    input logic cpu_line,
+    input logic [63:0] cpu_wline,
+    output logic cpu_ack,
     output logic line_valid, line_rw,
     output logic [23:0] line_addr,
     output logic [63:0] line_wdata,
@@ -60,8 +64,11 @@ module apple_gs_fast_ram (
     // Track only completed guest cycles. A native helper bank change must
     // never change the guest's switches. Sample the native helper's SHADOW
     // write and ROM version marker before its first BFD4/BFD5 pair.
-    logic store80, page2, hires, altzp, rdrom, lcram2, prewrite, lc_write;
-    logic [5:0] inhibit, initial_inhibit;
+    globals::gs_ram_map_t map_q, current_map;
+    logic prewrite, next_prewrite;
+    logic [5:0] initial_inhibit;
+    wire [5:0] inhibit = map_q.inhibit;
+    assign all_banks = map_q.all_banks;
     logic rom3;
     always_ff @(posedge clk) begin
         if (!rstn || !bus_in.res) begin
@@ -73,40 +80,50 @@ module apple_gs_fast_ram (
                 rom3 <= bus_in.addr == 16'hBFD9;
         end
     end
-    always_ff @(posedge clk) begin
+    // The return FIFO samples the next map on the same edge as the
+    // switch update. RAMRD, RAMWRT and flat_low changed at the bus write.
+    always_comb begin
+        current_map = map_q;
+        current_map.enabled = enabled;
+        current_map.extended = extended;
+        current_map.text2_shadow = rom3 || !video_local;
+        current_map.ramrd = ramrd;
+        current_map.ramwrt = ramwrt;
+        current_map.flat_low = flat_low;
+        ram_map = current_map;
+        next_prewrite = prewrite;
         if (!run) begin
-            store80 <= 0;
-            page2 <= 0;
-            hires <= 0;
-            altzp <= 0;
-            rdrom <= 1;
-            lcram2 <= 1;
-            prewrite <= 0;
-            lc_write <= 0;
-            all_banks <= 0;
-            inhibit <= initial_inhibit;
+            ram_map = '0;
+            ram_map.rdrom = 1;
+            ram_map.lcram2 = 1;
+            ram_map.inhibit = initial_inhibit;
+            next_prewrite = 0;
         end else if (retire && io_cycle) begin
             casez (address[7:0])
-                8'h00, 8'h01: if (!rw) store80 <= address[0];
-                8'h08, 8'h09: if (!rw) altzp <= address[0];
-                8'h35: if (!rw) inhibit <= wdata[5:0];
-                8'h36: if (!rw) all_banks <= wdata[4];
-                8'h54, 8'h55: page2 <= address[0];
-                8'h56, 8'h57: hires <= address[0];
+                8'h00, 8'h01: if (!rw) ram_map.store80 = address[0];
+                8'h08, 8'h09: if (!rw) ram_map.altzp = address[0];
+                8'h35: if (!rw) ram_map.inhibit = wdata[5:0];
+                8'h36: if (!rw) ram_map.all_banks = wdata[4];
+                8'h54, 8'h55: ram_map.page2 = address[0];
+                8'h56, 8'h57: ram_map.hires = address[0];
                 8'h68: if (!rw) begin
-                    {altzp, page2} <= wdata[7:6];
-                    {rdrom, lcram2} <= wdata[3:2];
+                    {ram_map.altzp, ram_map.page2} = wdata[7:6];
+                    {ram_map.rdrom, ram_map.lcram2} = wdata[3:2];
                 end
                 8'h8?: begin
-                    lcram2 <= !address[3];
-                    rdrom <= address[1] ^ address[0];
-                    prewrite <= rw && address[0];
-                    if (!address[0]) lc_write <= 0;
-                    else if (rw && prewrite) lc_write <= 1;
+                    ram_map.lcram2 = !address[3];
+                    ram_map.rdrom = address[1] ^ address[0];
+                    next_prewrite = rw && address[0];
+                    if (!address[0]) ram_map.lc_write = 0;
+                    else if (rw && prewrite) ram_map.lc_write = 1;
                 end
                 default: ;
             endcase
         end
+    end
+    always_ff @(posedge clk) begin
+        map_q <= ram_map;
+        prewrite <= next_prewrite;
     end
 
     wire [7:0] bank = address[23:16];
@@ -116,27 +133,15 @@ module apple_gs_fast_ram (
     wire iolc = mapped && !flat_low;
     wire cxxx = address[15:12] == 4'hC;
     wire dxxx = address[15:12] == 4'hD;
-    wire lc = address[15:12] >= 4'hD;
     wire text1 = address[15:10] == 1;
     wire text2 = address[15:10] == 2;
-    wire hgr1 = address[15:13] == 1;
     wire shr = address[15:13] >= 1 && address[15:13] <= 4;
-    wire use_page = store80 && (text1 || (hires && hgr1));
-    wire use_aux = address[15:9] == 0 || lc || cxxx ? altzp :
-                   use_page ? page2 : rw ? ramrd : ramwrt;
+    wire use_aux = globals::gs_use_aux(current_map, address[15:0], rw);
     wire slow = bank[7:1] == 7'h70;
     wire odd = (bank[0] && (!slow || bank_latch)) ||
                ((mapped || slow) && use_aux && !(base && flat_low && cxxx));
-    wire fold = (base && flat_low && (cxxx || dxxx)) || (iolc && dxxx && !lcram2);
-    // CPU and SmartPort stores obey the same SHADOW bits. In auxiliary
-    // RAM either the HGR or the SHR rule can enable the video copy.
-    function automatic logic display_write(input logic [15:0] offset, input logic aux);
-        return (offset[15:10] == 1 && !inhibit[0]) ||
-               (offset[15:10] == 2 && !inhibit[5] && (rom3 || !video_local)) ||
-               (((offset[15:13] == 1 && !inhibit[1]) || (offset[15:13] == 2 && !inhibit[2])) &&
-                (!aux || !inhibit[4])) ||
-               (aux && offset[15:13] >= 1 && offset[15:13] <= 4 && !inhibit[3]);
-    endfunction
+    wire [16:0] low_addr = globals::gs_low_address(current_map, address[16:0], rw);
+    wire fold = iolc && dxxx && !map_q.lcram2;
 
     // The motherboard VGC reads the interrupt bit from each of the 200
     // auxiliary scan control bytes. It must also see stores that clear it.
@@ -153,15 +158,17 @@ module apple_gs_fast_ram (
     logic [23:0] phys;
     logic low_q, read_q, slow_q, video_store_q, shadow_q;
     wire slow_video = video_local && slow && (text1 || text2 || shr);
-    wire shadow_write = enabled && mapped && !rw && display_write(address[15:0], odd);
+    wire shadow_write = enabled && mapped && !rw && globals::gs_display_write(current_map, address[15:0], odd);
     wire private_store = video_local && (shadow_write || (slow_video && !rw));
     logic [7:0] data_q;
-    typedef enum logic [2:0] {IDLE, BRAM, SEND, WAIT_LINE, MERGE, DONE, DMA_LOOKUP} state_t;
+    typedef enum logic [2:0] {IDLE, BRAM, SEND, WAIT_LINE, MERGE, DONE, DMA_LOOKUP, CPU_DONE} state_t;
     state_t state;
     logic dma_line, flush_line;
     wire dma_load = sp_local_valid && state == IDLE && enabled;
     always_ff @(posedge clk) begin
-        if (dma_load) begin
+        if (cpu_line && state == IDLE) begin
+            phys <= address;
+        end else if (dma_load) begin
             // Expansion RAM has no low-bank MMU or video aliases here.
             phys <= sp_addr;
             read_q <= !sp_to_ram;
@@ -169,12 +176,12 @@ module apple_gs_fast_ram (
             flush_line <= &sp_addr[2:0] || sp_local_last;
         end else if (capture) begin
             local_cycle <= slow_video || (enabled && installed &&
-                !(iolc && (cxxx || (lc && (rw ? (rdrom || !vector_n) : !lc_write)))));
+                (!mapped || globals::gs_low_ram(current_map, address[15:0], rw, vector_n)));
             shadow_q <= (shadow_write && !video_local) ||
                         (private_store && scan_control({odd, address[15:0]}));
             slow_q <= slow_video;
             video_store_q <= private_store;
-            phys <= {bank[7:1], odd, address[15:13], address[12] ^ fold, address[11:0]};
+            phys <= base ? {7'b0, low_addr} : {bank[7:1], odd, address[15:13], address[12] ^ fold, address[11:0]};
             low_q <= base;
             read_q <= rw;
             data_q <= wdata;
@@ -205,7 +212,7 @@ module apple_gs_fast_ram (
     wire [11:0] txt_index = clearing ? clear_index[11:0] : {screen[16],screen[10:0]};
     wire [8:0] screen_byte = clearing ? 9'd0 : {1'b1, sh_wdata};
     wire dma_video = sp_copy && sp_write && data_tick &&
-                     display_write(sp_addr[15:0], sp_addr[16]);
+                     globals::gs_display_write(current_map, sp_addr[15:0], sp_addr[16]);
     wire cpu_video = lookup && local_cycle && state == IDLE && video_store_q && !video_valid;
     wire video_write = video_local && (cpu_video || dma_video);
     wire [8:0] slow_byte = phys[15:13] == 0 ? text_q : graphics_q;
@@ -226,10 +233,13 @@ module apple_gs_fast_ram (
         end else if (video_ready) video_valid <= 0;
     end
 
-    // CPU writes are write-through. While the guest is parked, DMA can
+    // A CPU line command holds the FIFO head through CPU_DONE. It
+    // invalidates the fabric copy before reading or replacing a line.
+    // Paced byte writes are write-through. While the guest is parked, DMA can
     // merge consecutive bytes into this same line. Flush at each boundary
     // and wait for the final write before committing the FIFO.
-    logic cached;
+    logic cached, whole_line;
+    assign cpu_ack = state == CPU_DONE && cpu_line;
     logic [20:0] tag;
     logic [63:0] line;
     assign line_valid = state == SEND && run;
@@ -244,8 +254,15 @@ module apple_gs_fast_ram (
             state <= IDLE;
             cached <= 0;
             dma_line <= 0;
+            whole_line <= 0;
         end else case (state)
-            IDLE: if (dma_load) begin
+            IDLE: if (cpu_line) begin
+                whole_line <= 1;
+                cached <= 0;
+                line <= cpu_wline;
+                line_rw <= rw;
+                state <= SEND;
+            end else if (dma_load) begin
                 dma_line <= 1;
                 state <= DMA_LOOKUP;
             end else if (lookup && local_cycle && !video_valid) begin
@@ -268,8 +285,15 @@ module apple_gs_fast_ram (
                 state <= DONE;
             end
             SEND: if (line_accept) state <= WAIT_LINE;
+            CPU_DONE: begin
+                whole_line <= 0;
+                state <= IDLE;
+            end
             WAIT_LINE: if (line_done) begin
-                if (line_rw) begin
+                if (whole_line) begin
+                    line <= line_rdata;
+                    state <= CPU_DONE;
+                end else if (line_rw) begin
                     line <= line_rdata;
                     tag <= phys[23:3];
                     cached <= 1;

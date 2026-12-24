@@ -34,6 +34,7 @@ fixture_start:
     sta f:$DEFFFF
     lda #$A5
     sta f:$800000
+    lda f:$800001                 ; fetch missing bytes before checking L0
     lda f:$DEFFFF
     cmp #$C3
     jne failed
@@ -320,6 +321,7 @@ cache_test:
     sta f:$030100
     lda #$75
     sta f:$020105
+    lda f:$020104                 ; merge the partial line on an unfilled byte
     lda f:$020100
     lda f:$030100
     cmp #$73

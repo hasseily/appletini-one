@@ -21,6 +21,43 @@
 
 package globals;
 
+    // A GS reply carries the map after that cycle retires. Both RAM ports
+    // use these rules, including writes through a split RAMRD/RAMWRT map.
+    typedef struct packed {
+        logic enabled, extended, all_banks, flat_low;
+        logic ramrd, ramwrt, store80, page2, hires, altzp;
+        logic rdrom, lcram2, lc_write, text2_shadow;
+        logic [5:0] inhibit;
+    } gs_ram_map_t;
+
+    function automatic logic gs_use_aux(input gs_ram_map_t m, input logic [15:0] a, input logic rw);
+        if (a[15:9] == 0 || a[15:12] >= 12) return m.altzp;
+        if (m.store80 && (a[15:10] == 1 || (m.hires && a[15:13] == 1))) return m.page2;
+        return rw ? m.ramrd : m.ramwrt;
+    endfunction
+
+    function automatic logic gs_display_write(input gs_ram_map_t m, input logic [15:0] a, input logic aux);
+        return (a[15:10] == 1 && !m.inhibit[0]) ||
+               (a[15:10] == 2 && !m.inhibit[5] && m.text2_shadow) ||
+               (((a[15:13] == 1 && !m.inhibit[1]) || (a[15:13] == 2 && !m.inhibit[2])) &&
+                (!aux || !m.inhibit[4])) ||
+               (aux && a[15:13] >= 1 && a[15:13] <= 4 && !m.inhibit[3]);
+    endfunction
+
+    function automatic logic gs_low_ram(input gs_ram_map_t m, input logic [15:0] a,
+                                         input logic rw, vector_n);
+        return m.flat_low || a[15:12] < 12 ||
+               (a[15:12] >= 13 && (rw ? (!m.rdrom && vector_n) : m.lc_write));
+    endfunction
+
+    function automatic logic [16:0] gs_low_address(input gs_ram_map_t m, input logic [16:0] a,
+                                                    input logic rw);
+        logic aux, fold;
+        aux = a[16] || (gs_use_aux(m, a[15:0], rw) && !(m.flat_low && a[15:12] == 12));
+        fold = (m.flat_low && a[15:13] == 6) || (!m.flat_low && a[15:12] == 13 && !m.lcram2);
+        return {aux, a[15:13], a[12] ^ fold, a[11:0]};
+    endfunction
+
     // 48 kHz at 400/3 MHz, shared by the mixer and S/PDIF.
     localparam logic [31:0] AUDIO_SAMPLE_STEP = 32'd1546188;
 

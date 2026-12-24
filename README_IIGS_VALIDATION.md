@@ -1,5 +1,27 @@
 # Apple IIgs support validation
 
+## F1.4.0dev61 private RAM
+
+During a GS takeover the 100 MHz 65816 uses port A of main and auxiliary
+RAM. Port B handles clear, SmartPort, video shadow writes and timed
+cycles at 133 MHz. The CPU takes its memory map from completed bus
+replies. Screen writes that need a copy still wait for the video path.
+
+Two 8-byte entries hold private expansion RAM on the CPU clock. An
+unfilled byte triggers a PSRAM read. The CPU keeps bytes it already
+wrote. Before the guest issues an ordered bus access, the controller
+drains dirty entries and drops its local lines. This includes changes
+to the memory map and the SmartPort command that starts DMA. The PSRAM
+driver still runs at 133 MHz. A fresh takeover resets private RAM state.
+
+Run `python scripts/test_gs_dma_probe.py --phi975` for the CPU RAM
+test, the 8 and 14 MB boots, DMA transfers and timed floppy cases.
+The CPU RAM bench checks that 128 aligned byte stores issue 16 line
+writes and no reads. It also checks partial writes, forwarding, DMA
+visibility, backpressure and 4,096 randomized operations. On hardware,
+compare the same System 6.0.1 warm boot at 33 MHz and Max with the same
+disk, RAM size and video settings.
+
 ## GSCHECK 1 on physical ROM 01 and ROM 3 machines
 
 - **ROM 01** had a TransWarp in slot 3, a LiteSound drawing only power

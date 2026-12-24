@@ -82,12 +82,13 @@ def compile_variant(source: str, oracle: str, directory: Path,
     sources = [str(core if name == CORE_REL else ROOT / name)
                for name in test_vtw.SOURCES]
     run([test_vtw.vivado_tool("xvlog"), "--sv", "--define", "VTW_SHADOW_WRITE_GUARDS",
-         "--include", str(ROOT / "hdl/sim"), *sources], directory, "xvlog.log")
+         "--include", str(ROOT / "hdl/sim"), test_vtw.xsim_glbl(test_vtw.vivado_tool("xvlog")),
+         *sources], directory, "xvlog.log")
 
 
 def simulate(bench: str, directory: Path, *, allow_failure: bool = False) -> str:
     snapshot = bench + "_guard_snap"
-    run([test_vtw.vivado_tool("xelab"), bench, "-s", snapshot,
+    run([test_vtw.vivado_tool("xelab"), bench, "work.glbl", "-s", snapshot,
          "--timescale", "1ns/1ps", "-L", "unisims_ver"],
         directory, f"xelab_{bench}.log")
     return run([test_vtw.vivado_tool("xsim"), snapshot, "--runall"],

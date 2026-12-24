@@ -386,7 +386,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     // Tap zero starts at the accepted rise. Check the pins and the single
     // sample strobe through both possible taps, including the real RAM store.
     always @(posedge clk) if (device_test && card.apple_bus_wrapper_i.phi0_rise &&
-                              dir_a && !bus_rw && addr inside {16'h8039,16'h803D,16'h80EF,16'hC0EF}) begin
+                              dir_a && !bus_rw && addr inside {16'h8039,16'h803D,16'h80EF,16'hC0EF,16'h80ED,16'hC0ED}) begin
         logic [15:0] initial_addr;
         logic switched;
         initial_addr = addr;
@@ -402,13 +402,13 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
 
     always @(posedge clk) if (device_test) begin
         if (card.disk2_card_i.ab_io_write) begin
-            if (card.disk2_card_i.ab_read.addr !== 16'hC0EF ||
-                card.disk2_card_i.ab_read.data !== 8'hD5)
+            if (!({card.disk2_card_i.ab_read.addr,card.disk2_card_i.ab_read.data}
+                   inside {24'hC0EFD5,24'hC0ED04,24'hC0ED00}))
                 $fatal(1,"unexpected Disk II write during device test");
             device_disk_writes++;
         end
         if (card.physical_ab_read.data_en && !card.physical_ab_read.rw &&
-            card.physical_ab_read.data == 8'hD5 && addr inside {16'hC039,16'hC03D,16'hC0EF}) begin
+            addr inside {16'hC039,16'hC03D,16'hC0EF,16'hC0ED}) begin
             if (card.physical_ab_read.addr !== addr || card.apple_cycle_capture_i.memory_valid)
                 $fatal(1,"device %h captured as %h memory=%b",addr,
                        card.physical_ab_read.addr,card.apple_cycle_capture_i.memory_valid);
@@ -424,8 +424,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             video_writes++;
         end
     end
-    task automatic guest_device_writes(input bit external_slot, input bit drive_35);
-        int cycles;
+    task automatic guest_device_writes(input bit external_slot, input bit drive_35, input bit via_ed = 0);
+        int cycles, ed_writes;
         bit released;
         logic [15:0] start_addr;
         control_write(0, 'hC0);
@@ -440,6 +440,16 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             8'hA9, 8'h5A, 8'h8F, 8'h39, 8'h80, 8'hE0, // real RAM store at the SCC alias
             8'h8D, 8'h04, 8'hC0, 8'h2C, 8'hE8, 8'hC0 // RAMWRT off, stop
         };
+        // GS/OS 6.0.1 raises Q6 before Q7, then writes the mode through
+        // Q6. Check both immediate motor off and restoration to mode zero.
+        if (via_ed) guest_code = '{
+            8'hA9, drive_35 ? 8'h40 : 8'h00, 8'h8D, 8'h31, 8'hC0,
+            8'h2C, 8'hED, 8'hC0, 8'h2C, 8'hEE, 8'hC0, 8'h2C, 8'hEF, 8'hC0,
+            8'hA9, 8'h04, 8'h8D, 8'hED, 8'hC0,
+            8'h2C, 8'hEE, 8'hC0, 8'h2C, 8'hEF, 8'hC0, 8'h9C, 8'hED, 8'hC0,
+            8'h2C, 8'hE8, 8'hC0, 8'hEA
+        };
+        ed_writes=0;
         device_disk_writes=0; video_writes=0; device_stores=0; switched_stores=0;
         cycles=0; released=0; guest=1; device_test=1; rw=1;
         control_write('hC8, 32'h65D3_0001);
@@ -452,13 +462,15 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             phi0=1;
             repeat (64+cycles%3) @(negedge clk);
             cycles++;
-            if (dir_a && !bus_rw && addr inside {16'hC039,16'hC03D,16'hC0EF}) begin
-                if (!dir_d || data!==8'hD5) $fatal(1,"bad device data at %h",addr);
-                if (addr==16'hC0EF && card.gs_boot_master_i.select_35 !== drive_35)
+            if (dir_a && !bus_rw && addr inside {16'hC039,16'hC03D,16'hC0EF,16'hC0ED}) begin
+                if (!dir_d || data!==(via_ed ? (ed_writes ? 8'h00 : 8'h04) : 8'hD5))
+                    $fatal(1,"bad device data at %h",addr);
+                if (addr==16'hC0ED) ed_writes++;
+                if (addr[7:4]==4'hE && card.gs_boot_master_i.select_35 !== drive_35)
                     $fatal(1,"DISKREG.6 did not select drive_35=%b",drive_35);
-                if (addr==16'hC0EF && !external_slot && drive_35 && card.gs_disk_timing)
+                if (addr[7:4]==4'hE && !external_slot && drive_35 && card.gs_disk_timing)
                     $fatal(1,"3.5-inch mode write started 5.25-inch disk timing");
-                if (external_slot && addr==16'hC0EF) begin
+                if (external_slot && addr[7:4]==4'hE) begin
                     if (start_addr!==addr) $fatal(1,"external Disk II used A14 switch");
                 end else begin
                     if (start_addr!==(addr & 16'hBFFF) || !slow_store)
@@ -474,12 +486,13 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         guest=0; device_test=0;
         control_write('h20, 0);
         if (!released || card.gs_boot_busy || card.gs_boot_status[7:5] ||
-            device_stores!=3 || switched_stores!=(external_slot ? 2 : 3) ||
-            device_disk_writes!=(external_slot ? 1 : 0) || video_writes!=1)
+            ed_writes!=(via_ed ? 2 : 0) || device_stores!=(via_ed ? 2 : 3) ||
+            switched_stores!=(via_ed ? (external_slot ? 0 : 2) : (external_slot ? 2 : 3)) ||
+            device_disk_writes!=(external_slot ? (via_ed ? 2 : 1) : 0) || video_writes!=!via_ed)
             $fatal(1,"device test external=%b status=%h stores=%d switched=%d disk=%d video=%d",
                    external_slot,card.gs_boot_status,device_stores,switched_stores,device_disk_writes,video_writes);
-        $display("PASS GS device writes external=%b drive_35=%b switched=%0d disk=%0d video=%0d",
-                 external_slot,drive_35,switched_stores,device_disk_writes,video_writes);
+        $display("PASS GS device writes external=%b drive_35=%b via_ed=%b switched=%0d disk=%0d video=%0d",
+                 external_slot,drive_35,via_ed,switched_stores,device_disk_writes,video_writes);
     endtask
     task automatic gs_sp_block(input bit to_ram, input int fault, input bit accelerated = 0,
                                input bit crossing = 0, input bit aux = 0);
@@ -775,6 +788,10 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                 guest_device_writes(0,1);
                 guest_device_writes(1,0);
                 guest_device_writes(1,1);
+                guest_device_writes(0,0,1);
+                guest_device_writes(0,1,1);
+                guest_device_writes(1,0,1);
+                guest_device_writes(1,1,1);
             end
             if (b1) begin
                 incoming_grant = 0; foreign_dma = 1;

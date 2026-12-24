@@ -50,6 +50,7 @@ module vtw_core_top (
     input  logic                    gs_disk_timing = 1'b0,
     input  logic                    gs_guest_slow = 1'b0,
     input  logic                    gs_ram_fill = 1'b0,
+    input  logic [63:0]             gs_ram_line = 64'd0,
     input  logic                    gs_ram_flush = 1'b0,
     output logic                    gs_vector_n,
     input  logic                    gs_test_ack = 1'b0,
@@ -521,6 +522,11 @@ module vtw_core_top (
     logic [7:0] gs_pace_q;
     always_ff @(posedge clk)
         if (!gs_boot_run) gs_pace_q <= gs_pace_divider;
+    // The PSRAM line is stable from MERGE through the blocking reply.
+    // Select the word before ACK so the FIFO still crosses 32 data bits.
+    logic [31:0] gs_exp_word;
+    always_ff @(posedge clk)
+        gs_exp_word <= acc_pin_addr[2] ? gs_ram_line[63:32] : gs_ram_line[31:0];
     assign acc_req_pop = core_en && !legacy_cpu_q;
     vtw_acc_island acc_island_i (
         .cclk(cpu_clock_source), .clk(clk), .res_n(acc_res_n || gs_test_q),
@@ -541,7 +547,7 @@ module vtw_core_top (
                     (acc_pin_addr[23:17] == 7'h7F && !(gs_extended && acc_pin_addr[23:8] == 16'hFF03))) :
                     (acc_fast_complete || acc_shadow_fill_q)),
         .reply_gs(gs_test_q && gs_boot_run),
-        .reply_word(gs_test_q ? sh_rdata32 :
+        .reply_word(gs_test_q ? (acc_pin_addr[23:17] == 0 ? sh_rdata32 : gs_exp_word) :
                     acc_fast_low_q && !acc_shadow_fill_q ? acc_fast_lword_q : acc_fast_word_q),
         // GS stores always block. Use the unused writable flag to
         // deliver the speed change with the completed switch access.

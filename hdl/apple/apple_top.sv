@@ -2789,7 +2789,7 @@ module apple_top(
         .gs_boot_run(gs_boot_run), .gs_disk_timing(gs_disk_timing), .gs_vector_n(gs_vector_n),
         .gs_pace_divider(gs_pace_divider),
         .gs_extended(gs_fast_extended),
-        .gs_guest_slow, .gs_ram_fill, .gs_ram_flush,
+        .gs_guest_slow, .gs_ram_fill, .gs_ram_flush, .gs_ram_line(gs_line_wdata),
         .gs_test_valid(gs_cpu_valid), .gs_test_rw(gs_cpu_rw),
         .gs_test_vpa(gs_cpu_vpa), .gs_test_vda(gs_cpu_vda), .gs_test_active(gs_cpu_active),
         .gs_test_addr(gs_cpu_addr), .gs_test_wdata(gs_cpu_wdata),

@@ -22,7 +22,7 @@
 //
 // The //e caches bank zero outside $Cxxx in 128 low words and 256
 // tagged words. The IIgs uses both for bank-zero fast RAM. Its tagged
-// words can also hold fixed ROM bytes. GS stores always wait for a reply.
+// words also hold expansion RAM or fixed ROM bytes. GS stores always wait.
 module vtw_acc_island #(
     parameter bit STAGE_ADDRESS = 1'b1,
     // Take an address operand along with its opcode when both sit in one
@@ -199,7 +199,11 @@ module vtw_acc_island #(
     logic gs_q = 1'b0;
     wire        low = a[15:9] == 7'd0 && (!gs_q || a[23:17] == 0);
     wire        gs_base = gs_q && a[23:17] == 0 && a[15:12] < 12;
-    wire        gs_ram = gs_base && !a[16] && vector_n;
+    // Only the controller grants expansion fills. Its installed range
+    // stays fixed during a takeover and SPEED.4 changes flush RAM.
+    wire        gs_ram = gs_q && vector_n &&
+                         ((a[23:16] == 0 && a[15:12] < 12) ||
+                          (a[23:17] != 0 && a[23:16] < 8'hE0));
     wire        cacheable = !gs_q && a[23:16] == 8'h00 && a[15:12] != 4'hC;
     wire        fixed_rom = gs_q && a[23:17] == 7'h7F && vector_n;
     // The main index folds in the tag, so that two buffers at the same
@@ -209,16 +213,16 @@ module vtw_acc_island #(
     wire [7:0]  main_index = wiping_q ? wipe_index_q : main_slot;
 
     (* ram_style = "distributed" *) logic [4:0]  low_meta [0:127];    // {writable, epoch}
-    (* ram_style = "distributed" *) logic [11:0] main_meta [0:255];   // {ROM, writable, tag, epoch}
+    (* ram_style = "distributed" *) logic [19:0] main_meta [0:255];   // {bank, ROM, writable, tag, epoch}
     initial begin
         for (int i = 0; i < 128; i++) low_meta[i] = '0;
         for (int i = 0; i < 256; i++) main_meta[i] = '0;
     end
     wire [4:0]  low_entry = low_meta[a[8:2]];
-    wire [11:0] main_entry = main_meta[main_slot];
+    wire [19:0] main_entry = main_meta[main_slot];
     wire        low_hit = low_entry[3:0] == epoch_q;
     wire        main_hit = !main_entry[11] && main_entry[3:0] == epoch_q &&
-                           main_entry[9:4] == a[15:10];
+                           main_entry[9:4] == a[15:10] && main_entry[19:12] == a[23:16];
     // A GS read supplies one byte. Reuse the writable bit for the
     // bank tag and the four epoch bits as individual byte enables.
     wire        same_rom_word = main_entry[11] && main_entry[10:4] == a[16:10];
@@ -255,8 +259,8 @@ module vtw_acc_island #(
         if (meta_write && (wiping_q || low))
             low_meta[low_index] <= {msg_writable, meta_epoch};
         if (meta_write && (wiping_q || !low))
-            main_meta[main_index] <= fixed_rom && !wiping_q ? {1'b1, a[16:10], rom_mask} :
-                                     {1'b0, msg_writable, a[15:10], meta_epoch};
+            main_meta[main_index] <= fixed_rom && !wiping_q ? {8'd0, 1'b1, a[16:10], rom_mask} :
+                                     {a[23:16], 1'b0, msg_writable, a[15:10], meta_epoch};
     end
 
     // ------------------------------------------------------------------
@@ -338,7 +342,7 @@ module vtw_acc_island #(
     wire store_done = ce && is_store && cacheable && present;
     // An auxiliary store may alias the bank-zero view. Evict its word
     // even when it came through bank one or a different RAMWRT map.
-    wire gs_store = reply_now && is_store && gs_base;
+    wire gs_store = reply_now && is_store && (gs_base || (gs_ram && msg_fill));
     assign store_write = (store_done && writable) ||
                          (gs_store && msg_fill && present);
     assign drop_write = (store_done && !writable) || (gs_store && !msg_fill);

@@ -34,6 +34,30 @@ shows BD3 on pin 27 and BD4 on pin 28. The `$08` mismatch masks caught
 D3 only. They do not establish that D4 works. The `$08` at `$C035` above
 is a register value, independent of the latch tests.
 
+## F1.4.0dev59 IWM and expansion cache, 24 December 2026
+
+On dev58, System 6.0.1 probed the internal IWM during warm boot.
+The driver set Q6, read `$C0EF` to raise Q7, wrote `$04` to `$C0ED` and
+polled motor status at `$02/A6EA`. Six writes on the B1 produced mode
+bits `03 1D 0F 1D 1D 00`. On two other boots the interval between the
+first and last poll samples varied from 1.16 to 5.83 seconds.
+
+Dev59 tracks Q6, Q7 and the motor switch for both internal drive
+selections. With both lines already high and the motor off, the
+`$C0ED` store starts at `$80ED` in a slow bank and raises A14 during
+PHI0. External slot 6 and timed byte streams keep their normal cycles.
+
+The CPU now caches four-byte words from installed expansion RAM in
+8 MB and 14 MB modes. The tag includes the bank. Stores still wait
+for the controller and update matching words. SmartPort polls and
+changes to `$C036.4` flush RAM entries. With all-bank mapping active,
+expansion reads use the controller so aliases and I/O stay visible.
+
+In XSim, 126 repeats of the same register loop in bank `$02` took
+93.33 µs at both 33 MHz and Max on dev58. Dev59 took 34.01 µs at
+33 MHz and 11.34 µs at Max. These times include any handbacks during
+the loop. The board still needs a mode readback and a timed warm boot.
+
 ## F1.4.0dev58 accelerator tests, 24 December 2026
 
 The guest starts at the selected speed. A mapped write that clears

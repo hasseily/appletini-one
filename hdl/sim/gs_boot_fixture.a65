@@ -40,6 +40,9 @@ fixture_start:
     lda f:$800000
     cmp #$A5
     jne failed
+    lda f:$800000
+    cmp #$A5
+    jne failed
 no_high:
     lda f:$7FFFFF
     cmp #$5A
@@ -309,6 +312,49 @@ copy_sp:
     .res $359-(*-fixture_start), $DB
     .byte 3                       ; $FF:FB59
 cache_test:
+    ; Two banks at the same offset must not share a tag. Check both
+    ; halves of a PSRAM line, then overwrite one byte of a hot word.
+    lda #$72
+    sta f:$020100
+    lda #$73
+    sta f:$030100
+    lda #$75
+    sta f:$020105
+    lda f:$020100
+    lda f:$030100
+    cmp #$73
+    jne failed
+    lda f:$020100
+    cmp #$72
+    jne failed
+    lda f:$020105
+    cmp #$75
+    jne failed
+    lda #$76
+    sta f:$020105
+    lda f:$020105
+    cmp #$76
+    jne failed
+    ; All-bank shadowing can redirect even-bank writes to the odd
+    ; bank. Change the cached byte via its alias, then unmap it.
+    lda f:$030100
+    lda #$90
+    sta f:$E1C036
+    sta f:$E0C009
+    lda #$74
+    sta f:$020100
+    lda f:$030100
+    cmp #$74
+    jne failed
+    sta f:$E0C008
+    lda #$80
+    sta f:$E1C036
+    lda f:$030100
+    cmp #$74
+    jne failed
+    lda f:$020100
+    cmp #$72
+    jne failed
     ; Warm the direct page, exercise stores and switch RAMRD independently
     ; of RAMWRT. A bank-one store can change the cached bank-zero view.
     lda #$31
@@ -352,10 +398,26 @@ fast_loop:
     rts
 .endif
 sp_test:
+.ifdef FAST
+    ; Populate both sides of the bank boundary before the disk read.
+    lda #$AA
+    sta f:$04FFF7
+    sta f:$050000
+    lda f:$04FFF7
+    lda f:$050000
+.endif
     jsr $C70D
     .byte $41
     .dword sp_entry+sp_list-sp_test
     bcs sp_failed
+.ifdef FAST
+    lda f:$04FFF7
+    cmp #$01
+    bne sp_failed
+    lda f:$050000
+    cmp #$C9
+    bne sp_failed
+.endif
     jsr $C70D
     .byte $42
     .dword sp_entry+sp_list-sp_test

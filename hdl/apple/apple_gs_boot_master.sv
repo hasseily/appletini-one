@@ -77,6 +77,7 @@ module apple_gs_boot_master #(
     logic [7:0] sampled_slot_data, sampled_bus_data;
     logic sampled_slot_reply, sampled_ok, flat_low, ramrd, ramwrt;
     logic disk_motor, disk_write, select_35;
+    logic iwm_motor, iwm_q6, iwm_q7;
     logic disk_pending, disk_hold;
     logic [7:0] guest_aux [0:31];
     logic [31:0] replaced;
@@ -126,17 +127,20 @@ module apple_gs_boot_master #(
     always_ff @(posedge clk) begin
         if (capture) begin
             // The guest owns the shadow BRAM throughout native handbacks.
-            // Cache bank zero below I/O only. A split read/write mapping
-            // cannot use a store to refresh a cached read.
-            ram_fill <= fast_enabled && address[23:16] == 0 && address[15:12] < 12 &&
-                        (rw || ramrd == ramwrt || address[15:9] == 0);
+            // A split read/write map can only invalidate a bank-zero word.
+            // Expansion addresses name physical PSRAM until SPEED.4
+            // enables low-bank aliases, LC and I/O in every bank.
+            ram_fill <= (fast_enabled && address[23:16] == 0 && address[15:12] < 12 &&
+                         (rw || ramrd == ramwrt || address[15:9] == 0)) ||
+                        (fast_range && address[23:17] != 0 && !all_banks);
             // A SmartPort transfer starts at a blocking CFF5 poll. Drop
             // the old view before the guest can use its next RAM byte.
             ram_flush <= fast_enabled && bus_cycle &&
                 (address[15:0] == 16'hCFF5 ||
                  (((map_bank && !flat_low) || address[23:17] == 7'h70) &&
                   address[15:8] == 8'hC0 &&
-                  ((!rw && (address[7:4] == 0 || address[7:0] == 8'h68)) ||
+                  ((!rw && (address[7:4] == 0 || address[7:0] == 8'h68 ||
+                            (address[7:0] == 8'h36 && wdata[4] != all_banks))) ||
                    address[7:2] == 6'h15)));
             issue_mapped <= map_bank && !flat_low;
             issue_io <= ((map_bank && !flat_low) || address[23:17] == 7'h70) &&
@@ -202,10 +206,12 @@ module apple_gs_boot_master #(
     // same cycle in bank 00 destroys a RAM page at every delay: never
     // use bank 00 for it.
     logic [5:0] a14_timer;
-    // Both drive selections share the internal IWM mode register. Leave
-    // timed disk writes and external slot 6 at $C0EF for the whole cycle.
-    wire a14_iwm = mapped_io && issue_addr[7:0] == 8'hEF &&
-                   !external_disk && !disk_timing;
+    // GS/OS sets Q6, reads $C0EF to raise Q7, then writes the mode
+    // through $C0ED with both lines already high. A byte stream shifts
+    // with Q6 low before each $C0ED and needs the early PHI0 reply.
+    wire a14_iwm = mapped_io && !external_disk &&
+                   ((issue_addr[7:0] == 8'hEF && !disk_timing) ||
+                    (issue_addr[7:0] == 8'hED && iwm_q6 && iwm_q7 && !iwm_motor));
     wire a14_glu = mapped_io && issue_addr[7:2] == 6'h0F;
     wire a14_write = (scc_access || a14_iwm || a14_glu) && !issue_rw;
     // Tag only the actual device store, never the preceding bank change.
@@ -435,8 +441,9 @@ module apple_gs_boot_master #(
     // The first motor-on or Q7-high cycle itself uses the early reply.
     // This puts the following opcode on the very next PHI0, even if it
     // would normally execute entirely inside the CPU island.
-    wire disk_issue = state == ISSUE && fall && valid && issue_cycle &&
-                      target_bank == bank && disk_switch;
+    wire disk_access = state == ISSUE && fall && valid && issue_cycle &&
+                       target_bank == bank && mapped_io && issue_addr[7:4] == 4'hE;
+    wire disk_issue = disk_access && (external_disk || !select_35);
     wire guest_store = (state == ACCESS_WRITE && fall) || (disk_pending && disk_tick && cpu_write);
     wire io_store = mapped_io && guest_store;
     // Qualify the physical cycle, including any bank handoff. The same
@@ -467,6 +474,22 @@ module apple_gs_boot_master #(
         end
         if (!rstn || !run) guest_ram_valid <= 0;
         else if (guest_store && issue_ram_marker) guest_ram_valid <= issue_data[7];
+    end
+    // Follow the internal switches independently of the 5.25-inch
+    // timing latches. A bank-select cycle has not touched the IWM yet.
+    always_ff @(posedge clk) begin
+        if (!rstn || !run || !bus_in.res || external_disk) begin
+            iwm_motor <= 0;
+            iwm_q6 <= 0;
+            iwm_q7 <= 0;
+        end else if (disk_access) begin
+            case (issue_addr[3:0])
+                4'h8, 4'h9: iwm_motor <= issue_addr[0];
+                4'hC, 4'hD: iwm_q6 <= issue_addr[0];
+                4'hE, 4'hF: iwm_q7 <= issue_addr[0];
+                default: ;
+            endcase
+        end
     end
     always_ff @(posedge clk) begin
         if (!rstn || !run || !bus_in.res) begin

@@ -23,6 +23,7 @@ module apple_gs_smartport_dma (
     input  logic                   local_ready = 1'b0,
     input  logic [7:0]             local_byte = 8'd0,
     input  logic                   guest_private_video = 1'b0,
+    input  logic                   guest_forward_scb = 1'b0,
     input  logic [7:0]             guest_byte = 8'd0,
     output logic                   guest_request,
     output logic                   guest_copy,
@@ -71,6 +72,7 @@ module apple_gs_smartport_dma (
     wire sample_ok = bus_in.m2sel && bus_in.addr == cursor_q[15:0] &&
                      bus_in.rw == !write_cycle;
     wire valid_byte = data_tick ? sample_ok : sampled_q;
+    wire guest_store = to_ram_q && (!guest_private_video || guest_forward_scb);
 
     // Require a fresh bank selection for each command. A later bank
     // change during handback cancels the rest of the block.
@@ -152,9 +154,8 @@ module apple_gs_smartport_dma (
                     if (guest_request && guest_grant && fall) begin
                         guest_copy <= 1;
                         // The local copy still takes place at data_tick.
-                        // In private video mode leave the physical bus on
-                        // reads, even for a block spanning a screen page.
-                        write_cycle <= to_ram_q && !guest_private_video;
+                        // Only scan controls need a physical store in private mode.
+                        write_cycle <= guest_store;
                         sampled_q <= 0;
                         state_q <= COPY;
                     end else if (request_q && !bus_in.b1_dma_wait) begin
@@ -225,6 +226,8 @@ module apple_gs_smartport_dma (
                             last_q <= !valid_byte || &index_q;
                             complete_q <= valid_byte && &index_q;
                             state_q <= PARK_OUT;
+                        end else if (guest_q) begin
+                            write_cycle <= guest_store;
                         end
                     end
                 end

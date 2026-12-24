@@ -29,6 +29,8 @@ module apple_gs_boot_master #(
     input logic disk_tick, external_disk,
     input logic [7:0] disk_data,
     output logic disk_timing, scc_cycle, a14_cycle,
+    output logic [31:0] disk_status,
+    output logic sp_forward_scb,
     output globals::AppleBus_write bus_out,
     output logic write_cycle,
     output logic [7:0] write_data,
@@ -113,7 +115,7 @@ module apple_gs_boot_master #(
         .io_cycle(issue_io), .address, .wdata, .rw, .vector_n, .ramrd, .ramwrt, .flat_low,
         .local_cycle(fast_cycle), .mirror, .all_banks, .ready(fast_ready), .rdata(fast_data),
         .sp_copy, .sp_write(sp_write || (video_local && sp_to_ram)), .data_tick,
-        .sp_addr(sp_local_addr), .sp_wdata,
+        .sp_addr(sp_local_addr), .sp_wdata, .sp_forward_scb,
         .sp_local, .sp_local_valid(sp_local_valid && state == DISPATCH && !disk_hold),
         .sp_local_last, .sp_payload, .sp_to_ram,
         .sp_local_ready, .sp_local_byte, .sp_draining,
@@ -164,6 +166,8 @@ module apple_gs_boot_master #(
                        (external_disk || !select_35);
     wire disk_begin = disk_switch && (issue_addr[3:0] == 4'h9 || issue_addr[3:0] == 4'hF);
     assign disk_timing = disk_motor || disk_write;
+    assign disk_status = {16'h4744, 11'd0, external_disk, disk_timing,
+                          select_35, disk_write, disk_motor};
     // A plain DMA store to the SCC, the Sound GLU or the IWM gives the
     // device the stale motherboard data bus byte. Start these stores at the
     // device address minus $4000, a RAM address, in bank E0 or E1. The

@@ -18,6 +18,7 @@ module apple_gs_fast_ram (
     output logic local_cycle, mirror, all_banks, ready,
     output logic [7:0] rdata,
     input  logic sp_copy, sp_write, data_tick,
+    output logic sp_forward_scb,
     input  logic [23:0] sp_addr,
     input  logic [7:0] sp_wdata,
     input  logic sp_local, sp_local_valid, sp_local_last, sp_to_ram,
@@ -137,10 +138,23 @@ module apple_gs_fast_ram (
                (aux && offset[15:13] >= 1 && offset[15:13] <= 4 && !inhibit[3]);
     endfunction
 
+    // The motherboard VGC reads the interrupt bit from each of the 200
+    // auxiliary scan control bytes. It must also see stores that clear it.
+    function automatic logic scan_control(input logic [16:0] addr);
+        return addr[16:8] == 9'h19D && addr[7:0] < 8'hC8;
+    endfunction
+
+    // At grant the DMA cursor points at the first byte. Each subsequent
+    // falling edge sets up the bus for the next byte in this bank.
+    wire [15:0] sp_next = sp_addr[15:0] + {15'd0, sp_copy};
+    assign sp_forward_scb = video_local && !inhibit[3] && sp_addr[23:17] == 0 &&
+                            scan_control({sp_addr[16], sp_next});
+
     logic [23:0] phys;
     logic low_q, read_q, slow_q, video_store_q, shadow_q;
     wire slow_video = video_local && slow && (text1 || text2 || shr);
     wire shadow_write = enabled && mapped && !rw && display_write(address[15:0], odd);
+    wire private_store = video_local && (shadow_write || (slow_video && !rw));
     logic [7:0] data_q;
     typedef enum logic [2:0] {IDLE, BRAM, SEND, WAIT_LINE, MERGE, DONE, DMA_LOOKUP} state_t;
     state_t state;
@@ -156,9 +170,10 @@ module apple_gs_fast_ram (
         end else if (capture) begin
             local_cycle <= slow_video || (enabled && installed &&
                 !(iolc && (cxxx || (lc && (rw ? (rdrom || !vector_n) : !lc_write)))));
-            shadow_q <= shadow_write && !video_local;
+            shadow_q <= (shadow_write && !video_local) ||
+                        (private_store && scan_control({odd, address[15:0]}));
             slow_q <= slow_video;
-            video_store_q <= video_local && (shadow_write || (slow_video && !rw));
+            video_store_q <= private_store;
             phys <= {bank[7:1], odd, address[15:13], address[12] ^ fold, address[11:0]};
             low_q <= base;
             read_q <= rw;

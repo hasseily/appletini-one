@@ -79,7 +79,7 @@ module smartport_kegs_dma (
         .clk, .rstn, .allowed(enable), .bus_in(ab), .data_tick(tick),
         .guest, .guest_grant(guest_request), .guest_bank(bank), .guest_bank_valid(fresh),
         .guest_local(fast), .guest_byte(sh_rdata), .guest_extended(extended),
-        .guest_private_video(1'b0), .guest_request, .guest_copy,
+        .guest_private_video(1'b0), .guest_forward_scb(1'b0), .guest_request, .guest_copy,
         .start, .poll, .to_ram, .base, .payload, .busy, .finished, .success, .step,
         .next_bank, .ram_byte, .bus_out(dma), .write_cycle, .write_data(bus_data),
         .local_active, .local_valid, .local_addr, .local_last, .local_ready, .local_byte

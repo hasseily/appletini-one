@@ -3324,6 +3324,7 @@ static uart_control_event_t process_command(
                     (unsigned long)REG_READ(CARD_CTRL_GS_BOOT_FETCH_REG),
                     (unsigned long)REG_READ(CARD_CTRL_GS_BOOT_COUNT_REG));
                 uart_puts(control->control_uart_base, line);
+                vtw_service_uart_gs_disk_status(control->control_uart_base);
                 const uint32_t sample = REG_READ(CARD_CTRL_GS_TRACE_INDEX_REG);
                 if ((sample >> 16) == 0x4754U) {
                     snprintf(line, sizeof(line), "GS C061.7=%s trace skip=%lu fault=%08lX %s\r\n",

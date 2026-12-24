@@ -12,6 +12,8 @@ module tb_apple_gs_boot_master;
     globals::AppleBus_write bus_out, normal_bus;
     wire run, ack, busy, finished, valid, active, rw, vpa, vda, vector_n, write_cycle;
     wire disk_timing;
+    wire [31:0] disk_status;
+    wire sp_forward_scb;
     wire [23:0] address, host_address;
     wire [7:0] wdata, rdata, write_data, host_wdata;
     wire [31:0] status, last_fetch, transfers;
@@ -55,6 +57,10 @@ module tb_apple_gs_boot_master;
     wire crossing = sp_target == 24'h04FFF7;
     wire aux_block = sp_base_bank == 1;
     int aux_commits, aux_retries, aux_video;
+    int cpu_scb, dma_scb;
+    wire scb_block = sp_target == 24'h019CF9;
+    wire scb_offset = offset >= 16'h9D00 && offset <= 16'h9DC7;
+    wire dma_scb_store = aux_block && !shadow[3] && scb_offset;
     wire [23:0] sp_local_addr;
     wire [7:0] sp_local_byte;
     wire sp_local, sp_local_valid, sp_local_last, sp_local_ready, sp_next_bank;
@@ -133,7 +139,7 @@ module tb_apple_gs_boot_master;
         .next_bank(sp_next_bank), .local_active(sp_local), .local_valid(sp_local_valid),
         .local_last(sp_local_last), .local_addr(sp_local_addr),
         .local_ready(sp_local_ready), .local_byte(sp_local_byte),
-        .guest_private_video(video_local),
+        .guest_private_video(video_local), .guest_forward_scb(sp_forward_scb),
         .guest_request(sp_request), .guest_copy(sp_copy),
         .start(sp_start), .poll(sp_poll), .to_ram(sp_to_ram), .base(sp_target),
         .payload(block0[sp_bytes%512]), .busy(sp_busy), .finished(sp_finished),
@@ -220,7 +226,7 @@ module tb_apple_gs_boot_master;
         .line_valid, .line_rw, .line_addr, .line_wdata, .line_accept, .line_done, .line_rdata,
         .clk(clk), .rstn(reset_n), .start(start), .stop(stop), .allowed(allowed),
         .disk_tick(phase==period-12), .disk_data(memory_data),
-        .external_disk(1'b0), .disk_timing,
+        .external_disk(1'b0), .disk_timing, .disk_status, .sp_forward_scb,
         .bus_in(bus_in), .data_tick(phase==period-2), .slot_reply(slot), .slot_data(reply),
         .sp_request, .sp_copy, .sp_finished, .sp_write, .sp_grant, .sp_bank_valid, .sp_bank,
         .sp_local, .sp_local_valid, .sp_local_last, .sp_local_addr,
@@ -258,8 +264,11 @@ module tb_apple_gs_boot_master;
                 end else begin
                     if (!sp_success || sp_bytes!=512 || sp_bursts!=8 ||
                         aux_video != (private_video && sp_to_ram ?
-                            (sp_base == 16'h9F00 ? 256 : sp_base == 16'h0BEE && !video_rom01 ? 18 : 0) : 0))
+                            (scb_block && !shadow[3] ? 512 : sp_base == 16'h9F00 ? 256 :
+                             sp_base == 16'h0BEE && !video_rom01 ? 18 : 0) : 0))
                         $fatal(1,"aux DMA %h bytes=%0d bursts=%0d video=%0d",sp_target,sp_bytes,sp_bursts,aux_video);
+                    if (private_video && dma_scb != (scb_block && sp_to_ram && !shadow[3] ? 200 : 0))
+                        $fatal(1,"wrong physical SCB count for %h: %0d",sp_target,dma_scb);
                     aux_commits++;
                 end
             end else if (sp_success && sp_to_ram) sp_commits++;
@@ -286,9 +295,9 @@ module tb_apple_gs_boot_master;
         end
         // A device store starts at a RAM address and ends at the register.
         if (private_video && owns && write_cycle && dut.state!=dut.A14_WRITE &&
-            (offset>='h400 && offset<'hC00 || offset>='h2000 && offset<'hA000))
+            (offset>='h400 && offset<'hC00 || offset>='h2000 && offset<'hA000) && !scb_offset)
             $fatal(1,"private video write leaked to GS at %h:%h",dma_bank,offset);
-        if (sp_copy && (!owns || !run || write_cycle!=(sp_to_ram && !video_local) || ack ||
+        if (sp_copy && (!owns || !run || write_cycle!==(sp_to_ram && (!video_local || dma_scb_store)) || ack ||
                         {dma_bank,offset} != sp_target+sp_bytes+sp_step || dut.grant_cycles[7]))
             $fatal(1,"bad delegated copy at %h:%h, byte %0d",dma_bank,offset,sp_bytes);
         if (sp_copy && fast && phase==period-2 &&
@@ -330,6 +339,22 @@ module tb_apple_gs_boot_master;
             else if (slot && offset[15:8]==8'hC7 && mem_rw) c8_claim<=1;
             if (!mem_rw) begin
                 if (owns && !write_cycle) $fatal(1,"unqualified store");
+                if (owns && private_video && scb_offset && !real_rom && !sizing && !floppy) begin
+                    if (sp_copy) begin
+                        if (dma_bank!=1 || offset!=16'h9D00+dma_scb || byte_out!==block0[sp_bytes])
+                            $fatal(1,"bad DMA SCB %h:%h=%h",dma_bank,offset,byte_out);
+                        dma_scb++;
+                    end else begin
+                        case (cpu_scb)
+                            200: if ({dma_bank,offset,byte_out}!==32'h019D00C0) $fatal(1,"fast SCB");
+                            201: if ({dma_bank,offset,byte_out}!==32'h009DC7C0 || !aux_write) $fatal(1,"RAMWRT SCB");
+                            202: if ({dma_bank,offset,byte_out}!==32'hE19D0080) $fatal(1,"direct SCB clear");
+                            default: if (cpu_scb>=200 || dma_bank!=8'hE1 || offset!=16'h9DC7-cpu_scb ||
+                                         byte_out!==offset[7:0]) $fatal(1,"bad CPU SCB %h:%h=%h",dma_bank,offset,byte_out);
+                        endcase
+                        cpu_scb++;
+                    end
+                end
                 if (io) case (offset)
                     16'hC037: begin
                         dma_bank<=byte_out;
@@ -374,6 +399,7 @@ module tb_apple_gs_boot_master;
                             $fatal(1,"invalid slot ROM setup");
                         sp_base_bank <= sp_bank;
                         aux_video=0;
+                        dma_scb=0;
                         sp_bytes <= 0;
                         sp_bursts=0;
                         sp_to_ram<=byte_out==8'hD1;
@@ -383,8 +409,10 @@ module tb_apple_gs_boot_master;
                     end
                     default: ;
                 endcase
-                else if (selected==1 || (selected==0 && aux_write && offset<16'hC000 && offset>=16'h0200))
+                else if (selected==1 || (selected==0 && aux_write && offset<16'hC000 && offset>=16'h0200)) begin
                     aux_ram[offset]<=byte_out;
+                    if (scb_offset && !shadow[3]) slow_ram[offset]<=byte_out;
+                end
                 else if (selected==0) begin
                     main_ram[offset]<=byte_out;
                     if (offset[15:13]==3'b001 && !shadow[1]) slow_ram[offset]<=byte_out;
@@ -491,6 +519,26 @@ module tb_apple_gs_boot_master;
         @(negedge clk); start=1;
         @(negedge clk); start=0;
     endtask
+    // Model the switches from retired CPU requests, independently of the
+    // physical disk cycle and the early-reply state machine.
+    bit motor, q7, select35;
+    bit [4:0] latch_seen;
+    always @(negedge clk) if (floppy && !native_floppy && ack && valid && active && vda) begin
+        if (address[15:0]==16'hC031 && !rw) begin
+            select35=wdata[6];
+            if (select35) begin motor=0; q7=0; end
+        end else if (!select35) case (address[15:0])
+            16'hC0E9: motor=1;
+            16'hC0E8: begin motor=0; q7=0; end
+            16'hC0EF: q7=1;
+            16'hC0EE: q7=0;
+            default: ;
+        endcase
+        if (disk_status !== {28'h4744000, motor|q7, select35, q7, motor})
+            $fatal(1,"wrong disk latch status %h after %h",disk_status,address);
+        latch_seen[{select35,q7,motor}]=1;
+    end
+
     // Count actual writes on the motherboard bus. The guest can finish
     // 32 cycles while the controller sees a much longer interval.
     task automatic check_floppy;
@@ -530,6 +578,7 @@ module tb_apple_gs_boot_master;
                 end
             end
             if ((fast ? local_main[16'h0302] : main_ram[16'h0302])==8'h5A) begin
+                if (!native_floppy && !(&latch_seen)) $fatal(1,"missing disk latch states %b",latch_seen);
                 if (writes!=195 || shifts!=195 || disk_timing || mode_changes!=2 ||
                     (!native_floppy && (!run || !vtw.acc_island_i.free_q)))
                     $fatal(1,"floppy exit writes=%0d shifts=%0d timing=%b",writes,shifts,disk_timing);
@@ -628,7 +677,8 @@ module tb_apple_gs_boot_master;
                 end else begin
                     wait(last_fetch==24'h000801);
                     if (cross_commits != (pio ? 0 : 2)) $fatal(1,"missing cross-bank DMA");
-                    if (aux_commits != (pio ? 0 : 4) || aux_retries != (pio ? 0 : 1))
+                    if (private_video && cpu_scb!=203) $fatal(1,"CPU SCB count %0d",cpu_scb);
+                    if (aux_commits != (pio ? 0 : fast ? 7 : 4) || aux_retries != (pio ? 0 : 1))
                         $fatal(1,"aux DMA completed %d retries %d",aux_commits,aux_retries);
                     $display("TIMING SmartPort CTRL to $0801 pio=%b fault=%b elapsed_ns=%0d",
                              pio,fault,$time-disk_start);

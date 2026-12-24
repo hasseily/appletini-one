@@ -46,7 +46,8 @@ def main():
     assert '"video.blur=%s\\n"' in function(menu, "config_menu_build_settings")
     assert '"video.dot.bleed=%s\\n"' in function(menu, "config_menu_build_settings")
     assert "cmui_compact_finish" in function(menu, "config_menu_draw")
-    assert "k_compact_tab_labels, CONFIG_TAB_COUNT" in function(menu, "config_menu_draw")
+    assert "config_menu_tab_labels(labels, menu->tab, compact," in function(menu, "config_menu_draw")
+    assert "cmui_compact_finish(fb, title, labels, CONFIG_TAB_COUNT" in function(menu, "config_menu_draw")
     vblank = frontend.index("if (cur_vblank != last_seen_vblank)")
     assert "ui_sync_video_color_mode(&config_menu);" in frontend[
         vblank:frontend.index("usb0_priority_checkpoint();", vblank)]
@@ -74,7 +75,9 @@ def main():
     code += re.search(r"typedef enum \{\s+CONFIG_TAB_PROFILES.*?} config_tab_t;", internal, re.S).group(0) + "\n"
     for label_array in ("k_tab_labels", "k_compact_tab_labels"):
         code += re.search(r"static const char \* const " + label_array + r"\[CONFIG_TAB_COUNT\] = \{.*?\n};", menu, re.S).group(0) + "\n"
+    code += function(menu, "config_menu_tab_labels")
     code += r"""
+static unsigned physical_iigs;
 static unsigned rendered_focus, resolution_visible, multiplier_visible, help_rows, help_min_scale;
 static const char *expected_color_label;
 static unsigned color_label_visible;
@@ -129,7 +132,8 @@ static void record_string(uint16_t *fb, int x, int y, const char *text,
     if (strcmp(text,"IIgs border")==0) assert(scale==2);
     if (record_tabs) {
         for (unsigned i=0; i<CONFIG_TAB_COUNT; ++i) {
-            if (strcmp(text,k_compact_tab_labels[i])!=0) continue;
+            const char *want = physical_iigs && i == CONFIG_TAB_TRANSWARP ? "Accel" : k_compact_tab_labels[i];
+            if (strcmp(text,want)!=0) continue;
             assert(scale==2);
             assert(x>tab_text_right);
             tab_text_right=x+(int)strlen(text)*FB16_BUILTIN_FONT_ADVANCE_X*scale;
@@ -157,7 +161,9 @@ static void record_string(uint16_t *fb, int x, int y, const char *text,
 static void finish_compact(uint16_t *fb, unsigned selected_tab, const char *status, unsigned usb)
 {
     expected_tab=selected_tab; visible_tabs=0; active_tabs=0; record_tabs=1; tab_text_right=0;
-    cmui_compact_finish(fb,k_tab_labels[selected_tab],k_compact_tab_labels,
+    const char *labels[CONFIG_TAB_COUNT];
+    const char *title=config_menu_tab_labels(labels,selected_tab,1,physical_iigs);
+    cmui_compact_finish(fb,title,labels,
                         CONFIG_TAB_COUNT,selected_tab,status,0,(uint8_t)usb,0,NULL);
     record_tabs=0;
     assert(visible_tabs==(1U<<CONFIG_TAB_COUNT)-1U);
@@ -763,13 +769,17 @@ int main(void)
         m.size_multiplier=0;
         m.item_focus=CONFIG_VIDEO_ITEM_RESOLUTION;
         m.video_output_mono=0;
-        for (unsigned selected=0;selected<CONFIG_TAB_COUNT;++selected) {
-            cmui_compact_begin();
-            cmui_compact_entry("Focused setting","value",1,0);
-            rendered_focus=0;
-            finish_compact(fb,selected,"Tab navigation test",0);
-            assert(rendered_focus==1);
+        for (unsigned gs=0; gs<2; ++gs) {
+            physical_iigs=gs;
+            for (unsigned selected=0;selected<CONFIG_TAB_COUNT;++selected) {
+                cmui_compact_begin();
+                cmui_compact_entry("Focused setting","value",1,0);
+                rendered_focus=0;
+                finish_compact(fb,selected,"Tab navigation test",0);
+                assert(rendered_focus==1);
+            }
         }
+        physical_iigs=0;
         cmui_compact_begin();
         config_menu_draw_video(fb,&m,0,0,1480);
         cmui_help_panel(fb,NULL,"Help",help,4);

@@ -1097,7 +1097,7 @@ static void cmui_compact_draw_tabs(uint16_t *fb, int y, int scale,
 {
     const int margin = 8;
     const int pad = 4;
-    const int gap = 5;
+    int gap = 5;
     int x = margin;
     int width = 0;
     int height;
@@ -1108,10 +1108,14 @@ static void cmui_compact_draw_tabs(uint16_t *fb, int y, int scale,
     for (uint32_t i = 0U; i < count; ++i) {
         const char *label = s_update_badge != 0U && i + 1U == count ?
             "About - Update available" : tabs[i];
-        width += cmui_text_width(label, scale) + 2 * pad + gap;
+        width += cmui_text_width(label, scale) + 2 * pad;
     }
-    if (scale > 1 && width - gap > FB16_WIDTH - 2 * margin) {
-        scale = 1;
+    /* Keep full-size text when closer spacing alone fits the row. */
+    const int gaps = (int)count - 1;
+    const int space = FB16_WIDTH - 2 * margin - width;
+    if (scale > 1 && space < gaps * gap) {
+        if (space >= gaps * 2) gap = 2;
+        else scale = 1;
     }
     height = FB16_BUILTIN_FONT_HEIGHT * scale + 6;
     for (uint32_t i = 0U; i < count; ++i) {

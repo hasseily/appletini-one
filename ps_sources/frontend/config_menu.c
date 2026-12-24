@@ -272,6 +272,24 @@ static const char * const k_compact_tab_labels[CONFIG_TAB_COUNT] = {
     "Net", "TW", "Clock", "RAM", "USB", "Print", "About"
 };
 
+static uint8_t config_menu_physical_iigs(const config_menu_t *menu)
+{
+    return menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
+           boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS;
+}
+
+/* Compact navigation abbreviates the tab but keeps its full page title. */
+static const char *config_menu_tab_labels(const char **labels, uint32_t selected,
+                                          uint8_t compact, uint8_t iigs)
+{
+    memcpy(labels, compact ? k_compact_tab_labels : k_tab_labels, sizeof(k_tab_labels));
+    if (iigs) {
+        labels[CONFIG_TAB_TRANSWARP] = compact ? "Accel" : "Acceleration";
+        if (selected == CONFIG_TAB_TRANSWARP) return "Acceleration";
+    }
+    return selected < CONFIG_TAB_COUNT ? k_tab_labels[selected] : "Settings";
+}
+
 #define CONFIG_MENU_HELP_H 210
 #define CONFIG_MENU_HELP_GAP 24
 
@@ -5538,6 +5556,7 @@ static void config_menu_set_slot5_processor(config_menu_t *menu,
     if (processor == CONFIG_SLOT5_PROCESSOR_AD8088 &&
         menu->applicard_slot5_enabled != 0U && menu->vtw_enabled != 0U) {
         config_menu_set_status(menu, 1U,
+            config_menu_physical_iigs(menu) ? "TURN ACCELERATION OFF BEFORE ENABLING AD8088" :
             "TURN TRANSWARP OFF BEFORE ENABLING AD8088");
         return;
     }
@@ -5578,6 +5597,7 @@ void config_menu_set_applicard_enabled(config_menu_t *menu, uint8_t enable)
         menu->slot5_processor == CONFIG_SLOT5_PROCESSOR_AD8088 &&
         menu->vtw_enabled != 0U) {
         config_menu_set_status(menu, 1U,
+            config_menu_physical_iigs(menu) ? "TURN ACCELERATION OFF BEFORE ENABLING AD8088" :
             "TURN TRANSWARP OFF BEFORE ENABLING AD8088");
         return;
     }
@@ -5690,14 +5710,14 @@ void config_menu_set_vtw_enabled(config_menu_t *menu, uint8_t enable)
         return;
     }
     enable = enable ? 1U : 0U;
-    if (enable && menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
-        boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS &&
-        !boot_menu_service_gs_vtw_available()) {
+    const uint8_t iigs = config_menu_physical_iigs(menu);
+    if (enable && iigs && !boot_menu_service_gs_vtw_available()) {
         config_menu_set_status(menu, 1U, "IIgs acceleration requires a confirmed B1");
         return;
     }
     if (enable != 0U && config_menu_ad8088_active(menu)) {
         config_menu_set_status(menu, 1U,
+            iigs ? "DISABLE SLOT 5 AD8088 BEFORE ACCELERATION" :
             "DISABLE SLOT 5 AD8088 BEFORE TRANSWARP");
         return;
     }
@@ -5709,10 +5729,15 @@ void config_menu_set_vtw_enabled(config_menu_t *menu, uint8_t enable)
                                       menu->vtw_disable_disk2_accel);
     }
     if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
-    config_menu_set_status(menu, menu->vtw_enabled,
-                           menu->vtw_enabled != 0U ?
+    if (iigs) {
+        config_menu_set_status(menu, menu->vtw_enabled, menu->vtw_enabled ?
+                               "ACCELERATION ENABLED FOR BOOT" :
+                               "ACCELERATION OFF - CTRL-RESET TO RESUME");
+    } else {
+        config_menu_set_status(menu, menu->vtw_enabled, menu->vtw_enabled ?
                                "TRANSWARP ENABLED FOR BOOT" :
                                "TRANSWARP OFF - CTRL-RESET TO RESUME");
+    }
 }
 
 void config_menu_set_vtw_speed(config_menu_t *menu,
@@ -6862,7 +6887,7 @@ static void config_menu_adjust_gs_options(config_menu_t *menu, int8_t delta)
                                      vtw_gs_speeds[menu->vtw_iigs_speed].divider);
     if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
     config_menu_set_status(menu, 0U, menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_SPEED ?
-                           "TRANSWARP SPEED SET" : "SETTINGS APPLY AT NEXT IIgs BOOT");
+                           "IIgs SPEED SET" : "SETTINGS APPLY AT NEXT IIgs BOOT");
 }
 
 /* A single video edit must not reapply the slot, CPU or media settings. */
@@ -9958,7 +9983,7 @@ void hgr_draw_video_glow_item(uint16_t *fb,
 }
 
 static void config_menu_draw_tabs(uint16_t *fb, const config_menu_t *menu,
-                                  int x, int y, int w)
+                                  int x, int y, int w, const char *const *labels)
 {
     uint32_t i;
 
@@ -9975,7 +10000,7 @@ static void config_menu_draw_tabs(uint16_t *fb, const config_menu_t *menu,
             CMUI_ROW_H
         };
 
-        cmui_nav_item(fb, &row, k_tab_labels[i], active, 1U);
+        cmui_nav_item(fb, &row, labels[i], active, 1U);
         if (i == CONFIG_TAB_ABOUT && menu->online_update.available_mask != 0U) {
             cmui_text_clipped(fb, row.x + 104, row.y + 13, row.w - 116,
                 "Update available", CMUI_COLOR_WARN,
@@ -10468,9 +10493,7 @@ static void config_menu_draw_help(uint16_t *fb,
      * centralized table in config_menu_help.c. The ONE//e standard reuses
      * the reset row's focus index while that reset row is hidden. */
     help_item = menu->item_focus;
-    if (menu->tab == CONFIG_TAB_TRANSWARP &&
-        menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
-        boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS) {
+    if (menu->tab == CONFIG_TAB_TRANSWARP && config_menu_physical_iigs(menu)) {
         help_item = menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_MIRROR ?
                     CONFIG_TRANSWARP_GS_MIRROR_HELP :
                     menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_SPEED ?
@@ -11142,10 +11165,12 @@ void config_menu_draw(uint16_t *fb, const config_menu_t *menu, uint8_t usb_owned
         input_hint = "Credits: Up/Down scroll | PgUp/PgDn page | Enter/Back return";
     }
 
-    if (FB16_WIDTH < 1680 || FB16_HEIGHT < 1000) {
+    const uint8_t compact = FB16_WIDTH < 1680 || FB16_HEIGHT < 1000;
+    const char *labels[CONFIG_TAB_COUNT];
+    const char *title = config_menu_tab_labels(labels, menu->tab, compact,
+                                               config_menu_physical_iigs(menu));
+    if (compact) {
         const cmui_rect_t logical_body = {0, 0, 1480, 812};
-        const char *title = (menu->tab < CONFIG_TAB_COUNT) ?
-            k_tab_labels[menu->tab] : "Settings";
         cmui_compact_begin();
         if (menu->online_update_confirm != 0U || config_menu_online_update_busy(menu) != 0U) {
             config_menu_draw_online_update_modal(fb, menu, &logical_body);
@@ -11170,7 +11195,7 @@ void config_menu_draw(uint16_t *fb, const config_menu_t *menu, uint8_t usb_owned
         } else {
             config_menu_draw_page(fb, menu, 0, 0, logical_body.w, logical_body.h);
         }
-        cmui_compact_finish(fb, title, k_compact_tab_labels, CONFIG_TAB_COUNT,
+        cmui_compact_finish(fb, title, labels, CONFIG_TAB_COUNT,
                             menu->tab, footer_status, footer_warning,
                             usb_owned,
                             (uint8_t)(boot_menu_service_machine_mode() ==
@@ -11205,7 +11230,7 @@ void config_menu_draw(uint16_t *fb, const config_menu_t *menu, uint8_t usb_owned
         config_menu_draw_cogs(fb, menu, &body);
 #endif
     } else {
-        config_menu_draw_tabs(fb, menu, nav.x, nav.y, nav.w);
+        config_menu_draw_tabs(fb, menu, nav.x, nav.y, nav.w, labels);
         config_menu_draw_page(fb, menu, body.x, body.y, body.w, body.h);
     }
     cmui_footer(fb,

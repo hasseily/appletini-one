@@ -70,6 +70,15 @@ static void request_cpu(void *ctx, vtw_cpu_t cpu)
 
 static void check_row(config_menu_t *menu, const char *want, uint8_t locked)
 {
+    const char *labels[CONFIG_TAB_COUNT];
+    const char *title = locked ? "Acceleration" : "TransWarp";
+    for (unsigned compact = 0; compact < 2; ++compact) {
+        const char *heading = config_menu_tab_labels(labels, CONFIG_TAB_TRANSWARP,
+                                                     compact, config_menu_physical_iigs(menu));
+        assert(!strcmp(heading, title));
+        assert(!strcmp(labels[CONFIG_TAB_TRANSWARP],
+                       compact ? (locked ? "Accel" : "TW") : title));
+    }
     draws = 0;
     config_menu_draw_transwarp(NULL, menu, 0, 0, 640);
     assert(draws == 1 && strcmp(cpu_label, want) == 0 && dimmed == locked);
@@ -135,12 +144,18 @@ int main(void)
     for (unsigned i = 0; i < sizeof(dividers); ++i) {
         config_menu_adjust_gs_options(&menu, 1);
         assert(gs_divider == dividers[i] && ram == GS_RAM_14MB && !mirror);
-        assert(!strcmp(menu.status, "TRANSWARP SPEED SET"));
+        assert(!strcmp(menu.status, "IIgs SPEED SET"));
     }
     config_menu_adjust_gs_options(&menu, -1);
     assert(gs_divider == 3);
     check_row(&menu, "65816", 1);
+    config_menu_set_vtw_enabled(&menu, 0);
+    assert(!strcmp(menu.status, "ACCELERATION OFF - CTRL-RESET TO RESUME"));
+    config_menu_set_vtw_enabled(&menu, 1);
+    assert(!strcmp(menu.status, "ACCELERATION ENABLED FOR BOOT"));
     host = CARD_MACHINE_MODE_IIE;
+    config_menu_set_vtw_enabled(&menu, 1);
+    assert(!strcmp(menu.status, "TRANSWARP ENABLED FOR BOOT"));
     check_row(&menu, "65C02", 0);
     host = CARD_MACHINE_MODE_IIGS; /* last physical identification */
     menu.onee_mode_state = CONFIG_MENU_ONEE_MODE_RUNNING;

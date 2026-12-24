@@ -73,7 +73,8 @@ def main() -> None:
 #include "config_menu_ui.h"
 #include "config_menu_help.h"
 #define CARD_MACHINE_MODE_IIGS 3
-#define boot_menu_service_machine_mode() 0
+static uint8_t host_mode;
+#define boot_menu_service_machine_mode() host_mode
 """
     # Keep the real tab IDs, row IDs, and mode enum without pulling in the
     # target-only hardware headers or the full config-menu state structure.
@@ -135,6 +136,7 @@ static uint8_t config_menu_video_pal_accurate_help_visible(const config_menu_t *
     code += function(menu, "hgr_draw_check_item") + function(menu, "hgr_draw_value_item")
     code += r"""
 static char shown_device[64], shown_raw_title[64], shown_raw_x[32], shown_buttons[32];
+static int gs_note;
 static void record_value(uint16_t *fb,int x,int y,int w,uint8_t focus,const char *label,const char *value)
 {
     if (!strcmp(label,"Source device:")) snprintf(shown_device,sizeof(shown_device),"%s",value);
@@ -142,6 +144,10 @@ static void record_value(uint16_t *fb,int x,int y,int w,uint8_t focus,const char
 }
 static void record_caption(uint16_t *fb,int x,int y,int w,const char *text)
 {
+    if (host_mode == CARD_MACHINE_MODE_IIGS) {
+        assert(!strstr(text, "TransWarp"));
+        if (strstr(text, "test the controller here")) gs_note++;
+    }
     if (!strncmp(text,"Raw axes:",9)) snprintf(shown_raw_title,sizeof(shown_raw_title),"%s",text);
     if (!strncmp(text,"Buttons:",8)) snprintf(shown_buttons,sizeof(shown_buttons),"%s",text);
     cmui_caption(fb,x,y,w,text);
@@ -208,6 +214,7 @@ static void record_help_panel(uint16_t *fb, const cmui_rect_t *rect, const char 
 }
 #define cmui_help_panel record_help_panel
 """
+    code += function(menu, "config_menu_physical_iigs")
     code += function(menu, "config_menu_draw_help")
     code += "#undef cmui_help_panel\n"
     code += r"""
@@ -484,6 +491,10 @@ int main(void)
     menu.vtw_enabled=0;
     menu.usb_owned=0;
     render(&menu,"joystick_boot_menu.ppm");
+    host_mode=CARD_MACHINE_MODE_IIGS;
+    render(&menu,"joystick_gs.ppm");
+    assert(gs_note==1);
+    host_mode=0;
     menu.usb_owned=1; snapshot_connected=0;
     render(&menu,"joystick_disconnected.ppm");
     assert(!strcmp(shown_device,"Auto (unavailable)"));

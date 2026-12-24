@@ -114,6 +114,7 @@ int main(void)
     config_menu_adjust_gs_options(&menu, 1);
     check_row(&menu, "65816", 1);
     assert(ram == GS_RAM_8MB && !strcmp(ram_label,"Appletini 8 MB") && !mirror_dim && mirror_checked);
+    assert(strstr(menu.status, "NEXT IIgs BOOT"));
     config_menu_adjust_gs_options(&menu, 1);
     menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_MIRROR;
     config_menu_adjust_gs_options(&menu, 1);
@@ -134,6 +135,7 @@ int main(void)
     for (unsigned i = 0; i < sizeof(dividers); ++i) {
         config_menu_adjust_gs_options(&menu, 1);
         assert(gs_divider == dividers[i] && ram == GS_RAM_14MB && !mirror);
+        assert(!strcmp(menu.status, "TRANSWARP SPEED SET"));
     }
     config_menu_adjust_gs_options(&menu, -1);
     assert(gs_divider == 3);

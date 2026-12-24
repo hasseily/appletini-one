@@ -104,8 +104,10 @@ module vtw_acc_island #(
                                   .din(pace_clocks[bit_index]), .dout(pace_sync[bit_index]));
     end
     logic [7:0] pace_seen_q, pace_clocks_q;
+    logic pace_changed_q;
     always_ff @(posedge cclk) begin
         pace_seen_q <= pace_sync;
+        pace_changed_q <= crst_n && pace_seen_q == pace_sync && pace_clocks_q != pace_sync;
         if (!crst_n)
             pace_clocks_q <= 8'd0;
         else if (pace_seen_q == pace_sync)
@@ -306,9 +308,9 @@ module vtw_acc_island #(
             pace_credit_q <= ce ? pace_spent : pace_gain;
             pace_ok_q <= ce ? (pace_spent >= pace_cost_q) : (pace_gain >= pace_cost_q);
         end
-        // Start the new rate at the switch. Discard credit from the old
-        // divider, including on return to uncapped operation.
-        if (crst_n && slow_next != slow_q) begin
+        // Change the cost and discard old credit together. A menu edit
+        // during a guest slowdown only changes the rate to resume.
+        if (crst_n && (slow_next != slow_q || (pace_changed_q && !slow_q))) begin
             pace_credit_q <= 0;
             pace_ok_q <= !slow_next && pace_clocks_q == 0;
         end

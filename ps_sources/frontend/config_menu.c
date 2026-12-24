@@ -6861,7 +6861,8 @@ static void config_menu_adjust_gs_options(config_menu_t *menu, int8_t delta)
     boot_menu_service_set_gs_options(menu->vtw_iigs_ram, menu->vtw_iigs_video_mirror,
                                      vtw_gs_speeds[menu->vtw_iigs_speed].divider);
     if (config_menu_save_settings(menu) != CONFIG_SAVED) return;
-    config_menu_set_status(menu, 0U, "SETTINGS APPLY AT NEXT IIgs BOOT");
+    config_menu_set_status(menu, 0U, menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_SPEED ?
+                           "TRANSWARP SPEED SET" : "SETTINGS APPLY AT NEXT IIgs BOOT");
 }
 
 /* A single video edit must not reapply the slot, CPU or media settings. */

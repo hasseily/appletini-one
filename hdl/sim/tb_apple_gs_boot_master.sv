@@ -205,7 +205,9 @@ module tb_apple_gs_boot_master;
         .NMI_N(1'b1), .IRQ_N(1'b1), .ABORT_N(1'b1), .D_IN(native_data),
         .D_OUT(host_wdata), .A_OUT(host_address), .WE(host_rw), .VPA(host_vpa), .VDA(host_vda)
     );
+    logic [7:0] live_divider = 0;
     vtw_core_top vtw (
+        .gs_pace_divider(live_divider),
         .clk(clk), .rstn(reset_n), .cpu_clock_source(cclk),
         .enable(1'b0), .core_run(1'b0), .cpu_65c02(1'b0), .virtual_motherboard(1'b0),
         .pause(1'b0), .assert_apple_res(1'b0), .host_is_iiplus(1'b0),
@@ -500,6 +502,16 @@ module tb_apple_gs_boot_master;
     int local_ram_hits, local_low_hits, slow_cycles, fast_cycles;
     bit slow_seen, entered_block;
     realtime slow_start, fast_start;
+    realtime pace_start;
+    int pace_cycle;
+    task automatic check_speed(input realtime ns_per_cycle);
+        realtime elapsed;
+        elapsed = $realtime - pace_start;
+        if (elapsed < (guest_cycles-pace_cycle)*ns_per_cycle - 10.0 ||
+            elapsed > (guest_cycles-pace_cycle)*ns_per_cycle + 10.0)
+            $fatal(1,"live divider %0d took %0.1f ns for %0d cycles",
+                   live_divider, elapsed, guest_cycles-pace_cycle);
+    endtask
     // Compare every local hit with the actual shadow port contents under
     // the current read mapping, including hits after stores and DMA.
     wire read_aux = guest_addr[15:9] == 0 ? dut.fast_ram_i.altzp :
@@ -517,6 +529,9 @@ module tb_apple_gs_boot_master;
                 if (!slow_seen) slow_start=$realtime;
                 slow_seen=1;
                 slow_cycles++;
+                // A live change during a guest slowdown must wait for
+                // the guest to restore the Fast bit.
+                if (slow_cycles==5) live_divider <= 4;
                 if (slow_cycles==32 && $realtime-slow_start<29500)
                     $fatal(1,"C036 slow request ignored");
             end else if (slow_seen && fast_cycles<32) begin
@@ -524,6 +539,8 @@ module tb_apple_gs_boot_master;
                 fast_cycles++;
                 if (fast_cycles==32 && $realtime-fast_start>20000)
                     $fatal(1,"C036 fast restore ignored");
+                if (fast_cycles==32 && vtw.acc_island_i.pace_cost_q !== 10'd12)
+                    $fatal(1,"C036 did not restore the new divider");
             end
         end
         if (vtw.acc_island_i.free_hit) begin
@@ -540,7 +557,21 @@ module tb_apple_gs_boot_master;
                     $fatal(1,"expansion hit at %h got=%h backing=%h mapped=%b vector_n=%b",
                            guest_addr,vtw.acc_island_i.l0_byte,expansion_line,
                            dut.all_banks,vtw.acc_island_i.vector_n);
-                if (guest_opcode) expansion_opcodes++;
+                if (guest_opcode) begin
+                    expansion_opcodes++;
+                    // Change speed in the hot loop without a FIFO miss,
+                    // a CPU reset or a new takeover. Allow CDC settling.
+                    if (!real_rom && !sizing && !floppy) case (expansion_opcodes)
+                        32, 96, 160: begin
+                            pace_start=$realtime;
+                            pace_cycle=guest_cycles;
+                        end
+                        64:  begin check_speed(30.0); live_divider <= 47; end
+                        128: begin check_speed(352.5); live_divider <= 0; end
+                        192: check_speed(10.0);
+                        default: ;
+                    endcase
+                end
                 else if (vtw.acc_island_i.vda) expansion_data++;
                 if (guest_addr == 24'h800000) high_bank_hit=1;
                 if (guest_addr == 24'h020105 && vtw.acc_island_i.l0_byte == 8'h76) updated_hit=1;

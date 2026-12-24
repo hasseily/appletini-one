@@ -397,6 +397,7 @@ uint8_t smartport_service_has_pending(void) { return 0; }
 void smartport_service_poll(void) {}
 void apple_fb_load_get(apple_fb_load_t *load) { *load = (apple_fb_load_t){0}; }
 static int has_abort, abort_lines;
+static int disk_lines;
 int apple_fb_abort_get(apple_fb_abort_t *fault) {
     *fault = (apple_fb_abort_t){0x2000B5F0, 0x1C06, 0};
     return has_abort;
@@ -528,6 +529,10 @@ void XTime_GetTime(XTime *value) {
 }
 void uart_puts(uint32_t base,const char *text) {
     (void)base;
+    if(strstr(text,"GS disk")) {
+        assert(!strcmp(text,"GS disk motor=0 q7=1 select35=0 timing=1 external6=1\r\n"));
+        ++disk_lines;
+    }
     if(strstr(text,"cpu1 data abort")) {
         assert(!strcmp(text,"vtw: cpu1 data abort pc=2000B5F0 dfsr=00001C06 dfar=00000000\r\n"));
         ++abort_lines;
@@ -814,6 +819,12 @@ static void gs_boot(void) {
     boot_regs[8]|=4U;
     vtw_service_poll();
     assert(boot_menu_service_gs_vtw_available() && (boot_regs[8]&1U));
+    card_regs[reg_index(CARD_CTRL_GS_DISK_STATUS_REG)]=0x0000001AU;
+    vtw_service_uart_status(0);
+    assert(!disk_lines);
+    card_regs[reg_index(CARD_CTRL_GS_DISK_STATUS_REG)]=0x4744001AU;
+    vtw_service_uart_status(0);
+    assert(disk_lines==1);
     assert(!boot_menu_service_gs_ram_available());
     boot_menu_service_set_gs_options(GS_RAM_14MB,0,47);
     assert((boot_regs[8]&0x59U)==1U);

@@ -4,6 +4,8 @@ module tb_gs_boot_read_reply;
     always #3.75 clk = !clk;
     logic [3:0] phase = 0;
     logic second_poll = 0;
+    logic external_disk = 0;
+    wire [31:0] disk_status;
     always @(posedge clk) begin
         phase <= phase + 1'b1;
         if (phase == 10) second_poll <= !second_poll;
@@ -51,7 +53,7 @@ module tb_gs_boot_read_reply;
     apple_gs_boot_master dut (
         .trace_auto(1'b1), .trace_index, .ram_mode,
         .clk, .rstn, .start, .stop, .allowed(1'b1), .bus_in, .data_tick,
-        .disk_tick, .disk_data(sampling ? board_byte : ~board_byte), .external_disk(1'b0), .disk_timing(),
+        .disk_tick, .disk_data(sampling ? board_byte : ~board_byte), .external_disk, .disk_timing(), .disk_status,
         .slot_reply(sampling ? claim : !claim), .slot_data(sampling ? slot_byte : ~slot_byte),
         .sp_request(1'b0), .sp_copy(1'b0), .sp_finished(1'b0), .sp_write(1'b0),
         .sp_addr(16'd0), .sp_wdata(8'd0), .sp_bank_valid(), .sp_bank(), .sp_grant(),
@@ -338,7 +340,13 @@ module tb_gs_boot_read_reply;
         check_access(24'hE0C036, 1, 8'h04, 8'h04);
         check_access(24'hE1C036, 0, 8'h94, 8'h14);
         check_access(24'h00C036, 1, 8'h14, 8'h94);
+        check_access(24'hE0C031, 0, 8'h40, 8'h40);
+        if (disk_status !== 32'h47440004) $fatal(1,"internal drive select did not clear motor");
+        external_disk = 1;
         check_disk(1, GOOD);
+        if (disk_status !== 32'h4744001D) $fatal(1,"external slot 6 ignored motor switch");
+        external_disk = 0;
+        check_access(24'hE0C031, 0, 8'h00, 8'h00);
         for (fault_t f = MISS_TICK; f != GOOD; f = f.next()) begin
             check_disk(0, f);
             if (f != STOP) start_master();

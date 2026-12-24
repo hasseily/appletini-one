@@ -1406,6 +1406,22 @@ static void vtw_status_puts(uint32_t uart_base, const char *text)
     }
 }
 
+void vtw_service_uart_gs_disk_status(uint32_t uart_base)
+{
+    const uint32_t disk = REG_READ(CARD_CTRL_GS_DISK_STATUS_REG);
+    if ((disk & 0xFFFF0000UL) != CARD_CTRL_GS_DISK_STATUS_ID) {
+        return;
+    }
+    char line[80];
+    snprintf(line, sizeof(line), "GS disk motor=%u q7=%u select35=%u timing=%u external6=%u\r\n",
+             (unsigned)!!(disk & CARD_CTRL_GS_DISK_MOTOR),
+             (unsigned)!!(disk & CARD_CTRL_GS_DISK_Q7),
+             (unsigned)!!(disk & CARD_CTRL_GS_DISK_SELECT_35),
+             (unsigned)!!(disk & CARD_CTRL_GS_DISK_TIMING),
+             (unsigned)!!(disk & CARD_CTRL_GS_DISK_EXTERNAL_6));
+    vtw_status_puts(uart_base, line);
+}
+
 void vtw_service_uart_status(uint32_t uart_base)
 {
     char line[96];
@@ -1433,6 +1449,7 @@ void vtw_service_uart_status(uint32_t uart_base)
                  (unsigned long)REG_READ(CARD_CTRL_GS_BOOT_FETCH_REG),
                  (unsigned long)REG_READ(CARD_CTRL_GS_BOOT_COUNT_REG));
         vtw_status_puts(uart_base, line);
+        vtw_service_uart_gs_disk_status(uart_base);
         return;
     }
 

@@ -220,6 +220,34 @@ fill_hgr:
     lda f:$E19E00
     cmp #$7B
     jne failed
+    ; The VGC must see all 200 SCBs even with private video. Adjacent
+    ; bytes and the main bank at the same offset stay private.
+    sta f:$E19CFF
+    sta f:$E19DC8
+    sta f:$E09D00
+    sta f:$009D00
+    ldx #199
+scb_loop:
+    txa
+    sta f:$E19D00,x
+    dex
+    cpx #$FF
+    bne scb_loop
+    lda #$C0
+    sta f:$019D00
+    sta f:$E0C005                 ; RAMWRT selects auxiliary RAM
+    sta f:$009DC7
+    sta f:$E0C004
+    lda #$0A
+    sta f:$E0C035                 ; inhibit fast SHR shadowing
+    sta f:$019D00
+    lda f:$E19D00
+    cmp #$C0
+    jne failed
+    lda #$80
+    sta f:$E19D00                 ; direct slow clear still reaches the VGC
+    lda #$02
+    sta f:$E0C035
 .endif
     lda f:$00C700                 ; internal ROM still selected
     cmp #$42
@@ -302,8 +330,25 @@ sp_test:
     .byte $41
     .dword sp_entry+text_list-sp_test
     bcs sp_failed
+.ifdef FAST
+    ; Cross both SCB boundaries within bursts and resume inside the SCBs.
+    jsr $C70D
+    .byte $41
+    .dword sp_entry+scb_list-sp_test
+    bcs sp_failed
+    jsr $C70D
+    .byte $42
+    .dword sp_entry+scb_list-sp_test
+    bcs sp_failed
+.endif
     lda #$18                     ; inhibit both auxiliary HGR and SHR
     sta $C035
+.ifdef FAST
+    jsr $C70D
+    .byte $41
+    .dword sp_entry+scb_list-sp_test
+    bcs sp_failed
+.endif
     jsr $C70D
     .byte $41
     .dword sp_entry+inhibit_list-sp_test
@@ -329,6 +374,11 @@ shr_list:
 text_list:
     .byte 3,1
     .dword $010BEE,0
+.ifdef FAST
+scb_list:
+    .byte 3,1
+    .dword $019CF9,0
+.endif
 inhibit_list:
     .byte 3,1
     .dword $012000,0

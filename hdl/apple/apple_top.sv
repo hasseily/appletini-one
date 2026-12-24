@@ -1385,6 +1385,7 @@ module apple_top(
     localparam logic [7:0] GS_TRACE_INDEX = 8'hCF, GS_TRACE_LO = 8'hD1, GS_TRACE_HI = 8'hD2;
     localparam logic [7:0] GS_TRACE_SKIP = 8'hD3, GS_TRACE_FAULT = 8'hD4;
     localparam logic [7:0] GS_TRACE_C068 = 8'hD5;
+    localparam logic [7:0] GS_DISK_STATUS = 8'hD6;
     logic [23:0] gs_trace_skip_q = '0;
     logic gs_trace_auto_q = 1;
     wire gs_trace_rolling, gs_trace_frozen;
@@ -1429,6 +1430,8 @@ module apple_top(
     wire gs_master_write = gs_boot_busy ? gs_boot_write : gs_sp_busy && gs_sp_write;
     logic physical_data_tick;
     wire gs_phi0, gs_reply_tick, gs_disk_timing, gs_scc_cycle, gs_a14_cycle;
+    wire [31:0] gs_disk_status;
+    wire gs_sp_forward_scb;
     globals::AppleBus_read gs_dma_read;
     always_comb begin
         gs_dma_read = physical_ab_read;
@@ -1514,6 +1517,7 @@ module apple_top(
         .local_addr(gs_sp_cursor), .local_last(gs_sp_local_last),
         .local_ready(gs_sp_local_ready), .local_byte(gs_sp_local_byte),
         .guest_private_video(gs_video_local),
+        .guest_forward_scb(gs_sp_forward_scb),
         .guest_request(gs_sp_guest_request), .guest_copy(gs_sp_guest_copy),
         .start(gs_sp_start), .poll(gs_sp_poll), .to_ram(gs_sp_to_ram),
         .base(gs_sp_base), .payload(gs_sp_payload),
@@ -1539,6 +1543,7 @@ module apple_top(
         .data_tick(physical_data_tick),
         .disk_tick(gs_reply_tick), .disk_data(gs_reply_data),
         .external_disk(iigs_io_mask[6]), .disk_timing(gs_disk_timing),
+        .disk_status(gs_disk_status), .sp_forward_scb(gs_sp_forward_scb),
         .slot_reply(physical_slave_select_ok && gs_reply_arb.wr_data_en),
         .slot_data(gs_reply_arb.wr_data),
         .sp_request(gs_sp_guest_request), .sp_copy(gs_sp_guest_copy),
@@ -3512,6 +3517,7 @@ module apple_top(
                 GS_TRACE_SKIP: as_client_rdata_q <= {8'd0, gs_trace_base};
                 GS_TRACE_FAULT: as_client_rdata_q <= gs_trace_fault;
                 GS_TRACE_C068: as_client_rdata_q <= gs_trace_c068;
+                GS_DISK_STATUS: as_client_rdata_q <= gs_disk_status;
                 CARD_CTRL_REG_SLOT_ENABLE_MASK:   as_client_rdata_q <= card_slot_enable_mask_q;
                 CARD_CTRL_REG_FEATURE_ENABLE_MASK: as_client_rdata_q <= card_feature_enable_mask_q;
                 CARD_CTRL_REG_SOFTSW_STATE:        as_client_rdata_q <= {10'h000, current_softswitch_state};

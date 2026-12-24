@@ -1,6 +1,6 @@
 # Use from project creation and both build drivers, including saved projects.
 # Keep validation in normal Tcl; XDC does not support if/error commands.
-foreach impl_xdc {video_cdc_impl.xdc shadow_clock_impl.xdc} {
+foreach impl_xdc {video_cdc_impl.xdc} {
     set impl_path [file normalize [file join [file dirname [info script]] \
         .. hdl constraints $impl_xdc]]
     if {![file isfile $impl_path]} {

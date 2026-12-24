@@ -54,6 +54,20 @@ proc appletini_timing_margin::active_value {fabric_clock} {
     return [value]
 }
 
+# Older checkpoints still have a separate accelerator clock. Accept its
+# absence only when the CPU state registers actually use the fabric clock.
+proc appletini_timing_margin::cpu_group {} {
+    set old clk_out3_zynq_ps_bd_clk_wiz_1_0
+    if {[llength [get_clocks -quiet $old]]} {return $old}
+    set fabric clk_out1_zynq_ps_bd_clk_wiz_1_0
+    set state [get_cells -quiet -hierarchical -filter {NAME =~ *acc_island_i/accelerator_cpu/STATE_reg* && REF_NAME =~ FD*}]
+    if {![llength $state] ||
+        [get_clocks -of_objects [get_pins -of_objects $state -filter {REF_PIN_NAME == C}]] ne [get_clocks $fabric]} {
+        error "Expected exactly one accelerator clock."
+    }
+    return $fabric
+}
+
 # Before clock routing Vivado estimates about 1.7 ns of skew into the
 # cascaded BUFGMUX, but the routed skew is about 0.2 ns. Reserve that
 # difference at placement so the router gets short paths into port A.
@@ -68,6 +82,7 @@ proc appletini_timing_margin::shadow_value {stage} {
 }
 
 proc appletini_timing_margin::move_shadow {fabric from_stage to_stage} {
+    if {[cpu_group] eq "clk_out1_zynq_ps_bd_clk_wiz_1_0"} {return}
     set port [get_clocks -quiet shadow_legacy]
     if {[llength $port] != 1} {error "Expected one legacy shadow clock."}
     foreach stage [list $from_stage $to_stage] {
@@ -88,19 +103,21 @@ proc appletini_timing_margin::move_shadow {fabric from_stage to_stage} {
 }
 
 # Move the fabric margin and the Apple output limits from one stage to the
-# next. The pixel and accelerator clocks stay nominal until routed repair.
+# next. The pixel clock and any separate CPU clock stay nominal until repair.
 proc appletini_timing_margin::move {from_stage to_stage} {
     variable pad_names
     set from [stage_value $from_stage]
     set to [stage_value $to_stage]
     set fabric_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_1_0]
     set pixel_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_0_0]
-    set accelerator_clock [get_clocks -quiet clk_out3_zynq_ps_bd_clk_wiz_1_0]
+    set accelerator_clock [get_clocks -quiet [cpu_group]]
     if {[llength $fabric_clock] != 1 || [llength $pixel_clock] != 1} {
         error "Expected exactly one fabric clock and one pixel clock."
     }
     if {[llength $accelerator_clock] != 1} {error "Expected exactly one accelerator clock."}
-    foreach clock [list $fabric_clock $pixel_clock $accelerator_clock] expected [list $from 0.000 0.000] {
+    set clocks [lsort -unique [list $fabric_clock $pixel_clock $accelerator_clock]]
+    foreach clock $clocks {
+        set expected [expr {$clock eq $fabric_clock ? $from : 0.0}]
         set path [get_timing_paths -quiet -delay_type max \
             -from $clock -to $clock -max_paths 1]
         if {[llength $path] != 1} {

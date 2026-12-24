@@ -60,6 +60,7 @@ SOURCES = [
     "hdl/apple/w65c02_core.sv",
     "hdl/apple/vtw_turbo_cache.sv",
     "hdl/apple/apple_gs_cpu_ram.sv",
+    "hdl/apple/vtw_cycle_queue.sv",
     "hdl/apple/vtw_acc_island.sv",
     "hdl/apple/vtw_video_coalescer.sv",
     "hdl/apple/vtw_video_policy.sv",

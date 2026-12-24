@@ -279,9 +279,9 @@ if {![file isfile $bitstream_path] || [file size $bitstream_path] == 0 ||
 # not prove that the image boots on hardware, so only the explicit promotion
 # script may replace the known-good incremental reference.
 open_run impl_1
-foreach {domain clock_name} {fabric clk_out1_zynq_ps_bd_clk_wiz_1_0
-                            accelerator clk_out3_zynq_ps_bd_clk_wiz_1_0
-                            pixel clk_out1_zynq_ps_bd_clk_wiz_0_0} {
+foreach {domain clock_name} [list fabric clk_out1_zynq_ps_bd_clk_wiz_1_0 \
+                                  accelerator [appletini_timing_margin::cpu_group] \
+                                  pixel clk_out1_zynq_ps_bd_clk_wiz_0_0] {
     set domain_clock [get_clocks -quiet $clock_name]
     if {[llength $domain_clock] != 1} {error "Expected one $domain clock at signoff."}
     set domain_path [get_timing_paths -quiet -delay_type max \

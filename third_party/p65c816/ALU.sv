@@ -134,6 +134,10 @@ module ALU #(parameter CPU_CONTROL_TABLE=0, FETCH_WRITEBACK=0)
      .VO   (AddVO)
      );
 
+  // In the CPU table only the pass operation uses the shifter or
+  // incrementer. Keep their carry chains out of the binary operations.
+  wire [15:0] logic_r16 = CPU_CONTROL_TABLE ? R : IntR16;
+  wire [7:0] logic_r8 = CPU_CONTROL_TABLE ? R[7:0] : IntR8;
   always_comb begin : xhdl0
     logic [7:0]     temp8;
     logic [15:0]    temp16;
@@ -144,20 +148,20 @@ module ALU #(parameter CPU_CONTROL_TABLE=0, FETCH_WRITEBACK=0)
       3'b000 :
         begin
           CO = CR;
-          Result8 = L[7:0] | IntR8;
-          Result16 = L | IntR16;
+          Result8 = L[7:0] | logic_r8;
+          Result16 = L | logic_r16;
         end
       3'b001 :
         begin
           CO = CR;
-          Result8 = L[7:0] & IntR8;
-          Result16 = L & IntR16;
+          Result8 = L[7:0] & logic_r8;
+          Result16 = L & logic_r16;
         end
       3'b010 :
         begin
           CO = CR;
-          Result8 = L[7:0] ^ IntR8;
-          Result16 = L ^ IntR16;
+          Result8 = L[7:0] ^ logic_r8;
+          Result16 = L ^ logic_r16;
         end
       3'b011, 3'b110, 3'b111 :
         begin
@@ -176,17 +180,17 @@ module ALU #(parameter CPU_CONTROL_TABLE=0, FETCH_WRITEBACK=0)
           CO = CR;
           if (CTRL.fc == 1'b0)
             begin
-              Result8 = IntR8 & ((~L[7:0]));
-              Result16 = IntR16 & ((~L));
+              Result8 = logic_r8 & ((~L[7:0]));
+              Result16 = logic_r16 & ((~L));
             end
           else
             begin
-              Result8 = IntR8 | L[7:0];
-              Result16 = IntR16 | L;
+              Result8 = logic_r8 | L[7:0];
+              Result16 = logic_r16 | L;
             end
 
-          temp8 = IntR8 & L[7:0];
-          temp16 = IntR16 & L;
+          temp8 = logic_r8 & L[7:0];
+          temp16 = logic_r16 & L;
           if ((temp8 == 8'h00 & w16 == 1'b0) | (temp16 == 16'h0000 & w16 == 1'b1))
             ZR = 1'b1;
         end
@@ -212,13 +216,13 @@ module ALU #(parameter CPU_CONTROL_TABLE=0, FETCH_WRITEBACK=0)
           begin
             if (w16 == 1'b0)
               begin
-                VO = IntR8[6];
-                SO = IntR8[7];
+                VO = logic_r8[6];
+                SO = logic_r8[7];
               end
             else
               begin
-                VO = IntR16[14];
-                SO = IntR16[15];
+                VO = logic_r16[14];
+                SO = logic_r16[15];
               end
           end
       3'b011 :

@@ -26,7 +26,7 @@ import P65C816_pkg::*;
 // Multitini port, 2026-10-14: reproduced by scripts/port_apple_iigs_core.py.
 // Registered LUT decode retains the original one-edge microcode
 // timing; only its small default-word selector has asynchronous reset.
-module mcode #(parameter FETCH_LANES=0)
+module mcode #(parameter FETCH_LANES=0, PARALLEL_STEP=0)
   (
    input       CLK,
    input       RST_N,
@@ -37,6 +37,8 @@ module mcode #(parameter FETCH_LANES=0)
    input [7:0] OP_L0=0, OP_OTHER=0,
    input [7:0] IR,
    input [3:0] STATE,
+   input [2:0] CURRENT_INDEX=0,
+   input STEP_TWO=0,
    output logic [3:0] BANK_MODE,
    output logic [9:0] LOW_MODE,
    // The address stage may prepare the next cycle's address when that is
@@ -2382,10 +2384,15 @@ module mcode #(parameter FETCH_LANES=0)
 
    localparam logic [52:0] DEFAULT_WORD={3'b000, 4'b0000, 2'b00, 3'b000, 2'b00, 2'b00, 8'b00000000, 3'b001, 3'b000, 3'b000, 2'b00, 6'b000000, 5'b00000, 2'b00, 3'b000, 2'b11};
    logic [52:0] rom_word;
-   logic use_default;
    // Vivado left a net declared with an initial expression undriven here.
    wire [3:0] state_minus_one;
    assign state_minus_one = STATE - 4'd1;
+   // While the datapath computes the page carry, read both legal
+   // successors from the current state. State zero uses DEFAULT_WORD.
+   wire [2:0] step_index = PARALLEL_STEP ? CURRENT_INDEX : state_minus_one[2:0];
+   wire MicroInst_r step_one = M_TAB[{IR,step_index}];
+   wire MicroInst_r step_two = M_TAB[{IR,CURRENT_INDEX + 3'd1}];
+   wire MicroInst_r next_word = PARALLEL_STEP && STEP_TWO ? step_two : step_one;
    // Address sources for A[5:0], predecoded at the same clock edge as M.
    // The two stack modes always use zero increment in the pinned ROM. The
    // only emulation stack operation with a different low byte is PLD.
@@ -2404,6 +2411,20 @@ module mcode #(parameter FETCH_LANES=0)
 `ifndef SYNTHESIS
    // The address generator repeats by hand what the skipped state-one word
    // does. Fail if any eligible opcode has a different word there.
+   initial begin : check_address_controls
+      MicroInst_r inst;
+      ALUCtrl_r ctrl;
+      for (int i = 0; i < $size(ALU_TAB); i++) begin
+         ctrl = ALU_TAB[i];
+         if (ctrl.fstOp != 3'b100 && ctrl.secOp != 3'b100)
+            $fatal(1,"Binary operation with transformed operand in ALU word %d", i);
+      end
+      for (int i = 0; i < 2048; i++) begin
+         inst = M_TAB[i];
+         if (inst.addrCtrl[1:0] === 2'b10)
+            $fatal(1,"Adjusted bank load in microcode word %d", i);
+      end
+   end
    initial begin : check_folded_address_fetch
       logic [7:0] control;
       for (int op = 0; op < 256; op++) begin
@@ -2441,16 +2462,15 @@ module mcode #(parameter FETCH_LANES=0)
    always @(posedge CLK or negedge RST_N) begin
       if (!RST_N) BANK_MODE<=1;
       else if(EN) BANK_MODE <= (FETCH_LANES && FETCH) ? (fold_fetch ? (USE_L0 ? fold_bank_l0 : fold_bank_other) : 4'd1) :
-                               STATE==0 ? 4'd1 : bank_mode(M_TAB[{IR,state_minus_one[2:0]}]);
+                               STATE==0 ? 4'd1 : bank_mode(next_word);
    end
    always @(posedge CLK or negedge RST_N) begin
       if (!RST_N) LOW_MODE <= 10'd1;
       else if (EN) LOW_MODE <= (FETCH_LANES && FETCH) ? (fold_fetch ? (USE_L0 ? fold_low_l0 : fold_low_other) : 10'd1) :
-                               STATE==0 ? 10'd1 : low_mode(M_TAB[{IR,state_minus_one[2:0]}],IR);
+                               STATE==0 ? 10'd1 : low_mode(next_word,IR);
    end
    // Tell the address stage one cycle early what kind of address follows.
    // A fetch never follows with either kind: its next cycle reads PC.
-   wire MicroInst_r next_word = M_TAB[{IR,state_minus_one[2:0]}];
    wire steps_address = MI.addrBus==4'h1 || MI.addrBus==4'h2 || MI.addrBus==4'h3 ||
        MI.addrBus==4'h5 || MI.addrBus==4'h6 || MI.addrBus==4'h7;
    wire quiet_fetch = (FETCH_LANES && FETCH) || STATE==0;
@@ -2470,38 +2490,23 @@ module mcode #(parameter FETCH_LANES=0)
              next_word.addrBus==MI.addrBus && next_word.addrInc==MI.addrInc;
       end
    end
-   // Appletini: the L0 opcode comes through the asynchronous word cache.
-   // Capture its first-cycle A/X/Y decode in parallel with the other lane,
-   // then choose between the registered fields. Keep the same EN edge.
-   wire [2:0] selected_axy;
-   if (FETCH_LANES) begin
-      logic [2:0] first_axy_q;
-      logic use_first_axy_q;
-      wire [52:0] first_l0_rest = {first_word_l0[52:23], 3'b000, first_word_l0[19:0]};
-      always @(posedge CLK) if (EN) begin
-         first_axy_q <= first_word_l0[22:20];
-         use_first_axy_q <= FETCH && !FORCE_BRK && USE_L0 && !FOLD_L0;
-      end
-      assign selected_axy = use_default ? 3'b000 :
-                            use_first_axy_q ? first_axy_q : rom_word[22:20];
-      always @(posedge CLK) if (EN) begin
-         if (FETCH)
+   // Select the fetch word on the way into the register. A late
+   // default selector here fans out through the ALU and address unit.
+   always @(posedge CLK or negedge RST_N) begin
+      if (!RST_N) rom_word <= DEFAULT_WORD;
+      else if (EN) begin
+         if (STATE == 0)
+            rom_word <= DEFAULT_WORD;
+         else if (FETCH_LANES && FETCH)
             rom_word <= FORCE_BRK ? M_TAB[0] :
-                        USE_L0 ? (FOLD_L0 ? fold_word_l0 : first_l0_rest) :
+                        USE_L0 ? (FOLD_L0 ? fold_word_l0 : first_word_l0) :
                                  (FOLD_OTHER ? fold_word_other : first_word_other);
          else
-            rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
+            rom_word <= next_word;
       end
-   end else begin
-      assign selected_axy = MI.regAXY;
-      always @(posedge CLK) if (EN) rom_word <= M_TAB[{IR,state_minus_one[2:0]}];
    end
-   always @(posedge CLK or negedge RST_N) begin
-      if (!RST_N) use_default <= 1'b1;
-      else if (EN) use_default <= (STATE==4'b0000);
-   end
-   assign MI=use_default ? DEFAULT_WORD : rom_word;
+   assign MI = rom_word;
 
-   assign M = {ALUFlags, MI.stateCtrl, MI.addrBus, MI.addrInc, MI.muxCtrl, MI.addrCtrl, MI.loadPC, MI.loadSP, selected_axy, MI.loadP, MI.loadT, MI.loadDKB, MI.busCtrl, MI.byteSel, MI.outBus, MI.va};
+   assign M = {ALUFlags, MI.stateCtrl, MI.addrBus, MI.addrInc, MI.muxCtrl, MI.addrCtrl, MI.loadPC, MI.loadSP, MI.regAXY, MI.loadP, MI.loadT, MI.loadDKB, MI.busCtrl, MI.byteSel, MI.outBus, MI.va};
 
 endmodule

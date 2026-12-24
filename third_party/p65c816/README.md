@@ -12,12 +12,12 @@ qualified at 100.227 MHz on the XC7Z020-2. `P65C816.sv`, `mcode.sv`, `ALU.sv`
 and `AddSubBCD.sv` come from `hdl/core/apple_iigs/ports`. `AddrGen.sv` and
 `P65C816_pkg.sv` come from `third_party/apple-iigs/upstream/rtl/65C816`.
 
-Appletini makes three changes to `P65C816.sv`. It exposes the PC
+Appletini exposes the PC in `P65C816.sv`
 (`DEBUG_PC`) and the WAI/STP state (`BUS_ACTIVE`) to its bus controller.
 It samples NMI on each processor clock, including while a bus access stalls,
 and retains the edge until the interrupt sequencer accepts it.
 
-Appletini makes one change to `mcode.sv`. `state_minus_one` was a net
+In `mcode.sv`, `state_minus_one` was a net
 declared with an initial expression. With `SPLIT_READ=0` Vivado left it
 without a driver (warning `Synth 8-3848`) and the built CPU stayed at
 address 0, though simulation passed. A continuous assignment now drives it.
@@ -36,11 +36,22 @@ core takes the low address byte with the opcode and goes to state 2. A
 direct mode (`x1`, `x5`, `x6`, `x7`, `x12`) with a zero low byte in D goes
 to state 3. `FOLD_ADDRESS` reports a fold. `mcode.sv` checks at elaboration
 that each skipped microcode word is the one the fold stands for. The
-vector script runs this with `--fold-address`. The island leaves it off:
-it costs 1.3 ns on the fetch path.
+vector script runs this with `--fold-address`. The island leaves it off to
+keep the fetch path short.
 
-The island clocks the core at 100 MHz. The 65C02 is a separate core,
-`hdl/apple/w65c02_core.sv`.
+The single-clock experiment targets 133.33 MHz. The CPU exposes the program
+bank and marks sequential fetches. The cache can read the next program word
+without issuing a bus cycle. A taken branch keeps the current word. On each
+use the cache checks the full bank and word address against the current PC.
+
+With both read and address staging enabled, the microcode ROM reads the
+one-step and two-step successors in parallel. The page carry and mode bits
+select the next word. The same register holds the default fetch word.
+The address unit adds the saved carry and high index in one step. Binary
+logic uses the unmodified operand. The microcode tests check these control
+assumptions and compare both successors against the direct lookup.
+
+The 65C02 uses a separate core in `hdl/apple/w65c02_core.sv`.
 
 The instruction harness `hdl/sim/p65c816_single_step.cpp` and its list of 44
 documented WDC boundary cases come from the same Multitini commit. On Linux

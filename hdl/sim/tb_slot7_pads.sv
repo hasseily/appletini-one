@@ -19,8 +19,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     tri [7:0] data;
     tri [15:0] addr;
     tri bus_rw;
-    logic sp_ram = 0, guest = 0, cclk = 0;
-    always #5 cclk = !cclk;
+    logic sp_ram = 0, guest = 0;
     logic [7:0] guest_code[0:31];
     logic floppy_test = 0, ram_ready = 0;
     logic device_test = 0;
@@ -71,7 +70,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         .b1_irq_drv_n(b1_irq_n), .b1_dma_drv_n(b1_dma_n), .b1_inh_drv_n(b1_inh_n)
     );
     apple_top card (
-        .clk, .onee_cpu_source(cclk), .rstn({4{reset_n}}), .as_common(common), .as_client(ctrl),
+        .clk, .rstn({4{reset_n}}), .as_common(common), .as_client(ctrl),
         .as_vtw_phasor_wdata(0), .as_vtw_phasor_wstrb(0),
         .smartport_as_client(sp), .boot_menu_as_client(menu), .ps_dma_as_client(dma),
         .mouse_as_client(mouse), .disk2_as_client(disk), .applicard_as_client(appli),

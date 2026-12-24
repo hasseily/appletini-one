@@ -38,7 +38,6 @@
 //////////////////////////////////////////////////////////////////////////////////
 
 module vtw_core_top (
-    input  logic                    cpu_clock_source,
     input  logic                    clk,
     input  logic                    rstn,
     // A physical B1 probe may borrow the idle 65816. Its FIFO terminates
@@ -443,7 +442,7 @@ module vtw_core_top (
     assign pf_operand_count = legacy_cpu_q ? legacy_prefetch_count : 2'd0;
     assign dbg_core_pc = legacy_cpu_q ? legacy_pc : acc_pc;
 
-    // The 65816 runs in vtw_acc_island on its own clock and sends its bus
+    // The 65816 runs on the fabric clock and queues its bus
     // cycles here through a FIFO. acc_phase steps this side: the request at
     // the head is sampled while it is low and may retire while it is high.
     logic acc_phase = 1'b1;
@@ -494,7 +493,7 @@ module vtw_core_top (
     wire acc_store_pending;
     (* KEEP = "TRUE" *) wire cache_store_select;
 
-    // Sample the CPU pins on the fabric edge between CPU clock edges.
+    // Sample the request queue in the low phase of the bus controller.
     // Hold that request until the bus controller retires it. A reset or
     // retirement discards the old pins before another access can start.
     logic [23:0] acc_addr_q;
@@ -528,18 +527,18 @@ module vtw_core_top (
     // In disk time every CPU cycle, including an idle or ROM hit, must
     // wait for one PHI0. The reply FIFO carries the permit change.
     wire island_permit = gs_test_q ? gs_boot_run && !gs_disk_timing : acc_permit;
-    // Both hosts use the island's live divider synchronizer. During GS
+    // Both hosts use the live divider. During GS
     // disk timing PHI0 alone paces every reply. Applying a new divider
     // then could hold a reply past the next disk byte's setup window.
     wire [7:0] gs_live_pace = gs_boot_run && !gs_disk_timing ? gs_pace_divider : 8'd0;
     // The PSRAM line is stable from MERGE through the blocking reply.
-    // Select the word before ACK so the FIFO still crosses 32 data bits.
+    // Select the word before ACK for the 32-bit reply field.
     logic [31:0] gs_exp_word;
     always_ff @(posedge clk)
         gs_exp_word <= acc_pin_addr[2] ? gs_ram_line[63:32] : gs_ram_line[31:0];
     assign acc_req_pop = core_en && !legacy_cpu_q;
     vtw_acc_island acc_island_i (
-        .cclk(cpu_clock_source), .clk(clk), .res_n(acc_res_n || gs_test_q),
+        .clk(clk), .res_n(acc_res_n || gs_test_q),
         .nmi_n((gs_test_q && !gs_boot_run) || ab_read.nmi),
         .irq_n(gs_test_q ? (!gs_boot_run || ab_read.irq) : core_irq_n),
         .permit(island_permit), .locked(acc_locked), .ready(island_ready),
@@ -1089,22 +1088,15 @@ module vtw_core_top (
     wire [7:0] shadow_wdata = acc_store_port ? acc_wdata_q : cycle_wdata_q;
 
     // The GS borrows port A only while the legacy CPU is held in reset.
-    // Switch once at takeover, before the CPU reset synchronizer and L0
-    // scrub finish. Both clocks run continuously. Port B stays on clk.
-    // After a lost grant keep the CPU port selected until its last
-    // synchronous enable has cleared. No legacy cycle runs on a GS.
+    // Keep port A selected through the synchronous release of the GS.
     logic [7:0] shadow_release_q = 0;
     always_ff @(posedge clk)
         shadow_release_q <= gs_boot_run ? 8'hFF : {shadow_release_q[6:0], 1'b0};
     wire shadow_gs = shadow_release_q[7];
-    wire shadow_clk;
-    BUFGMUX_CTRL shadow_clock_i (
-        .I0(clk), .I1(cpu_clock_source), .S(shadow_gs), .O(shadow_clk)
-    );
     wire [3:0] gs_lane = gs_sh_we ? (4'b0001 << gs_sh_addr[1:0]) : 4'd0;
     assign gs_sh_word = shadow_a_rdata32;
     vtw_shadow shadow_i (
-        .clk(clk), .a_clk(shadow_clk),
+        .clk(clk), .a_clk(clk),
         .a_en(shadow_gs ? gs_sh_en : shadow_a_en),
         .a_addr(shadow_gs ? {1'b0, gs_sh_addr} : shadow_a_addr),
         .a_main_we(shadow_gs ? (gs_sh_addr[16] ? 4'd0 : gs_lane) : shadow_main_we),

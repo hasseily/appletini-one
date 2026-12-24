@@ -45,7 +45,7 @@ proc reset_loads {ff} {
 proc check_board_limits {} {
     set fabric [get_clocks clk_out1_zynq_ps_bd_clk_wiz_1_0]
     set pixel [get_clocks clk_out1_zynq_ps_bd_clk_wiz_0_0]
-    set accelerator [get_clocks clk_out3_zynq_ps_bd_clk_wiz_1_0]
+    set accelerator [get_clocks [appletini_timing_margin::cpu_group]]
     foreach clk [list $fabric $pixel $accelerator] {
         if {[llength $clk] != 1} {error "Missing clock"}
         set path [get_timing_paths -from $clk -to $clk -delay_type max -max_paths 1]

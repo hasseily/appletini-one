@@ -149,7 +149,7 @@ module tb_smartport_copy_timing;
     logic bus_owned;
 
     vtw_core_top core_i (
-        .cpu_clock_source(clk), .clk(clk),
+        .clk(clk),
         .rstn(resetn),
         .enable(vtw_enable),
         .host_is_iiplus(1'b0),

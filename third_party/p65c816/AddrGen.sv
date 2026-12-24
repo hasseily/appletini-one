@@ -183,8 +183,12 @@ module AddrGen
                     (e6502 == 1'b1 ? {8'h01, S[7:0]} : S) : D;
 
    assign NewDL = (({1'b0, InnerDS[7:0]}) + ({1'b0, D_IN}));
-   assign NewAAHWithCarry = (NewAAH + ({8'b00000000, SavedCarry}));
-
+   // AAHCtrl 001 adds the saved carry to AAH and the selected high
+   // index. It never uses the concurrent low addition or a direct-page
+   // carry. Do it in one carry chain, in parallel with the DL path.
+   wire [7:0] index_high = IND_CTRL[0] ? Y[15:8] : X[15:8];
+   assign NewAAHWithCarry = {1'b0, (IND_CTRL[1] ? 8'd0 : AAH)} +
+                            {1'b0, index_high} + SavedCarry;
 
    always @(posedge CLK or negedge RST_N)
       if (RST_N == 1'b0)
@@ -287,8 +291,9 @@ module AddrGen
                   ;
                2'b01 :
                   AB <= D_IN;
-               2'b10 :
-                  AB <= (D_IN + ({7'b0000000, NewAAHWithCarry[8]}));
+               // The microcode never requests an adjusted bank load.
+               // Its long modes apply carry at address generation.
+               2'b10 : ;
                2'b11 :
                   if (AALCtrl[2] == 1'b0 & AAHCtrl[2] == 1'b0)
                      AB <= DBR;

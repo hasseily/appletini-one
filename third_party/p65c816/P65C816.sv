@@ -56,6 +56,9 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
    output ADDRESS_READY,
    output logic  I_FLAG, // P[2] (interrupt disable)
    output [15:0] DEBUG_PC,
+   output [7:0]  PROGRAM_BANK,
+   output        PROGRAM_ADDRESS,
+   output        PROGRAM_SEQUENTIAL,
    output        BUS_ACTIVE
    );
 
@@ -309,8 +312,27 @@ module P65C816 #(parameter SPLIT_READ=0, STAGE_ADDRESS=0)
 
    wire [9:0] low_mode;
    wire [3:0] bank_mode;
+   assign PROGRAM_BANK = PBR;
+   assign PROGRAM_ADDRESS = low_mode[0] && bank_mode[0];
+   // Keep the current word for a taken branch. The PC briefly holds
+   // the fall-through address while the branch adds its displacement.
+   assign PROGRAM_SEQUENTIAL = MC.LOAD_PC == 3'b001 && !GotInterrupt &&
+                               !(IsBranchCycle1 && JumpTaken);
    wire ok_next, ok_same, ok_stack, ok_native, ahead, again;
-   mcode #(.FETCH_LANES(SPLIT_READ)) MCode(.FETCH(STATE==0),.FORCE_BRK(GotInterrupt),.FOLD_L0(fold_l0),.FOLD_OTHER(fold_other),.USE_L0(DIN_USE_L0),.OP_L0(DIN_L0),.OP_OTHER(DIN_OTHER),.BANK_MODE(bank_mode),.LOW_MODE(low_mode),.OK_NEXT(ok_next),.OK_SAME(ok_same),.OK_STACK(ok_stack),.OK_NATIVE(ok_native),.AHEAD(ahead),.AGAIN(again),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(SPLIT_READ ? IR : NextIR), .STATE(NextState), .M(MC));
+   // Non-fetch microcode advances by one, skips one or returns to
+   // fetch. Keep the page carry off the microcode address lines.
+   wire step_two = (MC.STATE_CTRL == 3'b001 && !AALCarry && (XF || EF)) ||
+                   (MC.STATE_CTRL == 3'b101 && !DLNoZero) ||
+                   (MC.STATE_CTRL == 3'b110 && (EF || (MC.LOAD_AXY[1] ? XF : MF))) ||
+                   (MC.STATE_CTRL == 3'b111 && EF);
+`ifndef SYNTHESIS
+   always @(negedge CLK)
+      if (RST_N && EN && STATE != 0 && NextState != 0 &&
+          NextState !== STATE + (step_two ? 4'd2 : 4'd1))
+         $fatal(1, "Wrong microcode step at IR=%h STATE=%d", IR, STATE);
+`endif
+   mcode #(.FETCH_LANES(SPLIT_READ), .PARALLEL_STEP(STAGE_ADDRESS && SPLIT_READ)) MCode(
+       .CURRENT_INDEX(STATE[2:0]), .STEP_TWO(step_two), .FETCH(STATE==0),.FORCE_BRK(GotInterrupt),.FOLD_L0(fold_l0),.FOLD_OTHER(fold_other),.USE_L0(DIN_USE_L0),.OP_L0(DIN_L0),.OP_OTHER(DIN_OTHER),.BANK_MODE(bank_mode),.LOW_MODE(low_mode),.OK_NEXT(ok_next),.OK_SAME(ok_same),.OK_STACK(ok_stack),.OK_NATIVE(ok_native),.AHEAD(ahead),.AGAIN(again),.CLK(CLK), .RST_N(RST_N), .EN(EN), .IR(SPLIT_READ ? IR : NextIR), .STATE(NextState), .M(MC));
 
 
    AddrGen AddrGen(.CLK(CLK), .RST_N(RST_N), .EN(EN), .LOAD_PC(MC.LOAD_PC), .PCDec(CO), .GotInterrupt(GotInterrupt), .ADDR_CTRL(MC.ADDR_CTRL), .IND_CTRL(MC.IND_CTRL), .D_IN(D_IN), .X(x_store), .Y(y_store), .D(D), .S(SP), .T(T), .DR(DR), .DBR(DBR), .e6502(EF), .fold_address(fold_address), .fold_dbr(fold_dbr), .fold_direct(fold_direct), .operand_low(fold_operand), .PC(PC), .AA(AA), .AB(AB), .DX(DX), .AALCarry(AALCarry), .JumpNoOfl(JumpNoOverflow));

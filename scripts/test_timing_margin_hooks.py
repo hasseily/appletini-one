@@ -44,7 +44,12 @@ set nominal_repairs {}
 set reroutes {}
 set slack 0.1
 set slack_after {}
+set shared_cpu 0
+proc get_cells {args} {return [expr {$::shared_cpu ? "cpu_state" : ""}]}
+proc get_pins {args} {return cpu_clock_pin}
 proc get_clocks {args} {
+    if {$::shared_cpu && [lindex $args end] eq "clk_out3_zynq_ps_bd_clk_wiz_1_0"} {return {}}
+    if {[lindex $args end] eq "cpu_clock_pin"} {return fabric_clock}
     switch [lindex $args end] {
         clk_out1_zynq_ps_bd_clk_wiz_1_0 {set result fabric_clock}
         clk_out1_zynq_ps_bd_clk_wiz_0_0 {set result pixel_clock}
@@ -165,7 +170,7 @@ proc phys_opt_design {args} {
         return
     }
     if {$::uncertainty != $margin || $::pixel_uncertainty != $margin ||
-        $::accelerator_uncertainty != $margin ||
+        (!$::shared_cpu && $::accelerator_uncertainty != $margin) ||
         $::dir_limit != 10.0 - $margin || $::phi_limit != 8.0 - $margin} {
         error "Routed repair ran without all three margins and tightened board limits"
     }
@@ -478,6 +483,19 @@ def main() -> int:
     source(interp, PLACE)
     interp.setvar("ignore_clock_restore", "shadow_clock")
     expect_failure(interp, CLEAR, "Expected shadow nominal margin")
+
+    # A shared CPU has exactly one setup margin, with no clock mux.
+    interp = model()
+    interp.setvar("shared_cpu", 1)
+    source(interp, APPLY)
+    source(interp, PLACE)
+    interp.setvar("repair_margin", "0.120")
+    source(interp, ROUTE)
+    assert float(interp.eval("set shadow_uncertainty")) == 0.0
+    assert float(interp.eval("set uncertainty")) == 0.120
+    source(interp, FINISH)
+    require_nominal(interp)
+    assert int(interp.eval("llength $repairs")) == 1
 
     # First-route trials must preserve a miss for analysis.
     interp = model()

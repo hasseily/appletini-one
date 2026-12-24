@@ -34,10 +34,24 @@ shows BD3 on pin 27 and BD4 on pin 28. The `$08` mismatch masks caught
 D3 only. They do not establish that D4 works. The `$08` at `$C035` above
 is a register value, independent of the latch tests.
 
-## F1.4.0dev59 IWM, expansion cache and live speed, 24 December 2026
+## F1.4.0dev60 live speed menu, 24 December 2026
 
-With acceleration running, Left and Right on the IIgs Speed row
-change the CPU rate without a restart. A guest that clears `$C036.7`
+Dev59 reduced the reported System 6.0.1 warm boot from 22 to 17 seconds.
+Its FPGA accepted divider changes, but the running USB menu dimmed
+Speed, prevented navigation to it and rejected edits. The original
+simulation drove the divider directly.
+
+On a running accelerated IIgs, open **Acceleration** (**Accel** on compact
+screens), press Down once to select Speed and use Left or Right. The
+same row count now controls drawing, navigation and edits. Only the
+boot menu can change CPU ownership, Fast RAM size or mirroring.
+The host test checks the divider field at `$40040020` for all eight
+settings in each RAM mode. Check the change on hardware by timing
+the same CPU loop at 2.8 MHz, 33 MHz and Max without a reset.
+
+## F1.4.0dev59 IWM, expansion cache and divider, 24 December 2026
+
+The FPGA accepts divider changes during acceleration. A guest that clears `$C036.7`
 stays slow until it sets that bit again, then resumes at the latest
 selection. During timed floppy transfers PHI0 alone sets the pace.
 The latest speed applies when the transfer ends. Fast RAM and video

@@ -19,7 +19,13 @@ def main():
     functions = []
     for file, names in [
         ("config_menu_device_tabs.c", ["config_menu_draw_transwarp"]),
+        ("boot_menu_service.c", ["boot_menu_service_set_gs_vtw",
+                                 "boot_menu_service_set_gs_options",
+                                 "boot_menu_service_gs_vtw_available",
+                                 "boot_menu_service_gs_ram_available"]),
         ("config_menu.c", ["config_menu_physical_iigs", "config_menu_tab_labels",
+                           "config_menu_gs_item_count", "config_menu_tab_item_count", "config_menu_next_item",
+                           "config_menu_prev_item",
                            "config_menu_ad8088_active", "config_menu_set_vtw_enabled",
                            "config_menu_vtw_cycle_cpu", "config_menu_adjust_gs_options"]),
         ("vtw_service.c", ["vtw_service_set_cpu", "vtw_ctrl_value", "vtw_onee_ctrl_value"]),
@@ -28,6 +34,13 @@ def main():
         for name in names:
             functions.append(extract_function(source, name)[1])
     source = (FRONT / "config_menu.c").read_text(encoding="utf-8")
+    service = (FRONT / "boot_menu_service.c").read_text(encoding="utf-8")
+    for constant in ("BOOT_MENU_MMIO_BASE", "BOOT_MENU_REG_GS_VTW", "BOOT_MENU_GS_FAST_RAM",
+                     "BOOT_MENU_GS_PRIVATE_VIDEO"):
+        functions.insert(0, re.search(r"^#define " + constant + r"\s+.+$", service, re.M).group())
+    direction = extract_function(source, "config_menu_adjust_focused_value")[1]
+    assert "CONFIG_TRANSWARP_ITEM_GS_SPEED" in direction
+    assert "config_menu_adjust_gs_options(menu, delta);" in direction
     for name in ("k_tab_labels", "k_compact_tab_labels"):
         functions.insert(0, re.search(r"static const char \* const " + name +
                                       r"\[CONFIG_TAB_COUNT\] = \{.*?\n};", source, re.S).group())

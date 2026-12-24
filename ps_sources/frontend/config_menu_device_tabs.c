@@ -771,7 +771,8 @@ void config_menu_draw_transwarp(uint16_t *fb,
                                    (uint8_t)(menu->item_focus ==
                                              CONFIG_TRANSWARP_ITEM_ENABLE),
                                    menu->vtw_enabled,
-                                   "Accelerate the Apple II (BOOT mode)");
+                                   iigs ? "Accelerate the Apple IIgs (BOOT mode)" :
+                                          "Accelerate the Apple II (BOOT mode)");
     } else {
         hgr_draw_check_item(fb, x, y, w,
                             (uint8_t)(menu->item_focus ==
@@ -780,25 +781,24 @@ void config_menu_draw_transwarp(uint16_t *fb,
                             iigs ? "Accelerate the Apple IIgs" : "Accelerate the Apple II");
     }
     if (iigs && !onee_running) {
-        const uint8_t can_edit = menu->vtw_enabled && !menu->usb_owned &&
-                                 boot_menu_service_gs_ram_available();
+        const uint32_t count = config_menu_gs_item_count(menu);
         const uint8_t local = menu->vtw_iigs_ram != GS_RAM_MOTHERBOARD;
         const char *size = menu->vtw_iigs_ram == GS_RAM_14MB ? "Appletini 14 MB" :
                            menu->vtw_iigs_ram == GS_RAM_8MB ? "Appletini 8 MB" : "Motherboard";
         const char *mirror = "Mirror video RAM to motherboard";
         const char *speed = vtw_gs_speeds[menu->vtw_iigs_speed].name;
-        if (can_edit)
+        if (count > CONFIG_TRANSWARP_ITEM_GS_SPEED)
             hgr_draw_value_item(fb, x, y + row_h, option_w,
-                                menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_RAM, "Fast RAM", size);
-        else
-            hgr_draw_value_item_dimmed(fb, x, y + row_h, option_w, 0U, "Fast RAM", size);
-        if (can_edit)
-            hgr_draw_value_item(fb, x, y + 2 * row_h, option_w,
                                 menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_SPEED, "Speed", speed);
         else
-            hgr_draw_value_item_dimmed(fb, x, y + 2 * row_h, option_w, 0U, "Speed", speed);
-        hgr_draw_value_item_dimmed(fb, option_x2, y + 2 * row_h, option_w2, 0U, "CPU", "65816");
-        if (can_edit && local)
+            hgr_draw_value_item_dimmed(fb, x, y + row_h, option_w, 0U, "Speed", speed);
+        hgr_draw_value_item_dimmed(fb, option_x2, y + row_h, option_w2, 0U, "CPU", "65816");
+        if (count > CONFIG_TRANSWARP_ITEM_GS_RAM)
+            hgr_draw_value_item(fb, x, y + 2 * row_h, option_w,
+                                menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_RAM, "Fast RAM", size);
+        else
+            hgr_draw_value_item_dimmed(fb, x, y + 2 * row_h, option_w, 0U, "Fast RAM", size);
+        if (count > CONFIG_TRANSWARP_ITEM_GS_MIRROR)
             hgr_draw_check_item(fb, x, y + 3 * row_h, w,
                                 menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_MIRROR,
                                 menu->vtw_iigs_video_mirror, mirror);

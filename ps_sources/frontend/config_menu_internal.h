@@ -133,8 +133,8 @@ uint8_t config_menu_slot2_player_count(uint8_t card);
 #define CONFIG_TRANSWARP_GS_ENABLE_HELP (CONFIG_TRANSWARP_ITEM_COUNT + 1U)
 #define CONFIG_TRANSWARP_GS_MIRROR_HELP (CONFIG_TRANSWARP_ITEM_COUNT + 2U)
 #define CONFIG_TRANSWARP_GS_SPEED_HELP (CONFIG_TRANSWARP_ITEM_COUNT + 3U)
-#define CONFIG_TRANSWARP_ITEM_GS_RAM    1U
-#define CONFIG_TRANSWARP_ITEM_GS_SPEED  2U
+#define CONFIG_TRANSWARP_ITEM_GS_SPEED  1U
+#define CONFIG_TRANSWARP_ITEM_GS_RAM    2U
 #define CONFIG_TRANSWARP_ITEM_GS_MIRROR 3U
 #define MOCKINGBOARD_CHANNEL_COUNT 12U
 #define MOCKINGBOARD_LEGACY_CHANNEL_COUNT 6U
@@ -268,6 +268,7 @@ void config_menu_draw_transwarp(uint16_t *fb,
                                 int y,
                                 int w);
 const char *config_menu_vtw_speed_label(const config_menu_t *menu);
+uint32_t config_menu_gs_item_count(const config_menu_t *menu);
 void config_menu_draw_ram(uint16_t *fb,
                           const config_menu_t *menu,
                           int x,

@@ -48,6 +48,9 @@ module vtw_core_top (
     input  logic [7:0]              gs_pace_divider = 8'd0,
     input  logic                    gs_extended = 1'b0,
     input  logic                    gs_disk_timing = 1'b0,
+    input  logic                    gs_guest_slow = 1'b0,
+    input  logic                    gs_ram_fill = 1'b0,
+    input  logic                    gs_ram_flush = 1'b0,
     output logic                    gs_vector_n,
     input  logic                    gs_test_ack = 1'b0,
     input  logic [7:0]              gs_test_rdata = 8'd0,
@@ -508,8 +511,8 @@ module vtw_core_top (
     assign {acc_rw, acc_vda, acc_vpa, acc_active} =
         {acc_rw_q, acc_vda_q, acc_vpa_q, acc_active_q};
 
-    // The GS master can let the CPU consume fixed ROM and idle cycles
-    // locally. Keep probes locked and keep GS stores on the physical bus.
+    // The GS master can let the CPU consume local RAM, fixed ROM and
+    // idle cycles. Keep probes locked and all GS stores ordered.
     // In disk time every CPU cycle, including an idle or ROM hit, must
     // wait for one PHI0. The reply FIFO carries the permit change.
     wire island_permit = gs_test_q ? gs_boot_run && !gs_disk_timing : acc_permit;
@@ -534,12 +537,17 @@ module vtw_core_top (
         .reply_data(gs_test_q ? gs_test_rdata : (acc_fast_complete ? acc_fast_data : core_data_in)),
         // ROM 01 sizing operands differ on code and data reads in 14 MiB
         // mode. Keep the raw page in the controller only. FC is uncached.
-        .reply_fill(gs_test_q ? gs_boot_run && !(gs_extended && acc_pin_addr[23:8] == 16'hFF03) :
+        .reply_fill(gs_test_q ? gs_boot_run && (gs_ram_fill ||
+                    (acc_pin_addr[23:17] == 7'h7F && !(gs_extended && acc_pin_addr[23:8] == 16'hFF03))) :
                     (acc_fast_complete || acc_shadow_fill_q)),
         .reply_gs(gs_test_q && gs_boot_run),
-        .reply_word(acc_fast_low_q && !acc_shadow_fill_q ? acc_fast_lword_q : acc_fast_word_q),
-        .reply_writable(acc_reply_writable), .reply_free(island_permit),
-        .invalidate(acc_invalidate)
+        .reply_word(gs_test_q ? sh_rdata32 :
+                    acc_fast_low_q && !acc_shadow_fill_q ? acc_fast_lword_q : acc_fast_word_q),
+        // GS stores always block. Use the unused writable flag to
+        // deliver the speed change with the completed switch access.
+        .reply_writable(gs_test_q ? gs_guest_slow && !gs_disk_timing : acc_reply_writable),
+        .reply_free(island_permit),
+        .invalidate(acc_invalidate || (gs_reply && gs_ram_flush))
     );
 
     w65c02_core #(.DEBUG_STATE_LOAD(1'b0)) core_i (

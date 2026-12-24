@@ -324,9 +324,19 @@ module tb_gs_boot_read_reply;
         check_access(24'hE115FF, 1, 8'hFF, 8'hFF); // motherboard RAM
         check_access(24'hE115FF, 0, 8'hFF, 8'hFF);
         check_access(24'h00C036, 0, 8'h8C, 8'h0C);
+        if (dut.guest_slow) $fatal(1,"fast guest throttled");
+        check_access(24'hE1C034, 1, 8'h4E, 8'h4E); // no guest color yet
+        check_access(24'h00C034, 0, 8'h46, 8'h46);
+        check_access(24'hE1C034, 1, 8'h4E, 8'h46); // observed D3 error
+        check_access(24'hE0C034, 1, 8'hAE, 8'hA6);
+        check_access(24'h01C034, 0, 8'hAE, 8'hAE); // intentional color E
+        check_access(24'h00C034, 1, 8'h26, 8'h2E);
         check_access(24'hE1C036, 1, 8'h14, 8'h94);
         check_access(24'h00C035, 0, 8'h40, 8'h40);
         check_access(24'h00C036, 0, 8'h81, 8'h81); // flat RAM
+        check_access(24'h00C034, 0, 8'h01, 8'h01);
+        check_access(24'h00C034, 1, 8'h02, 8'h02);
+        check_access(24'hE1C034, 1, 8'h86, 8'h8E);
         check_access(24'h00C036, 1, 8'h01, 8'h01);
         check_access(24'h00C039, 0, 8'h03, 8'h03); // flat RAM
         check_access(24'hE0C035, 0, 8'h00, 8'h00);
@@ -337,8 +347,12 @@ module tb_gs_boot_read_reply;
         check_access(24'h00C039, 1, 8'h04, 8'h04);
         expect_scc = 0;
         check_access(24'h01C036, 0, 8'h0C, 8'h0C);
+        if (!dut.guest_slow) $fatal(1,"slow request lost");
+        check_access(24'hE1C034, 0, 8'hA6, 8'hA6);
+        check_access(24'hE0C034, 1, 8'h2E, 8'h26);
         check_access(24'hE0C036, 1, 8'h04, 8'h04);
         check_access(24'hE1C036, 0, 8'h94, 8'h14);
+        if (dut.guest_slow) $fatal(1,"guest did not return to fast");
         check_access(24'h00C036, 1, 8'h14, 8'h94);
         check_access(24'hE0C031, 0, 8'h40, 8'h40);
         if (disk_status !== 32'h47440004) $fatal(1,"internal drive select did not clear motor");

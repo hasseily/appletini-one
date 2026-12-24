@@ -12,6 +12,7 @@ module tb_apple_gs_boot_master;
     globals::AppleBus_write bus_out, normal_bus;
     wire run, ack, busy, finished, valid, active, rw, vpa, vda, vector_n, write_cycle;
     wire disk_timing;
+    wire guest_slow, ram_fill, ram_flush;
     wire [31:0] disk_status;
     wire sp_forward_scb;
     wire [23:0] address, host_address;
@@ -210,6 +211,7 @@ module tb_apple_gs_boot_master;
         .pause(1'b0), .assert_apple_res(1'b0), .host_is_iiplus(1'b0),
         .ab_read(bus_in), .ab_write(normal_bus), .gs_test_run(run), .gs_boot_run(run),
         .gs_disk_timing(disk_timing),
+        .gs_guest_slow(guest_slow), .gs_ram_fill(ram_fill), .gs_ram_flush(ram_flush),
         .gs_extended(extended),
         .sh_en, .sh_we, .sh_word_we, .sh_addr({1'b0,sh_addr}), .sh_wdata,
         .sh_wdata32(32'b0), .sh_rdata,
@@ -220,6 +222,7 @@ module tb_apple_gs_boot_master;
     // PHI0 is high for eight clocks in the short period.
     apple_gs_boot_master #(.A14_DELAY(6'd2)) dut (
         .ram_mode, .fast_enabled(fast), .fast_extended(extended),
+        .guest_slow, .ram_fill, .ram_flush,
         .private_video, .video_local, .video_valid, .video_addr, .video_data, .video_ready,
         .sp_to_ram,
         .sh_en, .sh_we, .sh_word_we, .sh_addr, .sh_wdata, .sh_rdata,
@@ -491,12 +494,43 @@ module tb_apple_gs_boot_master;
     endtask
 
     wire [23:0] guest_addr = vtw.acc_island_i.a;
+    int local_ram_hits, local_low_hits, slow_cycles, fast_cycles;
+    bit slow_seen, entered_block;
+    realtime slow_start, fast_start;
+    // Compare every local hit with the actual shadow port contents under
+    // the current read mapping, including hits after stores and DMA.
+    wire read_aux = guest_addr[15:9] == 0 ? dut.fast_ram_i.altzp :
+                    (dut.fast_ram_i.store80 && (guest_addr[15:10] == 1 ||
+                     (dut.fast_ram_i.hires && guest_addr[15:13] == 1))) ?
+                    dut.fast_ram_i.page2 : dut.ramrd;
+    wire [31:0] backing = read_aux ? vtw.shadow_i.mem_aux[guest_addr[15:2]] :
+                                     vtw.shadow_i.mem_main[guest_addr[15:2]];
     wire guest_opcode = vtw.acc_island_i.vpa && vtw.acc_island_i.vda && vtw.acc_island_i.rw;
     always @(posedge cclk) if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce) begin
         guest_cycles++;
+        if (guest_opcode && guest_addr==24'h000801) entered_block=1;
+        if (!real_rom && !sizing && !floppy && fast) begin
+            if (vtw.acc_island_i.slow_q) begin
+                if (!slow_seen) slow_start=$realtime;
+                slow_seen=1;
+                slow_cycles++;
+                if (slow_cycles==32 && $realtime-slow_start<29500)
+                    $fatal(1,"C036 slow request ignored");
+            end else if (slow_seen && fast_cycles<32) begin
+                if (!fast_cycles) fast_start=$realtime;
+                fast_cycles++;
+                if (fast_cycles==32 && $realtime-fast_start>20000)
+                    $fatal(1,"C036 fast restore ignored");
+            end
+        end
         if (vtw.acc_island_i.free_hit) begin
             local_hits++;
-            if (!vtw.acc_island_i.vector_n || guest_addr[23:17] != 7'h7F ||
+            if (fast && guest_addr < 24'h00C000 && vtw.acc_island_i.vector_n) begin
+                local_ram_hits++;
+                if (guest_addr < 512) local_low_hits++;
+                if (vtw.acc_island_i.l0_byte !== backing[guest_addr[1:0]*8 +: 8])
+                    $fatal(1,"stale local RAM at %h aux=%b",guest_addr,read_aux);
+            end else if (!vtw.acc_island_i.vector_n || guest_addr[23:17] != 7'h7F ||
                 vtw.acc_island_i.l0_byte !== (guest_addr[16] ?
                     rom_ff[guest_addr[15:0]] : rom_fe[guest_addr[15:0]]))
                 $fatal(1,"invalid local ROM read at %h",guest_addr);
@@ -675,7 +709,7 @@ module tb_apple_gs_boot_master;
                         for (int i=0;i<16;i++) $display("PC %h",recent_pc[(rom_fetches+i)%16]);
                     end
                 end else begin
-                    wait(last_fetch==24'h000801);
+                    wait(entered_block);
                     if (cross_commits != (pio ? 0 : 2)) $fatal(1,"missing cross-bank DMA");
                     if (private_video && cpu_scb!=203) $fatal(1,"CPU SCB count %0d",cpu_scb);
                     if (aux_commits != (pio ? 0 : fast ? 7 : 4) || aux_retries != (pio ? 0 : 1))
@@ -689,6 +723,10 @@ module tb_apple_gs_boot_master;
                     for (int i=0;i<512;i++) if ((fast ? local_main['h800+i] : main_ram['h800+i])!==block0[i])
                         $fatal(1,"boot block differs at %d",i);
                     if (ram_mode!=0) begin
+                        if (local_ram_hits < 20 || local_low_hits < 2 ||
+                            slow_cycles < 32 || fast_cycles < 32)
+                            $fatal(1,"RAM hits=%0d low=%0d slow=%0d fast=%0d",
+                                   local_ram_hits,local_low_hits,slow_cycles,fast_cycles);
                         if (video_local!=private_video || (private_video &&
                             (local_graphics!=1 || local_text!=1 || local_palette!=1 ||
                              local_dma!=(video_rom01 ? 0 : 512) ||

@@ -34,6 +34,47 @@ shows BD3 on pin 27 and BD4 on pin 28. The `$08` mismatch masks caught
 D3 only. They do not establish that D4 works. The `$08` at `$C035` above
 is a register value, independent of the latch tests.
 
+## F1.4.0dev58 accelerator tests, 24 December 2026
+
+The guest starts at the selected speed. A mapped write that clears
+`$C036.7` selects the 1 MHz divider. Setting it restores the selected
+speed. The reply FIFO carries the change with the store. The native
+helper stays slow and floppy timing still takes priority.
+
+The Christmas demo saves D at `$43BC`, clears the Fast bit, then waits
+for a scan position. If `$C02F` falls outside `$46–4D`, the demo jumps
+to `$43BC` and pushes D again. Two retries and a hit can return to
+`$C001`. With the captured keyboard value `$1B`, the CPU executes TCS
+and reaches BRK at `$C011`. A ROM 01 simulation reproduced all three
+lines of the monitor dump. The board trace ended before that return.
+
+XSim ran the original routine at four scan phases each at Max and 7 MHz.
+Dev57 read `$41` or `$42` in all eight tests. Dev58 read `$47–4B` and
+returned to the caller in all eight. These tests model the counters
+and run the routine in isolation. They do not cover every scan phase.
+
+With mirroring on, the dev57 boot capture showed 905 writes to `$C034`.
+All copied the preceding read's color. The color changed 110 times
+between 6 and E. The owner reports broken VGC data pins. After the first
+mapped border write, dev58 keeps the last written color on guest reads
+and takes the upper four clock bits from the bus. The test covers a
+noisy `$4E` after a write of `$46`, deliberate color E, flat RAM and
+timed disk cycles. It leaves the physical VGC and `$C022` alone.
+
+In 8 and 14 MB mode, the CPU caches aligned four-byte reads from bank
+zero below `$C000`, including the stack and direct page. Stores still
+wait for the controller. Writes update matching entries or evict possible
+aliases. Map changes and SmartPort polls drop the cached RAM view.
+The motherboard RAM mode keeps its existing path.
+
+XSim ran 126 passes of the Speedo 1.02 mixed loop with 8 MB, private
+video and 975 ns PHI0. At Max the same 9,702 cycles took 807.00 µs on
+dev57 and 184.56 µs on dev58, including native handoffs. Dev58 served
+6,672 cycles from local RAM. That gives 52.57 MHz equivalent for this
+loop. Speedo's on-screen estimate also depends on frame timing and the
+cost of each instruction. Check it on hardware along with GS/OS Welcome
+and the original Christmas demo.
+
 ## F1.4.0dev57 test image, 24 December 2026
 
 The owner confirmed that dev56 boots GS/OS, then reported slow cursor

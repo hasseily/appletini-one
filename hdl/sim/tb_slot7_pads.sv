@@ -256,7 +256,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     // $C037 and $CFF3-5 sequence as GSDMA against the prepared FIFO.
     // Stand in for the resident native helper during each handback.
     task automatic guest_block(input bit to_ram, input logic [15:0] base, input logic [7:0] bank);
-        int cycles, bytes, bursts, span;
+        int cycles, bytes, bursts, span, poll, returns;
         bit complete;
         guest_code = '{
             8'h78, 8'hA9, bank, 8'h8D, 8'h37, 8'hC0,  // SEI, select buffer bank
@@ -273,11 +273,30 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         control_write('hCC, 32'h4753_1901);
         while (card.gs_boot_busy && cycles < 2000) begin
             phi0 = 0;
-            address = cycles[0] ? 16'hBFD5 : 16'hBFD4;
+            // Replay the native helper at the pins, including its bank
+            // reset. Check the synchronized grant history after each gap.
+            rw = 1;
+            address = 16'hBFD5;
+            if (!b1_dma_n || dir_a || card.gs_boot_bus.assert_dma) poll = 0;
+            else begin
+                case (poll)
+                    0: begin address = 16'hC037; rw = 0; write_data = 8'hE0; end
+                    1: address = 16'hBFD4;
+                    2: address = 16'hBFD5;
+                endcase
+                poll = poll == 2 ? 0 : poll+1;
+            end
             repeat (65) @(negedge clk);
             phi0 = 1;
             repeat (65) @(negedge clk);
             cycles++;
+            if (card.gs_boot_run && card.gs_boot_master_i.state==card.gs_boot_master_i.PARK_IN) begin
+                if (card.gs_boot_master_i.quiet_return !== 1)
+                    $fatal(1,"lost quiet grant at pads: arbiter=%b reset=%b unexpected=%b",
+                           card.gs_dma_read.b1_dma_quiet,card.gs_boot_master_i.helper_reset,
+                           card.gs_boot_master_i.other_access);
+                returns++;
+            end
             if (card.gs_sp_guest_copy) begin
                 if (span == 0) bursts++;
                 span++;
@@ -294,6 +313,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             end
         end
         guest = 0;
+        rw = 1;
+        if (returns < 7) $fatal(1,"missing physical DMA handbacks %0d",returns);
         if (!complete || card.gs_boot_busy || card.gs_sp_busy || dir_a || !b1_dma_n ||
             card.gs_boot_status[7:5] || bursts != 8 || bytes != 512)
             $fatal(1,"guest block status=%h pc=%h bytes=%d bursts=%d DMA status=%h",

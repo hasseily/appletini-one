@@ -1,5 +1,44 @@
 # Apple IIgs support validation
 
+## IIgs motherboard RAM cache and DMA handback
+
+These XSim runs use Max, motherboard RAM and a 975 ns PHI0 period.
+Each loop ran 64 times after warmup. Rates count guest cycles per
+microsecond. The address, VPA, VDA, R/W and data traces matched dev62
+byte for byte. The two bank tests run a 13-cycle loop in the indicated
+bank and increment a byte at `$00/0050`.
+
+| Loop | dev62 | Write-through and quiet handback |
+|---|---:|---:|
+| Speedo mixed | 0.538 | 4.225 |
+| Speedo register | 0.656 | 17.287 |
+| Bank `$01` code | 0.097 | 5.398 |
+| Bank `$02` code | 0.097 | 4.610 |
+
+The mixed loop still sent all 448 stores to the motherboard. Physical
+reads fell from 3,392 to 38. The synthetic GS boot test ran the same
+22,957 guest cycles in 59.11 ms, down from 82.48 ms. It includes
+SmartPort, Sound GLU and interrupt checks. These measurements do not
+predict a GS/OS boot time. A physical IIgs and an independent DMA card
+still need to confirm the gains and the handoff behavior.
+
+Run these checks from the project root.
+
+- `python scripts/test_apple_b1_bus.py` checks incoming grant loss,
+  downstream /DMA, a late release and recovery on the next clean grant.
+- `python scripts/test_gs_dma_probe.py --phi975` runs the B1 arbiter
+  with the GS cache, checks stack and zero-page stores, split main/aux
+  mapping, direct bank switches, expansion code, NMI, unexpected host
+  writes and missing bank resets. Both bank loops must complete 832
+  cycles with 64 physical stores and no physical reads after warmup,
+  across at least one quiet handback. The boot fixture changes `$00/1234`
+  during another master's grant. The guest must read `$94` in place of
+  the cached `$72`.
+- `python scripts/test_slot7_pads.py` replays the native helper through
+  the modeled pins and checks the return signal at the GS controller.
+- `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
+  checks for two cache blocks, one trace block and 19 video blocks.
+
 ## Shared 133 MHz clock experiment
 
 The 65816 and its two caches use the fabric clock. Both shadow RAM ports,

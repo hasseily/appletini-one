@@ -17,6 +17,7 @@ SOURCES = (
     "hdl/sim/tb_apple_gs_cpu_ram.sv",
     "hdl/apple/apple_gs_fast_ram.sv", "hdl/apple/apple_gs_boot_master.sv", "hdl/sim/tb_gs_boot_read_reply.sv",
     "hdl/sim/tb_apple_gs_boot_master.sv", "hdl/sim/tb_gs_guest_dma.sv",
+    "hdl/sim/tb_gs_motherboard_cache.sv",
     "hdl/apple/applicard_card.sv",
     "hdl/apple/apple_b1_slot_decode.sv", "hdl/sim/tb_applicard_bus_master.sv",
 )
@@ -26,6 +27,7 @@ BENCHES = (
     ("tb_apple_gs_cpu_ram", "PASS GS CPU RAM"),
     ("tb_gs_guest_dma", "PASS GS guest DMA"),
     ("tb_gs_boot_read_reply", "PASS GS read reply"),
+    ("tb_gs_motherboard_cache", "PASS GS motherboard cache"),
     ("tb_apple_gs_boot_master", "PASS GS boot"),
     ("tb_applicard_bus_master", "APPLICARD BUS MASTER PASS"),
     ("tb_applicard_bus_master_b1", "APPLICARD BUS MASTER PASS"),
@@ -141,11 +143,19 @@ if __name__ == "__main__":
     for bench, expected in BENCHES:
         if args.fast_only and bench not in ("tb_apple_gs_cpu_ram", "tb_apple_gs_boot_master"):
             continue
-        if args.boot_only and bench not in ("tb_gs_boot_read_reply", "tb_apple_gs_boot_master"):
+        if args.boot_only and bench not in ("tb_gs_boot_read_reply", "tb_gs_motherboard_cache",
+                                             "tb_apple_gs_boot_master"):
             continue
         run("xelab", bench, "work.glbl", "-s", bench + "_snap", "-L", "unisims_ver")
         phi = ["--testplusarg", "PHI975"] if args.phi975 and bench == "tb_apple_gs_boot_master" else []
         if bench == "tb_apple_gs_boot_master":
+            if not args.fast_only:
+                for code_bank in (["--testplusarg", "AUX_CODE"], []):
+                    output = run("xsim", bench + "_snap", "--testplusarg", "PHI975",
+                                 "--testplusarg", "BANK_LOOP", *code_bank, "--runall")
+                    if "PASS GS motherboard loop" not in output or "Fatal:" in output:
+                        raise RuntimeError(output)
+                    print(next(line for line in output.splitlines() if line.startswith("PASS GS motherboard loop")))
             if args.compare_rom01:
                 compare_reset(bench + "_snap", phi, args.sizing_rom01.read_bytes())
             for case in sizing_cases:

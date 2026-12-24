@@ -35,7 +35,8 @@ module tb_apple_gs_boot_master;
     int doc_stores, doc_acks, doc_reads;
     int rom_hits, ram_hits, expansion_hits, test_ram_reads;
     int cache_handoffs;
-    bit update_on_handback;
+    bit update_on_handback, foreign_dma;
+    int quiet_returns, foreign_returns;
     logic a14_low_start=0;
     logic [23:0] recent_pc[16];
     logic [15:0] last_io;
@@ -212,6 +213,7 @@ module tb_apple_gs_boot_master;
         bus_in.irq=irq_n;
         bus_in.b1_dma_wait=!owns;
         bus_in.b1_dma_abort=revoke;
+        bus_in.b1_dma_quiet=owns && !foreign_dma;
         bus_in.addr=offset;
         bus_in.rw=mem_rw;
         bus_in.data=mem_rw ? memory_data : byte_out;
@@ -343,8 +345,22 @@ module tb_apple_gs_boot_master;
         end
         if (!real_rom && owns && phase==period-1 && bus_out.wr_addr_rw_en && mem_rw &&
             selected==0 && offset==16'h1234) test_ram_reads++;
-        if (start) update_on_handback=0;
+        if (start || (dut.state==dut.YIELD_BUS && dut.fall)) foreign_dma<=0;
+        if (start) begin
+            update_on_handback=0;
+            quiet_returns=0;
+            foreign_returns=0;
+        end
+        if (run && dut.state==dut.PARK_IN && dut.parked && dut.fall) begin
+            if (foreign_dma) begin
+                if (!dut.flush_return) $fatal(1,"kept RAM after another master wrote it");
+                foreign_returns++;
+            end else if (dut.quiet_return) quiet_returns++;
+        end
         if (!real_rom && valid && address==24'h021234 && !owns && !update_on_handback) begin
+            // Another master writes while the accelerator is off the bus.
+            // Record its grant even when the slot cannot see the address.
+            foreign_dma<=1;
             main_ram['h1234]<=8'h94;
             update_on_handback=1;
         end
@@ -631,6 +647,50 @@ module tb_apple_gs_boot_master;
         @(negedge clk); start=1;
         @(negedge clk); start=0;
     endtask
+    // Execute out of a different bank from the direct page. After one
+    // warmup pass only the 64 physical counter stores should reach RAM.
+    task automatic check_motherboard_loop(input logic [7:0] code_bank);
+        logic [7:0] program_bytes[0:8];
+        int visits, cycles, start_cycle, start_transfers, start_returns;
+        realtime t0;
+        // SEI, CLD, LDX #$FF, TXS, JML bank:$8200
+        program_bytes='{'h78,'hD8,'hA2,'hFF,'h9A,'h5C,0,'h82,code_bank};
+        foreach (program_bytes[i]) main_ram['h8000+i]=program_bytes[i];
+        rom_ff['hF800]='h4C; rom_ff['hF801]=0; rom_ff['hF802]='h80;
+        // LDA $50, CLC, ADC #1, STA $50, BRA back
+        program_bytes='{'hA5,'h50,'h18,'h69,1,'h85,'h50,'h80,'hF7};
+        foreach (program_bytes[i]) begin
+            if (code_bank==1) aux_ram['h8200+i]=program_bytes[i];
+            else expansion['h8200+i]=program_bytes[i];
+        end
+        pulse_start();
+        repeat (300000) begin
+            @(posedge clk);
+            if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce) begin
+                cycles++;
+                if (guest_opcode && guest_addr=={code_bank,16'h8200}) begin
+                    visits++;
+                    if (visits==2) begin
+                        start_cycle=cycles;
+                        start_transfers=transfers;
+                        start_returns=quiet_returns;
+                        t0=$realtime;
+                    end
+                    if (visits==66) begin
+                        if (fast || live_divider!=0 || main_ram['h50]!==65 || cycles-start_cycle!=64*13 ||
+                            transfers-start_transfers!=64 || quiet_returns==start_returns)
+                            $fatal(1,"bank %h counter %h cycles %d transfers %d quiet returns %d",
+                                   code_bank,main_ram['h50],cycles-start_cycle,transfers-start_transfers,
+                                   quiet_returns-start_returns);
+                        $display("PASS GS motherboard loop bank=%h cycles=%0d stores=64 MHz=%0.5f",
+                                 code_bank,cycles-start_cycle,(cycles-start_cycle)*1000.0/($realtime-t0));
+                        $finish;
+                    end
+                end
+            end
+        end
+        $fatal(1,"bank %h loop timed out at %h status=%h",code_bank,last_fetch,status);
+    endtask
     // Model the switches from retired CPU requests, independently of the
     // physical disk cycle and the early-reply state machine.
     bit motor, q7, select35;
@@ -776,6 +836,8 @@ module tb_apple_gs_boot_master;
         pulse_start();
         if (busy || bus_out.assert_dma) $fatal(1,"started without permission");
         allowed=1;
+        if ($test$plusargs("BANK_LOOP"))
+            check_motherboard_loop($test$plusargs("AUX_CODE") ? 8'h01 : 8'h02);
         pulse_start();
         fork
             begin
@@ -852,6 +914,9 @@ module tb_apple_gs_boot_master;
                         expansion['hC03C]!==8'h79 || main_ram['hC03E]!==8'h40)
                         $fatal(1,"Sound GLU sequence count %d/%d/%d pointer %h control %h",
                             doc_stores,doc_acks,doc_reads,doc_pointer,doc_control);
+                    if (!quiet_returns || foreign_returns!=1)
+                        $fatal(1,"missing quiet or foreign handback %0d/%0d",quiet_returns,foreign_returns);
+                    $display("TIMING motherboard RAM quiet returns=%0d foreign=%0d",quiet_returns,foreign_returns);
                     if (local_hits==0 || internal_cycles==0 || ram_hits==0 || expansion_hits==0 || cache_handoffs==0 ||
                         test_ram_reads!=3 || !update_on_handback)
                         $fatal(1,"local/ROM/RAM hits=%d/%d/%d, physical test reads=%d",local_hits,rom_hits,ram_hits,test_ram_reads);

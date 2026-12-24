@@ -34,6 +34,47 @@ shows BD3 on pin 27 and BD4 on pin 28. The `$08` mismatch masks caught
 D3 only. They do not establish that D4 works. The `$08` at `$C035` above
 is a register value, independent of the latch tests.
 
+## F1.4.0dev57 test image, 24 December 2026
+
+The owner confirmed that dev56 boots GS/OS, then reported slow cursor
+redraw with Max cache and mirroring off. On that machine, 16 captured
+interrupts entered the scan handler at `$E1/0028`. None of the 14,744
+sampled bus cycles accessed `$C031` or `$C0E0–EF`. A latch can stay set
+between accesses. The captures alone cannot rule out disk timing.
+
+With mirroring off, dev57 keeps a local copy and forwards writes to the
+200 scan control bytes at `$E1/9D00–9DC7` so the motherboard video chip
+sees both sets and clears of the scan interrupt bit. Direct slow writes
+always reach those bytes. Fast CPU and SmartPort writes follow the SHR
+shadow setting in `$C035`. Pixels, padding and palettes stay private.
+
+Use `:vtw status` or `:dma gs boot status` while the guest runs. Each
+reads a single snapshot at `0x40000358` with `4744` in bits 31–16.
+Bits 0 through 4 give `motor`, `q7`, `select35`, `timing` and `external6`
+in that order. Either latch sets `timing`. The values describe the
+accelerator's timing state. They cannot measure physical drive speed.
+
+XSim checked all 200 CPU stores, both boundaries, RAMWRT, inhibited
+shadowing and a direct interrupt clear. An unaligned 512-byte SmartPort
+read at `$01/9CF9` wrote all 512 bytes locally and exactly 200 on the
+bus. The reverse transfer and the inhibited read sent no physical stores.
+The floppy tests covered all five internal latch states and external
+slot 6. All four 975 ns runs kept the 32-cycle write intervals. The
+first 130,000 ROM 01 instructions matched dev56 across 279,340 trace rows.
+
+Vivado 2025.2 built commit `4d2b1d5b` from scratch. Run
+`20261224T055314Z-4d2b1d5b-full` used a 0.320 ns setup margin. The first
+route passed at nominal limits with **+126 ps setup, +53 ps hold and
++265 ps pulse width**. Both cache read enables share the capture
+signal for all 24 address bits. The routed motor and Q7 latches feed
+their status bits and bit 3. Drive select feeds bit 2.
+
+The audit matched all four partitions, the CPU1 image and the bitstream
+in the XSA. The A3 and B1 host boot checks accepted dev57 with Golden
+B2.0.8. The board check for GS/OS speed and cursor redraw remains open.
+
+Firmware SHA-256 `020f3322efd20b35d0e0f357f93d91e807b79fb98c3bf62ecaccc3feee86b4fb`.
+
 ## F1.4.0dev56 test image, 24 December 2026
 
 The IIgs boot master now reads both caches only when it accepts a CPU

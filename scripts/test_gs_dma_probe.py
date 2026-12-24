@@ -14,6 +14,7 @@ BUILD = ROOT / "build" / "gs_dma_probe"
 SOURCES = (
     *VTW_SOURCES[:VTW_SOURCES.index("hdl/apple/vtw_core_top.sv") + 1],
     "hdl/apple/apple_gs_smartport_dma.sv",
+    "hdl/sim/tb_apple_gs_cpu_ram.sv",
     "hdl/apple/apple_gs_fast_ram.sv", "hdl/apple/apple_gs_boot_master.sv", "hdl/sim/tb_gs_boot_read_reply.sv",
     "hdl/sim/tb_apple_gs_boot_master.sv", "hdl/sim/tb_gs_guest_dma.sv",
     "hdl/apple/applicard_card.sv",
@@ -22,6 +23,7 @@ SOURCES = (
 # The GS and legacy RAM writers share a start counter, with different
 # release times. Check both boards whenever that counter changes.
 BENCHES = (
+    ("tb_apple_gs_cpu_ram", "PASS GS CPU RAM"),
     ("tb_gs_guest_dma", "PASS GS guest DMA"),
     ("tb_gs_boot_read_reply", "PASS GS read reply"),
     ("tb_apple_gs_boot_master", "PASS GS boot"),
@@ -137,7 +139,7 @@ if __name__ == "__main__":
     run("xvlog", "--sv", xsim_glbl("xvlog.bat" if shutil.which("xvlog.bat") else "xvlog"),
         *(str(ROOT / path) for path in SOURCES))
     for bench, expected in BENCHES:
-        if args.fast_only and bench != "tb_apple_gs_boot_master":
+        if args.fast_only and bench not in ("tb_apple_gs_cpu_ram", "tb_apple_gs_boot_master"):
             continue
         if args.boot_only and bench not in ("tb_gs_boot_read_reply", "tb_apple_gs_boot_master"):
             continue

@@ -164,9 +164,26 @@ foreach port $checked_dvi_ports {
 }
 puts "PASS: all 27 distinct DVI output registers retain IOB properties and package-matched OLOGIC.OUTFF placement."
 
+# Require real paths in both directions for each owner of shadow port A.
+foreach {mode parent} {legacy 1 gs 3} {
+    set port_clock [get_clocks shadow_${mode}]
+    set client_clock [get_clocks clk_out${parent}_zynq_ps_bd_clk_wiz_1_0]
+    foreach {src dst} [list $client_clock $port_clock $port_clock $client_clock] {
+        foreach kind {min max} {
+            set path [get_timing_paths -from $src -to $dst -delay_type $kind -max_paths 1]
+            if {[llength $path] != 1 || [get_property SLACK $path] < 0} {
+                error "Missing or failing shadow port path $src to $dst ($kind)"
+            }
+            puts "SHADOW_PORT $src to $dst $kind slack=[get_property SLACK $path]"
+        }
+    }
+}
+
 # Each RAMD32 supplies one bit. RAM32M can leave spare cells without
 # reader paths. Count live paths against the two widths in vtw_acc_island.
-foreach {fifo writer reader width ptr_bits} {request 3 1 58 5 message 1 3 46 3} {
+# Requests add a line flag and 64 write bits. Replies add the complete
+# read line and 20 bits of coherent post-cycle GS memory mapping.
+foreach {fifo writer reader width ptr_bits} {request 3 1 123 5 message 1 3 130 3} {
     set wr [get_clocks clk_out${writer}_zynq_ps_bd_clk_wiz_1_0]
     set rd [get_clocks clk_out${reader}_zynq_ps_bd_clk_wiz_1_0]
     set pattern "*acc_island_i/${fifo}_fifo_i"

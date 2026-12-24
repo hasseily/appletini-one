@@ -18,6 +18,10 @@ module apple_gs_boot_master #(
     output logic [16:0] sh_addr,
     output logic [7:0] sh_wdata,
     input logic [7:0] sh_rdata = 8'd0,
+    output globals::gs_ram_map_t ram_map,
+    input logic cpu_line = 1'b0,
+    input logic [63:0] cpu_wline = 64'd0,
+    output logic cpu_ack,
     output logic line_valid, line_rw,
     output logic [23:0] line_addr,
     output logic [63:0] line_wdata,
@@ -122,6 +126,7 @@ module apple_gs_boot_master #(
         .sp_local_last, .sp_payload, .sp_to_ram,
         .sp_local_ready, .sp_local_byte, .sp_draining,
         .sh_en, .sh_we, .sh_word_we, .sh_addr, .sh_wdata, .sh_rdata,
+        .ram_map, .cpu_line, .cpu_wline, .cpu_ack,
         .line_valid, .line_rw, .line_addr, .line_wdata, .line_accept, .line_done, .line_rdata
     );
     always_ff @(posedge clk) begin

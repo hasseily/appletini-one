@@ -39,6 +39,7 @@ module tb_vtw_copy_engine;
 
     vtw_copy_engine dut (.*);
     vtw_shadow shadow (
+        .a_clk(clk),
         .clk(clk), .a_en(1'b0), .a_addr(18'd0), .a_main_we(4'b0), .a_aux_we(4'b0),
         .a_wdata(8'd0), .a_rdata(), .a_rdata32(),
         .b_en(sh_en), .b_addr(sh_addr), .b_we(sh_we),

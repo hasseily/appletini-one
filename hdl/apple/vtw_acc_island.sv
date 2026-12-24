@@ -22,7 +22,8 @@
 //
 // The //e caches bank zero outside $Cxxx in 128 low words and 256
 // tagged words. The IIgs uses both for bank-zero fast RAM. Its tagged
-// words also hold expansion RAM or fixed ROM bytes. GS stores always wait.
+// words also hold expansion RAM or fixed ROM bytes. Private GS RAM has
+// a local controller. Only ordered cycles and PSRAM lines use the FIFOs.
 module vtw_acc_island #(
     parameter bit STAGE_ADDRESS = 1'b1,
     // Take an address operand along with its opcode when both sit in one
@@ -73,6 +74,14 @@ module vtw_acc_island #(
     input  logic [31:0] reply_word,
     input  logic        reply_writable,
     input  logic        reply_free,
+    input  globals::gs_ram_map_t reply_map = '0,
+    input  logic [63:0] reply_line = 64'd0,
+    output logic        req_line,
+    output logic [63:0] req_wline,
+    output logic        sh_en, sh_we,
+    output logic [16:0] sh_addr,
+    output logic [7:0]  sh_wdata,
+    input  logic [31:0] sh_word = 32'd0,
     input  logic        reply_gs = 1'b0, // boot master only, never the diagnostic probe
     // Any clock: bytes the CPU may have cached changed, or the map did.
     input  logic        invalidate
@@ -117,7 +126,7 @@ module vtw_acc_island #(
     // ------------------------------------------------------------------
     // FIFOs.
     // ------------------------------------------------------------------
-    localparam int REQ_WIDTH = 1 + 24 + 16 + 8 + 5 + 4;
+    localparam int REQ_WIDTH = 65 + 1 + 24 + 16 + 8 + 5 + 4;
     logic                 c2f_push;
     logic [REQ_WIDTH-1:0] c2f_data;
     wire                  c2f_full;
@@ -128,20 +137,20 @@ module vtw_acc_island #(
         .rd_clk(clk), .rd_rstn(fab_rstn), .rd_valid(req_valid), .rd_data(req_head),
         .rd_pop(req_pop)
     );
-    assign {req_respond, req_addr, req_pc, req_wdata,
+    assign {req_line, req_wline, req_respond, req_addr, req_pc, req_wdata,
             req_rw, req_vpa, req_vda, req_active, req_vector_n, req_ticks} = req_head;
 
     // {notice only, old bytes, free, fill, writable, GS, byte, word}
-    localparam int MSG_WIDTH = 6 + 8 + 32;
+    localparam int MSG_WIDTH = $bits(globals::gs_ram_map_t) + 64 + 6 + 8 + 32;
     logic                 inv_pending_q;
     wire                  inv_now = inv_pending_q || invalidate;
     wire                  f2c_room;
     wire                  inv_push = !reply_valid && inv_now && f2c_room;
     // A notice flushes the cache without consuming a byte or filling a
-    // word. Keep the late reply decision off the 40 payload inputs.
+    // word. Keep the late reply decision off the payload inputs.
     wire [4:0] msg_header = reply_valid ?
         {1'b0, inv_now, reply_free, reply_fill, reply_writable} : 5'b11000;
-    wire [MSG_WIDTH-1:0] f2c_wdata = {msg_header, reply_gs, reply_data, reply_word};
+    wire [MSG_WIDTH-1:0] f2c_wdata = {reply_map, reply_line, msg_header, reply_gs, reply_data, reply_word};
     always_ff @(posedge clk) begin
         if (!fab_rstn)
             inv_pending_q <= 1'b0;
@@ -158,10 +167,24 @@ module vtw_acc_island #(
         .rd_clk(cclk), .rd_rstn(crst_n), .rd_valid(msg_valid), .rd_data(msg_head),
         .rd_pop(msg_pop)
     );
-    wire        msg_notice, msg_old, msg_free, msg_fill, msg_writable, msg_gs;
-    wire [7:0]  msg_byte;
-    wire [31:0] msg_word;
-    assign {msg_notice, msg_old, msg_free, msg_fill, msg_writable, msg_gs, msg_byte, msg_word} = msg_head;
+    globals::gs_ram_map_t msg_map, ram_map_q;
+    wire [63:0] line_data;
+    wire        msg_notice, bus_old, msg_free, bus_fill, msg_writable, msg_gs;
+    wire [7:0]  bus_byte;
+    wire [31:0] bus_word;
+    assign {msg_map, line_data, msg_notice, bus_old, msg_free, bus_fill, msg_writable,
+            msg_gs, bus_byte, bus_word} = msg_head;
+
+    logic local_q;
+    wire local_done, local_fill, forward_cycle, line_valid, line_rw;
+    wire [23:0] line_addr;
+    wire [63:0] line_wdata;
+    wire [31:0] local_word;
+    logic [1:0] local_lane;
+    wire [7:0] msg_byte = local_q ? local_word[8*local_lane +: 8] : bus_byte;
+    wire [31:0] msg_word = local_q ? local_word : bus_word;
+    wire msg_fill = local_q ? local_fill : bus_fill;
+    wire msg_old = !local_q && bus_old;
 
     // ------------------------------------------------------------------
     // CPU.
@@ -201,8 +224,7 @@ module vtw_acc_island #(
     logic gs_q = 1'b0;
     wire        low = a[15:9] == 7'd0 && (!gs_q || a[23:17] == 0);
     wire        gs_base = gs_q && a[23:17] == 0 && a[15:12] < 12;
-    // Only the controller grants expansion fills. Its installed range
-    // stays fixed during a takeover and SPEED.4 changes flush RAM.
+    // The installed range stays fixed. SPEED.4 changes flush RAM.
     wire        gs_ram = gs_q && vector_n &&
                          ((a[23:16] == 0 && a[15:12] < 12) ||
                           (a[23:17] != 0 && a[23:16] < 8'hE0));
@@ -295,8 +317,10 @@ module vtw_acc_island #(
     wire [9:0]  pace_spent = pace_gain - pace_cost_q;
     logic       slow_q;
     wire        pace_off = pace_clocks_q == 0 && !slow_q;
-    wire        reply_now = sent_q && msg_valid && !msg_notice && !wiping_q && pace_ok_q;
-    wire        slow_next = reply_now ? msg_gs && msg_writable : slow_q;
+    wire        response = msg_valid && !msg_notice;
+    wire        reply_now = sent_q && (local_q ? local_done : response) && !wiping_q && pace_ok_q;
+    wire        bus_reply = reply_now && !local_q;
+    wire        slow_next = bus_reply ? msg_gs && msg_writable : slow_q;
     always_ff @(posedge cclk) begin
         slow_q <= crst_n && slow_next;
         pace_cost_q <= slow_next ? 10'd390 :
@@ -323,7 +347,19 @@ module vtw_acc_island #(
     wire wants_store = free_q && is_store && cacheable;
     wire need_reply = address_ready && !wiping_q && !sent_q &&
                       !(free_q && ((is_read && present) || is_idle || wants_store));
-    wire send_blocking = need_reply && !c2f_full;
+    wire use_private = free_q && gs_q && ram_map_q.enabled;
+    wire local_start = need_reply && use_private;
+    wire send_blocking = ((need_reply && !use_private) || forward_cycle) && !c2f_full;
+    wire send_line = line_valid && !c2f_full;
+    always_ff @(posedge cclk) if (local_start) local_lane <= a[1:0];
+    apple_gs_cpu_ram cpu_ram_i (
+        .clk(cclk), .rstn(crst_n), .map(ram_map_q), .start(local_start),
+        .rw, .vector_n, .addr(a), .wdata,
+        .sh_en, .sh_we, .sh_addr, .sh_wdata, .sh_word,
+        .forward_cycle, .line_valid, .line_rw, .line_addr, .line_wdata,
+        .accept(!c2f_full), .response(response && local_q), .rline(line_data),
+        .done(local_done), .fill(local_fill), .word(local_word), .retire(reply_now)
+    );
     assign ce = free_hit || free_idle || free_store || reply_now;
 
     assign l0_next_valid = FOLD_OPERANDS && !gs_q && free_q && present && !low && a[1:0] != 2'd3;
@@ -332,11 +368,13 @@ module vtw_acc_island #(
     wire [3:0] ticks_now = tick_q + cycle_ticks;
     wire tick_only = (free_hit || free_idle) && tick_report && !c2f_full;
     always_comb begin
-        c2f_push = send_blocking || free_store || tick_only;
+        c2f_push = send_blocking || free_store || tick_only || send_line;
         // A tick report is an internal cycle with no reply.
-        c2f_data = tick_only ?
-            {1'b0, 24'd0, pc, 8'd0, 1'b1, 1'b0, 1'b0, 1'b1, 1'b1, ticks_now} :
-            {send_blocking, a, pc, wdata, rw, vpa, vda, active, vector_n, ticks_now};
+        c2f_data = {line_valid, line_wdata, send_blocking || line_valid,
+                    line_valid ? line_addr : a, pc, wdata, line_valid ? line_rw : rw,
+                    vpa, vda, active, vector_n, ticks_now};
+        if (tick_only)
+            c2f_data = {1'b0, 64'd0, 1'b0, 24'd0, pc, 8'd0, 1'b1, 1'b0, 1'b0, 1'b1, 1'b1, ticks_now};
     end
 
     // A store that completes updates a cached word it can trust, and
@@ -349,19 +387,21 @@ module vtw_acc_island #(
                          (gs_store && msg_fill && present);
     assign drop_write = (store_done && !writable) || (gs_store && !msg_fill);
     assign fill_write = reply_now && msg_fill && !msg_old && is_read &&
-                        (msg_gs ? (fixed_rom || gs_ram) : cacheable);
+                        ((local_q || msg_gs) ? (fixed_rom || gs_ram) : cacheable);
 
     // A notice at the head is taken at once, also while a reply is awaited.
     wire notice_now = msg_valid && msg_notice && !wiping_q;
-    assign msg_pop = reply_now || notice_now || (msg_valid && !msg_notice && !sent_q && !wiping_q);
-    wire start_gs = reply_now && msg_gs && !gs_q;
+    assign msg_pop = bus_reply || notice_now || (response && (local_q || !sent_q) && !wiping_q);
+    wire start_gs = bus_reply && msg_gs && !gs_q;
     wire flush = notice_now || (reply_now && msg_old) || (boot_flush_q && crst_n);
     // A reset during a scrub must finish clearing both interpretations.
     always_ff @(posedge cclk) begin
         if (boot_flush_q && crst_n)
             gs_q <= 1'b0;
-        if (reply_now)
+        if (bus_reply) begin
             gs_q <= msg_gs;
+            ram_map_q <= msg_map;
+        end
     end
 
     // The generation and the walk keep going through a CPU reset.
@@ -387,6 +427,7 @@ module vtw_acc_island #(
     always_ff @(posedge cclk) begin
         if (!crst_n) begin
             sent_q <= 1'b0;
+            local_q <= 1'b0;
             free_q <= 1'b0;
             tick_q <= 4'd0;
             boot_flush_q <= 1'b1;
@@ -394,12 +435,16 @@ module vtw_acc_island #(
         end else begin
             if (!wiping_q)
                 boot_flush_q <= 1'b0;
-            if (send_blocking)
+            if (local_start)
+                local_q <= 1'b1;
+            else if (send_blocking || reply_now)
+                local_q <= 1'b0;
+            if (send_blocking || local_start)
                 sent_q <= 1'b1;
             else if (reply_now)
                 sent_q <= 1'b0;
 
-            if (reply_now)
+            if (bus_reply)
                 free_q <= msg_free && permit_c;
             else if (!permit_c)
                 free_q <= 1'b0;

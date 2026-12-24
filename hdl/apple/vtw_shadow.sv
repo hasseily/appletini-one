@@ -68,7 +68,7 @@ package vtw_shadow_pkg;
 endpackage
 
 module vtw_shadow (
-    input  logic        clk,
+    input  logic        clk, a_clk,
 
     // Port A: the core wrapper. One access per clock; a_rdata is valid the
     // cycle after a_en. Writes to the ROM region are ignored (translate
@@ -117,7 +117,7 @@ module vtw_shadow (
     wire b_write_word = (b_word_we === 1'b1) && b_addr[1:0] == 2'b00;
 
     // ---- Port A ----
-    always_ff @(posedge clk) begin
+    always_ff @(posedge a_clk) begin
         if (a_en) begin
             for (int lane = 0; lane < 4; lane++) begin
                 if (a_main_we[lane]) mem_main[a_addr[15:2]][8*lane +: 8] <= a_wdata;

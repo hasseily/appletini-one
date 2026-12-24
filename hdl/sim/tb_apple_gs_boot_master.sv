@@ -78,6 +78,9 @@ module tb_apple_gs_boot_master;
     int local_graphics, local_text, local_palette, local_dma;
     int fill_count;
     realtime fill_start;
+    globals::gs_ram_map_t gs_ram_map;
+    wire gs_line_req, gs_line_ack;
+    wire [63:0] gs_cpu_wline;
     wire fast, extended, sh_en, sh_we, sh_word_we, line_valid, line_rw;
     wire [16:0] sh_addr;
     wire [7:0] sh_wdata, sh_rdata;
@@ -86,6 +89,17 @@ module tb_apple_gs_boot_master;
     logic [63:0] line_rdata;
     logic line_accept=0, line_done=0;
     logic [63:0] psram [0:2097151];
+    // Update this reference on guest stores and fabric writes, independently
+    // of the two CPU lines. Check the merged data on every writeback.
+    logic [63:0] expected_ram [0:2097151];
+    // XSim implements the large backing arrays as sparse memories.
+    // Seed complete lines on first touch, including preserved lanes.
+    task automatic seed_line(input logic [20:0] index);
+        if ($isunknown(psram[index])) begin
+            psram[index] = 64'hA6D25930_1D0BE34F ^ 64'(index);
+            expected_ram[index] = psram[index];
+        end
+    endtask
     logic [7:0] local_main [65536];
     int delay_count, line_ops;
     always @(posedge clk) begin
@@ -101,8 +115,15 @@ module tb_apple_gs_boot_master;
             line_accept <= 1;
             line_ops++;
             delay_count=19;
+            seed_line(line_addr[23:3]);
             if (line_rw) line_rdata <= psram[line_addr[23:3]];
-            else psram[line_addr[23:3]] <= line_wdata;
+            else begin
+                if (gs_line_req && line_wdata !== expected_ram[line_addr[23:3]])
+                    $fatal(1,"bad writeback at %h: %h expected %h",
+                           line_addr,line_wdata,expected_ram[line_addr[23:3]]);
+                expected_ram[line_addr[23:3]] <= line_wdata;
+                psram[line_addr[23:3]] <= line_wdata;
+            end
         end
         if (sh_en && sh_we && !sh_addr[16]) begin
             if (sh_word_we)
@@ -214,6 +235,7 @@ module tb_apple_gs_boot_master;
         .ab_read(bus_in), .ab_write(normal_bus), .gs_test_run(run), .gs_boot_run(run),
         .gs_disk_timing(disk_timing),
         .gs_guest_slow(guest_slow), .gs_ram_fill(ram_fill), .gs_ram_flush(ram_flush),
+        .gs_ram_map, .gs_line_req, .gs_line_ack, .gs_cpu_wline,
         .gs_extended(extended), .gs_ram_line(line_wdata),
         .sh_en, .sh_we, .sh_word_we, .sh_addr({1'b0,sh_addr}), .sh_wdata,
         .sh_wdata32(32'b0), .sh_rdata,
@@ -228,6 +250,7 @@ module tb_apple_gs_boot_master;
         .private_video, .video_local, .video_valid, .video_addr, .video_data, .video_ready,
         .sp_to_ram,
         .sh_en, .sh_we, .sh_word_we, .sh_addr, .sh_wdata, .sh_rdata,
+        .ram_map(gs_ram_map), .cpu_line(gs_line_req), .cpu_wline(gs_cpu_wline), .cpu_ack(gs_line_ack),
         .line_valid, .line_rw, .line_addr, .line_wdata, .line_accept, .line_done, .line_rdata,
         .clk(clk), .rstn(reset_n), .start(start), .stop(stop), .allowed(allowed),
         .disk_tick(phase==period-12), .disk_data(memory_data),
@@ -497,8 +520,20 @@ module tb_apple_gs_boot_master;
         $display("TIMING GS trace kept %0d of %0d bus requests",count,trace_seen);
     endtask
 
+    int direct_reads, direct_stores, cpu_lines;
+    always @(posedge cclk) if (run && vtw.acc_island_i.crst_n) begin
+        if (vtw.gs_sh_en) begin
+            if (vtw.acc_island_i.c2f_push || disk_timing || sp_copy || sp_local || sh_en)
+                $fatal(1,"conflicting direct access at %h",vtw.gs_sh_addr);
+            if (vtw.gs_sh_we) direct_stores++;
+            else direct_reads++;
+        end
+        if (vtw.acc_island_i.send_line) cpu_lines++;
+    end
     wire [23:0] guest_addr = vtw.acc_island_i.a;
-    wire [63:0] expansion_line = psram[guest_addr[23:3]];
+    logic [63:0] expansion_line;
+    always @(posedge cclk) if (run && vtw.gs_sh_en && vtw.gs_sh_we && !vtw.gs_sh_addr[16])
+        local_main[vtw.gs_sh_addr[15:0]] <= vtw.gs_sh_data;
     int local_ram_hits, local_low_hits, slow_cycles, fast_cycles;
     bit slow_seen, entered_block;
     realtime slow_start, fast_start;
@@ -514,15 +549,24 @@ module tb_apple_gs_boot_master;
     endtask
     // Compare every local hit with the actual shadow port contents under
     // the current read mapping, including hits after stores and DMA.
-    wire read_aux = guest_addr[15:9] == 0 ? dut.fast_ram_i.altzp :
-                    (dut.fast_ram_i.store80 && (guest_addr[15:10] == 1 ||
-                     (dut.fast_ram_i.hires && guest_addr[15:13] == 1))) ?
-                    dut.fast_ram_i.page2 : dut.ramrd;
+    wire read_aux = guest_addr[15:9] == 0 ? dut.fast_ram_i.map_q.altzp :
+                    (dut.fast_ram_i.map_q.store80 && (guest_addr[15:10] == 1 ||
+                     (dut.fast_ram_i.map_q.hires && guest_addr[15:13] == 1))) ?
+                    dut.fast_ram_i.map_q.page2 : dut.ramrd;
     wire [31:0] backing = read_aux ? vtw.shadow_i.mem_aux[guest_addr[15:2]] :
                                      vtw.shadow_i.mem_main[guest_addr[15:2]];
     wire guest_opcode = vtw.acc_island_i.vpa && vtw.acc_island_i.vda && vtw.acc_island_i.rw;
     always @(posedge cclk) if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce) begin
         guest_cycles++;
+        expansion_line = expected_ram[guest_addr[23:3]];
+        if (vtw.acc_island_i.local_q && guest_addr[23:17] != 0) begin
+            seed_line(guest_addr[23:3]);
+            if (vtw.acc_island_i.is_store)
+                expected_ram[guest_addr[23:3]][8*guest_addr[2:0] +: 8] <= vtw.acc_island_i.wdata;
+            else if (vtw.acc_island_i.msg_byte !== expansion_line[guest_addr[2:0]*8 +: 8])
+                $fatal(1,"wrong local byte at %h got %h expect %h memory %h",guest_addr,
+                       vtw.acc_island_i.msg_byte,expansion_line,psram[guest_addr[23:3]]);
+        end
         if (guest_opcode && guest_addr==24'h000801) entered_block=1;
         if (!real_rom && !sizing && !floppy && fast) begin
             if (vtw.acc_island_i.slow_q) begin
@@ -779,6 +823,9 @@ module tb_apple_gs_boot_master;
                     for (int i=0;i<512;i++) if ((fast ? local_main['h800+i] : main_ram['h800+i])!==block0[i])
                         $fatal(1,"boot block differs at %d",i);
                     if (ram_mode!=0) begin
+                        if (direct_reads < 10 || direct_stores < 10 || !cpu_lines)
+                            $fatal(1,"missing CPU RAM traffic: %d reads, %d stores, %d lines",
+                                   direct_reads,direct_stores,cpu_lines);
                         if (expansion_opcodes < 750 || !expansion_data || !updated_hit ||
                             high_bank_hit != extended)
                             $fatal(1,"expansion cache opcodes=%0d data=%0d updated=%b high=%b",

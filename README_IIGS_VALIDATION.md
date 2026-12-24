@@ -71,7 +71,8 @@ their status bits and bit 3. Drive select feeds bit 2.
 
 The audit matched all four partitions, the CPU1 image and the bitstream
 in the XSA. The A3 and B1 host boot checks accepted dev57 with Golden
-B2.0.8. The board check for GS/OS speed and cursor redraw remains open.
+B2.0.8. The owner confirmed on the IIgs that dev57 resolved the GS/OS
+slowdown and slow cursor redraw reported on dev56.
 
 Firmware SHA-256 `020f3322efd20b35d0e0f357f93d91e807b79fb98c3bf62ecaccc3feee86b4fb`.
 

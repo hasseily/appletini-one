@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 // B1 GS accelerator. The motherboard owns I/O, slow RAM and the ROM.
-// The native CPU resets $C037 through bank E0 when we need a new bank.
+// The native CPU resets $C037 through bank E0 when we cannot select directly.
 module apple_gs_boot_master #(
     // Fabric clocks from the PHI0 rise to the A14 rise of a device store.
     // Benches with a short PHI0 give a smaller value.
@@ -228,6 +228,11 @@ module apple_gs_boot_master #(
     // addresses select I/O. Never alias flat RAM, slot space or vector
     // pulls. $C037 stays private in ISSUE.
     wire bank_has_io = bank[7:1] == 7'h70 || (bank[7:1] == 0 && !flat_low);
+    // Both low banks decode $C037 when I/O is visible. Do not write
+    // through an expansion or flat bank, where $C037 is ordinary RAM.
+    wire low_bank_switch = !fast_enabled && bank[7:1] == 0 && !flat_low &&
+                           issue_low && issue_vector_n && !a14_write &&
+                           !disk_timing && !disk_begin && !disk_hold;
     wire same_io = mapped_io && issue_addr[7:4] < 7 && bank_has_io && issue_vector_n;
     // The slot cannot drive the 65816 VP pin. Read the actual ROM bank
     // on vector pulls when the GS overlays the language-card window.
@@ -243,7 +248,7 @@ module apple_gs_boot_master #(
     // Data reads, including ROM memory sizing on an empty socket, go to the GS.
     wire low_bank = address[23:17] == 0;
     wire fixed_rom = address[23:17] == 7'h7F;
-    wire base_ram = low_bank && address[15:9] != 0 && address[15:8] < 8'hC0 &&
+    wire base_ram = low_bank && address[15:8] < 8'hC0 &&
                     address[15:5] != 11'h5FF;
     wire expansion_code = !address[23] && !low_bank && vpa;
     wire cache_read = rw && vector_n && (fixed_rom || (!fast_enabled && (base_ram || expansion_code)));
@@ -258,7 +263,17 @@ module apple_gs_boot_master #(
     logic [10:0] rom_index;
     wire rom_hit = !rom_wiping && rom_ready && rom_q[14] &&
                    rom_q[13:8] == issue_addr[16:11];
-    // Stores, map accesses and handback invalidate RAM aliases.
+    // Main/aux aliases share the same index. Even with split RAMRD and
+    // RAMWRT, dropping that index discards every cached view of a store.
+    // ALTZP maps reads and writes together, so pages 0 and 1 can also
+    // install the byte once the physical write has completed.
+    // Expansion data reads still go to the board for memory sizing.
+    // A store there can overwrite a cached instruction. Keep the full
+    // flush if SPEED.4 extends the low-bank mapping into these banks.
+    logic indexed_store;
+    wire drop_byte = state == ISSUE && fall && valid && issue_cycle && indexed_store;
+    // Keep global invalidation for mapping changes, SmartPort and
+    // handbacks where another master could have written memory.
     // Generation zero marks an empty RAM line.
     (* ram_style = "block" *) logic [29:0] lines [0:1023];
     logic [29:0] line_q;
@@ -273,17 +288,24 @@ module apple_gs_boot_master #(
     wire [7:0] read_byte = sampled_slot_reply ? sampled_slot_data : sampled_bus_data;
     wire read_due = state == COMPLETE_READ || (state == ACCESS_READ && fall && !data_tick);
     wire can_retire = !stop && !stopping && rstn && allowed && bus_in.res && !bus_in.b1_dma_abort;
+    wire write_through = state == ACCESS_WRITE && fall && valid && can_retire &&
+                         !fast_enabled && issue_addr[23:9] == 0;
     wire accept_read = read_due && sampled_ok && valid && can_retire;
     logic issue_cache_read;
-    always_ff @(posedge clk)
-        if (capture) issue_cache_read <= cache_read;
+    always_ff @(posedge clk) begin
+        if (capture) begin
+            issue_cache_read <= cache_read;
+            indexed_store <= !fast_enabled && !rw &&
+                             (base_ram || (!address[23] && !low_bank && !all_banks));
+        end
+    end
 
     wire cache_fill = accept_read && issue_cache_read;
     wire [10:0] rom_waddr = rom_wiping ? rom_index : issue_addr[10:0];
     wire [14:0] rom_wdata = rom_wiping ? 15'd0 : {1'b1, issue_addr[16:11], read_byte};
     wire [9:0] cache_waddr = wiping ? wipe_index : issue_addr[9:0];
-    wire [29:0] cache_wdata = wiping ? 30'd0 :
-                              {issue_addr[23:10], generation, read_byte};
+    wire [29:0] cache_wdata = wiping || drop_byte ? 30'd0 :
+                              {issue_addr[23:10], generation, write_through ? issue_data : read_byte};
 `ifndef SYNTHESIS
     always @(negedge clk) begin
         if (rstn && busy !== (state != IDLE))
@@ -331,9 +353,32 @@ module apple_gs_boot_master #(
         if (rom_wiping || (cache_fill && issue_rom))
             rom_lines[rom_waddr] <= rom_wdata;
         line_ready <= !wiping;
-        if (wiping || (cache_fill && !issue_rom))
+        if (wiping || drop_byte || write_through || (cache_fill && !issue_rom))
             lines[cache_waddr] <= cache_wdata;
     end
+    // A normal return runs the protected native loop. Its only slow
+    // accesses are the bank reset and the two polls that FIND_HOST checks.
+    // Require the reset as well as an uncontested grant. Unknown activity
+    // or a missing B1 witness must discard both instructions and data
+    // before DISPATCH can submit the first lookup after PARK_IN.
+    logic helper_reset, other_access;
+    always_ff @(posedge clk) begin
+        if (!rstn || !run || (state == PARK_IN && parked && fall)) begin
+            helper_reset <= 0;
+            other_access <= !bus_in.nmi;
+        end else if (!bus_in.nmi) begin
+            // NMI can divert the parked CPU on release. Its handler's
+            // fast RAM writes need not reach the slot.
+            other_access <= 1;
+        end else if ((state == FIND_HOST || state == GET_GRANT) && data_tick && !bus_in.m2sel) begin
+            if (!bus_in.rw && bus_in.addr == 16'hC037 && bus_in.data == 8'hE0)
+                helper_reset <= 1;
+            else if (!bus_in.rw || (bus_in.addr != 16'hBFD4 && bus_in.addr != 16'hBFD5))
+                other_access <= 1;
+        end
+    end
+    wire quiet_return = bus_in.b1_dma_quiet && helper_reset && !other_access;
+    wire flush_return = state == PARK_IN && parked && run && !quiet_return;
     always_ff @(posedge clk) begin
         if (!rstn || (state == IDLE && start)) begin
             rom_wiping <= 1;
@@ -351,8 +396,9 @@ module apple_gs_boot_master #(
         end else if (wiping) begin
             wipe_index <= wipe_index + 1'b1;
             if (&wipe_index) wiping <= 0;
-        end else if (fall && ((sp_grant && !sp_copy) || state == YIELD_BUS ||
-                     (state == ISSUE && valid && issue_cycle && (!issue_rw || map_access)))) begin
+        end else if (fall && ((sp_grant && !sp_copy) || flush_return ||
+                     (state == ISSUE && valid && issue_cycle &&
+                      ((!issue_rw && !indexed_store) || map_access)))) begin
             if (&generation) begin
                 wiping <= 1;
                 wipe_index <= 0;
@@ -693,7 +739,7 @@ module apple_gs_boot_master #(
                         ack <= 1;
                         state <= DISPATCH;
                     end else if (target_bank != bank) begin
-                        if (bank == 8'hE0) begin
+                        if (bank == 8'hE0 || low_bank_switch) begin
                             bus_addr <= 16'hC037;
                             cpu_wdata <= target_bank;
                             cpu_write <= 1;

@@ -958,7 +958,7 @@ This bench mode expects Appletini to be the only DMA master.
    restart the native system. A board reset or lost grant also stops
    the boot master.
 
-The FPGA issues uncached reads and writes to the GS. Its FPI and Mega II
+The FPGA sends cache misses and physical writes to the GS. Its FPI and Mega II
 perform the actual RAM, language-card, video-shadow, ROM and slot
 decode. For an Appletini slot read the master takes the selected card
 reply internally while its slave data driver stays off. The vTW FIFO
@@ -969,14 +969,16 @@ core during boot.
 
 The native loop selects `$E0` through `$E0/C037` and performs two
 recognizable slow reads. From that bank the FPGA can select any new DMA
-bank. When it needs another bank it releases DMA for the native loop
-to repeat. Writing `$C037` while an expansion RAM bank is selected
-would write RAM there. The FPGA keeps the guest driver's DMA-bank byte
-separate. Guest writes to the native loop at `$01/BFE0–BFEF`, including
-bank-zero auxiliary aliases, use a 16-byte on-card store. This lets
+bank. In motherboard RAM mode it can also switch directly between
+`$00` and `$01` when both banks map I/O. Other bank changes return
+the bus to the native loop. Writing `$C037` from an expansion or flat
+RAM bank would change RAM there. The FPGA keeps the guest driver's
+DMA-bank byte separate. Guest writes to the native loop at
+`$01/BFE0–BFFF`, including bank-zero auxiliary aliases, use a 32-byte
+on-card store. This lets
 guest software use those addresses while the motherboard executes the
-loop. Shared operation with an independent DMA card belongs to the
-next design.
+loop. The cache tests model other DMA masters. Operation with an
+independent physical DMA card still needs a bench test.
 
 The boot control/status register is at `0x40000330`. The start word is
 `0x47531901` and the stop word is `0x47531900`. The start also requires
@@ -1139,14 +1141,27 @@ controller still handles every store, vector and RAM access.
 
 In motherboard mode the controller has separate direct-mapped byte caches. Fixed ROM banks
 `$FE–FF` use 2 KiB. Onboard fast RAM at
-`$00–01/0200–BFDF` shares a 1 KiB cache with expansion code.
+`$00–01/0000–BFDF` shares a 1 KiB cache with expansion code.
 Program fetches in expansion banks `$02–7F` can also hit. Expansion data
 reads, interrupt vectors, motherboard I/O and slow RAM always go to the
 GS. Stores reach their physical destination before the guest continues,
-apart from the existing private helper and DMA-bank overlays. RAM cache
-entries expire on stores, on accesses to mapped `$Cxxx` and on bus
-handback. On a long same-bank run the controller requests handback after
+apart from the existing private helper and DMA-bank overlays.
+
+Ordinary RAM stores discard one cache index. Main and auxiliary aliases
+share that index. A completed store to `$00/0000–01FF` also installs
+the new byte because ALTZP selects the same bank for reads and writes.
+Mapped `$Cxxx` accesses, SmartPort transfers and writes with uncertain
+mapping discard the full RAM cache.
+
+On a long same-bank run the controller requests handback after
 128 PHI0 cycles, except during [disk activity](#b1-iigs-525-inch-disk-timing).
+The B1 arbiter tracks incoming grant and shared /DMA until it takes
+the bus again. A lost grant, late release or another DMA request
+invalidates the RAM cache. The controller also checks for the native
+`$E0` write to `$C037` and the two reads at `$BFD4` and `$BFD5`.
+An unexpected slow access, NMI or missing evidence forces a flush
+before the first guest lookup. The slot cannot see all fast native
+writes, so cache retention depends on the protected helper loop.
 ROM entries survive handback and RAM generation wrap.
 Reset and a new takeover clear both caches. The single GS
 speed setting uses this path for both the menu and the UART bench entry.

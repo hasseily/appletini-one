@@ -35,6 +35,11 @@ foreach margin_clock $margin_clocks {
     }
 }
 
+foreach stage {place route} {
+    if {$implementation_setup_margin eq [appletini_timing_margin::stage_value $stage]} {
+        appletini_timing_margin::move_shadow $fabric_clock $stage nominal
+    }
+}
 set_clock_uncertainty -setup 0.0 $fabric_clock
 set_max_delay -datapath_only 10.000 \
     -from $fabric_clock -to [get_ports $appletini_timing_margin::pad_names]

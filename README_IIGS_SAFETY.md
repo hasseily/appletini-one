@@ -958,9 +958,9 @@ This bench mode expects Appletini to be the only DMA master.
    restart the native system. A board reset or lost grant also stops
    the boot master.
 
-The FPGA sends motherboard cycles to the GS. Its FPI and Mega II
-perform the actual RAM, language-card, video-shadow, ROM and slot
-decode. For an Appletini slot read the master takes the selected card
+The FPGA serves mapped RAM and system ROM locally. The motherboard
+handles external slot cycles, I/O and slow RAM outside the private
+video window. For an Appletini slot read the master takes the selected card
 reply internally while its slave data driver stays off. The vTW FIFO
 carries VPB with each request. When I/O and language-card mapping is
 enabled, vector pulls read the local copy of bank `$FF`. The native
@@ -1160,12 +1160,34 @@ with error 3. Stop, reset and grant loss cannot start a partial image.
 The guest starts after the final PSRAM write completes and the native
 helper restores `$E0`. The boot trace and guest counters exclude the copy.
 
-A 2 KiB byte cache and the last eight-byte line serve fixed ROM reads.
-A miss fetches a line from PSRAM without changing the physical DMA bank.
-Reset and takeover invalidate the cache. Handbacks keep it. Vector pulls
-use the same local path when the low banks map I/O. Ordinary language-card
-and slot reads keep their own mapping. The 14 MB sizing changes apply to
-instruction operands only and leave the PSRAM image intact.
+Both the CPU and controller check the current mapping on every ROM
+read. The CPU tags each cached byte with its logical bank and ROMBANK
+selection. The controller tags its 2 KiB cache and last eight-byte line
+with the physical ROM address. A miss reads PSRAM without changing the
+DMA bank or writing back dirty expansion RAM. Reset and takeover clear
+the tags. Bus handbacks keep them.
+
+- Direct reads use the installed banks only. In 14 MB mode the CPU skips
+  fills on the two sizing pages. The controller adjusts instruction
+  operands after lookup and keeps the original bytes for data reads.
+- Banks 00/01 map I/O and the language card unless SHADOW bit 6 selects
+  flat RAM. SPEED bit 4 extends that mapping to installed expansion
+  banks. E0/E1 keep their I/O and language-card windows in either mode.
+- In those windows, ROM reads at $D000–FFFF and vector pulls use the
+  bank FF copy. The language-card switches and $C068 still select RAM
+  and control writes behind ROM. Reads at $C071–C07F use the ROM copy.
+  On ROM 01, $C028 toggles ROMBANK and $C068 bit 1 sets it. This bit
+  clears address bit 14 on the aliases. ROM 03 keeps the normal address.
+- Internal $C100–C7FF reads follow INTCXROM, the slot mask at $C02D
+  and the separate slot 3 switch. Internal C3 can claim $C800–CFFE.
+  The first claim and the $CFFF release reach the controller even
+  when the byte is in the CPU cache. With INTCXROM on, the entire
+  $C800–CFFF window reads ROM. External slots and unclaimed expansion
+  space still use the bus.
+
+Run `python scripts/test_gs_dma_probe.py` for the two-CPU ROM map checks,
+including indexed reads at $00/F800, both language-card banks, writes
+through ROM, flat RAM, all-bank mapping and external slot re-selection.
 
 The controller requests handback after 128 PHI0 cycles except during
 [disk activity](#b1-iigs-525-inch-disk-timing). The native helper writes `$E0` to
@@ -1177,7 +1199,7 @@ controller keeps the current bank for `$C000–C06F`. Flat RAM, vector
 pulls, the private DMA bank, native Sound GLU writes and slot accesses
 retain their own rules.
 
-The controller uses one RAMB36E1 block for fixed ROM, one for the
+The controller uses one RAMB36E1 block for the ROM cache, one for the
 boot trace and 19 for video. Run
 `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
 when changing its memory ports.

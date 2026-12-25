@@ -265,7 +265,7 @@ module tb_gs_boot_read_reply;
         // Neither an expansion data read nor a normal LC read is a trigger.
         program_cycle = 0;
         check_read(24'hAAAF40, 0, 0, 0);
-        check_read(24'h00FFE6, 0, 0, 0);
+        expect_hit(24'h00FFE6, 8'h39);
         check_read(24'hE1C068, 0, 1, 0);
         if (dut.trace_c068 !== 32'h01000000) $fatal(1,"captured the E1 alias");
         check_read(24'h00C068, 0, 0, 0);
@@ -312,6 +312,8 @@ module tb_gs_boot_read_reply;
         rstn = 1;
         start_master();
         check_trace();
+        expect_hit(24'hE0C700, 8'h39);
+        check_access(24'hE0C006, 0, 0, 0);
         for (int late = 0; late <= 1; late++) begin
             check_read(24'hE0C700, late, 1, 0); // slot
             check_read(24'hE0C701, late, 0, 0); // no card claimed the read

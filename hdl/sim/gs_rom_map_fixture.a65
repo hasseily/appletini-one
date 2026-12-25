@@ -1,0 +1,208 @@
+; Run against a synthetic ROM with distinct bytes at each alias.
+; The bench checks both the data and the reads seen at the connector.
+    .setcpu "65816"
+    .macpack longbranch
+    .a8
+    .i8
+    .code
+    jml $FFF404
+    clc
+    xce
+    bit $C082
+    ldx #0
+loop:
+    lda $F800,x
+    cmp $F800,x                 ; must hit the CPU cache on a warm byte
+    jne failed
+    txa
+    eor #$5A
+    cmp $F800,x
+    jne failed
+    inx
+    bne loop
+
+    ; All four ROM 03 banks share an index. A hit must compare both
+    ; bank bits. The second read of each pair must use the same byte.
+    lda f:$FFFB59
+    cmp #3
+    bne low
+    lda f:$FC1234
+    cmp #$FC
+    jne failed
+    cmp f:$FC1234
+    jne failed
+    lda f:$FE1234
+    cmp #$FE
+    jne failed
+    cmp f:$FE1234
+    jne failed
+    lda f:$FD1234
+    cmp #$FD
+    jne failed
+    cmp f:$FD1234
+    jne failed
+    lda f:$FF1234
+    cmp #$FF
+    jne failed
+    cmp f:$FF1234
+    jne failed
+low:
+    ; Low ROM, both slow banks and the optional all-bank window.
+    lda $D100
+    cmp #$D1
+    jne failed
+    cmp f:$01D100
+    jne failed
+    cmp f:$E0D100
+    jne failed
+    cmp f:$E1D100
+    jne failed
+    lda #$2E
+    sta f:$02D100
+    cmp f:$02D100
+    jne failed
+    lda #$90
+    sta $C036
+    lda f:$02D100
+    cmp #$D1
+    jne failed
+    lda #$80
+    sta $C036
+    lda f:$02D100
+    cmp #$2E
+    jne failed
+
+    ; Writes can reach the LC RAM behind a warm ROM read.
+    bit $C081
+    bit $C081
+    lda #$52
+    sta $D100
+    lda $D100
+    cmp #$D1
+    jne failed
+    bit $C080
+    lda $D100
+    cmp #$52
+    jne failed
+    bit $C08B
+    bit $C08B
+    lda #$51
+    sta $D100
+    bit $C082
+    lda $D100
+    cmp #$D1
+    jne failed
+    lda #$40
+    sta $C035
+    lda $C100
+    cmp #$52
+    jne failed
+    lda $D100
+    cmp #$51
+    jne failed
+    lda f:$E0D100
+    cmp #$D1
+    jne failed
+    lda #0
+    sta f:$E0C035
+
+    ; Only ROM 01 translates A14. Direct FF never moves.
+    lda f:$FFFB59
+    cmp #3
+    beq normal
+    ldx #$91
+    bra alt
+normal:
+    ldx #$D1
+alt:
+    bit $C028
+    cpx $D100
+    jne failed
+    lda f:$FFD100
+    cmp #$D1
+    jne failed
+    sta $C028
+    cmp $D100
+    jne failed
+    lda #$0F
+    sta $C068
+    cpx $D100
+    jne failed
+    lda #$0D
+    sta $C068
+    lda $D100
+    cmp #$D1
+    jne failed
+    lda $C071
+    cmp #$71
+    jne failed
+    lda $C07F
+    cmp #$7F
+    jne failed
+
+    ; Warm internal C7/C8, then read the production external slot.
+    lda $C700
+    cmp #$42
+    jne failed
+    lda $C800
+    cmp #$88
+    jne failed
+    sta $C006
+    lda $C700
+    cmp #$C9
+    jne failed
+    lda $C800
+    jne failed
+    ; C3 owns C8 until CFFF. Repeat after C3 itself has been cached.
+    ldx #2
+claim:
+    lda $C300
+    cmp #$33
+    jne failed
+    lda $C800
+    cmp #$88
+    jne failed
+    bit $CFFF
+    bit $C700
+    lda $C800
+    jne failed
+    dex
+    bne claim
+    lda #$08                   ; C02D bit 3 cannot select slot 3
+    sta $C02D
+    lda $C700
+    cmp #$42
+    jne failed
+    lda $C300
+    cmp #$33
+    jne failed
+    bit $CFFF
+    sta $C00B
+    lda $C300                  ; external slot 3
+    cmp #$3E
+    jne failed
+    sta $C00A
+    lda $C300
+    cmp #$33
+    jne failed
+    lda #$80
+    sta $C02D
+    lda #$0D
+    sta $C068
+    bit $CFFF
+    lda $C700
+    cmp #$42
+    jne failed
+    lda #$0C
+    sta $C068
+    lda $C700
+    cmp #$C9
+    jne failed
+    lda $C800
+    jne failed
+    lda #$A5
+    sta $1628
+    stp
+failed:
+    sta $C04F
+    stp

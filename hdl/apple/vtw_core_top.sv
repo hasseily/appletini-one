@@ -569,10 +569,11 @@ module vtw_core_top (
         .req_pop(gs_test_q ? gs_pop : acc_req_pop),
         .reply_valid(gs_test_q ? gs_pop : (acc_req_pop && acc_respond_q)),
         .reply_data(gs_test_q ? gs_test_rdata : (acc_fast_complete ? acc_fast_data : core_data_in)),
-        // ROM 01 sizing operands differ on code and data reads in 14 MiB
-        // mode. Keep the raw page in the controller only. FC is uncached.
-        .reply_fill(gs_test_q ? gs_boot_run && (gs_ram_fill ||
-                    (acc_pin_addr[23:17] == 7'h7F && !(gs_extended && acc_pin_addr[23:8] == 16'hFF03))) :
+        // The controller patches sizing operands only on program reads.
+        // Both ROM revisions must still return raw bytes on data reads.
+        .reply_fill(gs_test_q ? gs_boot_run && gs_ram_fill &&
+                    !(gs_extended && (acc_pin_addr[23:8] == 16'hFF03 ||
+                                      acc_pin_addr[23:8] == 16'hFC03)) :
                     (acc_fast_complete || acc_shadow_fill_q)),
         .reply_gs(gs_test_q && gs_boot_run),
         .reply_word(gs_test_q ? (acc_pin_addr[23:17] == 0 ? sh_rdata32 : gs_exp_word) :

@@ -101,7 +101,14 @@ module tb_apple_gs_boot_master;
         end
     endtask
     logic [7:0] local_main [65536];
-    bit full_copy;
+    bit full_copy, map_test;
+    int map_reads, map_hits, slot_reads, c8_reads, c3_reads;
+    bit [3:0] high_hits;
+
+    function automatic logic [7:0] fixture_rom(input logic [23:0] a);
+        if (map_test && a[15:0]==16'h1234) return a[23:16];
+        return a[16] ? rom_ff[a[15:0]] : rom_fe[a[15:0]];
+    endfunction
     wire installed_rom3 = rom_ff[16'hFB59] == 3;
     int delay_count, line_ops, rom_writes;
     always @(posedge clk) begin
@@ -126,8 +133,7 @@ module tb_apple_gs_boot_master;
             end else begin
                 // The remaining CPU cases start with a populated image.
                 for (int lane=0; lane<8; lane++)
-                    line_rdata[8*lane +: 8] <= line_addr[16] ?
-                        rom_ff[line_addr[15:0]+lane] : rom_fe[line_addr[15:0]+lane];
+                    line_rdata[8*lane +: 8] <= fixture_rom(line_addr+lane);
             end
         end else if (line_valid) begin
             if (!busy || line_addr[2:0] || line_addr < 24'h020000 ||
@@ -213,6 +219,8 @@ module tb_apple_gs_boot_master;
             16'hC03F: memory_data=doc_pointer[15:8];
             16'hC02D: memory_data={slot7_external,7'd0};
             16'hC068: memory_data={2'd0,aux_read,aux_write,!lc_ram,2'b10,internal_cx};
+            // An external test card drives a distinct byte at C300.
+            16'hC300: memory_data=map_test ? 8'h3E : rom_ff[offset];
             default: memory_data=offset>=16'hC100 ? rom_ff[offset] : 0;
         endcase
         else if (selected[7:1]==7'h70) memory_data=slow_ram[offset];
@@ -364,6 +372,14 @@ module tb_apple_gs_boot_master;
         if (dut.state==dut.CACHE_LOOKUP && valid && dut.issue_rom && dut.rom_hit) rom_hits++;
         if (!real_rom && owns && phase==period-1 && bus_out.wr_addr_rw_en && mem_rw &&
             selected==0 && offset==16'h1234) test_ram_reads++;
+        if (map_test && run && phase==period-1 && owns && bus_out.wr_addr_rw_en && mem_rw) begin
+            // Only the external reads in gs_rom_map_fixture may get here.
+            if (offset==16'hC700) slot_reads++;
+            if (offset==16'hC800) c8_reads++;
+            if (offset==16'hC300) c3_reads++;
+            if (offset>=16'hD000 || (offset>=16'hC071 && offset<=16'hC07F))
+                $fatal(1,"mapped ROM escaped to the slot at %h:%h",selected,offset);
+        end
         if (phase==period-1 && reset_n && (owns ? bus_out.wr_addr_rw_en : host_ce && (host_vda || host_vpa))) begin
             // A guest Sound GLU store is one card write cycle in a slow
             // bank. It starts with A14 low and ends at the register.
@@ -565,6 +581,10 @@ module tb_apple_gs_boot_master;
     wire guest_opcode = vtw.acc_island_i.vpa && vtw.acc_island_i.vda && vtw.acc_island_i.rw;
     always @(posedge clk) if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce) begin
         guest_cycles++;
+        if (map_test && guest_addr[23:8]==16'h00F8 && vtw.acc_island_i.is_read) begin
+            map_reads++;
+            if (vtw.acc_island_i.free_hit) map_hits++;
+        end
         expansion_line = expected_ram[guest_addr[23:3]];
         if (vtw.acc_island_i.local_q && guest_addr[23:17] != 0) begin
             seed_line(guest_addr[23:3]);
@@ -601,6 +621,13 @@ module tb_apple_gs_boot_master;
                 if (guest_addr < 512) local_low_hits++;
                 if (vtw.acc_island_i.l0_byte !== backing[guest_addr[1:0]*8 +: 8])
                     $fatal(1,"stale local RAM at %h aux=%b",guest_addr,read_aux);
+            end else if (vtw.acc_island_i.rom_read) begin
+                if (vtw.acc_island_i.l0_byte !==
+                    (guest_addr[23:18]==6'h3F ? fixture_rom(guest_addr) :
+                     rom_ff[guest_addr[15:0] ^ (vtw.acc_island_i.alt_rom ? 16'h4000 : 16'h0000)]))
+                    $fatal(1,"wrong local ROM byte at %h",guest_addr);
+                if (map_test && guest_addr[23:18]==6'h3F && guest_addr[15:0]==16'h1234)
+                    high_hits[guest_addr[17:16]]=1;
             end else if (guest_addr >= 24'h020000 &&
                          guest_addr < (extended ? 24'hE00000 : 24'h800000)) begin
                 if (dut.all_banks || !vtw.acc_island_i.vector_n ||
@@ -626,10 +653,7 @@ module tb_apple_gs_boot_master;
                 else if (vtw.acc_island_i.vda) expansion_data++;
                 if (guest_addr == 24'h800000) high_bank_hit=1;
                 if (guest_addr == 24'h020105 && vtw.acc_island_i.l0_byte == 8'h76) updated_hit=1;
-            end else if (!vtw.acc_island_i.vector_n || guest_addr[23:17] != 7'h7F ||
-                vtw.acc_island_i.l0_byte !== (guest_addr[16] ?
-                    rom_ff[guest_addr[15:0]] : rom_fe[guest_addr[15:0]]))
-                $fatal(1,"invalid local ROM read at %h",guest_addr);
+            end else $fatal(1,"invalid local read at %h",guest_addr);
         end
         if (vtw.acc_island_i.free_store || vtw.acc_island_i.tick_only)
             $fatal(1,"guest posted a GS store or Disk II tick");
@@ -792,7 +816,8 @@ module tb_apple_gs_boot_master;
         real_rom=$test$plusargs("ROM01");
         sizing_rom3=$test$plusargs("SIZE03");
         if (!full_copy) force dut.rom3 = installed_rom3;
-        sizing=sizing_rom3 || $test$plusargs("SIZE01");
+        map_test=$test$plusargs("ROM_MAP");
+        sizing=sizing_rom3 || $test$plusargs("SIZE01") || map_test;
         if ($test$plusargs("PHI975")) period=130;
         if ($test$plusargs("GUEST_TRACE")) trace_fd=$fopen("guest.trace","w");
         void'($value$plusargs("OPCODES%d",rom_goal));
@@ -806,7 +831,15 @@ module tb_apple_gs_boot_master;
         $readmemh("smartport_a2retronet_style_c700.mem",cn);
         $readmemh("smartport_a2retronet_style_c800.mem",c8);
         $readmemh("prodos_block0.mem",block0);
-        if (sizing) begin
+        if (map_test) begin
+            $readmemh("gs_rom_map_fixture.mem",rom_ff,16'hF400);
+            rom_ff['hFFFC]=0; rom_ff['hFFFD]='hF4;
+            rom_ff['hFB59]=video_rom01 ? 1 : 3;
+            for (int i=0;i<256;i++) rom_ff['hF800+i]=i[7:0]^8'h5A;
+            rom_ff['hC071]='h71; rom_ff['hC07F]='h7F;
+            rom_ff['hC300]='h33; rom_ff['hC700]='h42; rom_ff['hC800]='h88;
+            rom_ff['hD100]='hD1; rom_ff['h9100]='h91;
+        end else if (sizing) begin
             // $FC and $FE share the second ROM array in this model.
             rom_ff['hFB59]=sizing_rom3 ? 3 : 1;
             rom_ff['hFFFC]=0; rom_ff['hFFFD]='hF8;
@@ -850,7 +883,17 @@ module tb_apple_gs_boot_master;
         pulse_start();
         fork
             begin
-                if (sizing) begin
+                if (map_test) begin
+                    wait(local_main['h1628]==8'hA5);
+                    if (high_hits!==(installed_rom3 ? 4'hF : 4'h0))
+                        $fatal(1,"wrong fixed ROM bank hits %b",high_hits);
+                    if (map_reads!=768 || map_hits<480 || slot_reads!=4 || c8_reads!=4 || c3_reads!=1)
+                        $fatal(1,"ROM traffic reads=%d L0=%d C7=%d C8=%d C3=%d",
+                               map_reads,map_hits,slot_reads,c8_reads,c3_reads);
+                    $display("PASS GS ROM map revision=%0d reads=%0d L0=%0d C7=%0d C8=%0d C3=%0d",
+                             installed_rom3 ? 3 : 1,map_reads,map_hits,slot_reads,c8_reads,c3_reads);
+                    $finish;
+                end else if (sizing) begin
                     wait(local_main['h1629]==8'hA5);
                     if ({local_main['h1625],local_main['h1624]} !== (extended ? 16'hDF : 16'h80) ||
                         {local_main['h1627],local_main['h1626]} !== (extended ? 16'h01 : 16'h60) ||

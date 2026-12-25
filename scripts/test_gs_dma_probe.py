@@ -123,6 +123,7 @@ if __name__ == "__main__":
             data = image[i*65536:(i+1)*65536]
             (BUILD / f"private_rom_{bank}.mem").write_text("\n".join(f"{b:02x}" for b in data)+"\n")
     for source, name, addr in (("software/gs_dma_probe/gsboot.a65", "GSBOOT", 0x2000),
+                               ("hdl/sim/gs_rom_map_fixture.a65", "gs_rom_map_fixture", 0xF400),
                                ("hdl/sim/gs_floppy_fixture.a65", "gs_floppy_fixture", 0x0800),
                                ("hdl/sim/gs_boot_fixture.a65", "gs_boot_fixture", 0xF800)):
         obj = BUILD / (name + ".o")
@@ -148,6 +149,13 @@ if __name__ == "__main__":
         run("xelab", bench, "work.glbl", "-s", bench + "_snap", "-L", "unisims_ver")
         phi = ["--testplusarg", "PHI975"] if args.phi975 and bench == "tb_apple_gs_boot_master" else []
         if bench == "tb_apple_gs_boot_master":
+            for version, opts in ((1, ["FAST8", "VIDEO_ROM01"]), (3, ["FAST14", "PRIVATE_VIDEO"])):
+                output = run("xsim", bench + "_snap", *phi, "--testplusarg", "ROM_MAP",
+                             *(arg for opt in opts for arg in ("--testplusarg", opt)), "--runall")
+                marker = f"PASS GS ROM map revision={version} "
+                if marker not in output or "Fatal:" in output:
+                    raise RuntimeError(output)
+                print(next(line for line in output.splitlines() if line.startswith(marker)))
             if not args.fast_only:
                 for halt in ("TEST_WAI", "TEST_STP"):
                     output = run("xsim", bench + "_snap", "--testplusarg", "PHI975",

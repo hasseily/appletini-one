@@ -13,7 +13,8 @@ module tb_gs_motherboard_cache;
     wire run, ack, drive_low, owned, quiet_return, abort_request;
     globals::AppleBus_read bus_in;
     globals::AppleBus_write bus_out;
-    typedef enum {CLEAN, UPSTREAM, DOWNSTREAM, HOST_WRITE, NO_RESET, HOST_NMI} gap_t;
+    typedef enum {CLEAN, VISIBLE_RESET, UPSTREAM, DOWNSTREAM, HOST_WRITE, HOST_NMI,
+                  HOST_READ, BAD_RESET, REVERSED, REPEATED, MISS_FIRST, MISS_SECOND} gap_t;
     gap_t gap=CLEAN;
 
     // 975 ns PHI0. A second master can run before the native helper.
@@ -29,8 +30,10 @@ module tb_gs_motherboard_cache;
     );
     always @(posedge clk) begin
         phase <= phase==129 ? 0 : phase+1;
-        if (!rstn || bus_out.assert_dma) host_step<=0;
-        else if (phase==0) host_step<=host_step+1'b1;
+        // Keep the final poll on the pins through the data phase even
+        // though the controller requests DMA at the address strobe.
+        if (!rstn) host_step<=0;
+        else if (phase==0) host_step<=bus_out.assert_dma ? 0 : host_step+1'b1;
         if (phase==0 && dut.state==dut.YIELD_BUS) handbacks++;
         if (phase==0 && bus_out.wr_addr_rw_en && !bus_out.wr_rw) begin
             if (bus_out.wr_addr==16'hC037) begin
@@ -44,6 +47,11 @@ module tb_gs_motherboard_cache;
             end
         end
     end
+    // A malformed sample can lose a data tick without losing the address
+    // strobe that lets the arbiter reacquire the bus.
+    wire missing_tick = !bus_out.wr_addr_rw_en &&
+                        ((gap==MISS_FIRST && host_step==2) ||
+                         (gap==MISS_SECOND && host_step==3));
     always_comb begin
         bus_in='0;
         bus_in.res=rstn;
@@ -62,24 +70,29 @@ module tb_gs_motherboard_cache;
             bus_in.rw=1;
             case (host_step)
                 0: begin
-                    bus_in.m2sel=gap!=HOST_WRITE;
+                    bus_in.m2sel=gap!=HOST_WRITE && gap!=HOST_READ;
                     bus_in.addr=16'h1234;
-                    bus_in.rw=0;
+                    bus_in.rw=gap==HOST_READ;
                 end
                 1: begin
-                    bus_in.m2sel=gap==NO_RESET;
-                    bus_in.addr=16'hC037;
-                    bus_in.rw=0;
-                    bus_in.data=8'hE0;
+                    // Normally neither the reset address nor the data
+                    // needs to reach the slot. Only the two polls do.
+                    bus_in.m2sel=!(gap==VISIBLE_RESET || gap==BAD_RESET ||
+                                   gap==REVERSED || gap==REPEATED);
+                    bus_in.rw=gap==REVERSED || gap==REPEATED;
+                    bus_in.addr=gap==REVERSED ? 16'hBFD5 :
+                                gap==REPEATED ? 16'hBFD4 : 16'hC037;
+                    bus_in.data=gap==BAD_RESET ? 8'h01 : 8'hE0;
                 end
                 2: bus_in.addr=16'hBFD4;
                 3: bus_in.addr=16'hBFD5;
             endcase
         end
+        if (bus_in.m2sel) bus_in.serve_en=0;
     end
     apple_gs_boot_master dut (
         .clk, .rstn, .start, .stop(1'b0), .allowed(1'b1), .bus_in, .bus_out,
-        .data_tick(phase==128), .slot_reply(1'b0), .slot_data(8'd0),
+        .data_tick(phase==128 && !missing_tick), .slot_reply(1'b0), .slot_data(8'd0),
         .disk_tick(phase==117), .disk_data(8'd0), .external_disk(1'b0),
         .sp_request(1'b0), .sp_copy(1'b0), .sp_finished(1'b0), .sp_write(1'b0),
         .sp_addr(16'd0), .sp_wdata(8'd0), .valid, .active(1'b1), .rw,
@@ -173,17 +186,29 @@ module tb_gs_motherboard_cache;
         access('h028200,'hEA);
         handoff(HOST_WRITE);
         access('h001234,'h42);
-        handoff(NO_RESET);
+        handoff(VISIBLE_RESET);
+        access('h001234,'h42,1);
+        handoff(BAD_RESET);
         access('h001234,'h99);
+        handoff(HOST_READ);
+        access('h001234,'h71);
+        handoff(REVERSED);
+        access('h001234,'h72);
+        handoff(REPEATED);
+        access('h001234,'h73);
+        handoff(MISS_FIRST);
+        access('h001234,'h74);
+        handoff(MISS_SECOND);
+        access('h001234,'h75);
         handoff(HOST_NMI);
         access('h001234,'h55);
         handoff(CLEAN);
         access('h001234,'h55,1);
-        $display("PASS GS motherboard cache: write-through, aliases, low banks and DMA handbacks");
+        $display("PASS GS motherboard cache: write-through, aliases, low banks, hidden $C037 and DMA handbacks");
         $finish;
     end
     initial begin
-        repeat(180000) @(posedge clk);
+        repeat(320000) @(posedge clk);
         $fatal(1,"timeout at %h state=%d host=%d",address,dut.state,host_step);
     end
 endmodule

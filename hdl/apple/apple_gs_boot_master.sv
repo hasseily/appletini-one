@@ -356,28 +356,35 @@ module apple_gs_boot_master #(
         if (wiping || drop_byte || write_through || (cache_fill && !issue_rom))
             lines[cache_waddr] <= cache_wdata;
     end
-    // A normal return runs the protected native loop. Its only slow
-    // accesses are the bank reset and the two polls that FIND_HOST checks.
-    // Require the reset as well as an uncontested grant. Unknown activity
-    // or a missing B1 witness must discard both instructions and data
-    // before DISPATCH can submit the first lookup after PARK_IN.
-    logic helper_reset, other_access;
+    // The protected native loop restores the DMA bank, then reads
+    // $BFD4 and $BFD5. The IIgs can keep its $C037 store off the slot.
+    // Check the two selected data phases independently of the address
+    // strobes that request the bus. A later pair cannot clear a bad gap.
+    logic reset_seen, helper_first, helper_pair, other_access;
     always_ff @(posedge clk) begin
         if (!rstn || !run || (state == PARK_IN && parked && fall)) begin
-            helper_reset <= 0;
+            reset_seen <= 0;
+            helper_first <= 0;
+            helper_pair <= 0;
             other_access <= !bus_in.nmi;
         end else if (!bus_in.nmi) begin
             // NMI can divert the parked CPU on release. Its handler's
             // fast RAM writes need not reach the slot.
             other_access <= 1;
         end else if ((state == FIND_HOST || state == GET_GRANT) && data_tick && !bus_in.m2sel) begin
-            if (!bus_in.rw && bus_in.addr == 16'hC037 && bus_in.data == 8'hE0)
-                helper_reset <= 1;
-            else if (!bus_in.rw || (bus_in.addr != 16'hBFD4 && bus_in.addr != 16'hBFD5))
+            if (state == FIND_HOST && !helper_first && !reset_seen &&
+                !bus_in.rw && bus_in.addr == 16'hC037 && bus_in.data == 8'hE0)
+                reset_seen <= 1;
+            else if (state == FIND_HOST && !helper_first && bus_in.rw && bus_in.addr == 16'hBFD4)
+                helper_first <= 1;
+            else if (state == GET_GRANT && helper_first && !helper_pair &&
+                     bus_in.rw && bus_in.addr == 16'hBFD5)
+                helper_pair <= 1;
+            else
                 other_access <= 1;
         end
     end
-    wire quiet_return = bus_in.b1_dma_quiet && helper_reset && !other_access;
+    wire quiet_return = bus_in.b1_dma_quiet && helper_pair && !other_access && bus_in.nmi;
     wire flush_return = state == PARK_IN && parked && run && !quiet_return;
     always_ff @(posedge clk) begin
         if (!rstn || (state == IDLE && start)) begin

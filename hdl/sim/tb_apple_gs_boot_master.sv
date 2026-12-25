@@ -50,7 +50,9 @@ module tb_apple_gs_boot_master;
     wire doc=io && offset[15:2]==14'h300F;
     wire slot=io && !internal_cx && slot7_external &&
               (offset[15:8]==8'hC7 || (offset>=16'hC800 && c8_claim));
-    wire host_ce=phase==period-1 && !bus_out.assert_dma;
+    // The native CPU finishes $BFD5 before the B1 grant. Stopping it
+    // on the earlier address request replays $BFD5 at every release.
+    wire host_ce=phase==period-1 && !owns;
     logic [7:0] native_data, memory_data, reply;
     logic [15:0] sp_base;
     logic [7:0] sp_base_bank;
@@ -218,6 +220,9 @@ module tb_apple_gs_boot_master;
         bus_in.rw=mem_rw;
         bus_in.data=mem_rw ? memory_data : byte_out;
         bus_in.m2sel=!(io || selected[7:1]==7'h70);
+        // The native STA still sets dma_bank below. A real IIgs does
+        // not select the slot for that store between DMA grants.
+        if (!owns && !mem_rw && offset==16'hC037) bus_in.m2sel=1;
         if (fault && sp_target==24'h000800 && sp_to_ram && sp_copy && sp_bytes==91) bus_in.m2sel=0;
         bus_in.serve_en=phase==period-6 && !bus_in.m2sel;
         bus_in.data_en=phase==period-2 && !bus_in.m2sel && (owns || host_vda || host_vpa);
@@ -651,7 +656,7 @@ module tb_apple_gs_boot_master;
     // warmup pass only the 64 physical counter stores should reach RAM.
     task automatic check_motherboard_loop(input logic [7:0] code_bank);
         logic [7:0] program_bytes[0:8];
-        int visits, cycles, start_cycle, start_transfers, start_returns;
+        int visits, cycles, start_cycle, start_transfers, start_returns, start_resets;
         realtime t0;
         // SEI, CLD, LDX #$FF, TXS, JML bank:$8200
         program_bytes='{'h78,'hD8,'hA2,'hFF,'h9A,'h5C,0,'h82,code_bank};
@@ -674,14 +679,16 @@ module tb_apple_gs_boot_master;
                         start_cycle=cycles;
                         start_transfers=transfers;
                         start_returns=quiet_returns;
+                        start_resets=host_resets;
                         t0=$realtime;
                     end
                     if (visits==66) begin
                         if (fast || live_divider!=0 || main_ram['h50]!==65 || cycles-start_cycle!=64*13 ||
-                            transfers-start_transfers!=64 || quiet_returns==start_returns)
-                            $fatal(1,"bank %h counter %h cycles %d transfers %d quiet returns %d",
+                            transfers-start_transfers!=64 || quiet_returns==start_returns ||
+                            host_resets-start_resets!=quiet_returns-start_returns)
+                            $fatal(1,"bank %h counter %h cycles %d transfers %d quiet returns %d resets %d",
                                    code_bank,main_ram['h50],cycles-start_cycle,transfers-start_transfers,
-                                   quiet_returns-start_returns);
+                                   quiet_returns-start_returns,host_resets-start_resets);
                         $display("PASS GS motherboard loop bank=%h cycles=%0d stores=64 MHz=%0.5f",
                                  code_bank,cycles-start_cycle,(cycles-start_cycle)*1000.0/($realtime-t0));
                         $finish;

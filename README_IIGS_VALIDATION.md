@@ -2,6 +2,22 @@
 
 ## IIgs motherboard RAM cache and DMA handback
 
+Two physical IIgs captures with dev63 at Max and motherboard RAM showed
+507 pairs of `$BFD4` and `$BFD5` reads and no slot-selected write to
+`$C037`. The native helper still executes that store. The bank-loop
+fixture now hides the store from the slot and lets the native CPU finish
+`$BFD5` before the DMA grant. The old fixture stalled on the request
+and repeated the last poll at release.
+
+With that bus model, dev63 timed out on the bank `$02` test and made
+10 extra reads on the bank `$01` test. In XSim, dev64 retained the cache
+on every clean handback. Each 832-cycle loop made 64 physical stores
+and zero physical reads after warmup. Bank `$02` ran at 4.661 guest
+cycles per microsecond and bank `$01` at 5.432 with a 975 ns PHI0
+period. Physical speed and third-party DMA still need a board test.
+
+### Earlier simulations with a visible bank reset
+
 These XSim runs use Max, motherboard RAM and a 975 ns PHI0 period.
 Each loop ran 64 times after warmup. Rates count guest cycles per
 microsecond. The address, VPA, VDA, R/W and data traces matched dev62
@@ -22,6 +38,8 @@ SmartPort, Sound GLU and interrupt checks. These measurements do not
 predict a GS/OS boot time. A physical IIgs and an independent DMA card
 still need to confirm the gains and the handoff behavior.
 
+### Regression tests
+
 Run these checks from the project root.
 
 - `python scripts/test_apple_b1_bus.py` checks incoming grant loss,
@@ -29,13 +47,15 @@ Run these checks from the project root.
 - `python scripts/test_gs_dma_probe.py --phi975` runs the B1 arbiter
   with the GS cache, checks stack and zero-page stores, split main/aux
   mapping, direct bank switches, expansion code, NMI, unexpected host
-  writes and missing bank resets. Both bank loops must complete 832
+  activity, hidden and visible bank resets, out-of-order and duplicate
+  reads, and missing data strobes. Both bank loops must complete 832
   cycles with 64 physical stores and no physical reads after warmup,
   across at least one quiet handback. The boot fixture changes `$00/1234`
   during another master's grant. The guest must read `$94` in place of
   the cached `$72`.
 - `python scripts/test_slot7_pads.py` replays the native helper through
-  the modeled pins and checks the return signal at the GS controller.
+  the modeled pins with /M2SEL high on the native bank write and checks
+  the return signal at the GS controller.
 - `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
   checks for two cache blocks, one trace block and 19 video blocks.
 

@@ -44,6 +44,7 @@ module vtw_core_top (
     // in the probe, with the regular vTW controller still held in reset.
     input  logic                    gs_test_run = 1'b0,
     input  logic                    gs_boot_run = 1'b0,
+    output logic [31:0]             gs_retired_cycles,
     input  logic [7:0]              gs_pace_divider = 8'd0,
     input  globals::gs_ram_map_t    gs_ram_map = '0,
     input  logic                    gs_line_ack = 1'b0,
@@ -537,11 +538,26 @@ module vtw_core_top (
     always_ff @(posedge clk)
         gs_exp_word <= acc_pin_addr[2] ? gs_ram_line[63:32] : gs_ram_line[31:0];
     assign acc_req_pop = core_en && !legacy_cpu_q;
+    // Count actual 65816 advances on the shared fabric clock, including
+    // local hits. Register the event before driving the counter enable.
+    // GS never folds operands. Keep the last count until the next run.
+    wire cpu_advance;
+    logic gs_running_q, gs_counting_q, advance_q;
+    always_ff @(posedge clk) begin
+        gs_running_q <= rstn && gs_boot_run;
+        gs_counting_q <= rstn && gs_boot_run && gs_test_q && island_ready;
+        advance_q <= cpu_advance;
+        if (!rstn || (gs_boot_run && !gs_running_q))
+            gs_retired_cycles <= 0;
+        else if (gs_counting_q && advance_q)
+            gs_retired_cycles <= gs_retired_cycles + 1'b1;
+    end
+
     vtw_acc_island acc_island_i (
         .clk(clk), .res_n(acc_res_n || gs_test_q),
         .nmi_n((gs_test_q && !gs_boot_run) || ab_read.nmi),
         .irq_n(gs_test_q ? (!gs_boot_run || ab_read.irq) : core_irq_n),
-        .permit(island_permit), .locked(acc_locked), .ready(island_ready),
+        .permit(island_permit), .locked(acc_locked), .ready(island_ready), .cpu_advance,
         .pace_clocks(gs_test_q ? gs_live_pace : {4'd0, acc_pace_clocks}),
         .req_valid(island_valid), .req_respond(req_respond),
         .req_addr(acc_pin_addr), .req_pc(acc_pin_pc), .req_wdata(acc_pin_wdata),

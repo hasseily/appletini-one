@@ -1,5 +1,25 @@
 # Apple IIgs support validation
 
+## Expansion data and retired cycles
+
+Run `python scripts/test_gs_dma_probe.py --phi975`. The motherboard
+cache bench checks bank tags, code and data sharing, store invalidation,
+empty-socket readback, all-bank shadowing, SmartPort and competing DMA.
+The boot bench checks the counter against CPU advances, including stops
+in `WAI` and `STP` and a fresh start.
+
+With a 975 ns PHI0 period, the simulated loop in bank `$02` read a
+byte in bank `$03` and stored a byte in bank `$00` on each pass. Over
+64 warm passes both controllers took 1,152 guest cycles. The dev65
+controller made 64 physical data reads and reached 0.537 effective MHz.
+The dev66 controller hit on all 64 reads and reached 6.453 effective
+MHz. Both runs made 64 physical stores. This loop measures repeated
+cross-bank reads in simulation. Actual speed depends on the workload.
+
+Run `xsdb scripts/measure_gs_speed.tcl --self-test` to check wrap and
+sample rejection offline. Omit `--self-test` to measure a running dev66
+card over JTAG.
+
 ## Direct IIgs DMA bank changes
 
 `tb_gs_motherboard_cache` tracks the DMA bank from the bus pins. It

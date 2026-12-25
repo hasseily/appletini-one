@@ -150,7 +150,13 @@ if __name__ == "__main__":
         phi = ["--testplusarg", "PHI975"] if args.phi975 and bench == "tb_apple_gs_boot_master" else []
         if bench == "tb_apple_gs_boot_master":
             if not args.fast_only:
-                for code_bank in (["--testplusarg", "AUX_CODE"], []):
+                for halt in ("TEST_WAI", "TEST_STP"):
+                    output = run("xsim", bench + "_snap", "--testplusarg", "PHI975",
+                                 "--testplusarg", halt, "--runall")
+                    if "PASS GS retired counter" not in output or "Fatal:" in output:
+                        raise RuntimeError(output)
+                    print(next(line for line in output.splitlines() if line.startswith("PASS GS retired counter")))
+                for code_bank in (["--testplusarg", "AUX_CODE"], [], ["--testplusarg", "DATA_LOOP"]):
                     output = run("xsim", bench + "_snap", "--testplusarg", "PHI975",
                                  "--testplusarg", "BANK_LOOP", *code_bank, "--runall")
                     if "PASS GS motherboard loop" not in output or "Fatal:" in output:

@@ -33,6 +33,8 @@ module vtw_acc_island #(
     input  logic [7:0]  pace_clocks,
     // High after the synchronized reset releases the CPU and queues.
     output logic        ready,
+    // The core masks CE during WAI and STP. Includes internal cycles.
+    output wire         cpu_advance,
 
     // Head of the request FIFO. req_pop retires it.
     output logic        req_valid,
@@ -167,7 +169,7 @@ module vtw_acc_island #(
         .OPND_L0(l0_next), .OPND_OTHER(8'd0),
         .OPND_VALID_L0(l0_next_valid), .OPND_VALID_OTHER(1'b0), .FOLD_ADDRESS(fold),
         .ADDRESS_READY(address_ready), .D_OUT(wdata), .A_OUT(a), .WE(rw),
-        .VPA(vpa), .VDA(vda), .MLB(), .VPB(vector_n), .RDY_OUT(), .I_FLAG(),
+        .VPA(vpa), .VDA(vda), .MLB(), .VPB(vector_n), .RDY_OUT(cpu_advance), .I_FLAG(),
         .DEBUG_PC(pc), .PROGRAM_BANK(pbr), .PROGRAM_ADDRESS(pc_cycle),
         .PROGRAM_SEQUENTIAL(pc_sequential), .BUS_ACTIVE(active)
     );

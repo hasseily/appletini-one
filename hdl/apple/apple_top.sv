@@ -1385,6 +1385,7 @@ module apple_top(
     localparam logic [7:0] GS_TRACE_SKIP = 8'hD3, GS_TRACE_FAULT = 8'hD4;
     localparam logic [7:0] GS_TRACE_C068 = 8'hD5;
     localparam logic [7:0] GS_DISK_STATUS = 8'hD6;
+    localparam logic [7:0] GS_RETIRED_CYCLES = 8'hD7;
     logic [23:0] gs_trace_skip_q = '0;
     logic gs_trace_auto_q = 1;
     wire gs_trace_rolling, gs_trace_frozen;
@@ -1433,7 +1434,7 @@ module apple_top(
     wire gs_master_write = gs_boot_busy ? gs_boot_write : gs_sp_busy && gs_sp_write;
     logic physical_data_tick;
     wire gs_phi0, gs_reply_tick, gs_disk_timing, gs_scc_cycle, gs_a14_cycle;
-    wire [31:0] gs_disk_status;
+    wire [31:0] gs_disk_status, gs_retired_cycles;
     wire gs_sp_forward_scb;
     globals::AppleBus_read gs_dma_read;
     always_comb begin
@@ -2789,7 +2790,7 @@ module apple_top(
 
     vtw_core_top vtw_core_top_i (
         .gs_test_run(gs_boot_run && gs_probe_allowed && !vtw_enable_eff),
-        .gs_boot_run(gs_boot_run), .gs_disk_timing(gs_disk_timing), .gs_vector_n(gs_vector_n),
+        .gs_boot_run(gs_boot_run), .gs_retired_cycles, .gs_disk_timing(gs_disk_timing), .gs_vector_n(gs_vector_n),
         .gs_pace_divider(gs_pace_divider),
         .gs_extended(gs_fast_extended), .gs_ram_map, .gs_line_req, .gs_line_ack, .gs_cpu_wline,
         .gs_guest_slow, .gs_ram_fill, .gs_ram_flush, .gs_ram_line(gs_line_wdata),
@@ -3523,6 +3524,7 @@ module apple_top(
                 GS_TRACE_FAULT: as_client_rdata_q <= gs_trace_fault;
                 GS_TRACE_C068: as_client_rdata_q <= gs_trace_c068;
                 GS_DISK_STATUS: as_client_rdata_q <= gs_disk_status;
+                GS_RETIRED_CYCLES: as_client_rdata_q <= gs_retired_cycles;
                 CARD_CTRL_REG_SLOT_ENABLE_MASK:   as_client_rdata_q <= card_slot_enable_mask_q;
                 CARD_CTRL_REG_FEATURE_ENABLE_MASK: as_client_rdata_q <= card_feature_enable_mask_q;
                 CARD_CTRL_REG_SOFTSW_STATE:        as_client_rdata_q <= {10'h000, current_softswitch_state};

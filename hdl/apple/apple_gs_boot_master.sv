@@ -239,14 +239,16 @@ module apple_gs_boot_master #(
     wire host_code = issue_low && issue_addr[15:5] == 11'h5FF &&
                      (issue_addr[16] || (issue_rw ? ramrd : ramwrt));
     // Both ROM 01 and ROM 3 have physical ROM at FE/FF and onboard fast
-    // RAM at 00/01. In the expansion RAM range, cache program fetches only.
-    // Data reads, including ROM memory sizing on an empty socket, go to the GS.
+    // RAM at 00/01. Code and data in 02-7F share the same physical tag.
+    // Keep data reads on the bus when all-bank shadowing can alias RAM.
     wire low_bank = address[23:17] == 0;
     wire fixed_rom = address[23:17] == 7'h7F;
     wire base_ram = low_bank && address[15:8] < 8'hC0 &&
                     address[15:5] != 11'h5FF;
-    wire expansion_code = !address[23] && !low_bank && vpa;
-    wire cache_read = rw && vector_n && (fixed_rom || (!fast_enabled && (base_ram || expansion_code)));
+    wire expansion_ram = !address[23] && !low_bank;
+    wire cache_read = rw && vector_n &&
+                      (fixed_rom || (!fast_enabled &&
+                       (base_ram || (expansion_ram && (vpa || !all_banks)))));
     wire map_access = io_bank && issue_addr[15:12] == 4'hC;
     // The top seven bits of a fixed ROM address are all ones. Store the
     // remaining six tag bits and a valid bit with each of 2048 bytes.
@@ -262,9 +264,9 @@ module apple_gs_boot_master #(
     // RAMWRT, dropping that index discards every cached view of a store.
     // ALTZP maps reads and writes together, so pages 0 and 1 can also
     // install the byte once the physical write has completed.
-    // Expansion data reads still go to the board for memory sizing.
-    // A store there can overwrite a cached instruction. Keep the full
-    // flush if SPEED.4 extends the low-bank mapping into these banks.
+    // Never allocate an expansion line on a store. The ROM sizes RAM
+    // by writing the same offset in each bank and reading it back.
+    // The first read must see the board even when no RAM responded.
     logic indexed_store;
     wire drop_byte = state == ISSUE && fall && valid && issue_cycle && indexed_store;
     // Keep global invalidation for mapping changes, SmartPort and
@@ -291,7 +293,7 @@ module apple_gs_boot_master #(
         if (capture) begin
             issue_cache_read <= cache_read;
             indexed_store <= !fast_enabled && !rw &&
-                             (base_ram || (!address[23] && !low_bank && !all_banks));
+                             (base_ram || (expansion_ram && !all_banks));
         end
     end
 

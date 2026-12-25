@@ -8,6 +8,7 @@ module tb_gs_motherboard_cache;
     logic [1:0] host_step;
     logic [7:0] dma_bank=8'hE0;
     bit flat, sp_request;
+    logic vector_n=1;
     wire sp_grant, sp_bank_valid;
     wire [7:0] sp_bank;
     wire io_visible = dma_bank==8'hE0 || dma_bank==8'hE1 ||
@@ -56,7 +57,9 @@ module tb_gs_motherboard_cache;
                 if (bus_out.wr_addr==16'hC037 && dma_bank!==address[23:16])
                     $fatal(1,"guest RAM store reached bank %h",dma_bank);
                 if (io_visible && bus_out.wr_addr==16'hC035) flat<=write_data[6];
-                if (write_data!==wdata || bus_out.wr_addr!==address[15:0])
+                // The native CPU stays slow regardless of guest SPEED.7.
+                if (write_data!==(io_visible && bus_out.wr_addr==16'hC036 ? wdata & 8'h7F : wdata) ||
+                    bus_out.wr_addr!==address[15:0])
                     $fatal(1,"wrong physical write at %h",address);
                 stores++;
             end
@@ -111,7 +114,7 @@ module tb_gs_motherboard_cache;
         .disk_tick(phase==117), .disk_data(8'd0), .external_disk(1'b0),
         .sp_request, .sp_grant, .sp_bank, .sp_bank_valid, .sp_copy(1'b0), .sp_finished(1'b0), .sp_write(1'b0),
         .sp_addr(16'd0), .sp_wdata(8'd0), .valid, .active(1'b1), .rw,
-        .vpa, .vda(1'b1), .vector_n(1'b1), .address, .wdata, .rdata,
+        .vpa, .vda(1'b1), .vector_n, .address, .wdata, .rdata,
         .write_data, .run, .ack, .transfers
     );
 
@@ -249,8 +252,56 @@ module tb_gs_motherboard_cache;
         access('h028200,'hA2,1);
         access('h028200,'hEA,0,1);
         access('h028200,'hEA);
-        access('h028200,'h44,0,0,0); // sizing data always reaches the slot
-        access('h028200,'hEA,1);
+        // Code and data share the byte. A hit on a different physical
+        // bank must not issue a selector or give up the grant.
+        access('h028200,'hEA,1,0,0);
+        access('h038840,'hA1,0,0,0);
+        access('h081253,'hB2,0,0,0);
+        old_returns=handbacks; old_selects=selectors;
+        access('h038840,'hA1,1,0,0);
+        access('h081253,'hB2,1);
+        if (selectors!=old_selects || handbacks!=old_returns || dma_bank!=8)
+            $fatal(1,"bank change on expansion data hit");
+        // A different tag at the same index must not hit. Physical
+        // stores discard that byte even when the previous read was code.
+        access('h088840,'hB4,0,0,0);
+        access('h038840,'hA1,0,0,0);
+        access('h038840,'hC3,0,1);
+        access('h038840,'hC3,0,0,0);
+        access('h038840,'hC3,1,0,0);
+        handoff(CLEAN);
+        access('h038840,'hC3,1,0,0);
+        handoff(DOWNSTREAM);
+        access('h038840,'hD4,0,0,0);
+        handoff(UPSTREAM);
+        access('h038840,'hE5,0,0,0);
+        request_burst('h00,1);
+        access('h038840,'hF6,0,0,0);
+        // ROM sizing writes a test word to every bank, then probes the
+        // same offsets for the highest bank that actually holds RAM.
+        for (int j=0;j<2;j++) begin
+            access(24'h7F0000+j,'h55,0,0,0);
+            access(24'h7F0000+j,'h80,0,1);
+            access(24'h7F0000+j,'hFF,0,0,0); // empty socket
+        end
+        access('h7FFFFF,'h1A,0,0,0);
+        access('h7FFFFF,'h1A,1,0,0);
+        access('h800100,'hA8,0,0,0);
+        access('h800100,'hB8,0,0,0);
+        access('hE11123,'h11,0,0,0);
+        access('hE11123,'h12,0,0,0);
+        // Vectors and all-bank shadowing must bypass ordinary data hits.
+        access('h029917,'h4B,0,0,0);
+        vector_n=0;
+        access('h029917,'h5C,0,0,0);
+        vector_n=1;
+        access('hE0C036,'h90,0,1);
+        access('h029917,'h62,0,0,0);
+        access('h029917,'h63,0,0,0);
+        access('hE0C036,'h80,0,1);
+        access('h029917,'h64,0,0,0);
+        access('h029917,'h64,1,0,0);
+        access('h028200,'hEA);
         access('h001234,'h31,0,0,0);
         handoff(CLEAN);
         access('h028200,'hEA,1);
@@ -281,7 +332,7 @@ module tb_gs_motherboard_cache;
         access('h001234,'h55);
         handoff(CLEAN);
         access('h001234,'h55,1);
-        $display("PASS GS motherboard cache: write-through, aliases, direct CPU and SmartPort bank selects, hidden $C037 and DMA handbacks");
+        $display("PASS GS motherboard cache: write-through, aliases, expansion data, direct CPU and SmartPort bank selects, hidden $C037 and DMA handbacks");
         $finish;
     end
     initial begin

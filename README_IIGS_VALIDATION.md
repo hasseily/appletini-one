@@ -1,5 +1,20 @@
 # Apple IIgs support validation
 
+## Direct IIgs DMA bank changes
+
+`tb_gs_motherboard_cache` tracks the DMA bank from the bus pins. It
+checks the selector byte and counts handbacks for CPU and SmartPort
+requests. The `$00` to `$E1` case took one extra handback on dev64.
+The test also covers direct entry into expansion RAM and ROM, native
+returns from both, flat low banks, and the 64-cycle SmartPort limit.
+The boot fixture injects a competing DMA write on return from bank
+`$02` so it still tests cache invalidation after a real handback.
+
+With a 975 ns PHI0 period, the motherboard RAM boot fixture counted
+176 quiet returns on dev64 and 117 on dev65. Both runs detected the
+one competing DMA grant. These counts measure the synthetic boot in
+XSim. GS/OS boot time still needs a board test.
+
 ## IIgs motherboard RAM cache and DMA handback
 
 Two physical IIgs captures with dev63 at Max and motherboard RAM showed

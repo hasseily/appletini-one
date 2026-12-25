@@ -434,6 +434,8 @@
 #define CARD_CTRL_GS_TRACE_C068_WRITE      (1UL << 17)
 #define CARD_CTRL_GS_DISK_STATUS_REG       CARD_CTRL_REG_ADDR(0xD6U)
 #define CARD_CTRL_GS_DISK_STATUS_ID        0x47440000UL
+/* Retired GS guest cycles, modulo 2^32. Resets on a new takeover. */
+#define CARD_CTRL_GS_RETIRED_CYCLES_REG    CARD_CTRL_REG_ADDR(0xD7U)
 #define CARD_CTRL_GS_DISK_MOTOR            (1UL << 0)
 #define CARD_CTRL_GS_DISK_Q7               (1UL << 1)
 #define CARD_CTRL_GS_DISK_SELECT_35        (1UL << 2)

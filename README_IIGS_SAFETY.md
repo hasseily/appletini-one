@@ -994,6 +994,18 @@ Read `0x40000334` for the last opcode fetch the GS controller saw and
 Local CPU hits and delegated SmartPort bytes do not count. These
 registers retain their observations after a UART stop.
 
+On dev66 or later, run `xsdb scripts/measure_gs_speed.tcl` during a
+steady workload. It reads the running card over JTAG for two seconds.
+An optional argument sets the interval in milliseconds (250 to 20000).
+The script divides the change in `0x4000035C` modulo 2^32 by elapsed
+microseconds to give effective MHz. It also reports physical transfers
+for the same interval. A wrap takes at least 32 seconds at 133.33 MHz.
+
+The counter follows the 65816 core by one fabric clock. It includes
+cache hits and internal cycles and excludes stalls and time spent
+waiting in `WAI` or `STP`. It holds after a stop and clears on reset
+or a new takeover.
+
 The simulation runs separate motherboard and vTW 65816 cores. The
 motherboard executes the assembled `GSBOOT` helper. With the supplied
 ROM 01 the vTW fetched 15,000 opcodes, starting at `$00/FA62` and
@@ -1141,13 +1153,19 @@ as four byte-valid flags. Only fixed ROM reads and internal CPU cycles
 can complete locally. A change of cache format clears the tags. The GS
 controller still handles every store, vector and RAM access.
 
-In motherboard mode the controller has separate direct-mapped byte caches. Fixed ROM banks
-`$FE–FF` use 2 KiB. Onboard fast RAM at
-`$00–01/0000–BFDF` shares a 1 KiB cache with expansion code.
-Program fetches in expansion banks `$02–7F` can also hit. Expansion data
-reads, interrupt vectors, motherboard I/O and slow RAM always go to the
-GS. Stores reach their physical destination before the guest continues,
-apart from the existing private helper and DMA-bank overlays.
+In motherboard mode the controller uses two direct-mapped byte caches.
+Fixed ROM banks `$FE–FF` use 2 KiB. Onboard fast RAM at
+`$00–01/0000–BFDF` shares a 1 KiB cache with code and data in expansion
+banks `$02–7F`. The tag includes the bank. When `SPEED.4` enables
+all-bank shadowing, expansion data reads go to the GS. Interrupt
+vectors, motherboard I/O and slow RAM also go to the GS. Stores reach
+their physical destination before the guest continues, apart from the
+existing private helper and DMA-bank overlays.
+
+Expansion stores invalidate the cached byte without installing the
+written value. The ROM probes RAM by writing the same offset in each
+bank. The first read after a store must sample the board even when
+the socket is empty.
 
 Ordinary RAM stores discard one cache index. Main and auxiliary aliases
 share that index. A completed store to `$00/0000–01FF` also installs
@@ -1350,11 +1368,14 @@ of the `0xC8` read word now read zero.
 | `0xCA` | `0x40000328` | Write | Bits 4:0 select a sample. |
 | `0xCA` | `0x40000328` | Read | Bits 7:0 byte. Bit 8 `/M2SEL`. Bit 9 M2B0. Bits 20:16 the selected index. |
 | `0xCC` | `0x40000330` | Write | Boot Settings sends `0x47531902` to assert IIgs RESET and `0x47531903` to release it. |
+| `0xCE` | `0x40000338` | Read | Completed guest transfers through the GS controller. |
 | `0xCF` | `0x4000033C` | Read/write | Read signature `0x4754` in bits 31–16, frozen in bit 13, rolling mode in bit 12, Open Apple seen and pressed in bits 11 and 10, and count in bits 9–0. Write a physical row index. In rolling mode add the oldest offset to the logical row modulo 512. |
 | `0xD1`, `0xD2` | `0x40000344`, `0x40000348` | Read | Low and high words of the selected boot trace row. |
 | `0xD3` | `0x4000034C` | Read/write | Read the oldest offset in bits 23–0. Write bit 24 set for automatic capture or clear for a fixed skip in bits 23–0 on future starts. |
 | `0xD4` | `0x40000350` | Read | Error 3. Bits 31–24 mark failure, early disk path, read, invalid at completion, missing tick, invalid at sample, address mismatch and R/W mismatch. Bits 23–0 give the guest address. The next guest start clears the register. |
 | `0xD5` | `0x40000354` | Read | Guest start number in bits 31–24. Bits 17 and 16 mark the first valid write and read to `$00/C068`. Bits 15–8 hold the write byte and bits 7–0 hold the read byte. |
+| `0xD6` | `0x40000358` | Read | Signature `0x4744` in bits 31–16. Bits 4–0 report external slot 6, timed disk access, 3.5-inch select, write and motor. |
+| `0xD7` | `0x4000035C` | Read | Retired 65816 cycles since takeover, modulo 2^32. |
 
 The 77 ps capture image adds three fields to the status word for CPU error
 7. Bits 28:27 give the reason (1 watchdog, 2 disallowed request, 3 failed

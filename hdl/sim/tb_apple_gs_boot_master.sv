@@ -16,7 +16,7 @@ module tb_apple_gs_boot_master;
     wire sp_forward_scb;
     wire [23:0] address, host_address;
     wire [7:0] wdata, rdata, write_data, host_wdata;
-    wire [31:0] status, last_fetch, transfers;
+    wire [31:0] status, last_fetch, transfers, gs_retired_cycles;
     logic [8:0] trace_index = 0;
     logic [23:0] trace_skip = 0;
     wire [9:0] trace_count;
@@ -33,7 +33,7 @@ module tb_apple_gs_boot_master;
     logic [15:0] doc_pointer=0;
     logic [7:0] doc_control=8'h3F, osc_control[2];
     int doc_stores, doc_acks, doc_reads;
-    int rom_hits, ram_hits, expansion_hits, test_ram_reads;
+    int rom_hits, ram_hits, expansion_hits, expansion_data_hits, test_ram_reads;
     int cache_handoffs;
     bit probe_read, update_on_handback, foreign_dma;
     int quiet_returns, foreign_returns;
@@ -238,7 +238,7 @@ module tb_apple_gs_boot_master;
         .clk(clk), .rstn(reset_n),
         .enable(1'b0), .core_run(1'b0), .cpu_65c02(1'b0), .virtual_motherboard(1'b0),
         .pause(1'b0), .assert_apple_res(1'b0), .host_is_iiplus(1'b0),
-        .ab_read(bus_in), .ab_write(normal_bus), .gs_test_run(run), .gs_boot_run(run),
+        .ab_read(bus_in), .ab_write(normal_bus), .gs_test_run(run), .gs_boot_run(run), .gs_retired_cycles,
         .gs_disk_timing(disk_timing),
         .gs_guest_slow(guest_slow), .gs_ram_fill(ram_fill), .gs_ram_flush(ram_flush),
         .gs_ram_map, .gs_line_req, .gs_line_ack, .gs_cpu_wline,
@@ -346,6 +346,7 @@ module tb_apple_gs_boot_master;
             if (dut.fixed_rom) rom_hits++;
             else if (dut.low_bank) ram_hits++;
             else if (vpa && !address[23]) expansion_hits++;
+            else if (vda && rw && vector_n && !fast && !address[23]) expansion_data_hits++;
             else $fatal(1,"unexpected cache hit at %h",address);
         end
         if (!real_rom && owns && phase==period-1 && bus_out.wr_addr_rw_en && mem_rw &&
@@ -653,25 +654,86 @@ module tb_apple_gs_boot_master;
             if (guest_addr[23:16]==8'hFE) watched_fe++;
         end
     end
+    // Check the exported count against the CPU pins in every boot mode.
+    // One fabric tick separates the CPU edge from the visible increment.
+    bit was_running;
+    int unsigned steps, expected_steps;
+    always @(posedge clk) begin
+        was_running <= run;
+        if (!reset_n || (run && !was_running)) begin
+            steps <= 0;
+            expected_steps <= 0;
+        end else begin
+            expected_steps <= steps;
+            if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce && vtw.acc_island_i.active)
+                steps <= steps+1;
+        end
+    end
+    always @(negedge clk) if (reset_n && gs_retired_cycles !== expected_steps)
+        $fatal(1,"GS retired cycles got %h expected %h at %h",gs_retired_cycles,expected_steps,guest_addr);
+
     task automatic pulse_start;
         @(negedge clk); start=1;
         @(negedge clk); start=0;
     endtask
+    task automatic check_halt(input bit wai);
+        logic [31:0] stopped;
+        rom_ff['hF800] = wai ? 8'hCB : 8'hDB;
+        pulse_start();
+        repeat (300000) begin
+            @(negedge clk);
+            if (run && rom_fetches && !vtw.acc_island_i.active) begin
+                repeat (3) @(negedge clk);
+                stopped=gs_retired_cycles;
+                repeat (3000) @(negedge clk);
+                if (!stopped || !run || gs_retired_cycles!==stopped)
+                    $fatal(1,"counter advanced in WAI/STP");
+                stop=1;
+                @(negedge clk); stop=0;
+                repeat (500) @(negedge clk);
+                if (run || gs_retired_cycles!==stopped) $fatal(1,"lost stopped count");
+                pulse_start();
+                repeat (5000) begin
+                    @(negedge clk);
+                    if (run) begin
+                        @(negedge clk);
+                        if (gs_retired_cycles!==0) $fatal(1,"stale count on takeover");
+                        $display("PASS GS retired counter %s hold=%0d restart=0",wai ? "WAI" : "STP",stopped);
+                        $finish;
+                    end
+                end
+                $fatal(1,"no second takeover");
+            end
+        end
+        $fatal(1,"CPU did not enter WAI/STP, status=%h PC=%h",status,last_fetch);
+    endtask
+
     // Execute out of a different bank from the direct page. After one
     // warmup pass only the 64 physical counter stores should reach RAM.
     task automatic check_motherboard_loop(input logic [7:0] code_bank);
         logic [7:0] program_bytes[0:8];
         int visits, cycles, start_cycle, start_transfers, start_returns, start_resets;
+        int start_hits, start_retired;
+        bit data_loop;
         realtime t0;
+        data_loop=$test$plusargs("DATA_LOOP");
         // SEI, CLD, LDX #$FF, TXS, JML bank:$8200
         program_bytes='{'h78,'hD8,'hA2,'hFF,'h9A,'h5C,0,'h82,code_bank};
         foreach (program_bytes[i]) main_ram['h8000+i]=program_bytes[i];
         rom_ff['hF800]='h4C; rom_ff['hF801]=0; rom_ff['hF802]='h80;
         // LDA $50, CLC, ADC #1, STA $50, BRA back
         program_bytes='{'hA5,'h50,'h18,'h69,1,'h85,'h50,'h80,'hF7};
+        if (data_loop) begin
+            // Prepend LDA $03/8345 to bank 02 code. Five more cycles
+            // per pass, with no extra physical reads after warmup.
+            expansion['h8200]='hAF; expansion['h8201]='h45;
+            expansion['h8202]='h83; expansion['h8203]='h03;
+            expansion['h8345]='h6C;
+            program_bytes[8]='hF3;
+        end
         foreach (program_bytes[i]) begin
             if (code_bank==1) aux_ram['h8200+i]=program_bytes[i];
-            else expansion['h8200+i]=program_bytes[i];
+            else expansion[(data_loop ? 'h8204 : 'h8200)+i]=program_bytes[i];
         end
         pulse_start();
         repeat (300000) begin
@@ -682,20 +744,26 @@ module tb_apple_gs_boot_master;
                     visits++;
                     if (visits==2) begin
                         start_cycle=cycles;
+                        start_retired=gs_retired_cycles;
+                        start_hits=expansion_data_hits;
                         start_transfers=transfers;
                         start_returns=quiet_returns;
                         start_resets=host_resets;
                         t0=$realtime;
                     end
                     if (visits==66) begin
-                        if (fast || live_divider!=0 || main_ram['h50]!==65 || cycles-start_cycle!=64*13 ||
+                        if (fast || live_divider!=0 || main_ram['h50]!==65 ||
+                            cycles-start_cycle!=64*(data_loop ? 18 : 13) ||
+                            gs_retired_cycles-start_retired!=cycles-start_cycle ||
+                            expansion_data_hits-start_hits!=(data_loop ? 64 : 0) ||
                             transfers-start_transfers!=64 || quiet_returns==start_returns ||
                             host_resets-start_resets!=quiet_returns-start_returns)
                             $fatal(1,"bank %h counter %h cycles %d transfers %d quiet returns %d resets %d",
                                    code_bank,main_ram['h50],cycles-start_cycle,transfers-start_transfers,
                                    quiet_returns-start_returns,host_resets-start_resets);
-                        $display("PASS GS motherboard loop bank=%h cycles=%0d stores=64 MHz=%0.5f",
-                                 code_bank,cycles-start_cycle,(cycles-start_cycle)*1000.0/($realtime-t0));
+                        $display("PASS GS motherboard loop bank=%h cycles=%0d stores=64 data_hits=%0d retired=%0d MHz=%0.5f",
+                                 code_bank,cycles-start_cycle,expansion_data_hits-start_hits,
+                                 gs_retired_cycles-start_retired,(gs_retired_cycles-start_retired)*1000.0/($realtime-t0));
                         $finish;
                     end
                 end
@@ -848,6 +916,8 @@ module tb_apple_gs_boot_master;
         pulse_start();
         if (busy || bus_out.assert_dma) $fatal(1,"started without permission");
         allowed=1;
+        if ($test$plusargs("TEST_WAI") || $test$plusargs("TEST_STP"))
+            check_halt($test$plusargs("TEST_WAI"));
         if ($test$plusargs("BANK_LOOP"))
             check_motherboard_loop($test$plusargs("AUX_CODE") ? 8'h01 : 8'h02);
         pulse_start();

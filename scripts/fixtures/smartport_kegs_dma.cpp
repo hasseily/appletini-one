@@ -17,7 +17,7 @@ static void clock_edge()
 {
     d.clk = 0;
     d.eval();
-    if (d.fast && d.bus_copy && d.tick) {
+    if (d.guest && d.bus_copy && d.tick) {
         // Model the private low-bank BRAM at its actual 17-bit address.
         assert(d.sh_en && d.sh_addr == d.base + steps && d.sh_we == d.to_ram);
         if (d.sh_we) set_memory_c(d.sh_addr, d.sh_wdata, 1);
@@ -44,7 +44,6 @@ extern "C" void dma_init(const char *mode)
     logfile = fopen("dma.txt", "w");
     assert(logfile);
     d.guest = strcmp(mode, "native") != 0;
-    d.fast = !strcmp(mode, "private");
     d.extended = 0;
     d.enable = 1;
     d.rstn = 0;
@@ -131,7 +130,7 @@ static void transfer()
                 unsigned addr = (d.bank << 16) | d.bus_addr;
                 assert(addr == d.base + steps);
                 d.fault = steps == unsigned(fail_at);
-                if (!d.fast) {
+                if (!d.guest) {
                     if (d.to_ram) set_memory_c(addr, d.bus_data, 1);
                     else d.mem_data = get_memory_c(addr);
                 }
@@ -188,6 +187,6 @@ extern "C" void dma_inject(int at) { fail_at = at; }
 extern "C" void dma_check(unsigned done, unsigned failed, unsigned banks)
 {
     assert(transfers == done && retries == failed);
-    assert(changes == (d.fast ? 0 : banks));
+    assert(changes == (d.guest ? 0 : banks));
     assert(!dma_count() && !d.busy);
 }

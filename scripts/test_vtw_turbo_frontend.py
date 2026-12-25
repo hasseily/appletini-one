@@ -20,6 +20,9 @@ def extract(source: str, start: str, end: str) -> str:
 
 def main() -> int:
     source = (FRONTEND / "config_menu.c").read_text(encoding="utf-8")
+    help_text = (FRONTEND / "config_menu_help.c").read_text(encoding="utf-8")
+    ram_help = extract(help_text, "HELP(transwarp_gs_ram,", "HELP(transwarp_gs_mirror,")
+    assert "8 MB" in ram_help and "14 MB" in ram_help and "motherboard" not in ram_help.lower()
     uart = (FRONTEND / "uart_control.c").read_text(encoding="utf-8")
     speed_command = extract(uart, 'if (str_ieq(argv[1], "speed")',
                             'if (str_ieq(argv[1], "dump")')
@@ -39,7 +42,7 @@ def main() -> int:
         assert loader.index("menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;") < loader.index("line = strtok(")
         assert loader.index("menu->vtw_turbo_enabled = CONFIG_DEFAULT_VTW_TURBO_ENABLED;") < loader.index("line = strtok(")
         assert loader.index("menu->vtw_iigs_speed = VTW_GS_DEFAULT_INDEX;") < loader.index("line = strtok(")
-        assert loader.index("menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;") < loader.index("line = strtok(")
+        assert loader.index("menu->vtw_iigs_ram = GS_RAM_8MB;") < loader.index("line = strtok(")
         assert loader.index("menu->vtw_iigs_video_mirror = 1U;") < loader.index("line = strtok(")
         assert loader.index("config_menu_parse_key_value(menu, key, value);") < loader.index("config_menu_coerce_vtw_speed(menu);")
 
@@ -164,9 +167,14 @@ def main() -> int:
             parse_setting(&menu, "vtw.iigs.local_ram", "8");
             parse_setting(&menu, "vtw.iigs.video_mirror", "ON");
             assert(menu.vtw_iigs_ram == GS_RAM_8MB && menu.vtw_iigs_video_mirror);
+            parse_setting(&loaded, "vtw.iigs.video_mirror", "OFF");
+            parse_setting(&loaded, "vtw.iigs.local_ram", "0");
+            assert(loaded.vtw_iigs_ram == GS_RAM_8MB && !loaded.vtw_iigs_video_mirror);
+            config_menu_save_settings(&loaded);
+            assert(strstr(saved, "vtw.iigs.local_ram=8\nvtw.iigs.video_mirror=OFF\n"));
             parse_setting(&loaded, "vtw.iigs.local_ram", "16");
             parse_setting(&loaded, "vtw.iigs.video_mirror", "invalid");
-            assert(loaded.vtw_iigs_ram == GS_RAM_MOTHERBOARD && loaded.vtw_iigs_video_mirror);
+            assert(loaded.vtw_iigs_ram == GS_RAM_8MB && loaded.vtw_iigs_video_mirror);
 
             config_menu_vtw_set_turbo_enabled(&menu, 1U);
             assert(turbo_allowed == 1U);
@@ -190,7 +198,7 @@ def main() -> int:
             assert(menu.vtw_65c02_speed.mode == CARD_CTRL_VTW_SPEED_1MHZ);
             config_menu_vtw_cycle_speed(&menu, -1);
             assert(menu.vtw_65c02_speed.mode == CARD_CTRL_VTW_SPEED_TURBO);
-            assert(saves == applied + gates);
+            assert(saves == applied + gates + 1U);  /* plus the migrated profile */
             for (uint8_t mode = 0U; mode <= CARD_CTRL_VTW_SPEED_TURBO; ++mode) {
                 char number[8];
                 snprintf(number, sizeof(number), "%u", (unsigned)mode);
@@ -239,7 +247,7 @@ def main() -> int:
             config_menu_set_vtw_speed(&menu, 255U, 0U);
             assert(menu.vtw_65c02_speed.mode == CARD_CTRL_VTW_SPEED_FULL);
             assert(menu.vtw_65c02_speed.divider == 2U);
-            assert(saves == applied + gates);
+            assert(saves == applied + gates + 1U);  /* plus the migrated profile */
 
             assert(applied_cpu == VTW_CPU_65C02);
             /* The same profile can select different speeds on a IIgs or ONE//e. */

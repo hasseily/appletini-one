@@ -6,13 +6,13 @@ module tb_apple_b1_bus;
 
     logic b1 = 0, request = 0, permitted = 1;
     logic phi0_edge = 0, drive_point = 0, grant = 1, dma_n = 1;
-    wire drive_low, pass_grant, owned, abort_request, quiet_return;
+    wire drive_low, pass_grant, owned, abort_request;
     apple_b1_dma_owner #(.PHI0_TIMEOUT_CLKS(32)) dma (
         .clk(clk), .board_b1_valid(b1), .request(request),
         .permitted(permitted), .phi0_edge(phi0_edge), .drive_point(drive_point),
         .grant_raw(grant), .grant_sample(grant), .dma_n_sample(dma_n),
         .dma_drive_low(drive_low), .dmao_enable(pass_grant), .owned(owned),
-        .abort_request(abort_request), .quiet_return(quiet_return)
+        .abort_request(abort_request)
     );
 
     logic host_unknown = 1;
@@ -84,12 +84,10 @@ module tb_apple_b1_bus;
         grant = 1;
         step(2);
         acquire();
-        if (quiet_return !== 0) $fatal(1,"first grant inherited cache history");
         request = 0;
         handback();
         request = 1;
         acquire();
-        if (quiet_return !== 1) $fatal(1,"lost quiet return");
         request = 0;
         handback();
 
@@ -100,17 +98,15 @@ module tb_apple_b1_bus;
         step(2);
         request = 1;
         acquire();
-        if (quiet_return !== 0) $fatal(1,"missed downstream DMA");
         request = 0;
         handback();
 
-        // Even a grant loss wholly between clock edges spoils the gap.
+        // A brief grant loss between requests must still allow a fresh grant.
         #1 grant = 0;
         #1 grant = 1;
         step(5);
         request = 1;
         acquire();
-        if (quiet_return !== 0) $fatal(1,"missed upstream grant loss");
         request = 0;
         step(3);
         phi0_edge = 1;
@@ -119,13 +115,11 @@ module tb_apple_b1_bus;
         handback();
         request = 1;
         acquire();
-        if (quiet_return !== 0) $fatal(1,"trusted a late /DMA release");
         request = 0;
         handback();
 
         request = 1;
         acquire();
-        if (quiet_return !== 1) $fatal(1,"quiet return did not recover");
         #1 grant = 0;
         #1;
         if (drive_low || owned || pass_grant)

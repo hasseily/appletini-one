@@ -14,7 +14,6 @@ module apple_gs_smartport_dma (
     input  logic                   guest_bank_valid,
     input  logic [7:0]             guest_bank,
     input  logic                   guest_grant,
-    input  logic                   guest_local = 1'b0,
     input  logic                   guest_extended = 1'b0,
     output logic                   local_active,
     output logic                   local_valid,
@@ -56,7 +55,7 @@ module apple_gs_smartport_dma (
     wire bank_valid = guest ? guest_bank_valid : bank_valid_q;
     wire bank_ok = bank_valid && selected_bank == expected_bank_q;
     wire expansion = base[23:16] >= 2;
-    wire use_private = guest && guest_local && expansion;
+    wire use_private = guest && expansion;
     wire [7:0] limit_bank = use_private && !guest_extended ? 8'h80 : 8'hE0;
     // Only linear installed RAM may cross a bank. Exclude the slow banks,
     // mapped I/O and the guest helper in auxiliary RAM.
@@ -215,7 +214,7 @@ module apple_gs_smartport_dma (
                     if (fall) begin
                         sampled_q <= 0;
                         step <= valid_byte;
-                        ram_byte <= guest_q && guest_local ? guest_byte :
+                        ram_byte <= guest_q ? guest_byte :
                                     data_tick ? bus_in.data : sample_q;
                         cursor_q <= cursor_q + 1'b1;
                         index_q <= index_q + 1'b1;

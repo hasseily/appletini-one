@@ -4010,8 +4010,8 @@ static void config_menu_parse_key_value(config_menu_t *menu, const char *key, co
     } else if (strcmp(key, "vtw.enabled") == 0) {
         menu->vtw_enabled = config_menu_bool_text(value);
     } else if (strcmp(key, "vtw.iigs.local_ram") == 0) {
-        menu->vtw_iigs_ram = strcmp(value, "14") == 0 ? GS_RAM_14MB :
-                             strcmp(value, "8") == 0 ? GS_RAM_8MB : GS_RAM_MOTHERBOARD;
+        // Older profiles used zero for motherboard RAM.
+        menu->vtw_iigs_ram = strcmp(value, "14") == 0 ? GS_RAM_14MB : GS_RAM_8MB;
     } else if (strcmp(key, "vtw.iigs.video_mirror") == 0) {
         menu->vtw_iigs_video_mirror = !config_menu_str_ieq(value, "off");
     } else if (strcmp(key, "vtw.iigs.speed") == 0) {
@@ -4313,8 +4313,7 @@ static int config_menu_build_settings(config_menu_t *menu, int global_cfg, char 
                    "AD8088" : "Z80",
                config_menu_on_off(menu->applicard_resource_max),
                config_menu_on_off(menu->vtw_enabled),
-               menu->vtw_iigs_ram == GS_RAM_14MB ? 14U :
-               menu->vtw_iigs_ram == GS_RAM_8MB ? 8U : 0U,
+               menu->vtw_iigs_ram == GS_RAM_14MB ? 14U : 8U,
                config_menu_on_off(menu->vtw_iigs_video_mirror),
                (unsigned)menu->vtw_iigs_speed,
                vtw_cpu_name(menu->vtw_cpu),
@@ -4901,7 +4900,7 @@ static void config_menu_load_settings(config_menu_t *menu)
     config_menu_t *live = menu;
     menu = config_menu_stage_settings(live);
     menu->vtw_iigs_speed = VTW_GS_DEFAULT_INDEX;
-    menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
+    menu->vtw_iigs_ram = GS_RAM_8MB;
     menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
     menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;
@@ -5200,7 +5199,7 @@ static void config_menu_reset_settings_only(config_menu_t *menu)
     menu->applicard_resource_max = 0U;
     menu->vtw_enabled = CONFIG_DEFAULT_VTW_ENABLED;
     menu->vtw_iigs_speed = VTW_GS_DEFAULT_INDEX;
-    menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
+    menu->vtw_iigs_ram = GS_RAM_8MB;
     menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
     menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;
@@ -5340,7 +5339,7 @@ static uint8_t config_menu_read_settings_from_path(config_menu_t *menu,
     }
 
     menu->vtw_iigs_speed = VTW_GS_DEFAULT_INDEX;
-    menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
+    menu->vtw_iigs_ram = GS_RAM_8MB;
     menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
     menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;
@@ -6187,8 +6186,6 @@ uint32_t config_menu_gs_item_count(const config_menu_t *menu)
         return CONFIG_TRANSWARP_ITEM_ENABLE + 1U;
     if (menu->usb_owned)
         return CONFIG_TRANSWARP_ITEM_GS_SPEED + 1U;
-    if (menu->vtw_iigs_ram == GS_RAM_MOTHERBOARD)
-        return CONFIG_TRANSWARP_ITEM_GS_RAM + 1U;
     return CONFIG_TRANSWARP_ITEM_GS_MIRROR + 1U;
 }
 
@@ -6902,7 +6899,7 @@ static void config_menu_adjust_gs_options(config_menu_t *menu, int8_t delta)
     } else if (menu->item_focus == CONFIG_TRANSWARP_ITEM_GS_MIRROR) {
         menu->vtw_iigs_video_mirror ^= 1U;
     } else {
-        menu->vtw_iigs_ram = (uint8_t)((menu->vtw_iigs_ram + (delta < 0 ? 2U : 1U)) % 3U);
+        menu->vtw_iigs_ram = menu->vtw_iigs_ram == GS_RAM_8MB ? GS_RAM_14MB : GS_RAM_8MB;
     }
     boot_menu_service_set_gs_options(menu->vtw_iigs_ram, menu->vtw_iigs_video_mirror,
                                      vtw_gs_speeds[menu->vtw_iigs_speed].divider);
@@ -8932,7 +8929,7 @@ void config_menu_init(config_menu_t *menu)
     menu->applicard_resource_max = 0U;
     menu->vtw_enabled = CONFIG_DEFAULT_VTW_ENABLED;
     menu->vtw_iigs_speed = VTW_GS_DEFAULT_INDEX;
-    menu->vtw_iigs_ram = GS_RAM_MOTHERBOARD;
+    menu->vtw_iigs_ram = GS_RAM_8MB;
     menu->vtw_iigs_video_mirror = 1U;
     menu->vtw_cpu = VTW_CPU_DEFAULT;
     menu->vtw_65816_speed = (vtw_speed_t)VTW_65816_DEFAULT_SPEED;

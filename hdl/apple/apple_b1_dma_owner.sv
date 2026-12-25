@@ -24,8 +24,7 @@ module apple_b1_dma_owner #(
     output logic dmao_enable,
     output logic owned,
     output logic client_owned,
-    output logic abort_request,
-    output logic quiet_return
+    output logic abort_request
 );
     typedef enum logic [2:0] {IDLE, BLOCK, ASSERT_DMA, OWNED, HANDBACK} state_t;
     state_t state = IDLE;
@@ -63,24 +62,6 @@ module apple_b1_dma_owner #(
     assign client_owned = can_drive && state == OWNED;
     assign abort_request = request && (require_new_request ||
                            ((state == ASSERT_DMA || state == OWNED) && !can_drive));
-
-    // Report the gap before this grant. An upstream card can take DMA IN
-    // even before our /DMA has risen. A downstream card gets DMA OUT only
-    // after HANDBACK sees the line high. Watch the shared line until we
-    // assert it again. A delayed release or lost grant spoils the whole gap.
-    // This history never controls a pad or delays arbitration.
-    logic quiet_gap = 1'b0;
-    always_ff @(posedge clk) begin
-        if (!can_drive || require_new_request)
-            quiet_gap <= 1'b0;
-        else case (state)
-            OWNED: if (!request) quiet_gap <= !dma_n_sample;
-            HANDBACK: if (phi0_edge && !dma_n_sample) quiet_gap <= 1'b0;
-            IDLE, BLOCK: if (!dma_n_sample) quiet_gap <= 1'b0;
-            default: ;
-        endcase
-    end
-    assign quiet_return = quiet_gap && client_owned;
 
     // Keep the handback state across bus reset or isolation. Those conditions
     // revoke permission immediately, but the outgoing grant still waits for

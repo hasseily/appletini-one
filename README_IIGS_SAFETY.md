@@ -975,12 +975,9 @@ is clear. The same rule applies before a SmartPort burst. From any
 other mapping, the FPGA returns the bus to the native loop for a bank
 change. A selector write in flat or expansion RAM would overwrite data.
 The grant limits still apply. The FPGA keeps the guest driver's
-DMA-bank byte separate. Guest writes to the native loop at
-`$01/BFE0–BFFF`, including bank-zero auxiliary aliases, use a 32-byte
-on-card store. This lets
-guest software use those addresses while the motherboard executes the
-loop. The cache tests model other DMA masters. Operation with an
-independent physical DMA card still needs a bench test.
+DMA-bank byte separate. Guest accesses to `$01/BFE0–BFFF` and its
+auxiliary aliases use Appletini RAM. The native loop at the same
+addresses in motherboard RAM stays intact.
 
 The boot control/status register is at `0x40000330`. The start word is
 `0x47531901` and the stop word is `0x47531900`. The start also requires
@@ -1090,16 +1087,15 @@ Both capture windows are continuous. This puts a wrong control or
 pointer value before the data reads. The slot trace cannot measure
 the data setup and hold times at the Sound GLU.
 
-### IIgs TransWarp RAM and video on B1
+### IIgs acceleration RAM and video on B1
 
-In the boot menu, open **TransWarp**, turn on **Accelerate the Apple
+In the boot menu, open **Acceleration**, turn on **Accelerate the Apple
 IIgs** and choose **Fast RAM**. The choice applies when the guest starts.
 The menu locks both RAM settings while a guest runs.
 
 | Fast RAM | Banks the guest uses | Where the data lives |
 | --- | --- | --- |
-| Motherboard (default) | Installed GS memory | GS and its memory expansion card |
-| Appletini 8 MB | `$00–7F` | FPGA RAM for `$00–01`, Appletini PSRAM above it |
+| Appletini 8 MB (default) | `$00–7F` | FPGA RAM for `$00–01`, Appletini PSRAM above it |
 | Appletini 14 MB | `$00–DE` | Same layout, with bank `$DF` reserved |
 
 Both Appletini choices replace the GS fast RAM. The sizes include the
@@ -1116,7 +1112,6 @@ on the IIgs. The guest sends screen writes to the motherboard and
 Appletini captures them for its display. With the box clear, Appletini
 updates its own video memory and display directly. The motherboard
 screen can show old data. Video register writes still reach the IIgs.
-With motherboard RAM the menu keeps the box checked and locks it.
 
 The local video copy covers both text pages and `$2000–9FFF` in both
 slow banks, including SHR controls and palettes. Fast writes follow
@@ -1124,19 +1119,20 @@ the shadow switches. A direct slow-bank read of a byte the guest has
 yet to write reads the motherboard. The guest keeps separate fast
 and slow values when it inhibits shadowing.
 
-The FPGA clears the two low fast banks at takeover. It uses a single
-eight-byte write-through line for PSRAM. Appletini SmartPort can copy
-blocks to and from the guest's low main bank. A separate physical DMA
-card cannot see private RAM. Use **Motherboard** for such cards. A
-restart discards guest state. Save work to disk before changing modes.
+The FPGA clears both low fast banks at takeover. Appletini SmartPort
+can transfer blocks to and from local RAM. A separate physical DMA
+card cannot see this RAM. Leave acceleration off to share motherboard
+RAM with a physical DMA card. Save work to disk before restarting.
 
-The profile keys are `vtw.iigs.local_ram` (0, 8 or 14) and
-`vtw.iigs.video_mirror` (ON or OFF). Old profiles default to 0 and ON.
+Profiles store `vtw.iigs.local_ram` (8 or 14) and `vtw.iigs.video_mirror`
+(ON or OFF). A missing, zero or invalid size selects 8 MB. Mirroring
+defaults to ON and keeps its own saved value across RAM size changes.
 The boot register at word offset `$08` reports support in bit 5.
-Bits 4–3 select motherboard, 8 MB or 14 MB (0, 1 or 2). Bit 6 requests
-local video only. Hardware samples the settings at takeover.
+Bit 0 enables acceleration. Bits 4–3 read 1 for 8 MB and 2 for 14 MB.
+Writes of 0 and 3 select 8 MB. Bit 6 requests private video.
+Hardware samples the settings at takeover.
 
-### Dev20 GS accelerator on B1
+### GS accelerator on B1
 
 Turn on **Accelerate the Apple IIgs** in the Appletini boot menu and
 leave the menu with the boot disk mounted. A saved setting also applies
@@ -1147,73 +1143,25 @@ bank mapping and invalidates the warm reset vector checksum. The FPGA
 takes the bus after observing the native helper. The slot ROM uses the
 documented power-up byte for a disk reboot. [Apple IIgs Technical Note 49](https://apple2.gs/technotes/tn-iigs-049/)
 
-The //e and IIgs share the 65816 and its 1 KiB tagged CPU cache.
-The IIgs reuses the write flag as a bank bit and the generation bits
-as four byte-valid flags. Only fixed ROM reads and internal CPU cycles
-can complete locally. A change of cache format clears the tags. The GS
-controller still handles every store, vector and RAM access.
+The //e and IIgs share the 65816 and its tagged CPU cache. The IIgs
+serves low RAM from the FPGA and expansion RAM from Appletini PSRAM.
+The bus controller keeps a separate 2 KiB read cache for fixed ROM
+banks `$FE–FF`. Reset and takeover clear its tags. It keeps the ROM
+cache across bus handbacks.
 
-In motherboard mode the controller uses two direct-mapped byte caches.
-Fixed ROM banks `$FE–FF` use 2 KiB. Onboard fast RAM at
-`$00–01/0000–BFDF` shares a 1 KiB cache with code and data in expansion
-banks `$02–7F`. The tag includes the bank. When `SPEED.4` enables
-all-bank shadowing, expansion data reads go to the GS. Interrupt
-vectors, motherboard I/O and slow RAM also go to the GS. Stores reach
-their physical destination before the guest continues, apart from the
-existing private helper and DMA-bank overlays.
-
-Expansion stores invalidate the cached byte without installing the
-written value. The ROM probes RAM by writing the same offset in each
-bank. The first read after a store must sample the board even when
-the socket is empty.
-
-Ordinary RAM stores discard one cache index. Main and auxiliary aliases
-share that index. A completed store to `$00/0000–01FF` also installs
-the new byte because ALTZP selects the same bank for reads and writes.
-Mapped `$Cxxx` accesses, SmartPort transfers and writes with uncertain
-mapping discard the full RAM cache.
-
-On a long same-bank run the controller requests handback after
-128 PHI0 cycles, except during [disk activity](#b1-iigs-525-inch-disk-timing).
-The B1 arbiter tracks incoming grant and shared /DMA until it takes
-the bus again. A lost grant, late release or another DMA request
-invalidates the RAM cache. The protected native helper writes `$E0` to
-`$C037` before reading `$BFD4` and `$BFD5`. The IIgs can hide the write
-from the slot. To retain RAM the controller must sample both selected
-reads in order, including the data phase of the poll that requests DMA.
-It accepts a single visible `$E0` store to `$C037` before the pair.
-An unexpected selected access, NMI or missing poll sample forces a
-flush before the first guest lookup. The slot cannot see all fast
-native writes, so retention depends on the protected helper loop.
-ROM entries survive handback and RAM generation wrap.
-Reset and a new takeover clear both caches. The single GS
-speed setting uses this path for both the menu and the UART bench entry.
+The controller requests handback after 128 PHI0 cycles except during
+[disk activity](#b1-iigs-525-inch-disk-timing). The native helper writes `$E0` to
+`$C037` and reads `$BFD4` and `$BFD5`. The FPGA watches the reads to
+request the bus again. The IIgs can hide the write from the slot.
 
 When the current and requested banks both map motherboard I/O, the
 controller keeps the current bank for `$C000–C06F`. Flat RAM, vector
 pulls, the private DMA bank, native Sound GLU writes and slot accesses
 retain their own rules.
 
-Before the local CPU cache change, the first 15,000 opcode fetches in
-the ROM 01 simulation ended at
-`$FF/B670`. The split caches served 28,844 ROM bytes, including operands,
-and the controller completed 7,983 physical transfers. With the short
-PHI0 period in the regression, the shared cache served 23,020 ROM bytes
-and needed 13,807 physical transfers.
-
-At 975 ns per PHI0 cycle, the split reduced the simulated time from
-137.49 ms to 72.52 ms over the same 15,000 opcodes. Physical transfers
-fell from 13,537 to 7,983 and bank selections from 3,914 to 1,993.
-All 36,827 guest addresses and their R/W, VPA and VDA flags matched.
-Consecutive hits still took 70 ns in that model. See the
-[latest simulation results](README_IIGS_VALIDATION.md) for the shared
-CPU cache and fewer bank changes.
-The RAM fixture also hit on code in expansion bank `$02`, observed a
-changed byte after releasing the bus, and ran through the periodic
-handback. These counts measure the model. Board speed and arbitration
-with a second physical DMA card still need measurement.
-The controller's synthesis test checks for two RAMB36E1 blocks for
-the caches and 19 for video. Run `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
+The controller uses one RAMB36E1 block for fixed ROM, one for the
+boot trace and 19 for video. Run
+`vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
 when changing its memory ports.
 
 On a physical read, the GS controller captures the slot reply, motherboard
@@ -1246,9 +1194,8 @@ After a stop or loss of grant, a command already in native RAM can
 still execute once as the motherboard resumes. Restart the helper
 from BASIC before a new bench session.
 
-The 32-byte helper runs at `$01/BFE0–BFFF`. The guest can read and
-write those addresses and their auxiliary aliases through the boot
-master. The two command operands initially read as zero to the guest.
+The 32-byte helper runs at `$01/BFE0–BFFF` in native memory.
+The guest uses its own copy of auxiliary RAM at these addresses.
 Reads of the Sound GLU still use DMA. Flat low-bank RAM and expansion
 RAM at the same offsets use the usual memory path. The earlier helper
 polls `$E0/BFD0,BFD1`, so mixing the two revisions times out before

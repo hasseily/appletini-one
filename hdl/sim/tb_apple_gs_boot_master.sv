@@ -33,10 +33,8 @@ module tb_apple_gs_boot_master;
     logic [15:0] doc_pointer=0;
     logic [7:0] doc_control=8'h3F, osc_control[2];
     int doc_stores, doc_acks, doc_reads;
-    int rom_hits, ram_hits, expansion_hits, expansion_data_hits, test_ram_reads;
+    int rom_hits, test_ram_reads;
     int cache_handoffs;
-    bit probe_read, update_on_handback, foreign_dma;
-    int quiet_returns, foreign_returns;
     logic a14_low_start=0;
     logic [23:0] recent_pc[16];
     logic [15:0] last_io;
@@ -83,7 +81,7 @@ module tb_apple_gs_boot_master;
     globals::gs_ram_map_t gs_ram_map;
     wire gs_line_req, gs_line_ack;
     wire [63:0] gs_cpu_wline;
-    wire fast, extended, sh_en, sh_we, sh_word_we, line_valid, line_rw;
+    wire extended, sh_en, sh_we, sh_word_we, line_valid, line_rw;
     wire [16:0] sh_addr;
     wire [7:0] sh_wdata, sh_rdata;
     wire [23:0] line_addr;
@@ -111,7 +109,7 @@ module tb_apple_gs_boot_master;
             delay_count--;
             if (!delay_count) line_done <= 1;
         end else if (line_valid) begin
-            if (!fast || line_addr[2:0] || line_addr < 24'h020000 ||
+            if (!busy || line_addr[2:0] || line_addr < 24'h020000 ||
                 line_addr >= (extended ? 24'hE00000 : 24'h800000))
                 $fatal(1,"bad local PSRAM operation at %h",line_addr);
             line_accept <= 1;
@@ -133,7 +131,7 @@ module tb_apple_gs_boot_master;
             else local_main[sh_addr] <= sh_wdata;
         end
     end
-    int sp_bytes, sp_bursts, sp_commits;
+    int sp_bytes, sp_bursts, sp_commits, boot_dma_requests;
     time disk_start, dma_start;
     wire [7:0] sp_bank;
     wire sp_request, sp_grant, sp_bank_valid, sp_copy, sp_busy, sp_finished, sp_step, sp_success, sp_write;
@@ -141,7 +139,7 @@ module tb_apple_gs_boot_master;
     wire local_fill = video_valid && video_ready && video_addr[16:10]==7'h08;
     wire physical_fill = owns && phase==period-1 && write_cycle && dma_bank==0 &&
                          offset[15:10]==6'h08;
-    always @(posedge clk) if (run && fast && !real_rom && !sizing && !floppy) begin
+    always @(posedge clk) if (run && !real_rom && !sizing && !floppy) begin
         if (dut.capture && !rw && address==24'h002000) fill_start=$realtime;
         if (local_fill || physical_fill) begin
             if (local_fill!=private_video || physical_fill==private_video ||
@@ -159,7 +157,7 @@ module tb_apple_gs_boot_master;
     apple_gs_smartport_dma dma (
         .clk, .rstn(reset_n), .allowed(allowed && run), .bus_in, .data_tick(phase==period-2),
         .guest(busy), .guest_bank_valid(sp_bank_valid), .guest_bank(sp_bank), .guest_grant(sp_grant),
-        .guest_local(fast), .guest_byte(sh_rdata), .guest_extended(extended),
+        .guest_byte(sh_rdata), .guest_extended(extended),
         .next_bank(sp_next_bank), .local_active(sp_local), .local_valid(sp_local_valid),
         .local_last(sp_local_last), .local_addr(sp_local_addr),
         .local_ready(sp_local_ready), .local_byte(sp_local_byte),
@@ -182,7 +180,7 @@ module tb_apple_gs_boot_master;
         if (selected==8'hFF || (io_bank && offset>=16'hD000 && !lc_ram))
             memory_data=rom_ff[offset];
         else if (selected==8'hFE) memory_data=rom_fe[offset];
-        else if (fast && selected==8'hFC) memory_data=rom_fe[offset];
+        else if (busy && selected==8'hFC) memory_data=rom_fe[offset];
         else if (slot) memory_data=8'hDB; // only the qualified internal reply has the opcode
         else if (io) case (offset)
             16'hC035: memory_data=shadow;
@@ -215,7 +213,6 @@ module tb_apple_gs_boot_master;
         bus_in.irq=irq_n;
         bus_in.b1_dma_wait=!owns;
         bus_in.b1_dma_abort=revoke;
-        bus_in.b1_dma_quiet=owns && !foreign_dma;
         bus_in.addr=offset;
         bus_in.rw=mem_rw;
         bus_in.data=mem_rw ? memory_data : byte_out;
@@ -251,7 +248,7 @@ module tb_apple_gs_boot_master;
     );
     // PHI0 is high for eight clocks in the short period.
     apple_gs_boot_master #(.A14_DELAY(6'd2)) dut (
-        .ram_mode, .fast_enabled(fast), .fast_extended(extended),
+        .ram_mode, .fast_extended(extended),
         .guest_slow, .ram_fill, .ram_flush,
         .private_video, .video_local, .video_valid, .video_addr, .video_data, .video_ready,
         .sp_to_ram,
@@ -288,7 +285,7 @@ module tb_apple_gs_boot_master;
         if (sp_finished) begin
             sp_status <= {7'b0,sp_success};
             if (crossing) begin
-                if (!sp_success || sp_bytes!=512 || sp_bursts!=(fast ? 0 : 9))
+                if (!sp_success || sp_bytes!=512 || sp_bursts!=0)
                     $fatal(1,"cross-bank DMA bytes=%0d bursts=%0d",sp_bytes,sp_bursts);
                 cross_commits++;
             end else if (aux_block) begin
@@ -334,7 +331,7 @@ module tb_apple_gs_boot_master;
         if (sp_copy && (!owns || !run || write_cycle!==(sp_to_ram && (!video_local || dma_scb_store)) || ack ||
                         {dma_bank,offset} != sp_target+sp_bytes+sp_step || dut.grant_cycles[7]))
             $fatal(1,"bad delegated copy at %h:%h, byte %0d",dma_bank,offset,sp_bytes);
-        if (sp_copy && fast && phase==period-2 &&
+        if (sp_copy && phase==period-2 &&
             (!sh_en || sh_addr !== {dma_bank[0],offset} || sh_we != sp_to_ram ||
              (sp_to_ram && sh_wdata !== block0[sp_bytes])))
             $fatal(1,"bad private DMA port at %h:%h, %h",dma_bank,offset,sh_addr);
@@ -342,39 +339,9 @@ module tb_apple_gs_boot_master;
         if (bus_out.wr_addr_rw_en && !owns) $fatal(1,"drive without ownership");
         if (normal_bus.assert_dma || normal_bus.wr_addr_rw_en) $fatal(1,"legacy vTW drove bus");
         if (dut.state==dut.DISPATCH && dut.grant_cycles[7]) cache_handoffs++;
-        if (dut.state==dut.CACHE_LOOKUP && valid && dut.cache_hit) begin
-            if (dut.fixed_rom) rom_hits++;
-            else if (dut.low_bank) ram_hits++;
-            else if (vpa && !address[23]) expansion_hits++;
-            else if (vda && rw && vector_n && !fast && !address[23]) expansion_data_hits++;
-            else $fatal(1,"unexpected cache hit at %h",address);
-        end
+        if (dut.state==dut.CACHE_LOOKUP && valid && dut.issue_rom && dut.rom_hit) rom_hits++;
         if (!real_rom && owns && phase==period-1 && bus_out.wr_addr_rw_en && mem_rw &&
             selected==0 && offset==16'h1234) test_ram_reads++;
-        if (start || (dut.state==dut.YIELD_BUS && dut.fall)) foreign_dma<=0;
-        if (start) begin
-            probe_read=0;
-            update_on_handback=0;
-            quiet_returns=0;
-            foreign_returns=0;
-        end
-        if (run && dut.state==dut.PARK_IN && dut.parked && dut.fall) begin
-            if (foreign_dma) begin
-                if (!dut.flush_return) $fatal(1,"kept RAM after another master wrote it");
-                foreign_returns++;
-            end else if (dut.quiet_return) quiet_returns++;
-        end
-        // Entering bank 02 no longer needs the native helper. Wait for
-        // the physical data read, then use the first grant on the way out.
-        if (!real_rom && !fast && owns && phase==period-1 && bus_out.wr_addr_rw_en &&
-            mem_rw && selected==2 && offset==16'h1234) probe_read=1;
-        if (probe_read && !owns && !update_on_handback) begin
-            // Another master writes while the accelerator is off the bus.
-            // Record its grant even when the slot cannot see the address.
-            foreign_dma<=1;
-            main_ram['h1234]<=8'h94;
-            update_on_handback=1;
-        end
         if (phase==period-1 && reset_n && (owns ? bus_out.wr_addr_rw_en : host_ce && (host_vda || host_vpa))) begin
             // A guest Sound GLU store is one card write cycle in a slow
             // bank. It starts with A14 low and ends at the register.
@@ -449,8 +416,11 @@ module tb_apple_gs_boot_master;
                             !((sp_base==16'hFFF7 && sp_bank==4 && (byte_out==8'hD1 || byte_out==8'hD2)) ||
                               (sp_bank==1 && (byte_out==8'hD1 || byte_out==8'hD2)) ||
                               (byte_out==8'hD1 && sp_base==16'h0800) ||
-                              (fast && byte_out==8'hD2 && sp_base==16'h1000)))
+                              (byte_out==8'hD2 && sp_base==16'h1000)))
                             $fatal(1,"invalid slot ROM setup");
+                        // The fixture saves a private block before the slot ROM
+                        // chooses DMA or PIO for its boot read.
+                        if (sp_base==16'h0800 && byte_out==8'hD1) boot_dma_requests++;
                         sp_base_bank <= sp_bank;
                         aux_video=0;
                         dma_scb=0;
@@ -488,24 +458,22 @@ module tb_apple_gs_boot_master;
             if (!shadow[6] && dma_bank!=8'hFF) $fatal(1,"wrong physical vector bank");
         end
         if (phase==period-1 && owns && bus_out.wr_addr_rw_en && io) last_io<=offset;
-        if (irq_n==0 && (fast ? local_main[16'h0300] : main_ram[16'h0300])!=0) irq_n<=1;
+        if (irq_n==0 && local_main[16'h0300]!=0) irq_n<=1;
     end
     // Count CPU completions, including the cycles that need no FIFO request.
     // Trace only valid bus cycles. The sample includes data and vector pulls.
     int trace_fd, guest_cycles, local_hits, internal_cycles;
     int expansion_opcodes, expansion_data;
     bit high_bank_hit, updated_hit;
-    // Without request capture neither cache may perform a read. This
+    // The ROM cache must hold its output until the next request. This
     // includes an empty queue, backpressure and CPU-local RAM cycles.
     logic [14:0] prev_rom;
-    logic [29:0] prev_line;
     logic check_hold = 0;
     always @(posedge clk) begin
-        if (run && check_hold && (dut.rom_q !== prev_rom || dut.line_q !== prev_line))
+        if (run && check_hold && dut.rom_q !== prev_rom)
             $fatal(1,"GS cache read without request capture");
         check_hold <= run && !dut.capture;
         prev_rom <= dut.rom_q;
-        prev_line <= dut.line_q;
     end
 
     // Check the frozen trace through its synchronous read port. Use the
@@ -584,7 +552,7 @@ module tb_apple_gs_boot_master;
                        vtw.acc_island_i.msg_byte,expansion_line,psram[guest_addr[23:3]]);
         end
         if (guest_opcode && guest_addr==24'h000801) entered_block=1;
-        if (!real_rom && !sizing && !floppy && fast) begin
+        if (!real_rom && !sizing && !floppy && run) begin
             if (vtw.acc_island_i.slow_q) begin
                 if (!slow_seen) slow_start=$realtime;
                 slow_seen=1;
@@ -605,12 +573,12 @@ module tb_apple_gs_boot_master;
         end
         if (vtw.acc_island_i.free_hit) begin
             local_hits++;
-            if (fast && guest_addr < 24'h00C000 && vtw.acc_island_i.vector_n) begin
+            if (guest_addr < 24'h00C000 && vtw.acc_island_i.vector_n) begin
                 local_ram_hits++;
                 if (guest_addr < 512) local_low_hits++;
                 if (vtw.acc_island_i.l0_byte !== backing[guest_addr[1:0]*8 +: 8])
                     $fatal(1,"stale local RAM at %h aux=%b",guest_addr,read_aux);
-            end else if (fast && guest_addr >= 24'h020000 &&
+            end else if (guest_addr >= 24'h020000 &&
                          guest_addr < (extended ? 24'hE00000 : 24'h800000)) begin
                 if (dut.all_banks || !vtw.acc_island_i.vector_n ||
                     vtw.acc_island_i.l0_byte !== expansion_line[guest_addr[2:0]*8 +: 8])
@@ -693,7 +661,7 @@ module tb_apple_gs_boot_master;
                 repeat (500) @(negedge clk);
                 if (run || gs_retired_cycles!==stopped) $fatal(1,"lost stopped count");
                 pulse_start();
-                repeat (5000) begin
+                repeat (70000) begin
                     @(negedge clk);
                     if (run) begin
                         @(negedge clk);
@@ -708,69 +676,6 @@ module tb_apple_gs_boot_master;
         $fatal(1,"CPU did not enter WAI/STP, status=%h PC=%h",status,last_fetch);
     endtask
 
-    // Execute out of a different bank from the direct page. After one
-    // warmup pass only the 64 physical counter stores should reach RAM.
-    task automatic check_motherboard_loop(input logic [7:0] code_bank);
-        logic [7:0] program_bytes[0:8];
-        int visits, cycles, start_cycle, start_transfers, start_returns, start_resets;
-        int start_hits, start_retired;
-        bit data_loop;
-        realtime t0;
-        data_loop=$test$plusargs("DATA_LOOP");
-        // SEI, CLD, LDX #$FF, TXS, JML bank:$8200
-        program_bytes='{'h78,'hD8,'hA2,'hFF,'h9A,'h5C,0,'h82,code_bank};
-        foreach (program_bytes[i]) main_ram['h8000+i]=program_bytes[i];
-        rom_ff['hF800]='h4C; rom_ff['hF801]=0; rom_ff['hF802]='h80;
-        // LDA $50, CLC, ADC #1, STA $50, BRA back
-        program_bytes='{'hA5,'h50,'h18,'h69,1,'h85,'h50,'h80,'hF7};
-        if (data_loop) begin
-            // Prepend LDA $03/8345 to bank 02 code. Five more cycles
-            // per pass, with no extra physical reads after warmup.
-            expansion['h8200]='hAF; expansion['h8201]='h45;
-            expansion['h8202]='h83; expansion['h8203]='h03;
-            expansion['h8345]='h6C;
-            program_bytes[8]='hF3;
-        end
-        foreach (program_bytes[i]) begin
-            if (code_bank==1) aux_ram['h8200+i]=program_bytes[i];
-            else expansion[(data_loop ? 'h8204 : 'h8200)+i]=program_bytes[i];
-        end
-        pulse_start();
-        repeat (300000) begin
-            @(posedge clk);
-            if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce) begin
-                cycles++;
-                if (guest_opcode && guest_addr=={code_bank,16'h8200}) begin
-                    visits++;
-                    if (visits==2) begin
-                        start_cycle=cycles;
-                        start_retired=gs_retired_cycles;
-                        start_hits=expansion_data_hits;
-                        start_transfers=transfers;
-                        start_returns=quiet_returns;
-                        start_resets=host_resets;
-                        t0=$realtime;
-                    end
-                    if (visits==66) begin
-                        if (fast || live_divider!=0 || main_ram['h50]!==65 ||
-                            cycles-start_cycle!=64*(data_loop ? 18 : 13) ||
-                            gs_retired_cycles-start_retired!=cycles-start_cycle ||
-                            expansion_data_hits-start_hits!=(data_loop ? 64 : 0) ||
-                            transfers-start_transfers!=64 || quiet_returns==start_returns ||
-                            host_resets-start_resets!=quiet_returns-start_returns)
-                            $fatal(1,"bank %h counter %h cycles %d transfers %d quiet returns %d resets %d",
-                                   code_bank,main_ram['h50],cycles-start_cycle,transfers-start_transfers,
-                                   quiet_returns-start_returns,host_resets-start_resets);
-                        $display("PASS GS motherboard loop bank=%h cycles=%0d stores=64 data_hits=%0d retired=%0d MHz=%0.5f",
-                                 code_bank,cycles-start_cycle,expansion_data_hits-start_hits,
-                                 gs_retired_cycles-start_retired,(gs_retired_cycles-start_retired)*1000.0/($realtime-t0));
-                        $finish;
-                    end
-                end
-            end
-        end
-        $fatal(1,"bank %h loop timed out at %h status=%h",code_bank,last_fetch,status);
-    endtask
     // Model the switches from retired CPU requests, independently of the
     // physical disk cycle and the early-reply state machine.
     bit motor, q7, select35;
@@ -799,7 +704,7 @@ module tb_apple_gs_boot_master;
         logic [7:0] expected;
         writes=0; shifts=0; mode_changes=0; drive35=0;
         if (!native_floppy) pulse_start();
-        if (ram_mode!=0) begin
+        if (!native_floppy) begin
             // The native fixture starts from preloaded RAM. Give the
             // guest the same program after the cold-start clear.
             wait(dut.clearing);
@@ -840,7 +745,7 @@ module tb_apple_gs_boot_master;
                     writes++;
                 end
             end
-            if ((fast ? local_main[16'h0302] : main_ram[16'h0302])==8'h5A) begin
+            if ((native_floppy ? main_ram[16'h0302] : local_main[16'h0302])==8'h5A) begin
                 if (!native_floppy && !(&latch_seen)) $fatal(1,"missing disk latch states %b",latch_seen);
                 if (writes!=195 || shifts!=195 || disk_timing || mode_changes!=2 ||
                     (!native_floppy && (!run || !vtw.acc_island_i.free_q)))
@@ -852,7 +757,7 @@ module tb_apple_gs_boot_master;
         $fatal(1,"floppy timeout status=%h fetch=%h writes=%0d",status,last_fetch,writes);
     endtask
     initial begin
-        ram_mode=$test$plusargs("FAST14") ? 2 : $test$plusargs("FAST8") ? 1 : 0;
+        ram_mode=$test$plusargs("FAST14") ? 2 : 1;
         private_video=$test$plusargs("PRIVATE_VIDEO");
         video_rom01=$test$plusargs("VIDEO_ROM01");
         floppy=$test$plusargs("FLOPPY");
@@ -887,15 +792,13 @@ module tb_apple_gs_boot_master;
             $readmemh("private_rom_ff.mem",rom_ff);
             $readmemh("private_rom_fe.mem",rom_fe);
         end else begin
-            if (ram_mode!=0) begin
-                $readmemh("gs_fast_fixture.mem",rom_ff,16'hF800);
-                if (video_rom01) rom_ff['hFB59]=1;
-                for (int i=0;i<29;i++) rom_ff['h301+i]=8'hEA;
-                rom_ff['h301]='hA9; rom_ff['h302]='h7F;
-                rom_ff['h313]='hA9; rom_ff['h314]='h7F;
-                rom_ff['h31B]='hA2; rom_ff['h31C]='h60; rom_ff['h31D]='h6B;
-                for (int i=0;i<29;i++) rom_fe['h30A+i]=rom_ff['h301+i];
-            end else $readmemh("gs_boot_fixture.mem",rom_ff,16'hF800);
+            $readmemh("gs_boot_fixture.mem",rom_ff,16'hF800);
+            if (video_rom01) rom_ff['hFB59]=1;
+            for (int i=0;i<29;i++) rom_ff['h301+i]=8'hEA;
+            rom_ff['h301]='hA9; rom_ff['h302]='h7F;
+            rom_ff['h313]='hA9; rom_ff['h314]='h7F;
+            rom_ff['h31B]='hA2; rom_ff['h31C]='h60; rom_ff['h31D]='h6B;
+            for (int i=0;i<29;i++) rom_fe['h30A+i]=rom_ff['h301+i];
             rom_ff['hC700]='h42;
             rom_ff['hFFFC]=0; rom_ff['hFFFD]='hF8;
             rom_ff['hFFEE]='h60; rom_ff['hFFEF]=4;
@@ -918,8 +821,6 @@ module tb_apple_gs_boot_master;
         allowed=1;
         if ($test$plusargs("TEST_WAI") || $test$plusargs("TEST_STP"))
             check_halt($test$plusargs("TEST_WAI"));
-        if ($test$plusargs("BANK_LOOP"))
-            check_motherboard_loop($test$plusargs("AUX_CODE") ? 8'h01 : 8'h02);
         pulse_start();
         fork
             begin
@@ -945,63 +846,45 @@ module tb_apple_gs_boot_master;
                     wait(entered_block);
                     if (cross_commits != (pio ? 0 : 2)) $fatal(1,"missing cross-bank DMA");
                     if (private_video && cpu_scb!=203) $fatal(1,"CPU SCB count %0d",cpu_scb);
-                    if (aux_commits != (pio ? 0 : fast ? 7 : 4) || aux_retries != (pio ? 0 : 1))
+                    if (aux_commits != (pio ? 0 : 7) || aux_retries != (pio ? 0 : 1))
                         $fatal(1,"aux DMA completed %d retries %d",aux_commits,aux_retries);
                     $display("TIMING SmartPort CTRL to $0801 pio=%b fault=%b elapsed_ns=%0d",
                              pio,fault,$time-disk_start);
-                    if (sp_busy || (pio ? sp_bytes!=0 : fault ? sp_bytes!=91 : sp_bytes!=512) ||
+                    if (sp_busy || boot_dma_requests != (pio ? 0 : 1) ||
+                        (!pio && sp_bytes != (fault ? 91 : 512)) ||
                         (pio || fault ? sp_commits!=0 || data_index!=512 : sp_commits!=1 ||
                          data_index!=0 || sp_bursts!=8))
                         $fatal(1,"SmartPort bytes=%0d commits=%0d pops=%0d",sp_bytes,sp_commits,data_index);
-                    for (int i=0;i<512;i++) if ((fast ? local_main['h800+i] : main_ram['h800+i])!==block0[i])
+                    for (int i=0;i<512;i++) if (local_main['h800+i]!==block0[i])
                         $fatal(1,"boot block differs at %d",i);
-                    if (ram_mode!=0) begin
-                        if (direct_reads < 10 || direct_stores < 10 || !cpu_lines)
-                            $fatal(1,"missing CPU RAM traffic: %d reads, %d stores, %d lines",
-                                   direct_reads,direct_stores,cpu_lines);
-                        if (expansion_opcodes < 750 || !expansion_data || !updated_hit ||
-                            high_bank_hit != extended)
-                            $fatal(1,"expansion cache opcodes=%0d data=%0d updated=%b high=%b",
-                                   expansion_opcodes,expansion_data,updated_hit,high_bank_hit);
-                        if (local_ram_hits < 20 || local_low_hits < 2 ||
-                            slow_cycles < 32 || fast_cycles < 32)
-                            $fatal(1,"RAM hits=%0d low=%0d slow=%0d fast=%0d",
-                                   local_ram_hits,local_low_hits,slow_cycles,fast_cycles);
-                        if (video_local!=private_video || (private_video &&
-                            (local_graphics!=1 || local_text!=1 || local_palette!=1 ||
-                             local_dma!=(video_rom01 ? 0 : 512) ||
-                             slow_ram['h2400]!==0 || main_ram['h800]!==0)))
-                            $fatal(1,"private video count mismatch gfx=%d text=%d palette=%d DMA=%d",
-                                   local_graphics,local_text,local_palette,local_dma);
-                        if (!fast || !saved_block || fill_count!=1024 || extended!=(ram_mode==2) ||
-                            test_ram_reads!=0 || !line_ops ||
-                            expansion['hC037]!==0 || main_ram['hC037]!==0 || main_ram['h300]!==0 ||
-                            aux_ram['hBFE0]!==8'hA9 || local_main['h300]!==1 || local_main['h301]!==1 ||
-                            local_main['h320] !== (extended ? 8'hDE : 8'h7F) || nmi_reads!=2 ||
-                            doc_stores!=7 || doc_acks!=7 || doc_reads!=35 || disk_commands!=1)
-                            $fatal(1,"local RAM mode %d ceiling %h lines %d",ram_mode,local_main['h320],line_ops);
-                        $display("PASS GS fast RAM mode=%d lines=%d physical=%d expansion opcodes=%0d data=%0d",
-                                 ram_mode,line_ops,transfers,expansion_opcodes,expansion_data);
-                        $finish;
-                    end
-                    if (expansion['hC037]!=8'h79 || aux_ram['hBFE0]!=8'hA9 ||
-                        main_ram['hC037]!=8'h40 || main_ram['h300]!=1 || main_ram['h301]!=1 ||
-                        nmi_reads!=2 || disk_commands!=1)
-                        $fatal(1,"expansion=%h helper=%h flat=%h irq=%h nmi=%h vectors=%d disk=%d",
-                            expansion['hC037],aux_ram['hBFE0],main_ram['hC037],
-                            main_ram['h300],main_ram['h301],nmi_reads,disk_commands);
-                    if (doc_stores!=7 || doc_acks!=7 || doc_reads!=35 ||
-                        doc_pointer!==16'h12E0 || doc_control!==8'h05 ||
-                        osc_control[0]!==1 || osc_control[1]!==1 ||
-                        expansion['hC03C]!==8'h79 || main_ram['hC03E]!==8'h40)
-                        $fatal(1,"Sound GLU sequence count %d/%d/%d pointer %h control %h",
-                            doc_stores,doc_acks,doc_reads,doc_pointer,doc_control);
-                    if (!quiet_returns || foreign_returns!=1)
-                        $fatal(1,"missing quiet or foreign handback %0d/%0d",quiet_returns,foreign_returns);
-                    $display("TIMING motherboard RAM quiet returns=%0d foreign=%0d",quiet_returns,foreign_returns);
-                    if (local_hits==0 || internal_cycles==0 || ram_hits==0 || expansion_hits==0 || cache_handoffs==0 ||
-                        test_ram_reads!=3 || !update_on_handback)
-                        $fatal(1,"local/ROM/RAM hits=%d/%d/%d, physical test reads=%d",local_hits,rom_hits,ram_hits,test_ram_reads);
+                    if (direct_reads < 10 || direct_stores < 10 || !cpu_lines)
+                        $fatal(1,"missing CPU RAM traffic: %d reads, %d stores, %d lines",
+                               direct_reads,direct_stores,cpu_lines);
+                    if (expansion_opcodes < 750 || !expansion_data || !updated_hit ||
+                        high_bank_hit != extended)
+                        $fatal(1,"expansion cache opcodes=%0d data=%0d updated=%b high=%b",
+                               expansion_opcodes,expansion_data,updated_hit,high_bank_hit);
+                    if (local_ram_hits < 20 || local_low_hits < 2 ||
+                        slow_cycles < 32 || fast_cycles < 32)
+                        $fatal(1,"RAM hits=%0d low=%0d slow=%0d fast=%0d",
+                               local_ram_hits,local_low_hits,slow_cycles,fast_cycles);
+                    if (video_local!=private_video || (private_video &&
+                        (local_graphics!=1 || local_text!=1 || local_palette!=1 ||
+                         local_dma!=(video_rom01 ? 0 : 512) ||
+                         slow_ram['h2400]!==0 || main_ram['h800]!==0)))
+                        $fatal(1,"private video count mismatch gfx=%d text=%d palette=%d DMA=%d",
+                               local_graphics,local_text,local_palette,local_dma);
+                    if (!saved_block || fill_count!=1024 || extended!=(ram_mode==2) ||
+                        test_ram_reads!=0 || !line_ops ||
+                        expansion['hC037]!==0 || main_ram['hC037]!==0 || main_ram['h300]!==0 ||
+                        aux_ram['hBFE0]!==8'hA9 || local_main['h300]!==1 || local_main['h301]!==1 ||
+                        local_main['h320] !== (extended ? 8'hDE : 8'h7F) || nmi_reads!=2 ||
+                        doc_stores!=7 || doc_acks!=7 || doc_reads!=35 || disk_commands!=1)
+                        $fatal(1,"local RAM mode %d ceiling %h lines %d",ram_mode,local_main['h320],line_ops);
+                    if (doc_pointer!==16'h12E0 || doc_control!==8'h05 || osc_control[0]!==1)
+                        $fatal(1,"wrong Sound GLU state after guest boot");
+                    $display("PASS GS fast RAM mode=%d lines=%d physical=%d expansion opcodes=%0d data=%0d",
+                             ram_mode,line_ops,transfers,expansion_opcodes,expansion_data);
                     $display("TIMING Sound GLU: %0d writes, %0d acknowledgments, %0d guest data reads, pointer %h",
                         doc_stores,doc_acks,doc_reads,doc_pointer);
                 end
@@ -1012,8 +895,7 @@ module tb_apple_gs_boot_master;
                 end
                 $display("TIMING guest ns=%0.2f cycles=%0d local_reads=%0d local_internal=%0d handoffs=%0d",
                     $realtime,guest_cycles,local_hits,internal_cycles,cache_handoffs);
-                $display("TIMING GS cache ROM hits=%0d base RAM hits=%0d expansion code hits=%0d physical transfers=%0d",
-                    rom_hits,ram_hits,expansion_hits,transfers);
+                $display("TIMING GS ROM hits=%0d physical transfers=%0d",rom_hits,transfers);
                 @(negedge clk); stop=1;
                 @(negedge clk); stop=0;
                 wait(finished);

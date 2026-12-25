@@ -1,7 +1,7 @@
 // KEGS supplies the motherboard memory and CPU bus
 // cycles. The host C fixture uses the card's register and FIFO interface.
 module smartport_kegs_dma (
-    input bit clk, rstn, guest, fast, extended, enable, fault,
+    input bit clk, rstn, guest, extended, enable, fault,
     input bit phi, addr_en, serve_en, data_en, rw, tick,
     input bit [15:0] addr,
     input bit [7:0] data, bank, mem_data,
@@ -78,14 +78,16 @@ module smartport_kegs_dma (
     apple_gs_smartport_dma core (
         .clk, .rstn, .allowed(enable), .bus_in(ab), .data_tick(tick),
         .guest, .guest_grant(guest_request), .guest_bank(bank), .guest_bank_valid(fresh),
-        .guest_local(fast), .guest_byte(sh_rdata), .guest_extended(extended),
+        .guest_byte(sh_rdata), .guest_extended(extended),
         .guest_private_video(1'b0), .guest_forward_scb(1'b0), .guest_request, .guest_copy,
         .start, .poll, .to_ram, .base, .payload, .busy, .finished, .success, .step,
         .next_bank, .ram_byte, .bus_out(dma), .write_cycle, .write_data(bus_data),
         .local_active, .local_valid, .local_addr, .local_last, .local_ready, .local_byte
     );
+    logic active_q;
+    always_ff @(posedge clk) active_q <= rstn && guest;
     apple_gs_fast_ram fast_ram (
-        .clk, .rstn, .start(!rstn || !fast_ram.enabled), .run(fast), .busy(fast),
+        .clk, .rstn, .start(guest && !active_q), .run(guest), .busy(guest),
         .mode(extended ? 2'd2 : 2'd1), .bus_in(ab), .private_video(1'b0),
         .bank_latch(1'b1), .video_ready(1'b1), .capture(1'b0), .lookup(1'b0), .retire(1'b0),
         .io_cycle(1'b0), .address('0), .wdata('0), .rw(1'b1), .vector_n(1'b1),

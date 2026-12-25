@@ -83,8 +83,10 @@ module apple_gs_cpu_ram (
                                 (read_q || map.ramrd == map.ramwrt || a[15:9] == 0);
                     state <= read_q ? BRAM : COMPLETE;
                 end else if (expansion) state <= LOOKUP;
-                // Fixed ROM cannot observe or change private RAM.
-                else if (read_q && a[23:17] == 7'h7F) state <= BUS;
+                // Local ROM refills cannot observe or change private RAM.
+                // Keep dirty expansion lines until an actual bus access.
+                else if (read_q && (globals::gs_fixed_rom(map, a) ||
+                                    globals::gs_rom_alias(map, a, vector_q))) state <= BUS;
                 else state <= FENCE;
             end
             // Register the synchronous BRAM output before the CPU ALU.

@@ -79,8 +79,8 @@ module tb_vtw_acc_island;
             if (dut.take_ahead && dut.ahead_hit) next_words++;
         end
         if ((dut.store_write || dut.drop_write || dut.fill_write) &&
-            {dut.low_q, dut.fixed_rom_q, dut.write_lane_q} !==
-            {dut.low, dut.fixed_rom, dut.a[1:0]})
+            {dut.low_q, dut.rom_read_q, dut.write_lane_q} !==
+            {dut.low, dut.rom_read, dut.a[1:0]})
             $fatal(1, "Write target changed at %h", dut.a);
     end
 

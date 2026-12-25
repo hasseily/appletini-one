@@ -9,6 +9,8 @@ module apple_gs_boot_master #(
     input logic clk, rstn, start, stop, allowed,
     input logic [1:0] ram_mode = 2'd1,
     input logic private_video = 1'b0, bank_latch = 1'b1,
+    input logic [7:1] initial_slots = 7'h40,
+    input logic initial_intcxrom = 1'b1, initial_intc8rom = 1'b0,
     output logic video_local, video_valid,
     output logic [16:0] video_addr,
     output logic [7:0] video_data,
@@ -126,6 +128,7 @@ module apple_gs_boot_master #(
     // after the raw ROM cache, so checksum reads see the original bytes.
     assign rdata = patch_operand == 1 && raw_data == 8'h7F ? 8'hDE :
                    patch_operand == 2 && raw_data == 8'h60 ? 8'h01 : raw_data;
+    wire cache_read, mapped_a14;
     wire map_bank = address[23:17] == 0 || (fast_range && all_banks);
     apple_gs_fast_ram fast_ram_i (
         .clk, .rstn, .start(state == IDLE && start && allowed && bus_in.res),
@@ -141,7 +144,9 @@ module apple_gs_boot_master #(
         .sp_local_last, .sp_payload, .sp_to_ram,
         .sp_local_ready, .sp_local_byte, .sp_draining,
         .sh_en, .sh_we, .sh_word_we, .sh_addr, .sh_wdata, .sh_rdata,
-        .ram_map, .cpu_line, .cpu_wline, .cpu_ack,
+        .ram_map, .initial_slots, .initial_intcxrom, .initial_intc8rom,
+        .installed_rom3(rom3), .rom_read(cache_read), .rom_a14(mapped_a14),
+        .cpu_line, .cpu_wline, .cpu_ack,
         .line_valid(ram_valid), .line_rw(ram_rw), .line_addr(ram_addr), .line_wdata(ram_wline),
         .line_accept, .line_done, .line_rdata
     );
@@ -151,7 +156,7 @@ module apple_gs_boot_master #(
             // A split read/write map can only invalidate a bank-zero word.
             // Expansion addresses name physical PSRAM until SPEED.4
             // enables low-bank aliases, LC and I/O in every bank.
-            ram_fill <= (address[23:16] == 0 && address[15:12] < 12 &&
+            ram_fill <= cache_read || (address[23:16] == 0 && address[15:12] < 12 &&
                          (rw || ramrd == ramwrt || address[15:9] == 0)) ||
                         (fast_range && address[23:17] != 0 && !all_banks);
             // A SmartPort transfer starts at a blocking CFF5 poll. Drop
@@ -250,14 +255,12 @@ module apple_gs_boot_master #(
                               (issue_mapped && !issue_low)) ?
                              {7'd0, issue_addr[16]} : issue_addr[23:16];
 
-    // Keep slot decode, flat low RAM and language-card RAM in their own
-    // paths. The 65816 pulls vectors from FF even with LC RAM selected.
-    wire fixed_rom = address[23:18] == 6'h3F && (address[17] || rom3);
-    wire vector_rom = !vector_n && !flat_low && address[23:16] == 0;
-    wire cache_read = rw && (fixed_rom || vector_rom);
+    // The cache and PSRAM use the same physical ROM address. Only the
+    // aliases can change A14, and all fixed banks keep their own tags.
     logic issue_rom;
     logic [1:0] rom_bank;
-    wire [17:0] rom_addr = {rom_bank, issue_addr[15:0]};
+    logic rom_a14;
+    wire [17:0] rom_addr = {rom_bank, issue_addr[15], rom_a14, issue_addr[13:0]};
     // The byte cache sits in front of the last PSRAM line. Keep all
     // seven tag bits so FC/FD cannot alias FE/FF on ROM 03.
     (* ram_style = "block" *) logic [15:0] rom_lines [0:2047];
@@ -276,7 +279,8 @@ module apple_gs_boot_master #(
     always_ff @(posedge clk) begin
         if (capture) begin
             issue_rom <= cache_read;
-            rom_bank <= vector_rom ? 2'b11 : address[17:16];
+            rom_bank <= address[23:18] == 6'h3F ? address[17:16] : 2'b11;
+            rom_a14 <= mapped_a14;
         end
     end
     wire cache_fill = state == CACHE_LOOKUP && issue_rom && !rom_hit && line_hit &&

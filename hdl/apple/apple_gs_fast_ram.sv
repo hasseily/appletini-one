@@ -12,6 +12,9 @@ module apple_gs_fast_ram (
     output logic [16:0] video_addr,
     output logic [7:0] video_data,
     input  logic capture, lookup, retire, io_cycle,
+    input  logic [7:1] initial_slots,
+    input  logic initial_intcxrom, initial_intc8rom, installed_rom3,
+    output logic rom_read, rom_a14,
     input  logic [23:0] address,
     input  logic [7:0] wdata,
     input  logic rw, vector_n, ramrd, ramwrt, flat_low,
@@ -85,6 +88,7 @@ module apple_gs_fast_ram (
         current_map = map_q;
         current_map.enabled = busy;
         current_map.extended = extended;
+        current_map.rom3 = installed_rom3;
         current_map.text2_shadow = rom3 || !video_local;
         current_map.ramrd = ramrd;
         current_map.ramwrt = ramwrt;
@@ -93,21 +97,38 @@ module apple_gs_fast_ram (
         next_prewrite = prewrite;
         if (!run) begin
             ram_map = '0;
+            // GSBOOT selects RDROM but does not reset ROMBANK. Keep
+            // the observed bit across native execution and re-entry.
+            if (rstn && bus_in.res) begin
+                ram_map.rombank = map_q.rombank;
+                if (bus_in.data_en && !bus_in.m2sel) begin
+                    if (bus_in.addr == 16'hC068) ram_map.rombank = bus_in.data[1];
+                    if (bus_in.addr == 16'hC028) ram_map.rombank = !map_q.rombank;
+                end
+            end
             ram_map.rdrom = 1;
+            ram_map.intcxrom = initial_intcxrom;
+            ram_map.intc8rom = initial_intc8rom;
+            ram_map.external_rom = initial_slots;
             ram_map.lcram2 = 1;
             ram_map.inhibit = initial_inhibit;
             next_prewrite = 0;
         end else if (retire && io_cycle) begin
             casez (address[7:0])
                 8'h00, 8'h01: if (!rw) ram_map.store80 = address[0];
+                8'h06, 8'h07: if (!rw) ram_map.intcxrom = address[0];
                 8'h08, 8'h09: if (!rw) ram_map.altzp = address[0];
+                8'h0A, 8'h0B: if (!rw) ram_map.external_rom[3] = address[0];
+                8'h28: ram_map.rombank = !map_q.rombank;
+                8'h2D: if (!rw)
+                    {ram_map.external_rom[7:4], ram_map.external_rom[2:1]} = {wdata[7:4], wdata[2:1]};
                 8'h35: if (!rw) ram_map.inhibit = wdata[5:0];
                 8'h36: if (!rw) ram_map.all_banks = wdata[4];
                 8'h54, 8'h55: ram_map.page2 = address[0];
                 8'h56, 8'h57: ram_map.hires = address[0];
                 8'h68: if (!rw) begin
                     {ram_map.altzp, ram_map.page2} = wdata[7:6];
-                    {ram_map.rdrom, ram_map.lcram2} = wdata[3:2];
+                    {ram_map.rdrom, ram_map.lcram2, ram_map.rombank, ram_map.intcxrom} = wdata[3:0];
                 end
                 8'h8?: begin
                     ram_map.lcram2 = !address[3];
@@ -118,12 +139,23 @@ module apple_gs_fast_ram (
                 end
                 default: ;
             endcase
+        end else if (retire && globals::gs_iolc(current_map, address[23:16])) begin
+            // A local C3 read is invisible at the connector. Carry its
+            // claim in the reply before the CPU can probe the next byte.
+            if (address[15:8] == 8'hC3 && !map_q.external_rom[3]) ram_map.intc8rom = 1;
+            if (address[15:0] == 16'hCFFF) ram_map.intc8rom = 0;
         end
     end
     always_ff @(posedge clk) begin
         map_q <= ram_map;
         prewrite <= next_prewrite;
     end
+
+    // Decode the request with the current switches. The returned map
+    // includes the effect of this access and can differ at retirement.
+    assign rom_read = rw && (globals::gs_fixed_rom(current_map, address) ||
+                             globals::gs_rom_alias(current_map, address, vector_n));
+    assign rom_a14 = address[14] && !globals::gs_alt_rom(current_map, address);
 
     wire [7:0] bank = address[23:16];
     wire base = bank[7:1] == 0;

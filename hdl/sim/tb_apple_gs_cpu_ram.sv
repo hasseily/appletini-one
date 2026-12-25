@@ -29,7 +29,7 @@ module tb_apple_gs_cpu_ram;
 
     // Stall the request, the memory response and the CPU independently.
     task automatic cycle(input logic [23:0] a, input logic rd,
-                         input logic [7:0] value, input bit bus=0);
+                         input logic [7:0] value, input bit bus=0, local_rom=0);
         logic [88:0] command;
         int index;
         @(negedge clk);
@@ -72,7 +72,7 @@ module tb_apple_gs_cpu_ram;
         end
         if (forward_cycle !== bus) $fatal(1,"wrong route at %h",a);
         if (bus) begin
-            for (int k=0; k<64; k++)
+            if (!local_rom) for (int k=0; k<64; k++)
                 if (mem[k] !== expected[k]) $fatal(1,"dirty at fence %d",k);
             accept = 1;
         end else begin
@@ -121,10 +121,18 @@ module tb_apple_gs_cpu_ram;
         cycle(24'h020010,0,8'h99);
         cycle(24'h020009,1,8'hAF);
         if (reads || writes) $fatal(1,"partial store did not forward");
+        map.rom3 = 1;
+        cycle(24'h00F800,1,0,1,1);
+        cycle(24'hE1D100,1,0,1,1);
+        cycle(24'hFC1234,1,0,1,1);
+        cycle(24'hFD1234,1,0,1,1);
+        cycle(24'h00C700,1,0,1,1);
+        if (reads || writes) $fatal(1,"ROM refill drained private RAM");
         cycle(24'h02000F,1,15);
         cycle(24'h020008,1,8);
         if (reads != 1 || writes) $fatal(1,"both half words need one read");
-        fence();
+        map.external_rom[7] = 1;
+        cycle(24'h00C700,1,0,1);  // an external slot does require a fence
         if (reads != 2 || writes != 2) $fatal(1,"partial drain");
         mem[1][15:8] = 8'hBB;
         expected[1] = mem[1];

@@ -192,7 +192,13 @@ module vtw_acc_island #(
                          ((a[23:16] == 0 && a[15:12] < 12) ||
                           (a[23:17] != 0 && a[23:16] < 8'hE0));
     wire        cacheable = !gs_q && a[23:16] == 8'h00 && a[15:12] != 4'hC;
-    wire        fixed_rom = gs_q && a[23:17] == 7'h7F && vector_n;
+    wire        fixed_rom = gs_q && globals::gs_fixed_rom(ram_map_q, a);
+    wire        rom_read = rw && (fixed_rom || (gs_q && globals::gs_rom_alias(ram_map_q, a, vector_n)));
+    wire        alt_rom = globals::gs_alt_rom(ram_map_q, a);
+    // The first internal C3 access and the matching release must reach
+    // the controller even if their data is already in L0.
+    wire        c8_change = (a[15:8] == 8'hC3 && !ram_map_q.external_rom[3] && !ram_map_q.intc8rom) ||
+                            (a[15:0] == 16'hCFFF && ram_map_q.intc8rom);
     // The main index folds in the tag, so that two buffers at the same
     // offset in different pages do not share an entry.
     function automatic logic [7:0] slot(input logic [15:2] offset);
@@ -213,22 +219,24 @@ module vtw_acc_island #(
     wire        low_hit = low_entry[3:0] == epoch_q;
     wire        main_hit = !main_entry[11] && main_entry[3:0] == epoch_q &&
                            main_entry[9:4] == a[15:10] && main_entry[19:12] == a[23:16];
-    // A GS read supplies one byte. Reuse the writable bit for the
-    // bank tag and the four epoch bits as individual byte enables.
-    wire        same_rom_word = main_entry[11] && main_entry[10:4] == a[16:10];
-    wire        rom_hit = same_rom_word && main_entry[a[1:0]];
-    wire        cache_match = !wiping_q && (fixed_rom ? rom_hit :
+    // Index and tag by logical address. ROM uses the writable bit for
+    // A14 translation and the epoch bits as individual byte enables.
+    // Check the current map on every probe, including a warm ROM hit.
+    wire        same_rom_word = main_entry[11] && main_entry[19:12] == a[23:16] &&
+                                main_entry[10] == alt_rom && main_entry[9:4] == a[15:10];
+    wire        rom_hit = same_rom_word && main_entry[a[1:0]] && (fixed_rom || !c8_change);
+    wire        cache_match = !wiping_q && (rom_read ? rom_hit :
                           (cacheable || gs_ram) && (low ? low_hit : main_hit));
     wire        writable = low ? low_entry[4] : main_entry[10];
 
     logic       fill_write, store_write, drop_write;
     // Each fill and each store holds its address for at least one
     // clock. Decode the target before driving the RAM write enables.
-    logic low_q, fixed_rom_q, cacheable_q, gs_base_q, gs_ram_q;
+    logic low_q, rom_read_q, cacheable_q, gs_base_q, gs_ram_q;
     logic [1:0] write_lane_q;
     always_ff @(posedge clk) begin
         low_q <= low;
-        fixed_rom_q <= fixed_rom;
+        rom_read_q <= rom_read;
         cacheable_q <= cacheable;
         gs_base_q <= gs_base;
         gs_ram_q <= gs_ram;
@@ -249,9 +257,9 @@ module vtw_acc_island #(
     for (genvar lane = 0; lane < 4; lane++) begin : g_lane
         (* ram_style = "distributed" *) logic [7:0] low_mem [0:127];
         (* ram_style = "distributed" *) logic [7:0] main_mem [0:255];
-        wire lane_write = (fill_write && !fixed_rom_q) ||
+        wire lane_write = (fill_write && !rom_read_q) ||
                           ((store_write || fill_write) && write_lane_q == 2'(lane));
-        wire [7:0] lane_wdata = fixed_rom_q ? msg_byte : fill_write ? msg_word[8*lane +: 8] : wdata;
+        wire [7:0] lane_wdata = rom_read_q ? msg_byte : fill_write ? msg_word[8*lane +: 8] : wdata;
         assign ahead_word[8*lane +: 8] = ahead_low ? low_mem[ahead_pc[8:2]] : main_mem[ahead_slot];
         assign low_word[8*lane +: 8] = low_mem[a[8:2]];
         assign main_word[8*lane +: 8] = main_mem[main_slot];
@@ -278,7 +286,7 @@ module vtw_acc_island #(
 
     wire meta_write = wiping_q || fill_write || drop_write;
     wire [3:0] meta_epoch = (wiping_q || drop_write) ? 4'd0 : epoch_q;
-    // A fixed ROM fill always follows a blocking request. Read the
+    // A ROM fill always follows a blocking request. Read the
     // previous mask while the request is outstanding.
     logic [3:0] rom_mask;
     always_ff @(posedge clk)
@@ -287,7 +295,7 @@ module vtw_acc_island #(
         if (meta_write && (wiping_q || low_q))
             low_meta[low_index] <= {msg_writable, meta_epoch};
         if (meta_write && (wiping_q || !low_q))
-            main_meta[main_index] <= fixed_rom_q && !wiping_q ? {8'd0, 1'b1, a[16:10], rom_mask} :
+            main_meta[main_index] <= rom_read_q && !wiping_q ? {a[23:16], 1'b1, alt_rom, a[15:10], rom_mask} :
                                      {a[23:16], 1'b0, msg_writable, a[15:10], meta_epoch};
     end
 
@@ -390,7 +398,7 @@ module vtw_acc_island #(
                          (gs_store && msg_fill && store_match_q);
     assign drop_write = (store_done && !writable_q) || (gs_store && !msg_fill);
     assign fill_write = reply_now && msg_fill && !msg_old && is_read &&
-                        ((local_q || msg_gs) ? (fixed_rom_q || gs_ram_q) : cacheable_q);
+                        ((local_q || msg_gs) ? (rom_read_q || gs_ram_q) : cacheable_q);
 
     // A notice at the head is taken at once, also while a reply is awaited.
     wire notice_now = msg_valid && msg_notice && !wiping_q;
@@ -412,9 +420,9 @@ module vtw_acc_island #(
             word_q <= low ? low_word : main_word;
             lane_q <= a[1:0];
             hit_q <= cache_match;
-            stream_q <= is_read && !fixed_rom;
+            stream_q <= is_read && !rom_read;
         end
-        if (crst_n && fill_write && !fixed_rom_q && !flush && !wiping_q) begin
+        if (crst_n && fill_write && !rom_read_q && !flush && !wiping_q) begin
             word_tag_q <= a[23:2];
             word_q <= msg_word;
             hit_q <= 1;

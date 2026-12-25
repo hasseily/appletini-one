@@ -25,7 +25,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     // and motherboard data taps at the pins, then return what the loader
     // wrote to PSRAM. tb_gs_rom_copy checks both unabridged sweeps.
     logic vector_done = 0;
-    logic [63:0] vector_line;
+    logic [63:0] vector_line, reply_line;
     always @(posedge card.gs_boot_busy) if (guest) begin
         force card.gs_boot_master_i.copy_addr = 18'h3FFF8;
         wait (card.gs_boot_master_i.state == card.gs_boot_master_i.SELECT_BANK);
@@ -35,9 +35,20 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     always @(posedge clk) begin
         vector_done <= card.gs_line_valid;
         if (guest && card.gs_line_valid) begin
-            if (card.gs_line_addr!==24'hFFFFF8 || card.gs_line_rw!==card.gs_boot_run)
+            if (card.gs_line_rw!==card.gs_boot_run)
+                $fatal(1,"wrong ROM direction %h",card.gs_line_addr);
+            if (card.gs_line_rw && card.gs_line_addr[23:5]==19'h7FFC0) begin
+                for (int j=0; j<8; j++)
+                    reply_line[8*j+:8] <= guest_code[card.gs_line_addr[4:0]+j];
+            end else if (card.gs_line_rw && card.gs_line_addr==24'hFFF820) begin
+                // The floppy program ends at F81F. The CPU can fetch the
+                // next byte before the stop request crosses the AXI port.
+                for (int j=0; j<8; j++)
+                    reply_line[8*j+:8] <= block_byte(16'hF820+j);
+            end else if (card.gs_line_addr!==24'hFFFFF8)
                 $fatal(1,"unexpected ROM line %h",card.gs_line_addr);
-            if (!card.gs_line_rw) begin
+            else if (card.gs_line_rw) reply_line <= vector_line;
+            else begin
                 vector_line <= card.gs_line_wdata;
                 for (int j=0; j<8; j++)
                     if (card.gs_line_wdata[8*j+:8] !== (j==4 ? 8'h00 : j==5 ? 8'hF8 : block_byte(16'hFFF8+j)))
@@ -45,13 +56,15 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             end
         end
     end
+    always @(negedge phi0) if (guest && dir_a && bus_rw && card.gs_boot_run && addr[15:5]==11'h7C0)
+        $fatal(1,"mapped guest ROM read reached the pads at %h",addr);
     always @(negedge phi0) if (guest && dir_a && !bus_rw && !card.gs_boot_run)
         if (!dir_d || addr!==16'hC037 || data!==8'hFF)
             $fatal(1,"unsafe or missing pre-guest ROM select %h=%h",addr,data);
     initial begin
         force card.vtw_rw_req_ready = card.gs_line_valid;
         force card.vtw_rw_resp_valid = vector_done;
-        force card.vtw_rw_resp_rline = vector_line;
+        force card.vtw_rw_resp_rline = reply_line;
     end
     logic floppy_test = 0, ram_ready = 0;
     logic device_test = 0;

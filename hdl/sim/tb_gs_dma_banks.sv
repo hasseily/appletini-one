@@ -98,6 +98,8 @@ module tb_gs_dma_banks;
     end
     apple_gs_boot_master dut (
         .clk, .rstn, .start, .stop(1'b0), .allowed(1'b1), .bus_in, .bus_out,
+        // Exercise physical bank changes with the external slot 7 ROM selected.
+        .initial_intcxrom(1'b0), .initial_slots(7'h40),
         .ram_mode(2'd0), .sh_rdata(8'h3A), .line_valid,
         .line_accept(line_valid), .line_done, .line_rdata({8{8'hB7}}),
         .data_tick(phase==128), .slot_reply(1'b0), .slot_data(8'd0),

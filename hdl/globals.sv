@@ -27,8 +27,38 @@ package globals;
         logic enabled, extended, all_banks, flat_low;
         logic ramrd, ramwrt, store80, page2, hires, altzp;
         logic rdrom, lcram2, lc_write, text2_shadow;
+        logic rom3, rombank, intcxrom, intc8rom;
+        logic [7:1] external_rom;
         logic [5:0] inhibit;
     } gs_ram_map_t;
+
+    // The FPI can map I/O and the language card in fast RAM. E0/E1
+    // always have that view, even while C035.6 makes fast RAM flat.
+    function automatic logic gs_iolc(input gs_ram_map_t m, input logic [7:0] bank);
+        return bank[7:1] == 7'h70 || (!m.flat_low && (bank[7:1] == 0 ||
+               (m.all_banks && (!bank[7] || (m.extended && bank < 8'hE0)))));
+    endfunction
+
+    function automatic logic gs_fixed_rom(input gs_ram_map_t m, input logic [23:0] a);
+        return a[23:18] == 6'h3F && (a[17] || m.rom3);
+    endfunction
+
+    // The Mega II windows select FF. An external Cn or unclaimed C8
+    // access must reach the slot. CFFF releases the internal C3 latch.
+    function automatic logic gs_rom_alias(input gs_ram_map_t m, input logic [23:0] a,
+                                          input logic vector_n);
+        logic selected;
+        if (a[15:12] != 12) selected = a[15:12] >= 13 && (m.rdrom || !vector_n);
+        else if (a[11]) selected = m.intcxrom || (m.intc8rom && !(&a[10:0]));
+        else if (a[10:8] == 0) selected = a[7:4] == 7 && |a[3:0];
+        else selected = m.intcxrom || !m.external_rom[a[10:8]];
+        return gs_iolc(m, a[23:16]) && selected;
+    endfunction
+
+    // ROMBANK forces A14 low only on the ROM 01 aliases.
+    function automatic logic gs_alt_rom(input gs_ram_map_t m, input logic [23:0] a);
+        return m.rombank && !m.rom3 && a[23:18] != 6'h3F;
+    endfunction
 
     function automatic logic gs_use_aux(input gs_ram_map_t m, input logic [15:0] a, input logic rw);
         if (a[15:9] == 0 || a[15:12] >= 12) return m.altzp;

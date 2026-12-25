@@ -509,7 +509,7 @@ ram_test:
     lda f:$001234
     cmp #$72
     bne ram_done
-    lda f:$021234                ; test changes bank 00 during this handoff
+    lda f:$021234                ; test changes bank 00 on return from bank 02
     lda f:$001234
 ram_done:
     rtl

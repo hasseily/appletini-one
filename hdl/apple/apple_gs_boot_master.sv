@@ -223,16 +223,11 @@ module apple_gs_boot_master #(
     assign a14_cycle = state == A14_WRITE;
     // Keep the slow bank in use. From another bank, use the bank of the address.
     wire [7:0] a14_bank = {7'h70, bank[7:1] == 7'h70 ? bank[0] : issue_addr[16]};
-    // The four mapped banks decode the same motherboard registers.
-    // Keep the current DMA bank for a real $C000-$C06F cycle when both
-    // addresses select I/O. Never alias flat RAM, slot space or vector
-    // pulls. $C037 stays private in ISSUE.
+    // The current physical DMA bank decodes the selector, regardless of
+    // the destination. In flat low RAM or expansion RAM $C037 is data.
     wire bank_has_io = bank[7:1] == 7'h70 || (bank[7:1] == 0 && !flat_low);
-    // Both low banks decode $C037 when I/O is visible. Do not write
-    // through an expansion or flat bank, where $C037 is ordinary RAM.
-    wire low_bank_switch = !fast_enabled && bank[7:1] == 0 && !flat_low &&
-                           issue_low && issue_vector_n && !a14_write &&
-                           !disk_timing && !disk_begin && !disk_hold;
+    // Only alias motherboard I/O. Slot and vector accesses need their
+    // target bank. Guest $C037 stays private in ISSUE.
     wire same_io = mapped_io && issue_addr[7:4] < 7 && bank_has_io && issue_vector_n;
     // The slot cannot drive the 65816 VP pin. Read the actual ROM bank
     // on vector pulls when the GS overlays the language-card window.
@@ -688,9 +683,9 @@ module apple_gs_boot_master #(
                     // Freeze the guest FIFO while the shared block engine
                     // uses the parked bus. Reselect the guest bank after each yield.
                     if (!sp_copy) begin
-                        if (grant_cycles[7:6] != 0 || (bank != driver_bank && bank != 8'hE0))
+                        if (grant_cycles[7:6] != 0 || (bank != driver_bank && !bank_has_io))
                             state <= YIELD_BUS;
-                        else if (bank == 8'hE0 && fall) begin
+                        else if (bank != driver_bank && fall) begin
                             bus_addr <= 16'hC037;
                             cpu_wdata <= driver_bank;
                             cpu_write <= 1;
@@ -746,7 +741,7 @@ module apple_gs_boot_master #(
                         ack <= 1;
                         state <= DISPATCH;
                     end else if (target_bank != bank) begin
-                        if (bank == 8'hE0 || low_bank_switch) begin
+                        if (bank_has_io) begin
                             bus_addr <= 16'hC037;
                             cpu_wdata <= target_bank;
                             cpu_write <= 1;

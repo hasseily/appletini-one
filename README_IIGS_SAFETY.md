@@ -968,11 +968,13 @@ CPU waits on a slow RAM read during takeover. IRQ and NMI feed the vTW
 core during boot.
 
 The native loop selects `$E0` through `$E0/C037` and performs two
-recognizable slow reads. From that bank the FPGA can select any new DMA
-bank. In motherboard RAM mode it can also switch directly between
-`$00` and `$01` when both banks map I/O. Other bank changes return
-the bus to the native loop. Writing `$C037` from an expansion or flat
-RAM bank would change RAM there. The FPGA keeps the guest driver's
+recognizable slow reads. The FPGA can select any DMA bank without a
+handback when the current physical bank maps `$C037`. Banks `$E0` and
+`$E1` always map it. Banks `$00` and `$01` map it when `$C035` bit 6
+is clear. The same rule applies before a SmartPort burst. From any
+other mapping, the FPGA returns the bus to the native loop for a bank
+change. A selector write in flat or expansion RAM would overwrite data.
+The grant limits still apply. The FPGA keeps the guest driver's
 DMA-bank byte separate. Guest writes to the native loop at
 `$01/BFE0–BFFF`, including bank-zero auxiliary aliases, use a 32-byte
 on-card store. This lets

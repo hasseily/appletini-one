@@ -6,6 +6,12 @@ module tb_gs_motherboard_cache;
     always #3.75 clk = !clk;
     int phase, handbacks, selectors, stores;
     logic [1:0] host_step;
+    logic [7:0] dma_bank=8'hE0;
+    bit flat, sp_request;
+    wire sp_grant, sp_bank_valid;
+    wire [7:0] sp_bank;
+    wire io_visible = dma_bank==8'hE0 || dma_bank==8'hE1 ||
+                      (!flat && (dma_bank==0 || dma_bank==1));
     logic [23:0] address;
     logic [7:0] wdata, board_byte;
     wire [7:0] rdata, write_data;
@@ -35,12 +41,21 @@ module tb_gs_motherboard_cache;
         if (!rstn) host_step<=0;
         else if (phase==0) host_step<=bus_out.assert_dma ? 0 : host_step+1'b1;
         if (phase==0 && dut.state==dut.YIELD_BUS) handbacks++;
+        // Track the motherboard latch from the pins and the native
+        // helper. An unmapped $C037 write must be a real guest store.
+        if (!bus_out.assert_dma) dma_bank<=8'hE0;
         if (phase==0 && bus_out.wr_addr_rw_en && !bus_out.wr_rw) begin
-            if (bus_out.wr_addr==16'hC037) begin
-                if (dut.bank!=8'hE0 && (!dut.low_bank_switch || write_data>1))
-                    $fatal(1,"bad bank select %h -> %h",dut.bank,write_data);
+            if (bus_out.wr_addr==16'hC037 && io_visible) begin
+                if (dut.state!=dut.SELECT_BANK || write_data===dma_bank)
+                    $fatal(1,"unexpected bank select %h -> %h",dma_bank,write_data);
+                dma_bank<=write_data;
                 selectors++;
             end else begin
+                if (dut.state==dut.SELECT_BANK)
+                    $fatal(1,"selector would overwrite %h/%h",dma_bank,bus_out.wr_addr);
+                if (bus_out.wr_addr==16'hC037 && dma_bank!==address[23:16])
+                    $fatal(1,"guest RAM store reached bank %h",dma_bank);
+                if (io_visible && bus_out.wr_addr==16'hC035) flat<=write_data[6];
                 if (write_data!==wdata || bus_out.wr_addr!==address[15:0])
                     $fatal(1,"wrong physical write at %h",address);
                 stores++;
@@ -94,7 +109,7 @@ module tb_gs_motherboard_cache;
         .clk, .rstn, .start, .stop(1'b0), .allowed(1'b1), .bus_in, .bus_out,
         .data_tick(phase==128 && !missing_tick), .slot_reply(1'b0), .slot_data(8'd0),
         .disk_tick(phase==117), .disk_data(8'd0), .external_disk(1'b0),
-        .sp_request(1'b0), .sp_copy(1'b0), .sp_finished(1'b0), .sp_write(1'b0),
+        .sp_request, .sp_grant, .sp_bank, .sp_bank_valid, .sp_copy(1'b0), .sp_finished(1'b0), .sp_write(1'b0),
         .sp_addr(16'd0), .sp_wdata(8'd0), .valid, .active(1'b1), .rw,
         .vpa, .vda(1'b1), .vector_n(1'b1), .address, .wdata, .rdata,
         .write_data, .run, .ack, .transfers
@@ -122,6 +137,38 @@ module tb_gs_motherboard_cache;
         wait (!bus_out.assert_dma);
         wait (dut.state==dut.DISPATCH);
         gap=CLEAN;
+    endtask
+
+    task automatic switch_to(input logic [7:0] dest, input bit yield_first=0);
+        int returns_before, selects_before;
+        returns_before=handbacks;
+        selects_before=selectors;
+        // Stores always reach the pins, even when the cache is warm.
+        access({dest,16'h2700},dest,0,1);
+        if (dma_bank!==dest || handbacks!=returns_before+yield_first ||
+            selectors!=selects_before+1)
+            $fatal(1,"bank %h wanted %h, handbacks=%0d selects=%0d",
+                   dma_bank,dest,handbacks-returns_before,selectors-selects_before);
+    endtask
+
+    task automatic request_burst(input logic [7:0] dest, input bit yield_first);
+        int returns_before, selects_before;
+        returns_before=handbacks;
+        selects_before=selectors;
+        @(negedge clk);
+        valid=1; address=24'hE0C037; rw=0; vpa=0; wdata=dest;
+        wait(ack);
+        @(negedge clk);
+        valid=0;
+        if (!sp_bank_valid || sp_bank!==dest || selectors!=selects_before)
+            $fatal(1,"guest bank write leaked onto the bus");
+        sp_request=1;
+        wait(sp_grant);
+        @(negedge clk);
+        if (dma_bank!==dest || handbacks!=returns_before+yield_first ||
+            selectors!=selects_before+1 || sp_bank!==dest)
+            $fatal(1,"wrong SmartPort grant for %h",dest);
+        sp_request=0;
     endtask
 
     int old_returns, old_selects;
@@ -159,10 +206,40 @@ module tb_gs_motherboard_cache;
         access('h012400,'h34);
         access('h002400,'h56);
         access('h00C004,0,0,1);
+        // Only the source bank needs to decode $C037. Check direct
+        // selects into expansion RAM and ROM, and native returns from both.
+        handoff(CLEAN);
+        switch_to('h00);
+        switch_to('hE1);
+        switch_to('h00);
+        switch_to('h02);
+        access('h02C037,'h79,0,1);
+        switch_to('h01,1);
+        switch_to('h02);
+        switch_to('h00,1);
+        old_returns=handbacks; old_selects=selectors;
+        access('hFF8123,'hA2);
+        if (dma_bank!==8'hFF || handbacks!=old_returns || selectors!=old_selects+1)
+            $fatal(1,"expected direct ROM select");
+        switch_to('hE1,1);
+        request_burst('h02,0);
+        request_burst('h00,1);
+        // Even a mapped source must yield without room for a full burst.
+        wait(dut.grant_cycles==64);
+        request_burst('hE1,1);
+        switch_to('h00);
+        // Flat mode hides only the low-bank selector. The two slow
+        // banks still allow direct switches, including into flat RAM.
         access('h00C035,'h40,0,1);
+        access('h00C037,'h41,0,1);
         old_returns=handbacks;
         access('h011000,'hAB);
         if (old_returns==handbacks) $fatal(1,"direct select in flat RAM");
+        access('h01C037,'h42,0,1);
+        switch_to('hE1,1);
+        switch_to('hE0);
+        switch_to('hE1);
+        switch_to('h00);
         access('hE0C035,0,0,1);
 
         // A real periodic handback must preserve instruction and data
@@ -204,11 +281,11 @@ module tb_gs_motherboard_cache;
         access('h001234,'h55);
         handoff(CLEAN);
         access('h001234,'h55,1);
-        $display("PASS GS motherboard cache: write-through, aliases, low banks, hidden $C037 and DMA handbacks");
+        $display("PASS GS motherboard cache: write-through, aliases, direct CPU and SmartPort bank selects, hidden $C037 and DMA handbacks");
         $finish;
     end
     initial begin
-        repeat(320000) @(posedge clk);
+        repeat(400000) @(posedge clk);
         $fatal(1,"timeout at %h state=%d host=%d",address,dut.state,host_step);
     end
 endmodule

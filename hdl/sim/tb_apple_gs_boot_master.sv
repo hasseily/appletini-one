@@ -35,7 +35,7 @@ module tb_apple_gs_boot_master;
     int doc_stores, doc_acks, doc_reads;
     int rom_hits, ram_hits, expansion_hits, test_ram_reads;
     int cache_handoffs;
-    bit update_on_handback, foreign_dma;
+    bit probe_read, update_on_handback, foreign_dma;
     int quiet_returns, foreign_returns;
     logic a14_low_start=0;
     logic [23:0] recent_pc[16];
@@ -352,6 +352,7 @@ module tb_apple_gs_boot_master;
             selected==0 && offset==16'h1234) test_ram_reads++;
         if (start || (dut.state==dut.YIELD_BUS && dut.fall)) foreign_dma<=0;
         if (start) begin
+            probe_read=0;
             update_on_handback=0;
             quiet_returns=0;
             foreign_returns=0;
@@ -362,7 +363,11 @@ module tb_apple_gs_boot_master;
                 foreign_returns++;
             end else if (dut.quiet_return) quiet_returns++;
         end
-        if (!real_rom && valid && address==24'h021234 && !owns && !update_on_handback) begin
+        // Entering bank 02 no longer needs the native helper. Wait for
+        // the physical data read, then use the first grant on the way out.
+        if (!real_rom && !fast && owns && phase==period-1 && bus_out.wr_addr_rw_en &&
+            mem_rw && selected==2 && offset==16'h1234) probe_read=1;
+        if (probe_read && !owns && !update_on_handback) begin
             // Another master writes while the accelerator is off the bus.
             // Record its grant even when the slot cannot see the address.
             foreign_dma<=1;

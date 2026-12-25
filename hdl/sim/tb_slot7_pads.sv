@@ -27,6 +27,9 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     always @(negedge phi0) ram_ready <= #30 0;
     // Mega II sees the whole E0/E1 store, including its initial RAM address.
     wire slow_store = device_test && !bus_rw && card.gs_boot_master_i.bank[7:1] == 7'h70;
+    // The native CPU resumes with the fast opcode after the final
+    // poll. Neither that fetch nor its bank reset selects the slot.
+    wire helper_internal = guest && !dir_a && (rw ? address == 16'hBFEB : address == 16'hC037);
     wire guest_fast = guest && dir_a && addr[15:12] != 4'hC && !slow_store;
     function automatic logic [7:0] block_byte(input logic [15:0] a);
         return a[7:0] ^ {a[13:8], 2'b01};
@@ -80,7 +83,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         .audio_sample_tick(1'b0), .psram_a_i(0), .psram_b_i(0), .eth_d_i(0), .eth_int_n(1'b1),
         .apple_data_pin(data), .apple_addr_pin(addr), .apple_rw_pin(bus_rw),
         .apple_res_pin(res_n), .apple_reset_n_out(reset_release), .apple_phi0_pin(phi0),
-        .apple_7m_pin(1'b0), .apple_q3_pin(1'b0), .apple_m2sel_pin(pin39 || guest_fast || (sp_ram && dir_a)),
+        .apple_7m_pin(1'b0), .apple_q3_pin(1'b0), .apple_m2sel_pin(pin39 || helper_internal || guest_fast || (sp_ram && dir_a)),
         .apple_m2b0_pin(slot_pin35), .apple_iosel_n_pin(iosel_n), .apple_iostrb_n_pin(iostrb_n),
         .apple_devsel_n_pin(devsel_n), .apple_dma_in_pin(incoming_grant), .apple_inh_pin(inh),
         .apple_irq_pin(v19), .apple_dma_pin(u22),
@@ -276,7 +279,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             // Replay the native helper at the pins, including its bank
             // reset. Check the synchronized grant history after each gap.
             rw = 1;
-            address = 16'hBFD5;
+            address = 16'hBFEB;
             if (!b1_dma_n || dir_a || card.gs_boot_bus.assert_dma) poll = 0;
             else begin
                 case (poll)
@@ -292,8 +295,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             cycles++;
             if (card.gs_boot_run && card.gs_boot_master_i.state==card.gs_boot_master_i.PARK_IN) begin
                 if (card.gs_boot_master_i.quiet_return !== 1)
-                    $fatal(1,"lost quiet grant at pads: arbiter=%b reset=%b unexpected=%b",
-                           card.gs_dma_read.b1_dma_quiet,card.gs_boot_master_i.helper_reset,
+                    $fatal(1,"lost quiet grant at pads: arbiter=%b polls=%b unexpected=%b",
+                           card.gs_dma_read.b1_dma_quiet,card.gs_boot_master_i.helper_pair,
                            card.gs_boot_master_i.other_access);
                 returns++;
             end

@@ -1157,11 +1157,14 @@ On a long same-bank run the controller requests handback after
 128 PHI0 cycles, except during [disk activity](#b1-iigs-525-inch-disk-timing).
 The B1 arbiter tracks incoming grant and shared /DMA until it takes
 the bus again. A lost grant, late release or another DMA request
-invalidates the RAM cache. The controller also checks for the native
-`$E0` write to `$C037` and the two reads at `$BFD4` and `$BFD5`.
-An unexpected slow access, NMI or missing evidence forces a flush
-before the first guest lookup. The slot cannot see all fast native
-writes, so cache retention depends on the protected helper loop.
+invalidates the RAM cache. The protected native helper writes `$E0` to
+`$C037` before reading `$BFD4` and `$BFD5`. The IIgs can hide the write
+from the slot. To retain RAM the controller must sample both selected
+reads in order, including the data phase of the poll that requests DMA.
+It accepts a single visible `$E0` store to `$C037` before the pair.
+An unexpected selected access, NMI or missing poll sample forces a
+flush before the first guest lookup. The slot cannot see all fast
+native writes, so retention depends on the protected helper loop.
 ROM entries survive handback and RAM generation wrap.
 Reset and a new takeover clear both caches. The single GS
 speed setting uses this path for both the menu and the UART bench entry.

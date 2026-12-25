@@ -92,8 +92,8 @@ module tb_gs_dma_banks;
     always @(posedge clk) begin
         line_done <= line_valid;
         if (line_valid) begin
-            if (!dut.line_rw || dut.line_addr !== 24'h02C030) $fatal(1,"wrong PSRAM line");
-            lines_read++;
+            if (!dut.line_rw || (dut.line_addr !== 24'h02C030 && dut.line_addr !== 24'hFF8120)) $fatal(1,"wrong PSRAM line");
+            if (dut.line_addr==24'h02C030) lines_read++;
         end
     end
     apple_gs_boot_master dut (
@@ -160,6 +160,7 @@ module tb_gs_dma_banks;
     int old_returns, old_selects;
     initial begin
         repeat (8) @(negedge clk);
+        force dut.rom_loaded=1; // preloaded PSRAM, see tb_gs_rom_copy
         rstn=1; start=1;
         @(negedge clk); start=0;
         wait(run);
@@ -174,9 +175,13 @@ module tb_gs_dma_banks;
         switch_to('hE1);
         switch_to('h01);
         old_returns=handbacks; old_selects=selectors;
-        access('hFF8123,'hA2);
-        if (dma_bank!==8'hFF || handbacks!=old_returns || selectors!=old_selects+1)
-            $fatal(1,"expected direct ROM select");
+        access('hFF8123,'hB7,1);
+        if (dma_bank!==8'h01 || handbacks!=old_returns || selectors!=old_selects)
+            $fatal(1,"ROM miss changed physical bank");
+        // The same address in an uninstalled bank still needs a handback.
+        access('hFB8123,'hA2);
+        if (dma_bank!==8'hFB || handbacks!=old_returns || selectors!=old_selects+1)
+            $fatal(1,"expected direct external bank select");
         switch_to('hE1,1);
         request_burst('h00,0);
         request_burst('h01,0);
@@ -189,8 +194,8 @@ module tb_gs_dma_banks;
             $fatal(1,"flat $C037 changed the DMA bank");
         switch_to('hE1,1);
         access('hE0C035,0,0,1);
-        access('hFF8123,'hA2,1);
-        $display("PASS GS DMA banks: local RAM, direct I/O and SmartPort selects, ROM and flat handbacks");
+        access('hFF8123,'hB7,1);
+        $display("PASS GS DMA banks: local RAM, direct I/O and SmartPort selects, local ROM and flat handbacks");
         $finish;
     end
     initial begin

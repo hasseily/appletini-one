@@ -154,7 +154,8 @@ def static_checks() -> None:
         and ".GS_MASTER_CLIENT(GS_PROBE_CLIENT)" in top
         and "gated_writes[i].wr_rw = !gs_scratch_cycle || client_writes[i].wr_rw;" in arbiter
         and "gs_test_run(gs_boot_run && gs_probe_allowed && !vtw_enable_eff)" in top
-        and ".gs_boot_write(gs_boot_busy && gs_boot_run && gs_boot_write)" in top
+        and ".gs_boot_write(gs_boot_busy && (gs_boot_run || gs_rom_select) && gs_boot_write)" in top
+        and "gs_rom_select = gs_boot_bus.wr_addr == 16'hC037 && gs_boot_wdata[7:2] == 6'h3F" in top
         and "(gs_mode == 7 && gs_boot_write)" in wrapper
         and "gs_scratch_cycle && gs_master_allowed &&" in wrapper
         and "board_b1 && !inh_allowed && ab_write.assert_dma" in wrapper

@@ -17,7 +17,7 @@ SOURCES = (
     "hdl/sim/tb_apple_gs_cpu_ram.sv",
     "hdl/apple/apple_gs_fast_ram.sv", "hdl/apple/apple_gs_boot_master.sv", "hdl/sim/tb_gs_boot_read_reply.sv",
     "hdl/sim/tb_apple_gs_boot_master.sv", "hdl/sim/tb_gs_guest_dma.sv",
-    "hdl/sim/tb_gs_dma_banks.sv",
+    "hdl/sim/tb_gs_dma_banks.sv", "hdl/sim/tb_gs_rom_copy.sv",
     "hdl/apple/applicard_card.sv",
     "hdl/apple/apple_b1_slot_decode.sv", "hdl/sim/tb_applicard_bus_master.sv",
 )
@@ -26,6 +26,7 @@ SOURCES = (
 BENCHES = (
     ("tb_apple_gs_cpu_ram", "PASS GS CPU RAM"),
     ("tb_gs_guest_dma", "PASS GS guest DMA"),
+    ("tb_gs_rom_copy", "PASS GS ROM copy"),
     ("tb_gs_dma_banks", "PASS GS DMA banks"),
     ("tb_gs_boot_read_reply", "PASS GS read reply"),
     ("tb_apple_gs_boot_master", "PASS GS boot"),
@@ -141,7 +142,7 @@ if __name__ == "__main__":
     for bench, expected in BENCHES:
         if args.fast_only and bench not in ("tb_apple_gs_cpu_ram", "tb_apple_gs_boot_master"):
             continue
-        if args.boot_only and bench not in ("tb_gs_boot_read_reply", "tb_gs_dma_banks",
+        if args.boot_only and bench not in ("tb_gs_rom_copy", "tb_gs_boot_read_reply", "tb_gs_dma_banks",
                                              "tb_apple_gs_boot_master"):
             continue
         run("xelab", bench, "work.glbl", "-s", bench + "_snap", "-L", "unisims_ver")
@@ -167,18 +168,25 @@ if __name__ == "__main__":
                                 ("FAST8", ["--testplusarg", "PRIVATE_VIDEO"]),
                                 ("FAST8", ["--testplusarg", "PRIVATE_VIDEO", "--testplusarg", "VIDEO_ROM01"]),
                                 ("FAST14", ["--testplusarg", "PRIVATE_VIDEO"])):
-                output = run("xsim", bench + "_snap", *phi, "--testplusarg", mode, *other, "--runall")
+                copy = ["--testplusarg", "FULL_COPY"] if "VIDEO_ROM01" in other else []
+                output = run("xsim", bench + "_snap", *phi, "--testplusarg", mode, *other, *copy, "--runall")
+                if copy and "PASS GS installed ROM to PSRAM to guest, 16384 lines" not in output:
+                    raise RuntimeError(output)
                 if "PASS GS fast RAM" not in output or "PASS GS boot:" not in output or "Fatal:" in output:
                     raise RuntimeError(output)
                 flags = [mode, *(other[1::2])]
                 for line in output.splitlines():
-                    if line.startswith(("TIMING HGR", "TIMING SmartPort CTRL", "PASS GS fast RAM")):
+                    if line.startswith(("TIMING HGR", "TIMING SmartPort CTRL", "PASS GS fast RAM", "PASS GS installed ROM")):
                         print(*flags, line)
             # All accelerated modes run the same boot checks, including stop and restart.
             if args.fast_only:
                 continue
         else:
             output = run("xsim", bench + "_snap", *phi, "--runall")
+        if bench == "tb_gs_rom_copy" and not all(
+                f"PASS GS ROM copy version={v} bytes={n} " in output
+                for v, n in ((1, 131072), (3, 262144))):
+            raise RuntimeError(output)
         if expected not in output or "Fatal:" in output:
             raise RuntimeError(output)
         for line in output.splitlines():

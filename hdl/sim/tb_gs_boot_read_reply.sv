@@ -62,7 +62,11 @@ module tb_gs_boot_read_reply;
             low_ram[dut.sh_addr] <= dut.sh_wdata;
         end else local_byte <= low_ram[dut.sh_addr];
     end
+    wire line_valid;
+    logic line_done = 0;
+    always @(posedge clk) line_done <= line_valid;
     apple_gs_boot_master dut (
+        .line_valid, .line_accept(line_valid), .line_done, .line_rdata({8{8'h39}}),
         .sh_rdata(local_byte),
         .trace_auto(1'b1), .trace_index, .ram_mode,
         .clk, .rstn, .start, .stop, .allowed(1'b1), .bus_in, .data_tick,
@@ -116,11 +120,12 @@ module tb_gs_boot_read_reply;
         wait (ack); #1;
         if (physical_reads != before_reads || rdata !== expected)
             $fatal(1,"lost cached byte at %h",addr);
+        @(posedge clk);
         @(negedge clk); valid = 0;
         @(negedge clk);
     endtask
 
-    task automatic check_read(input logic [23:0] addr, input bit late, claimed, m2_high, cacheable,
+    task automatic check_read(input logic [23:0] addr, input bit late, claimed, m2_high,
                               input fault_t inject = GOOD);
         int reads_before, fills_before;
         logic [31:0] count_before;
@@ -163,23 +168,13 @@ module tb_gs_boot_read_reply;
             return;
         end
         if (ack !== 1 || rdata !== expected || transfers !== count_before + 1 ||
-            fills != fills_before + int'(cacheable))
+            fills != fills_before)
             $fatal(1,"bad read at %h: got %h expected %h (on fall %b)",addr,rdata,expected,late);
         // The request FIFO holds its head through the edge that sees ACK.
         @(posedge clk);
         @(negedge clk); valid = 0;
         @(negedge clk);
         if (ack !== 0) $fatal(1,"duplicate read acknowledgment");
-        if (cacheable) begin
-            slot_byte = ~slot_byte;
-            board_byte = ~board_byte;
-            valid = 1;
-            wait (ack); #1;
-            if (rdata !== expected || transfers !== count_before + 1 ||
-                physical_reads != reads_before + 1 || fills != fills_before + 1)
-                $fatal(1,"cache did not return the registered byte at %h",addr);
-            @(negedge clk); valid = 0;
-        end
     endtask
 
     task automatic check_disk(input bit claimed, input fault_t inject);
@@ -269,18 +264,18 @@ module tb_gs_boot_read_reply;
     task automatic check_trace;
         // Neither an expansion data read nor a normal LC read is a trigger.
         program_cycle = 0;
-        check_read(24'hAAAF40, 0, 0, 0, 0);
-        check_read(24'h00FFE6, 0, 0, 0, 0);
-        check_read(24'hE1C068, 0, 1, 0, 0);
+        check_read(24'hAAAF40, 0, 0, 0);
+        check_read(24'h00FFE6, 0, 0, 0);
+        check_read(24'hE1C068, 0, 1, 0);
         if (dut.trace_c068 !== 32'h01000000) $fatal(1,"captured the E1 alias");
-        check_read(24'h00C068, 0, 0, 0, 0);
+        check_read(24'h00C068, 0, 0, 0);
         write_state(8'h0C);
-        check_read(24'h00C068, 0, 1, 0, 0);
+        check_read(24'h00C068, 0, 1, 0);
         write_state(8'h0D);
         program_cycle = 1;
-        for (int i=5; i<520; i++) check_read(24'hE10000+i, 0, 0, 0, 0);
+        for (int i=5; i<520; i++) check_read(24'hE10000+i, 0, 0, 0);
         // Repeated hits must not extend the tail. Read back across wrap.
-        for (int i=0; i<35; i++) check_read(24'hAAAF40+i, 0, 0, 0, 0);
+        for (int i=0; i<35; i++) check_read(24'hAAAF40+i, 0, 0, 0);
         if (!dut.trace_frozen || dut.trace_count!=512 || dut.trace_base!=42)
             $fatal(1, "wrong rolling window: count=%d base=%d tail=%d", dut.trace_count, dut.trace_base, dut.trace_tail_q);
         for (int i=0; i<512; i++) begin
@@ -290,7 +285,7 @@ module tb_gs_boot_read_reply;
                 dut.trace_data[31:8] !== (i<480 ? 24'hE10028+i : 24'hAAAF40+i-480))
                 $fatal(1, "wrong trace row %d: %h", i, dut.trace_data);
         end
-        check_read(24'h00C068, 0, 0, 0, 0, MISS_TICK);
+        check_read(24'h00C068, 0, 0, 0, MISS_TICK);
         if (!dut.trace_frozen || dut.trace_base!=42) $fatal(1,"lost trace on fault");
         if (dut.trace_c068 !== 32'h01030C51) $fatal(1,"lost first C068 pair: %h",dut.trace_c068);
 
@@ -298,12 +293,12 @@ module tb_gs_boot_read_reply;
         if (dut.trace_c068 !== 32'h02000000) $fatal(1,"stale C068 pair on restart");
         program_cycle = 0;
         vector_n = 0;
-        check_read(24'h00FFFC, 0, 0, 0, 0);
-        check_read(24'h00FFE6, 0, 0, 0, 0);
-        check_read(24'h00FFE4, 0, 0, 0, 0);
+        expect_hit(24'h00FFFC, 8'h39);
+        expect_hit(24'h00FFE6, 8'h39);
+        expect_hit(24'h00FFE4, 8'h39);
         vector_n = 1;
         program_cycle = 1;
-        for (int i=0; i<31; i++) check_read(24'hE00000+i, 0, 0, 0, 0);
+        for (int i=0; i<31; i++) check_read(24'hE00000+i, 0, 0, 0);
         trace_index = 1;
         @(negedge clk);
         if (dut.trace_count!=33 || !dut.trace_frozen || !dut.trace_data[58] ||
@@ -312,28 +307,34 @@ module tb_gs_boot_read_reply;
     endtask
 
     initial begin
+        force dut.rom_loaded = 1; // preloaded PSRAM, see tb_gs_rom_copy
         repeat (4) @(negedge clk);
         rstn = 1;
         start_master();
         check_trace();
         for (int late = 0; late <= 1; late++) begin
-            check_read(24'hE0C700, late, 1, 0, 0); // slot
-            check_read(24'hE0C701, late, 0, 0, 0); // no card claimed the read
-            check_read(24'hFE2800 + late, late, 1, 1, 1); // /M2SEL rejects the reply
+            check_read(24'hE0C700, late, 1, 0); // slot
+            check_read(24'hE0C701, late, 0, 0); // no card claimed the read
+            check_read(24'hFB2800 + late, late, 1, 1); // /M2SEL rejects the reply
         end
-        $display("TIMING registered reply: slot, motherboard and cache hit passed before and on PHI0 fall");
-        check_read(24'hFF2800, 1, 0, 1, 1);
-        check_read(24'hFF2C00, 0, 0, 1, 1);
-        // Slow RAM and repeated map changes must leave both ROM tags alone.
-        check_read(24'hE02800, 1, 0, 1, 0);
-        repeat (256) check_read(24'h00C030, 0, 0, 0, 0);
+        $display("TIMING registered reply: slot and motherboard passed before and on PHI0 fall");
         expect_hit(24'hFF2800, 8'h39);
         expect_hit(24'hFF2C00, 8'h39);
-        check_read(24'hFE2800, 0, 0, 1, 1);
-        check_read(24'hFF2800, 1, 0, 1, 1);
+        // Slow RAM and repeated map changes must leave both ROM tags alone.
+        check_read(24'hE02800, 1, 0, 1);
+        repeat (256) check_read(24'h00C030, 0, 0, 0);
+        begin
+            int old_fills;
+            old_fills = fills;
+            expect_hit(24'hFF2800, 8'h39);
+            expect_hit(24'hFF2C00, 8'h39);
+            if (fills != old_fills) $fatal(1,"unnecessary ROM refill");
+        end
+        expect_hit(24'hFE2800, 8'h39);
+        expect_hit(24'hFF2800, 8'h39);
         $display("TIMING ROM tags survived slow RAM and mapping accesses");
         for (fault_t f = MISS_TICK; f != GOOD; f = f.next()) begin
-            check_read(24'hFE2840, 1, 1, 1, 1, f);
+            check_read(24'hFB2840, 1, 1, 1, f);
             if (f != STOP) start_master();
         end
         start_master();

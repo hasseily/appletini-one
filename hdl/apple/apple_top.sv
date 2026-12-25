@@ -1430,6 +1430,9 @@ module apple_top(
     wire gs_sp_next_bank, gs_sp_local, gs_sp_local_valid, gs_sp_local_last, gs_sp_local_ready;
     wire [7:0] gs_sp_payload, gs_sp_byte, gs_sp_wdata;
     wire gs_sp_reserved = gs_sp_start || gs_sp_busy;
+    // Before the accelerated core runs, only the ROM loader may
+    // write, and only to select a fixed ROM bank through $C037.
+    wire gs_rom_select = gs_boot_bus.wr_addr == 16'hC037 && gs_boot_wdata[7:2] == 6'h3F;
     wire gs_master_write = gs_boot_busy ? gs_boot_write : gs_sp_busy && gs_sp_write;
     logic physical_data_tick;
     wire gs_phi0, gs_reply_tick, gs_disk_timing, gs_scc_cycle, gs_a14_cycle;
@@ -1740,7 +1743,7 @@ module apple_top(
         .gs_master_allowed(gs_probe_allowed_wrapper_q && gs_master_armed &&
                            pad_identity_iigs && !onee_enable_effective),
         .gs_scratch_cycle(gs_master_write),
-        .gs_boot_write(gs_boot_busy && gs_boot_run && gs_boot_write),
+        .gs_boot_write(gs_boot_busy && (gs_boot_run || gs_rom_select) && gs_boot_write),
         .gs_scc_cycle(gs_scc_cycle),
         .gs_a14_cycle(gs_a14_cycle),
         .gs_sp_write(!gs_boot_busy && gs_sp_busy && gs_sp_write),

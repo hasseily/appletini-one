@@ -101,13 +101,34 @@ module tb_apple_gs_boot_master;
         end
     endtask
     logic [7:0] local_main [65536];
-    int delay_count, line_ops;
+    bit full_copy;
+    wire installed_rom3 = rom_ff[16'hFB59] == 3;
+    int delay_count, line_ops, rom_writes;
     always @(posedge clk) begin
         line_accept <= 0;
         line_done <= 0;
         if (delay_count > 0) begin
             delay_count--;
             if (!delay_count) line_done <= 1;
+        end else if (line_valid && line_addr[23:18] == 6'h3F) begin
+            if (line_rw!==run || line_addr[2:0] || (!line_addr[17] && !installed_rom3))
+                $fatal(1,"bad local ROM command %h",line_addr);
+            line_accept <= 1;
+            delay_count=19;
+            if (!line_rw) begin
+                if (!full_copy || line_addr!==(24'hFC0000 | ((24'h020000 + 8*rom_writes) & 24'h03FFFF)))
+                    $fatal(1,"unexpected startup write %h",line_addr);
+                psram[line_addr[23:3]] <= line_wdata;
+                rom_writes++;
+            end else if (full_copy) begin
+                if (rom_writes!=(installed_rom3 ? 32768 : 16384)) $fatal(1,"short copy");
+                line_rdata <= psram[line_addr[23:3]];
+            end else begin
+                // The remaining CPU cases start with a populated image.
+                for (int lane=0; lane<8; lane++)
+                    line_rdata[8*lane +: 8] <= line_addr[16] ?
+                        rom_ff[line_addr[15:0]+lane] : rom_fe[line_addr[15:0]+lane];
+            end
         end else if (line_valid) begin
             if (!busy || line_addr[2:0] || line_addr < 24'h020000 ||
                 line_addr >= (extended ? 24'hE00000 : 24'h800000))
@@ -181,6 +202,7 @@ module tb_apple_gs_boot_master;
             memory_data=rom_ff[offset];
         else if (selected==8'hFE) memory_data=rom_fe[offset];
         else if (busy && selected==8'hFC) memory_data=rom_fe[offset];
+        else if (busy && selected==8'hFD) memory_data=rom_ff[offset];
         else if (slot) memory_data=8'hDB; // only the qualified internal reply has the opcode
         else if (io) case (offset)
             16'hC035: memory_data=shadow;
@@ -455,7 +477,8 @@ module tb_apple_gs_boot_master;
             $display("VECTOR %h -> %h",address,rdata);
             if (address[15:0]==16'hFFFC || address[15:0]==16'hFFFD) vector_reads++;
             if (address[15:0]==16'hFFEA || address[15:0]==16'hFFEB) nmi_reads++;
-            if (!shadow[6] && dma_bank!=8'hFF) $fatal(1,"wrong physical vector bank");
+            if (!shadow[6] && (!dut.issue_rom || rdata!==rom_ff[address[15:0]]))
+                $fatal(1,"wrong local vector at %h",address);
         end
         if (phase==period-1 && owns && bus_out.wr_addr_rw_en && io) last_io<=offset;
         if (irq_n==0 && local_main[16'h0300]!=0) irq_n<=1;
@@ -467,7 +490,7 @@ module tb_apple_gs_boot_master;
     bit high_bank_hit, updated_hit;
     // The ROM cache must hold its output until the next request. This
     // includes an empty queue, backpressure and CPU-local RAM cycles.
-    logic [14:0] prev_rom;
+    logic [15:0] prev_rom;
     logic check_hold = 0;
     always @(posedge clk) begin
         if (run && check_hold && dut.rom_q !== prev_rom)
@@ -764,8 +787,11 @@ module tb_apple_gs_boot_master;
         native_floppy=floppy && $test$plusargs("NATIVE");
         pio=$test$plusargs("PIO");
         fault=$test$plusargs("SP_FAULT");
+        full_copy=$test$plusargs("FULL_COPY");
+        if (!full_copy) force dut.rom_loaded = 1;
         real_rom=$test$plusargs("ROM01");
         sizing_rom3=$test$plusargs("SIZE03");
+        if (!full_copy) force dut.rom3 = installed_rom3;
         sizing=sizing_rom3 || $test$plusargs("SIZE01");
         if ($test$plusargs("PHI975")) period=130;
         if ($test$plusargs("GUEST_TRACE")) trace_fd=$fopen("guest.trace","w");
@@ -893,6 +919,7 @@ module tb_apple_gs_boot_master;
                     $fclose(trace_fd);
                     trace_fd=0;
                 end
+                if (full_copy) $display("PASS GS installed ROM to PSRAM to guest, %0d lines",rom_writes);
                 $display("TIMING guest ns=%0.2f cycles=%0d local_reads=%0d local_internal=%0d handoffs=%0d",
                     $realtime,guest_cycles,local_hits,internal_cycles,cache_handoffs);
                 $display("TIMING GS ROM hits=%0d physical transfers=%0d",rom_hits,transfers);
@@ -914,7 +941,7 @@ module tb_apple_gs_boot_master;
                 // The $01/BDE1 block always falls back to a byte loop.
                 // PIO adds six more blocks and the boot read. A failed
                 // boot DMA retries one block. Budget in PHI0 periods.
-                repeat(4000000+(rom_goal*16+30000+
+                repeat(4000000+(rom_goal*16+30000+(full_copy ? 500000 : 0)+
                     (real_rom || sizing ? 0 : pio ? 8 : fault ? 2 : 1)*512*128)*period) @(posedge clk);
                 $fatal(1,"timeout status=%h bus=%h/%h host=%h guest=%h fetch=%h count=%d irq=%h nmi=%h disk=%d byte=%d",
                     status,dma_bank,offset,host_address,address,last_fetch,transfers,main_ram['h300],main_ram['h301],disk_commands,data_index);

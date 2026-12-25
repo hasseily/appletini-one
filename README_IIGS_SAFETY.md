@@ -958,12 +958,12 @@ This bench mode expects Appletini to be the only DMA master.
    restart the native system. A board reset or lost grant also stops
    the boot master.
 
-The FPGA sends cache misses and physical writes to the GS. Its FPI and Mega II
+The FPGA sends motherboard cycles to the GS. Its FPI and Mega II
 perform the actual RAM, language-card, video-shadow, ROM and slot
 decode. For an Appletini slot read the master takes the selected card
 reply internally while its slave data driver stays off. The vTW FIFO
 carries VPB with each request. When I/O and language-card mapping is
-enabled, vector pulls read the installed bank `$FF` ROM. The native
+enabled, vector pulls read the local copy of bank `$FF`. The native
 CPU waits on a slow RAM read during takeover. IRQ and NMI feed the vTW
 core during boot.
 
@@ -1145,9 +1145,27 @@ documented power-up byte for a disk reboot. [Apple IIgs Technical Note 49](https
 
 The //e and IIgs share the 65816 and its tagged CPU cache. The IIgs
 serves low RAM from the FPGA and expansion RAM from Appletini PSRAM.
-The bus controller keeps a separate 2 KiB read cache for fixed ROM
-banks `$FE–FF`. Reset and takeover clear its tags. It keeps the ROM
-cache across bus handbacks.
+At each takeover the FPGA reads the installed ROM through the slot before
+it starts the guest. It copies banks `$FE–FF` to the same addresses in
+Appletini PSRAM. If the ROM revision byte at `$FF/FB59` is 3, it also
+copies `$FC–FD`. This uses 128 KiB on ROM 01 and 256 KiB on ROM 03,
+above the 14 MB guest range. The firmware contains no motherboard ROM.
+
+The loader selects a bank through `$C037` after the native helper restores
+`$E0`. It reads eight consecutive bytes, parks on `$BFD2` and writes one
+PSRAM line. It yields at bank boundaries and before the grant expires.
+Status states 11 and 12 mean ROM read and PSRAM wait. A missing sample,
+wrong address, write or asserted `/M2SEL` during a ROM read ends the copy
+with error 3. Stop, reset and grant loss cannot start a partial image.
+The guest starts after the final PSRAM write completes and the native
+helper restores `$E0`. The boot trace and guest counters exclude the copy.
+
+A 2 KiB byte cache and the last eight-byte line serve fixed ROM reads.
+A miss fetches a line from PSRAM without changing the physical DMA bank.
+Reset and takeover invalidate the cache. Handbacks keep it. Vector pulls
+use the same local path when the low banks map I/O. Ordinary language-card
+and slot reads keep their own mapping. The 14 MB sizing changes apply to
+instruction operands only and leave the PSRAM image intact.
 
 The controller requests handback after 128 PHI0 cycles except during
 [disk activity](#b1-iigs-525-inch-disk-timing). The native helper writes `$E0` to

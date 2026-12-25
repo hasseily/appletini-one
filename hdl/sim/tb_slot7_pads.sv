@@ -21,6 +21,38 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     tri bus_rw;
     logic sp_ram = 0, guest = 0;
     logic [7:0] guest_code[0:31];
+    // Start the loader at its last line. Check the actual $C037 write
+    // and motherboard data taps at the pins, then return what the loader
+    // wrote to PSRAM. tb_gs_rom_copy checks both unabridged sweeps.
+    logic vector_done = 0;
+    logic [63:0] vector_line;
+    always @(posedge card.gs_boot_busy) if (guest) begin
+        force card.gs_boot_master_i.copy_addr = 18'h3FFF8;
+        wait (card.gs_boot_master_i.state == card.gs_boot_master_i.SELECT_BANK);
+        @(negedge clk);
+        release card.gs_boot_master_i.copy_addr;
+    end
+    always @(posedge clk) begin
+        vector_done <= card.gs_line_valid;
+        if (guest && card.gs_line_valid) begin
+            if (card.gs_line_addr!==24'hFFFFF8 || card.gs_line_rw!==card.gs_boot_run)
+                $fatal(1,"unexpected ROM line %h",card.gs_line_addr);
+            if (!card.gs_line_rw) begin
+                vector_line <= card.gs_line_wdata;
+                for (int j=0; j<8; j++)
+                    if (card.gs_line_wdata[8*j+:8] !== (j==4 ? 8'h00 : j==5 ? 8'hF8 : block_byte(16'hFFF8+j)))
+                        $fatal(1,"wrong ROM byte %d from pads %h",j,card.gs_line_wdata);
+            end
+        end
+    end
+    always @(negedge phi0) if (guest && dir_a && !bus_rw && !card.gs_boot_run)
+        if (!dir_d || addr!==16'hC037 || data!==8'hFF)
+            $fatal(1,"unsafe or missing pre-guest ROM select %h=%h",addr,data);
+    initial begin
+        force card.vtw_rw_req_ready = card.gs_line_valid;
+        force card.vtw_rw_resp_valid = vector_done;
+        force card.vtw_rw_resp_rline = vector_line;
+    end
     logic floppy_test = 0, ram_ready = 0;
     logic device_test = 0;
     always @(posedge phi0) if (floppy_test) ram_ready <= #365 1;
@@ -340,8 +372,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                 if (ctrl.rdata === 32'h00FF_FDF8) begin
                     common.araddr = 'hD2;
                     repeat (2) @(negedge clk);
-                    if (ctrl.rdata[7:0] !== 'hFF || ctrl.rdata[11] !== 0 ||
-                        ctrl.rdata[8] !== 1 || ctrl.rdata[12] !== 1)
+                    if (ctrl.rdata[7:0] !== 'hE0 || ctrl.rdata[11] !== 0 ||
+                        ctrl.rdata[8] !== 1 || ctrl.rdata[12] !== 0)
                         $fatal(1,"wrong trace bank or flags %h",ctrl.rdata);
                     found = 1;
                 end

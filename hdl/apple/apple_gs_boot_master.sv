@@ -1,5 +1,5 @@
 `timescale 1ns / 1ps
-// B1 GS accelerator. The motherboard owns I/O, slow RAM and the ROM.
+// B1 GS accelerator. Copy the installed ROM before releasing the CPU.
 // The native CPU resets $C037 through bank E0 when we cannot select directly.
 module apple_gs_boot_master #(
     // Fabric clocks from the PHI0 rise to the A14 rise of a device store.
@@ -67,7 +67,7 @@ module apple_gs_boot_master #(
     // The status word reports the state number: keep the numbers stable.
     typedef enum logic [3:0] {IDLE, FIND_HOST, GET_GRANT, PARK_IN, DISPATCH,
         SELECT_BANK, ACCESS_READ, ACCESS_WRITE, YIELD_BUS, STOP_BUS,
-        A14_WRITE, CACHE_LOOKUP = 4'd13, ISSUE, COMPLETE_READ} state_t;
+        A14_WRITE, ROM_READ, ROM_WAIT, CACHE_LOOKUP = 4'd13, ISSUE, COMPLETE_READ} state_t;
     state_t state;
     localparam logic [15:0] PARK = 16'hBFD2;
     logic cpu_write;
@@ -97,6 +97,24 @@ module apple_gs_boot_master #(
     wire fast_range = !address[23] || (fast_extended && address[23:21] != 3'b111);
     wire slow_video_bank = video_local && address[23:17] == 7'h70;
     wire sp_draining;
+    wire ram_valid, ram_rw;
+    wire [23:0] ram_addr;
+    wire [63:0] ram_wline;
+    logic rom_loaded, rom3, rom_valid, rom_pending;
+    logic [17:0] copy_addr;
+    logic [14:0] rom_line;
+    logic [63:0] rom_buffer;
+    logic buffered;
+    wire rom_io = rom_valid || rom_pending;
+
+    // The top four PSRAM banks are outside both guest sizes. The same
+    // line port serves RAM once the copy finishes. A ROM refill must not
+    // replace the CPU's RAM reply or the fabric's partial SmartPort line.
+    assign line_valid = (rom_valid && busy && !stopping) || ram_valid;
+    assign line_rw = rom_io ? run : ram_rw;
+    assign line_addr = rom_io ? {6'h3F, rom_line, 3'b0} : ram_addr;
+    assign line_wdata = run ? ram_wline : rom_buffer;
+
     wire capture = state == DISPATCH && valid && !ack && !disk_pending &&
                    !sp_request && !sp_local && !sp_draining;
     logic issue_mapped, issue_io, issue_ram_marker;
@@ -124,7 +142,8 @@ module apple_gs_boot_master #(
         .sp_local_ready, .sp_local_byte, .sp_draining,
         .sh_en, .sh_we, .sh_word_we, .sh_addr, .sh_wdata, .sh_rdata,
         .ram_map, .cpu_line, .cpu_wline, .cpu_ack,
-        .line_valid, .line_rw, .line_addr, .line_wdata, .line_accept, .line_done, .line_rdata
+        .line_valid(ram_valid), .line_rw(ram_rw), .line_addr(ram_addr), .line_wdata(ram_wline),
+        .line_accept, .line_done, .line_rdata
     );
     always_ff @(posedge clk) begin
         if (capture) begin
@@ -226,38 +245,92 @@ module apple_gs_boot_master #(
     // Only alias motherboard I/O. Slot and vector accesses need their
     // target bank. Guest $C037 stays private in ISSUE.
     wire same_io = mapped_io && issue_addr[7:4] < 7 && bank_has_io && issue_vector_n;
-    // The slot cannot drive the 65816 VP pin. Read the actual ROM bank
-    // on vector pulls when the GS overlays the language-card window.
     wire [7:0] target_bank = a14_write ? a14_bank : same_io ? bank :
-                             (!issue_vector_n && !flat_low && issue_addr[23:16] == 0) ?
-                             8'hFF : ((mirror && issue_addr[23:17] != 7'h70) ||
-                                      (issue_mapped && !issue_low)) ?
+                             ((mirror && issue_addr[23:17] != 7'h70) ||
+                              (issue_mapped && !issue_low)) ?
                              {7'd0, issue_addr[16]} : issue_addr[23:16];
 
-    wire fixed_rom = address[23:17] == 7'h7F;
-    wire cache_read = rw && vector_n && fixed_rom;
-    // The top seven bits of a fixed ROM address are all ones. Store the
-    // remaining six tag bits and a valid bit with each of 2048 bytes.
-    (* ram_style = "block" *) logic [14:0] rom_lines [0:2047];
-    logic [14:0] rom_q;
+    // Keep slot decode, flat low RAM and language-card RAM in their own
+    // paths. The 65816 pulls vectors from FF even with LC RAM selected.
+    wire fixed_rom = address[23:18] == 6'h3F && (address[17] || rom3);
+    wire vector_rom = !vector_n && !flat_low && address[23:16] == 0;
+    wire cache_read = rw && (fixed_rom || vector_rom);
+    logic issue_rom;
+    logic [1:0] rom_bank;
+    wire [17:0] rom_addr = {rom_bank, issue_addr[15:0]};
+    // The byte cache sits in front of the last PSRAM line. Keep all
+    // seven tag bits so FC/FD cannot alias FE/FF on ROM 03.
+    (* ram_style = "block" *) logic [15:0] rom_lines [0:2047];
+    logic [15:0] rom_q;
     logic rom_wiping, rom_ready;
     logic [10:0] rom_index;
-    wire rom_hit = !rom_wiping && rom_ready && rom_q[14] &&
-                   rom_q[13:8] == issue_addr[16:11];
-    wire issue_rom = issue_addr[23:17] == 7'h7F;
+    wire rom_hit = !rom_wiping && rom_ready && rom_q[15] &&
+                   rom_q[14:8] == rom_addr[17:11];
+    wire line_hit = buffered && rom_line == rom_addr[17:3];
+    wire [7:0] rom_byte = rom_buffer[8*issue_addr[2:0] +: 8];
     wire live_ok = bus_in.addr == bus_addr && bus_in.rw;
     wire [7:0] read_byte = sampled_slot_reply ? sampled_slot_data : sampled_bus_data;
     wire read_due = state == COMPLETE_READ || (state == ACCESS_READ && fall && !data_tick);
     wire can_retire = !stop && !stopping && rstn && allowed && bus_in.res && !bus_in.b1_dma_abort;
     wire accept_read = read_due && sampled_ok && valid && can_retire;
-    logic issue_cache_read;
     always_ff @(posedge clk) begin
-        if (capture) issue_cache_read <= cache_read;
+        if (capture) begin
+            issue_rom <= cache_read;
+            rom_bank <= vector_rom ? 2'b11 : address[17:16];
+        end
     end
-
-    wire cache_fill = accept_read && issue_cache_read;
+    wire cache_fill = state == CACHE_LOOKUP && issue_rom && !rom_hit && line_hit &&
+                      valid && can_retire && (!disk_timing || disk_tick);
     wire [10:0] rom_waddr = rom_wiping ? rom_index : issue_addr[10:0];
-    wire [14:0] rom_wdata = rom_wiping ? 15'd0 : {1'b1, issue_addr[16:11], read_byte};
+    wire [15:0] rom_wdata = rom_wiping ? 16'd0 : {1'b1, rom_addr[17:11], rom_byte};
+
+    // Read FE and FF first. FF/FB59 is the same revision byte GSBOOT
+    // uses. Only ROM 03 has the additional FC and FD banks. The cursor
+    // wraps from FF to FC. Pack one little-endian PSRAM line at a time.
+    // A failed bank select must not let a sweep enter slow RAM or I/O.
+    wire copy_live = live_ok && bus_in.m2sel;
+    wire copy_ok = data_tick ? copy_live : sampled_ok;
+    wire [7:0] copy_byte = data_tick ? bus_in.data : sampled_bus_data;
+    wire copy_sample = state == ROM_READ && fall && copy_ok && can_retire;
+    wire copy_last = rom_line[14:13] == (rom3 ? 2'b01 : 2'b11) && &rom_line[12:0];
+    wire refill = state == CACHE_LOOKUP && issue_rom && !rom_hit && !line_hit &&
+                  valid && can_retire;
+    always_ff @(posedge clk) begin
+        if (!rstn || !busy) begin
+            copy_addr <= 18'h20000;
+            rom_loaded <= 0;
+            rom3 <= 0;
+            rom_valid <= 0;
+            rom_pending <= 0;
+            buffered <= 0;
+        end else begin
+            if (copy_sample) begin
+                rom_buffer <= {copy_byte, rom_buffer[63:8]};
+                copy_addr <= copy_addr + 1'b1;
+                if (copy_addr == 18'h3FB59) rom3 <= copy_byte == 3;
+                if (&copy_addr[2:0]) begin
+                    rom_line <= copy_addr[17:3];
+                    rom_valid <= 1;
+                end
+            end
+            if (refill) begin
+                rom_line <= rom_addr[17:3];
+                rom_valid <= 1;
+                buffered <= 0;
+            end
+            if (rom_valid && line_accept) begin
+                rom_valid <= 0;
+                rom_pending <= 1;
+            end
+            if (rom_pending && line_done) begin
+                rom_pending <= 0;
+                if (run) begin
+                    rom_buffer <= line_rdata;
+                    buffered <= 1;
+                end else if (copy_last) rom_loaded <= 1;
+            end
+        end
+    end
 `ifndef SYNTHESIS
     always @(negedge clk) begin
         if (rstn && busy !== (state != IDLE))
@@ -300,7 +373,7 @@ module apple_gs_boot_master #(
             rom_q <= rom_lines[address[10:0]];
         end
         rom_ready <= !rom_wiping;
-        if (rom_wiping || (cache_fill && issue_rom))
+        if (rom_wiping || cache_fill)
             rom_lines[rom_waddr] <= rom_wdata;
     end
     always_ff @(posedge clk) begin
@@ -552,7 +625,7 @@ module apple_gs_boot_master #(
                 FIND_HOST: begin
                     if (bus_in.serve_en && !bus_in.m2sel) begin
                         first_poll <= bus_in.rw && bus_in.addr == 16'hBFD4;
-                        if (!clearing && first_poll && bus_in.rw && bus_in.addr == 16'hBFD5) begin
+                        if (!clearing && !rom_io && first_poll && bus_in.rw && bus_in.addr == 16'hBFD5) begin
                             bank <= 8'hE0;
                             request <= 1;
                             state <= GET_GRANT;
@@ -578,8 +651,17 @@ module apple_gs_boot_master #(
                 PARK_IN: begin
                     if (data_tick) parked <= 1;
                     if (fall && parked) begin
-                        run <= 1;
-                        state <= DISPATCH;
+                        if (rom_loaded) begin
+                            run <= 1;
+                            state <= DISPATCH;
+                        end else begin
+                            // The native helper left E0 selected. This is
+                            // the only connector store before guest start.
+                            bus_addr <= 16'hC037;
+                            cpu_wdata <= {6'h3F, copy_addr[17:16]};
+                            cpu_write <= 1;
+                            state <= SELECT_BANK;
+                        end
                     end
                 end
                 DISPATCH: if (sp_request && !disk_hold) begin
@@ -598,12 +680,12 @@ module apple_gs_boot_master #(
                 end else if (grant_cycles[7] && !disk_write) begin
                     state <= YIELD_BUS;
                 end else if (valid && !ack && !sp_request && !sp_local && !sp_draining) begin
-                    if ((fast_range || slow_video_bank) && bus_cycle) state <= CACHE_LOOKUP;
+                    if ((fast_range || slow_video_bank || cache_read) && bus_cycle) state <= CACHE_LOOKUP;
                     else if (disk_timing) state <= ISSUE;
                     else if (!bus_cycle) begin
                         ack <= 1;
                         raw_data <= 0;
-                    end else state <= cache_read ? CACHE_LOOKUP : ISSUE;
+                    end else state <= ISSUE;
                 end
                 CACHE_LOOKUP: begin
                     if (fast_cycle) begin
@@ -614,11 +696,14 @@ module apple_gs_boot_master #(
                             if (vda && vpa) last_fetch <= {8'd0, address};
                             state <= DISPATCH;
                         end
-                    end else if (valid && issue_rom && rom_hit) begin
-                        raw_data <= rom_q[7:0];
-                        ack <= 1;
-                        if (vda && vpa) last_fetch <= {8'd0, address};
-                        state <= DISPATCH;
+                    end else if (issue_rom) begin
+                        if (refill) state <= ROM_WAIT;
+                        else if (valid && can_retire && (!disk_timing || disk_tick)) begin
+                            raw_data <= rom_hit ? rom_q[7:0] : rom_byte;
+                            ack <= 1;
+                            if (vda && vpa) last_fetch <= {8'd0, address};
+                            state <= DISPATCH;
+                        end
                     end else state <= ISSUE;
                 end
                 ISSUE: if (fall && valid) begin
@@ -669,9 +754,44 @@ module apple_gs_boot_master #(
                 end
                 SELECT_BANK: if (fall) begin
                     bank <= cpu_wdata;
-                    bus_addr <= PARK;
+                    bus_addr <= run ? PARK : copy_addr[15:0];
                     cpu_write <= 0;
-                    state <= DISPATCH;
+                    sampled_ok <= 0;
+                    state <= run ? DISPATCH : ROM_READ;
+                end
+                ROM_READ: begin
+                    // A fast ROM read can have /M2SEL high. Sample the
+                    // physical byte, including a tick on the falling edge.
+                    if (data_tick) begin
+                        sampled_ok <= copy_live;
+                        sampled_bus_data <= bus_in.data;
+                    end
+                    if (fall) begin
+                        sampled_ok <= 0;
+                        if (!copy_ok) begin
+                            bus_addr <= PARK;
+                            error <= 3;
+                            trace_fault <= {8'hA0, 6'h3F, copy_addr};
+                            state <= STOP_BUS;
+                        end else if (&copy_addr[2:0]) begin
+                            bus_addr <= PARK;
+                            state <= ROM_WAIT;
+                        end else bus_addr <= copy_addr[15:0] + 1'b1;
+                    end
+                end
+                ROM_WAIT: begin
+                    if (run) begin
+                        if (!rom_io) state <= CACHE_LOOKUP;
+                    end else if (fall) begin
+                        // Leave room for a complete line and handback.
+                        // Never hold the bus waiting for stalled PSRAM.
+                        if (grant_cycles >= 8'd118 || copy_addr[15:0] == 0)
+                            state <= YIELD_BUS;
+                        else if (!rom_io) begin
+                            bus_addr <= copy_addr[15:0];
+                            state <= ROM_READ;
+                        end
+                    end
                 end
                 ACCESS_READ, COMPLETE_READ: begin
                     if (state == ACCESS_READ && data_tick) begin

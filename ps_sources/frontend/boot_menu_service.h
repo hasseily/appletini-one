@@ -55,7 +55,6 @@ void boot_menu_service_set_gs_vtw(uint8_t enabled);
 uint8_t boot_menu_service_gs_vtw_available(void);
 /* BM_REG_GS_VTW[4:3]. The controller latches this at takeover. */
 enum {
-    GS_RAM_MOTHERBOARD = 0,
     GS_RAM_8MB = 1,
     GS_RAM_14MB = 2
 };

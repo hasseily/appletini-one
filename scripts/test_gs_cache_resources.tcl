@@ -4,8 +4,8 @@ synth_design -top apple_gs_boot_master -part xc7z020clg484-2 -mode out_of_contex
 set blocks [get_cells -hier -filter {REF_NAME == RAMB36E1}]
 set video_ram [filter $blocks {NAME =~ fast_ram_i/*}]
 set other_ram [filter $blocks {NAME !~ fast_ram_i/*}]
-if {[lsort [get_property NAME $other_ram]] ne {boot_trace_reg lines_reg rom_lines_reg} ||
+if {[lsort [get_property NAME $other_ram]] ne {boot_trace_reg rom_lines_reg} ||
     [llength $video_ram] != 19} {
-    error "Expected one trace, two cache and 19 video RAMB36E1 blocks, found: $blocks"
+    error "Expected one trace, one ROM cache and 19 video RAMB36E1 blocks, found: $blocks"
 }
-puts "PASS GS controller uses one trace, two cache and 19 video RAMB36E1 blocks"
+puts "PASS GS controller uses one trace, one ROM cache and 19 video RAMB36E1 blocks"

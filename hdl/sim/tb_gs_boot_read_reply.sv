@@ -50,7 +50,20 @@ module tb_gs_boot_read_reply;
     end
     logic vector_n = 1, program_cycle = 1, rw = 1;
     logic [7:0] wdata;
+    logic [7:0] local_byte;
+    logic [7:0] low_ram[0:131071];
+    int local_accesses;
+    always @(posedge clk) if (dut.sh_en && dut.clearing) begin
+        for (int lane=0; lane<4; lane++) low_ram[dut.sh_addr+lane] <= 0;
+    end else if (dut.sh_en) begin
+        local_accesses++;
+        if (dut.sh_we) begin
+            local_byte <= dut.sh_wdata;
+            low_ram[dut.sh_addr] <= dut.sh_wdata;
+        end else local_byte <= low_ram[dut.sh_addr];
+    end
     apple_gs_boot_master dut (
+        .sh_rdata(local_byte),
         .trace_auto(1'b1), .trace_index, .ram_mode,
         .clk, .rstn, .start, .stop, .allowed(1'b1), .bus_in, .data_tick,
         .disk_tick, .disk_data(sampling ? board_byte : ~board_byte), .external_disk, .disk_timing(), .disk_status,
@@ -87,7 +100,10 @@ module tb_gs_boot_read_reply;
         start = 1;
         @(negedge clk);
         start = 0;
-        wait (run && !dut.wiping && !dut.rom_wiping);
+        wait (run && !dut.rom_wiping);
+        @(negedge clk);
+        if (!dut.ram_map.enabled || dut.fast_extended !== (ram_mode == 2))
+            $fatal(1,"wrong accelerated RAM map for encoding %d",ram_mode);
     endtask
 
     task automatic expect_hit(input logic [23:0] addr, input logic [7:0] expected);
@@ -221,8 +237,11 @@ module tb_gs_boot_read_reply;
     // For stores compare the byte driven on the slot. For reads supply
     // the motherboard byte and compare the guest's reply.
     task automatic check_access(input logic [23:0] addr, input bit is_read,
-                                input logic [7:0] data, expected);
+                                input logic [7:0] data, expected, input bit local_ram = 0);
+        int before_local, before_transfers;
         @(negedge clk);
+        before_local = local_accesses;
+        before_transfers = transfers;
         address = addr;
         program_cycle = 0;
         rw = is_read;
@@ -233,7 +252,9 @@ module tb_gs_boot_read_reply;
         m2sel_n = 1;
         valid = 1;
         wait (ack); #1;
-        if (is_read ? rdata !== expected : dut.write_data !== expected)
+        if (local_ram && (transfers != before_transfers || local_accesses != before_local + 1))
+            $fatal(1,"flat RAM access at %h did not stay local",addr);
+        if (is_read ? rdata !== expected : (local_ram ? local_byte : dut.write_data) !== expected)
             $fatal(1,"wrong byte at %h rw=%b: slot=%h guest=%h expected=%h",
                    addr,rw,dut.write_data,rdata,expected);
         @(posedge clk);
@@ -298,31 +319,26 @@ module tb_gs_boot_read_reply;
         for (int late = 0; late <= 1; late++) begin
             check_read(24'hE0C700, late, 1, 0, 0); // slot
             check_read(24'hE0C701, late, 0, 0, 0); // no card claimed the read
-            check_read(24'h002800 + late, late, 1, 1, 1); // /M2SEL rejects the reply
+            check_read(24'hFE2800 + late, late, 1, 1, 1); // /M2SEL rejects the reply
         end
         $display("TIMING registered reply: slot, motherboard and cache hit passed before and on PHI0 fall");
         check_read(24'hFF2800, 1, 0, 1, 1);
         check_read(24'hFF2C00, 0, 0, 1, 1);
-        check_read(24'h002800, 1, 0, 1, 1);
+        // Slow RAM and repeated map changes must leave both ROM tags alone.
+        check_read(24'hE02800, 1, 0, 1, 0);
+        repeat (256) check_read(24'h00C030, 0, 0, 0, 0);
         expect_hit(24'hFF2800, 8'h39);
         expect_hit(24'hFF2C00, 8'h39);
-        // A bank change can itself provoke a handback. Stay in bank zero
-        // until map accesses have driven the RAM generation through wrap.
-        while (!dut.wiping) check_read(24'h00C030, 0, 0, 0, 0);
-        expect_hit(24'hFF2800, 8'h39);
-        wait (!dut.wiping);
-        expect_hit(24'hFF2C00, 8'h39);
-        check_read(24'h002800, 0, 0, 1, 1);
         check_read(24'hFE2800, 0, 0, 1, 1);
         check_read(24'hFF2800, 1, 0, 1, 1);
-        $display("TIMING separate ROM tags, RAM collisions and generation wrap passed");
+        $display("TIMING ROM tags survived slow RAM and mapping accesses");
         for (fault_t f = MISS_TICK; f != GOOD; f = f.next()) begin
-            check_read(24'h002840, 1, 1, 1, 1, f);
+            check_read(24'hFE2840, 1, 1, 1, 1, f);
             if (f != STOP) start_master();
         end
         start_master();
-        check_access(24'hE115FF, 1, 8'hFF, 8'hFF); // motherboard RAM
-        check_access(24'hE115FF, 0, 8'hFF, 8'hFF);
+        check_access(24'hE115FF, 1, 8'hFF, 8'h7F); // Native reset must size RAM again.
+        check_access(24'hE115FF, 0, 8'hFF, 8'h7F);
         check_access(24'h00C036, 0, 8'h8C, 8'h0C);
         if (dut.guest_slow) $fatal(1,"fast guest throttled");
         check_access(24'hE1C034, 1, 8'h4E, 8'h4E); // no guest color yet
@@ -333,12 +349,12 @@ module tb_gs_boot_read_reply;
         check_access(24'h00C034, 1, 8'h26, 8'h2E);
         check_access(24'hE1C036, 1, 8'h14, 8'h94);
         check_access(24'h00C035, 0, 8'h40, 8'h40);
-        check_access(24'h00C036, 0, 8'h81, 8'h81); // flat RAM
-        check_access(24'h00C034, 0, 8'h01, 8'h01);
-        check_access(24'h00C034, 1, 8'h02, 8'h02);
+        check_access(24'h00C036, 0, 8'h81, 8'h81, 1); // flat RAM
+        check_access(24'h00C034, 0, 8'h01, 8'h01, 1);
+        check_access(24'h00C034, 1, 8'h02, 8'h01, 1);
         check_access(24'hE1C034, 1, 8'h86, 8'h8E);
-        check_access(24'h00C036, 1, 8'h01, 8'h01);
-        check_access(24'h00C039, 0, 8'h03, 8'h03); // flat RAM
+        check_access(24'h00C036, 1, 8'h01, 8'h81, 1);
+        check_access(24'h00C039, 0, 8'h03, 8'h03, 1); // flat RAM
         check_access(24'hE0C035, 0, 8'h00, 8'h00);
         expect_scc = 1;
         check_access(24'hE1C039, 0, 8'h03, 8'h03);
@@ -367,9 +383,12 @@ module tb_gs_boot_read_reply;
             if (f == MISS_TICK) check_access(24'h00C036, 1, 8'h0C, 8'h0C);
         end
         $display("TIMING early disk reply: motherboard, slot, hold and cancellation passed");
-        for (int mode=1; mode<=2; mode++) begin
+        for (int mode=0; mode<=3; mode++) begin
             ram_mode = mode;
             start_master();
+            // The unconnected low RAM port reads zero. Even legacy zero
+            // and reserved mode three must never read physical bank zero.
+            expect_hit(24'h001234, 8'h00);
             // Each takeover starts invalid, even after the first guest
             // leaves a valid map. Native reset must see the bit clear.
             check_access(24'hE115FF, 1, 8'hFF, 8'h7F);
@@ -387,8 +406,8 @@ module tb_gs_boot_read_reply;
         $finish;
     end
     initial begin
-        // Each fault restarts the master and clears 2048 ROM tags.
-        repeat (160000) @(posedge clk);
+        // Each fault restarts the master and clears both local banks.
+        repeat (2000000) @(posedge clk);
         $fatal(1,"timeout status=%h address=%h bus=%h",status,address,bus_out.wr_addr);
     end
 endmodule

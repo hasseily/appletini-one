@@ -47,7 +47,7 @@ def main():
 #include <string.h>
 #include "slot2_gamepad_service.h"
 #include "vtw_speed.h"
-#define GS_RAM_MOTHERBOARD 0U
+#define GS_RAM_8MB 1U
 #include "config_menu_ui.h"
 #include "display_modes.h"
 #include "video_blur.h"

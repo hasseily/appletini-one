@@ -834,8 +834,10 @@ static void gs_boot(void) {
     assert((boot_regs[8]&0xFF59U)==0x2F51U);
     boot_menu_service_set_gs_options(GS_RAM_8MB,1,0);
     assert((boot_regs[8]&0x59U)==9U);
-    boot_menu_service_set_gs_options(GS_RAM_MOTHERBOARD,0,0);
-    assert((boot_regs[8]&0x59U)==1U);
+    boot_menu_service_set_gs_options(0,0,0);  /* legacy motherboard setting */
+    assert((boot_regs[8]&0x59U)==0x49U);
+    boot_menu_service_set_gs_options(3,1,47);
+    assert((boot_regs[8]&0xFF59U)==0x2F09U);
     boot_menu_service_set_gs_options(GS_RAM_8MB,0,3);
     vtw_service_set_enabled(0);
     assert(!(boot_regs[8]&0x59U));

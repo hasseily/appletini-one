@@ -6,7 +6,7 @@ module apple_gs_fast_ram (
     input  logic clk, rstn, start, busy, run,
     input  globals::AppleBus_read bus_in,
     input  logic [1:0] mode,
-    output logic enabled, extended, clearing,
+    output logic extended, clearing,
     input  logic private_video, bank_latch, video_ready,
     output logic video_local, video_valid,
     output logic [16:0] video_addr,
@@ -44,15 +44,14 @@ module apple_gs_fast_ram (
     logic [15:0] clear_index;
     always_ff @(posedge clk) begin
         if (!rstn || (!busy && !start)) begin
-            enabled <= 0;
             extended <= 0;
             clearing <= 0;
             video_local <= 0;
         end else if (start) begin
-            enabled <= mode == 1 || mode == 2;
-            extended <= mode == 2;
-            clearing <= mode == 1 || mode == 2;
-            video_local <= private_video && (mode == 1 || mode == 2);
+            // Legacy mode zero and reserved encodings use the 8 MB map.
+            extended <= mode == 2'd2;
+            clearing <= 1'b1;
+            video_local <= private_video;
             clear_index <= 0;
         end else if (clearing) begin
             clear_index <= clear_index + 1'b1;
@@ -84,7 +83,7 @@ module apple_gs_fast_ram (
     // switch update. RAMRD, RAMWRT and flat_low changed at the bus write.
     always_comb begin
         current_map = map_q;
-        current_map.enabled = enabled;
+        current_map.enabled = busy;
         current_map.extended = extended;
         current_map.text2_shadow = rom3 || !video_local;
         current_map.ramrd = ramrd;
@@ -158,13 +157,13 @@ module apple_gs_fast_ram (
     logic [23:0] phys;
     logic low_q, read_q, slow_q, video_store_q, shadow_q;
     wire slow_video = video_local && slow && (text1 || text2 || shr);
-    wire shadow_write = enabled && mapped && !rw && globals::gs_display_write(current_map, address[15:0], odd);
+    wire shadow_write = busy && mapped && !rw && globals::gs_display_write(current_map, address[15:0], odd);
     wire private_store = video_local && (shadow_write || (slow_video && !rw));
     logic [7:0] data_q;
     typedef enum logic [2:0] {IDLE, BRAM, SEND, WAIT_LINE, MERGE, DONE, DMA_LOOKUP, CPU_DONE} state_t;
     state_t state;
     logic dma_line, flush_line;
-    wire dma_load = sp_local_valid && state == IDLE && enabled;
+    wire dma_load = sp_local_valid && state == IDLE && busy;
     always_ff @(posedge clk) begin
         if (cpu_line && state == IDLE) begin
             phys <= address;
@@ -175,7 +174,7 @@ module apple_gs_fast_ram (
             data_q <= sp_payload;
             flush_line <= &sp_addr[2:0] || sp_local_last;
         end else if (capture) begin
-            local_cycle <= slow_video || (enabled && installed &&
+            local_cycle <= slow_video || (busy && installed &&
                 (!mapped || globals::gs_low_ram(current_map, address[15:0], rw, vector_n)));
             shadow_q <= (shadow_write && !video_local) ||
                         (private_store && scan_control({odd, address[15:0]}));
@@ -192,7 +191,7 @@ module apple_gs_fast_ram (
     // disk reads at the physical sample tick. Disk writes sample this port
     // at PHI0 fall, after the synchronous read has settled.
     wire low_access = lookup && local_cycle && low_q && state == IDLE;
-    assign sh_en = enabled && ((clearing && !clear_index[15]) || sp_copy || low_access);
+    assign sh_en = busy && ((clearing && !clear_index[15]) || sp_copy || low_access);
     assign sh_word_we = clearing;
     assign sh_we = clearing || (sp_copy ? sp_write && data_tick : !read_q);
     assign sh_addr = clearing ? {clear_index[14:0], 2'b00} :

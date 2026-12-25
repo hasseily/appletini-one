@@ -685,9 +685,9 @@ HELP(transwarp_gs,
     "Turn acceleration off to use the motherboard CPU and its installed memory.");
 
 HELP(transwarp_gs_ram,
-    "Left and Right select motherboard RAM, 8 MB or 14 MB of Appletini RAM for the next boot.",
+    "Left and Right select 8 MB or 14 MB of Appletini RAM for the next boot. The default is 8 MB.",
     "The 14 MB setting reserves the last 64 KB so GS/OS can allocate full banks.",
-    "Other physical DMA cards cannot access Appletini RAM. Use Motherboard for those cards.");
+    "Turn acceleration off for physical DMA cards that need access to IIgs RAM.");
 
 HELP(transwarp_gs_mirror,
     "Keep this on for the IIgs video outputs. Turn it off to update only the Appletini display.",

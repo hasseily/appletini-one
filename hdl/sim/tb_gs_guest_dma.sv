@@ -8,7 +8,7 @@ module tb_gs_guest_dma;
     wire [7:0] value;
     apple_gs_smartport_dma dut(
         .clk, .rstn, .bus_in, .bus_out, .data_tick(sample), .allowed(1'b1),
-        .guest(1'b1), .guest_grant(granted), .guest_bank_valid(1'b1), .guest_bank(8'd0),
+        .guest(1'b1), .guest_byte(8'hA7), .guest_grant(granted), .guest_bank_valid(1'b1), .guest_bank(8'd0),
         .guest_request(request), .guest_copy(copy), .start, .poll(1'b1),
         .to_ram(1'b0), .base(24'h800), .payload(8'd0), .step, .ram_byte(value),
         .success, .finished);
@@ -48,7 +48,7 @@ module tb_gs_guest_dma;
         if (step || success || !finished || copy) $fatal(1, "grant loss committed old byte");
         @(negedge clk);
         acquire();
-        bus_in.data = 8'hA7;
+        bus_in.data = 8'h57; // The guest must read local RAM, even when the bus disagrees.
         sample = 1;
         @(negedge clk);
         sample = 0;

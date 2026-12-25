@@ -110,7 +110,7 @@ static void check_row(config_menu_t *menu, const char *want, uint8_t locked)
 
 int main(void)
 {
-    config_menu_t menu = {0};
+    config_menu_t menu = {.vtw_iigs_ram = GS_RAM_8MB, .vtw_iigs_video_mirror = 1};
     menu.platform.set_vtw_cpu = request_cpu;
     menu.item_focus = CONFIG_TRANSWARP_ITEM_CPU;
     for (unsigned i = 0; i < 3; i++) {
@@ -143,24 +143,29 @@ int main(void)
     assert(saves == previous_saves);
     b1 = 1;
     check_row(&menu, "65816", 1);
-    assert(!ram_dim && !strcmp(ram_label,"Motherboard") && mirror_dim);
-    config_menu_adjust_gs_options(&menu, 1);
+    assert(!ram_dim && !strcmp(ram_label,"Appletini 8 MB") && !mirror_dim && mirror_checked);
+    config_menu_adjust_gs_options(&menu, -1);
     check_row(&menu, "65816", 1);
-    assert(ram == GS_RAM_8MB && !strcmp(ram_label,"Appletini 8 MB") && !mirror_dim && mirror_checked);
+    assert(ram == GS_RAM_14MB && !strcmp(ram_label,"Appletini 14 MB") && !mirror_dim && mirror_checked);
     assert(strstr(menu.status, "NEXT IIgs BOOT"));
-    config_menu_adjust_gs_options(&menu, 1);
     menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_MIRROR;
     config_menu_adjust_gs_options(&menu, 1);
     check_row(&menu, "65816", 1);
     assert(ram == GS_RAM_14MB && !strcmp(ram_label,"Appletini 14 MB") && !mirror && !mirror_checked);
     menu.usb_owned = 1;
     config_menu_adjust_gs_options(&menu, 1);
-    assert(!mirror && saves == previous_saves + 3);
+    assert(!mirror && saves == previous_saves + 2);
     menu.usb_owned = 0;
     menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_RAM;
     config_menu_adjust_gs_options(&menu, 1);
     check_row(&menu, "65816", 1);
-    assert(!ram && mirror_dim && mirror_checked);
+    assert(ram == GS_RAM_8MB && !strcmp(ram_label,"Appletini 8 MB") && !mirror_dim && !mirror_checked);
+    menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_MIRROR;
+    config_menu_adjust_gs_options(&menu, 1);
+    assert(ram == GS_RAM_8MB && mirror);
+    config_menu_adjust_gs_options(&menu, -1);
+    assert(ram == GS_RAM_8MB && !mirror);
+    menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_RAM;
     config_menu_adjust_gs_options(&menu, -1);
     assert(ram == GS_RAM_14MB && !mirror);
     menu.item_focus = CONFIG_TRANSWARP_ITEM_GS_SPEED;
@@ -178,9 +183,9 @@ int main(void)
     menu.tab = CONFIG_TAB_TRANSWARP;
     menu.usb_owned = 1;
     busy = 1;
-    for (unsigned mode = GS_RAM_MOTHERBOARD; mode <= GS_RAM_14MB; ++mode) {
+    for (unsigned mode = GS_RAM_8MB; mode <= GS_RAM_14MB; ++mode) {
         menu.vtw_iigs_ram = mode;
-        menu.vtw_iigs_video_mirror = mode == GS_RAM_MOTHERBOARD;
+        menu.vtw_iigs_video_mirror = mode == GS_RAM_8MB;
         boot_menu_service_set_gs_options(mode, menu.vtw_iigs_video_mirror, gs_divider);
         uint32_t old_control = gs_control;
         unsigned writes = gs_writes, saved = saves;
@@ -212,7 +217,7 @@ int main(void)
     /* Keys use the live request register and never save a profile. */
     const unsigned before_keys = saves;
     assert(vtw_gs_speeds[VTW_GS_DEFAULT_INDEX].divider == 47U);
-    for (unsigned mode = GS_RAM_MOTHERBOARD; mode <= GS_RAM_14MB; ++mode) {
+    for (unsigned mode = GS_RAM_8MB; mode <= GS_RAM_14MB; ++mode) {
         boot_menu_service_set_gs_options(mode, 0, 4);
         uint32_t saved_control = gs_control;
         assert(!strcmp(boot_menu_service_gs_speed_key(0), "2.8 MHz") && gs_divider == 47);

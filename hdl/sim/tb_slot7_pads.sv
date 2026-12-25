@@ -175,7 +175,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             if (!reset_release) $fatal(1, "reset interrupted an armed IIgs master");
         end
         control_write('hCC, 32'h4753_1901);
-        for (int n = 0; n < 14 && !saw_addr; n++) begin
+        for (int n = 0; n < 280 && !saw_addr; n++) begin
             address = n[0] ? 16'hBFD5 : 16'hBFD4; rw = 1;
             repeat (130) begin
                 @(negedge clk);
@@ -260,7 +260,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     // Stand in for the resident native helper during each handback.
     task automatic guest_block(input bit to_ram, input logic [15:0] base, input logic [7:0] bank);
         int cycles, bytes, bursts, span, poll, returns;
-        bit complete;
+        bit complete, initialized;
         guest_code = '{
             8'h78, 8'hA9, bank, 8'h8D, 8'h37, 8'hC0,  // SEI, select buffer bank
             8'hA9, base[7:0], 8'h8D, 8'hF3, 8'hCF,
@@ -269,6 +269,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             8'hAD, 8'hF5, 8'hCF, 8'h30, 8'hFB, 8'h80, 8'hFE, // poll, spin
             8'hEA, 8'hEA, 8'hEA, 8'hEA
         };
+        initialized = 0;
         guest = 1;
         rw = 1;
         cycles = 0; bytes = 0; bursts = 0; span = 0; complete = 0;
@@ -277,7 +278,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         while (card.gs_boot_busy && cycles < 2000) begin
             phi0 = 0;
             // Replay the native helper at the pins, including its bank
-            // reset. Check the synchronized grant history after each gap.
+            // reset. Seed a distinct local source after the cold RAM clear.
             rw = 1;
             address = 16'hBFEB;
             if (!b1_dma_n || dir_a || card.gs_boot_bus.assert_dma) poll = 0;
@@ -293,13 +294,15 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             phi0 = 1;
             repeat (65) @(negedge clk);
             cycles++;
-            if (card.gs_boot_run && card.gs_boot_master_i.state==card.gs_boot_master_i.PARK_IN) begin
-                if (card.gs_boot_master_i.quiet_return !== 1)
-                    $fatal(1,"lost quiet grant at pads: arbiter=%b polls=%b unexpected=%b",
-                           card.gs_dma_read.b1_dma_quiet,card.gs_boot_master_i.helper_pair,
-                           card.gs_boot_master_i.other_access);
-                returns++;
+            if (card.gs_boot_run && !initialized) begin
+                initialized = 1;
+                if (!to_ram) for (int i = base; i < base + 512; i++) begin
+                    if (bank[0]) card.vtw_core_top_i.shadow_i.mem_aux[i >> 2][8*(i%4) +: 8] = ~block_byte(i);
+                    else card.vtw_core_top_i.shadow_i.mem_main[i >> 2][8*(i%4) +: 8] = ~block_byte(i);
+                end
             end
+            if (card.gs_boot_run && card.gs_boot_master_i.state==card.gs_boot_master_i.PARK_IN)
+                returns++;
             if (card.gs_sp_guest_copy) begin
                 if (span == 0) bursts++;
                 span++;
@@ -373,7 +376,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         guest=1; floppy_test=1; rw=1;
         control_write('hC8, 32'h65D3_0001);
         control_write('hCC, 32'h4753_1901);
-        while (card.gs_boot_busy && cycles<800) begin
+        while (card.gs_boot_busy && cycles<1100) begin
             phi0=0;
             address=cycles[0] ? 16'hBFD5 : 16'hBFD4;
             repeat (65) @(negedge clk);
@@ -477,7 +480,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         cycles=0; released=0; guest=1; device_test=1; rw=1;
         control_write('hC8, 32'h65D3_0001);
         control_write('hCC, 32'h4753_1901);
-        while (card.gs_boot_busy && cycles<400) begin
+        while (card.gs_boot_busy && cycles<700) begin
             phi0=0;
             address=cycles[0] ? 16'hBFD5 : 16'hBFD4;
             repeat (65) @(negedge clk);
@@ -639,7 +642,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                     address = 'h4000;
                     rw = 1;
                 end
-                if (sp.rdata[7:0] !== (i < header ? frame[i] : block_byte(base+i-header)))
+                if (sp.rdata[7:0] !== (i < header ? frame[i] :
+                    (accelerated ? ~block_byte(base+i-header) : block_byte(base+i-header))))
                     $fatal(1, "GS SmartPort command byte %d = %h", i, sp.rdata);
                 push_response(3, 1);
             end

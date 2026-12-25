@@ -105,7 +105,7 @@ def main():
     constants += '\n' + '\n'.join(re.findall(
         r'typedef enum \{[^}]*\} config_boot_\w+;', source))
     boot = (FRONT / 'boot_menu_service.h').read_text()
-    constants += '\n' + re.search(r'enum \{\s*GS_RAM_MOTHERBOARD[^}]*\};', boot).group()
+    constants += '\n' + re.search(r'enum \{\s*GS_RAM_8MB[^}]*\};', boot).group()
     constants += '\n' + re.search(r'#define CONFIG_USB_KEY_SOURCE.*\n.*', source).group()
     end = source.index("} profile_edit_t;") + len("} profile_edit_t;")
     constants += "\n" + source[source.rindex("typedef struct {", 0, end):end]

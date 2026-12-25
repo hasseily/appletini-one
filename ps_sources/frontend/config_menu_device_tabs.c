@@ -782,9 +782,7 @@ void config_menu_draw_transwarp(uint16_t *fb,
     }
     if (iigs && !onee_running) {
         const uint32_t count = config_menu_gs_item_count(menu);
-        const uint8_t local = menu->vtw_iigs_ram != GS_RAM_MOTHERBOARD;
-        const char *size = menu->vtw_iigs_ram == GS_RAM_14MB ? "Appletini 14 MB" :
-                           menu->vtw_iigs_ram == GS_RAM_8MB ? "Appletini 8 MB" : "Motherboard";
+        const char *size = menu->vtw_iigs_ram == GS_RAM_14MB ? "Appletini 14 MB" : "Appletini 8 MB";
         const char *mirror = "Mirror video RAM to motherboard";
         const char *speed = vtw_gs_speeds[menu->vtw_iigs_speed].name;
         if (count > CONFIG_TRANSWARP_ITEM_GS_SPEED)
@@ -804,7 +802,7 @@ void config_menu_draw_transwarp(uint16_t *fb,
                                 menu->vtw_iigs_video_mirror, mirror);
         else
             hgr_draw_check_item_dimmed(fb, x, y + 3 * row_h, w, 0U,
-                                       !local || menu->vtw_iigs_video_mirror, mirror);
+                                       menu->vtw_iigs_video_mirror, mirror);
         return;
     }
     hgr_draw_value_item(fb, x, y + row_h, option_w,

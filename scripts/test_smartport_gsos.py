@@ -211,5 +211,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="smartport_gsos_") as work:
         build(Path(work), options.kegs, options.dma)
         prepare(Path(work), options)
-        for variant in (("native", "vtw", "private") if options.dma else ("cpu",)):
+        for variant in (("native", "private") if options.dma else ("cpu",)):
             run(Path(work), options, variant)

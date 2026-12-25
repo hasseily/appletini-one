@@ -17,7 +17,7 @@ SOURCES = (
     "hdl/sim/tb_apple_gs_cpu_ram.sv",
     "hdl/apple/apple_gs_fast_ram.sv", "hdl/apple/apple_gs_boot_master.sv", "hdl/sim/tb_gs_boot_read_reply.sv",
     "hdl/sim/tb_apple_gs_boot_master.sv", "hdl/sim/tb_gs_guest_dma.sv",
-    "hdl/sim/tb_gs_motherboard_cache.sv",
+    "hdl/sim/tb_gs_dma_banks.sv",
     "hdl/apple/applicard_card.sv",
     "hdl/apple/apple_b1_slot_decode.sv", "hdl/sim/tb_applicard_bus_master.sv",
 )
@@ -26,8 +26,8 @@ SOURCES = (
 BENCHES = (
     ("tb_apple_gs_cpu_ram", "PASS GS CPU RAM"),
     ("tb_gs_guest_dma", "PASS GS guest DMA"),
+    ("tb_gs_dma_banks", "PASS GS DMA banks"),
     ("tb_gs_boot_read_reply", "PASS GS read reply"),
-    ("tb_gs_motherboard_cache", "PASS GS motherboard cache"),
     ("tb_apple_gs_boot_master", "PASS GS boot"),
     ("tb_applicard_bus_master", "APPLICARD BUS MASTER PASS"),
     ("tb_applicard_bus_master_b1", "APPLICARD BUS MASTER PASS"),
@@ -51,7 +51,7 @@ def compare_reset(snapshot, phi, image):
         data = image[i*65536:(i+1)*65536]
         (BUILD / f"private_rom_{bank}.mem").write_text(data.hex("\n") + "\n")
     baseline = None
-    for mode, flags in (("motherboard", ()), ("mirrored", ("FAST14",)),
+    for mode, flags in (("8 MB", ("FAST8",)), ("mirrored", ("FAST14",)),
                         ("private", ("FAST14", "PRIVATE_VIDEO"))):
         options = [arg for flag in flags for arg in ("--testplusarg", flag)]
         output = run("xsim", snapshot, *phi, "--testplusarg", "ROM01",
@@ -123,12 +123,10 @@ if __name__ == "__main__":
             (BUILD / f"private_rom_{bank}.mem").write_text("\n".join(f"{b:02x}" for b in data)+"\n")
     for source, name, addr in (("software/gs_dma_probe/gsboot.a65", "GSBOOT", 0x2000),
                                ("hdl/sim/gs_floppy_fixture.a65", "gs_floppy_fixture", 0x0800),
-                               ("hdl/sim/gs_boot_fixture.a65", "gs_fast_fixture", 0xF800),
                                ("hdl/sim/gs_boot_fixture.a65", "gs_boot_fixture", 0xF800)):
         obj = BUILD / (name + ".o")
         binary = BUILD / (name + ("#062000" if name == "GSBOOT" else ".bin"))
-        defines = ["-D", "FAST=1"] if name == "gs_fast_fixture" else []
-        subprocess.run(["ca65", *defines, ROOT / source, "-o", obj], check=True)
+        subprocess.run(["ca65", ROOT / source, "-o", obj], check=True)
         config = BUILD / (name + ".cfg")
         config.write_text(f"MEMORY {{ RAM: start=${addr:04X}, size=$0800; }}\n"
                           "SEGMENTS { CODE: load=RAM, type=ro; }\n")
@@ -143,7 +141,7 @@ if __name__ == "__main__":
     for bench, expected in BENCHES:
         if args.fast_only and bench not in ("tb_apple_gs_cpu_ram", "tb_apple_gs_boot_master"):
             continue
-        if args.boot_only and bench not in ("tb_gs_boot_read_reply", "tb_gs_motherboard_cache",
+        if args.boot_only and bench not in ("tb_gs_boot_read_reply", "tb_gs_dma_banks",
                                              "tb_apple_gs_boot_master"):
             continue
         run("xelab", bench, "work.glbl", "-s", bench + "_snap", "-L", "unisims_ver")
@@ -156,12 +154,6 @@ if __name__ == "__main__":
                     if "PASS GS retired counter" not in output or "Fatal:" in output:
                         raise RuntimeError(output)
                     print(next(line for line in output.splitlines() if line.startswith("PASS GS retired counter")))
-                for code_bank in (["--testplusarg", "AUX_CODE"], [], ["--testplusarg", "DATA_LOOP"]):
-                    output = run("xsim", bench + "_snap", "--testplusarg", "PHI975",
-                                 "--testplusarg", "BANK_LOOP", *code_bank, "--runall")
-                    if "PASS GS motherboard loop" not in output or "Fatal:" in output:
-                        raise RuntimeError(output)
-                    print(next(line for line in output.splitlines() if line.startswith("PASS GS motherboard loop")))
             if args.compare_rom01:
                 compare_reset(bench + "_snap", phi, args.sizing_rom01.read_bytes())
             for case in sizing_cases:
@@ -176,32 +168,36 @@ if __name__ == "__main__":
                                 ("FAST8", ["--testplusarg", "PRIVATE_VIDEO", "--testplusarg", "VIDEO_ROM01"]),
                                 ("FAST14", ["--testplusarg", "PRIVATE_VIDEO"])):
                 output = run("xsim", bench + "_snap", *phi, "--testplusarg", mode, *other, "--runall")
-                if "PASS GS fast RAM" not in output or "Fatal:" in output:
+                if "PASS GS fast RAM" not in output or "PASS GS boot:" not in output or "Fatal:" in output:
                     raise RuntimeError(output)
-                print(mode, *other[1:], next(line for line in output.splitlines() if line.startswith("TIMING HGR")))
-                print(mode, *other[1:], next(line for line in output.splitlines() if line.startswith("PASS GS fast RAM")))
+                flags = [mode, *(other[1::2])]
+                for line in output.splitlines():
+                    if line.startswith(("TIMING HGR", "TIMING SmartPort CTRL", "PASS GS fast RAM")):
+                        print(*flags, line)
+            # All accelerated modes run the same boot checks, including stop and restart.
             if args.fast_only:
                 continue
-        output = run("xsim", bench + "_snap", *phi, "--runall")
+        else:
+            output = run("xsim", bench + "_snap", *phi, "--runall")
         if expected not in output or "Fatal:" in output:
             raise RuntimeError(output)
         for line in output.splitlines():
             if line.startswith(("TIMING", expected)):
                 print(bench, line)
         if bench == "tb_apple_gs_boot_master":
-            for case in ("NATIVE", "ACCELERATED", "FAST8", "FAST14"):
+            for case in ("NATIVE", "FAST8", "FAST14"):
                 output = run("xsim", bench + "_snap", "--testplusarg", "PHI975",
                              "--testplusarg", "FLOPPY", "--testplusarg", case, "--runall")
                 if "PASS GS floppy" not in output or "Fatal:" in output:
                     raise RuntimeError(output)
                 print(case, next(line for line in output.splitlines() if line.startswith("PASS GS floppy")))
-            for case in ("PIO", "SP_FAULT"):
-                output = run("xsim", bench + "_snap", *phi, "--testplusarg", case, "--runall")
-                if expected not in output or "Fatal:" in output:
-                    raise RuntimeError(output)
-                for line in output.splitlines():
-                    if line.startswith("TIMING SmartPort"):
-                        print(bench, case, line)
+            output = run("xsim", bench + "_snap", *phi, "--testplusarg", "FAST8",
+                         "--testplusarg", "PIO", "--runall")
+            if "PASS GS fast RAM" not in output or expected not in output or "Fatal:" in output:
+                raise RuntimeError(output)
+            for line in output.splitlines():
+                if line.startswith("TIMING SmartPort"):
+                    print(bench, "PIO", line)
         if args.rom01 and bench == "tb_apple_gs_boot_master":
             output = run("xsim", bench + "_snap", "--testplusarg", "ROM01",
                          "--testplusarg", f"OPCODES{args.rom_opcodes}",

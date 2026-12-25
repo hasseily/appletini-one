@@ -320,7 +320,6 @@ module apple_bus_wrapper #(
     wire phi0_rise               = phi0_filt && !prev_phi0_filt;
     wire phi0_fall               = !phi0_filt && prev_phi0_filt;
     wire b1_dma_drive_low, b1_dma_owned, b1_client_owned, b1_dma_abort;
-    wire b1_dma_quiet;
     wire addr_isolate = LOCAL_PAD_ISOLATION ? pad_addr_isolate : physical_bus_isolate;
     wire data_isolate = LOCAL_PAD_ISOLATION ? pad_data_isolate : physical_bus_isolate;
     wire dma_isolate  = LOCAL_PAD_ISOLATION ? pad_dma_isolate  : physical_bus_isolate;
@@ -348,7 +347,7 @@ module apple_bus_wrapper #(
             .dma_n_sample(dma_clean), .dma_drive_low(b1_dma_drive_low),
             .dmao_enable(b1_dmao_enable), .owned(b1_dma_owned),
             .client_owned(b1_client_owned),
-            .abort_request(b1_dma_abort), .quiet_return(b1_dma_quiet)
+            .abort_request(b1_dma_abort)
         );
     end else begin : legacy_control_pads
         assign iosel_n_clean = 1'b1;
@@ -358,7 +357,6 @@ module apple_bus_wrapper #(
         assign b1_dma_owned = 1'b0;
         assign b1_client_owned = 1'b0;
         assign b1_dma_abort = 1'b0;
-        assign b1_dma_quiet = 1'b0;
         assign apple_irq_pin = apple_irq_drive_low ? 1'b0 : 1'bz;
         assign apple_dma_pin = apple_dma_drive_low ? 1'b0 : 1'bz;
         assign apple_inh_pin = apple_inh_drive_low ? 1'b0 : 1'bz;
@@ -738,7 +736,6 @@ module apple_bus_wrapper #(
         ab_read = ab_read_r;
         ab_read.b1_dma_wait = board_b1 && !b1_client_owned;
         ab_read.b1_dma_abort = board_b1 && b1_dma_abort;
-        ab_read.b1_dma_quiet = board_b1 && b1_dma_quiet;
     end
     // Feed the B1 ownership tag on the same edge that loads ab_read.addr.
     assign sampled_iosel_n = iosel_n_clean;

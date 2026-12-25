@@ -170,7 +170,7 @@ static void finish_compact(uint16_t *fb, unsigned selected_tab, const char *stat
     assert(active_tabs==1);
 }
 #include "vtw_speed.h"
-#define GS_RAM_MOTHERBOARD 0U
+#define GS_RAM_8MB 1U
 #define HGR_WHITE CMUI_COLOR_TEXT
 #define HGR_DIMMED CMUI_COLOR_DIM
 typedef struct {

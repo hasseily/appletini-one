@@ -259,7 +259,7 @@ void boot_menu_service_init(void)
     g_boot_menu_open_reported = 0U;
     g_vtw_boot_rom_installed = 0U;
     g_gs_boot_rom_installed = 0U;
-    g_gs_options = VTW_IIGS_DIVIDER << 8;
+    g_gs_options = (VTW_IIGS_DIVIDER << 8) | (GS_RAM_8MB << 3);
     g_vtw_boot_gate_armed = 0U;
     g_native_boot_policy_pending = 0U;
     g_native_c3_select = 0xFFU;
@@ -364,11 +364,9 @@ void boot_menu_service_set_gs_vtw(uint8_t enabled)
 void boot_menu_service_set_gs_options(uint8_t mode, uint8_t mirror, uint8_t divider)
 {
     /* A saved profile can load before the slot ROM or host ID is ready. */
-    g_gs_options = (uint32_t)divider << 8;
-    if (mode == GS_RAM_8MB || mode == GS_RAM_14MB) {
-        g_gs_options |= (uint32_t)mode << 3;
-        if (!mirror) g_gs_options |= BOOT_MENU_GS_PRIVATE_VIDEO;
-    }
+    const uint32_t ram = mode == GS_RAM_14MB ? GS_RAM_14MB : GS_RAM_8MB;
+    g_gs_options = ((uint32_t)divider << 8) | (ram << 3);
+    if (!mirror) g_gs_options |= BOOT_MENU_GS_PRIVATE_VIDEO;
     if (g_gs_boot_rom_installed)
         boot_menu_service_set_gs_vtw(REG_READ(BOOT_MENU_REG_GS_VTW) & 1U);
 }

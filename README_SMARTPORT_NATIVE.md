@@ -70,10 +70,10 @@ and requires a fresh bank selection. Standard calls use bank zero.
 | `$01` | Return after the card commits all 512 bytes |
 | `$00` | Copy the whole block with the CPU |
 
-Native IIgs DMA releases the bus at least every 64 bytes. IIgs vTW uses
-its existing bus grant for motherboard RAM. Both stop at `$FFFF` and
-release the bus before asking the ROM to select the next bank. With
-private expansion RAM, vTW advances the full 24-bit address in the FPGA.
+Native IIgs DMA releases the bus at least every 64 bytes. It stops
+at `$FFFF` and releases the bus before asking the ROM to select the
+next bank. The accelerated IIgs uses its existing grant for low-bank
+DMA and advances the full 24-bit address in the FPGA for expansion RAM.
 It merges writes into eight-byte PSRAM lines and waits for the last line
 to finish before it commits the FIFO.
 

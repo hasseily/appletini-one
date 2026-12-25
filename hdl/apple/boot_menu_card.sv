@@ -493,7 +493,7 @@ module boot_menu_card (
             slot7_mode_q <= SLOT_MODE_BOOTMENU;
             handoff_mode_q <= SLOT7_HANDOFF_SMARTPORT;
             gs_enabled_q <= 0;
-            gs_ram_mode <= 0;
+            gs_ram_mode <= 2'd1;
             gs_pace_divider <= 0;
             gs_private_video <= 0;
             gs_redirect_q <= 0;
@@ -898,7 +898,8 @@ module boot_menu_card (
                     BM_REG_GS_VTW: begin
                         if (as_common.wstrb[0]) begin
                             gs_enabled_q <= as_common.wdata[0];
-                            gs_ram_mode <= as_common.wdata[4:3] == 3 ? 0 : as_common.wdata[4:3];
+                            // Accept the old zero setting as 8 MB. Bit 0 alone enables acceleration.
+                            gs_ram_mode <= as_common.wdata[4:3] == 2'd2 ? 2'd2 : 2'd1;
                             gs_private_video <= as_common.wdata[6];
                         end
                         if (as_common.wstrb[1]) gs_pace_divider <= as_common.wdata[15:8];

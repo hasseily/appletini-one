@@ -1,7 +1,7 @@
 # Run AggressiveExplore once after routing, then restore nominal constraints
 # before Vivado saves the routed checkpoint and writes the bitstream. If the
 # nominal design still has under 0.005 ns of setup slack, repair and reroute
-# up to three times.
+# up to three times and keep the best result.
 source [file join [file dirname [info script]] fabric_timing_margin.tcl]
 set fabric_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_1_0]
 set pixel_clock [get_clocks -quiet clk_out1_zynq_ps_bd_clk_wiz_0_0]
@@ -51,8 +51,8 @@ phys_opt_design -directive AggressiveExplore
 set_clock_uncertainty -setup 0.0 $finish_clocks
 source [file join [file dirname [info script]] clear_fabric_timing_margin.tcl]
 
-set first_route 1
-foreach repair_directive {AggressiveExplore AlternateFlowWithRetiming AggressiveExplore} {
+# Worst setup slack at nominal limits.
+proc appletini_finish_setup_slack {} {
     set worst_path [get_timing_paths -quiet -delay_type max -max_paths 1]
     if {[llength $worst_path] != 1} {
         error "No setup path after routed timing repair."
@@ -61,17 +61,52 @@ foreach repair_directive {AggressiveExplore AlternateFlowWithRetiming Aggressive
     if {![string is double -strict $worst_slack]} {
         error "Setup slack after routed timing repair is not a number: $worst_slack"
     }
-    if {$first_route} {
-        puts "First route setup slack at nominal limits: $worst_slack ns"
-        set first_route 0
-        if {[info exists ::env(APPLETINI_FIRST_ROUTE_ONLY)] && $::env(APPLETINI_FIRST_ROUTE_ONLY) eq "1"} {
-            puts "First route only. Skipping fallback repairs."
-            break
-        }
-    }
-    if {$worst_slack > 0.005} {break}
-    puts "Setup slack $worst_slack ns at nominal limits: phys_opt_design $repair_directive and reroute"
-    phys_opt_design -directive $repair_directive
-    route_design -tns_cleanup
-    route_design
+    return $worst_slack
 }
+
+set worst_slack [appletini_finish_setup_slack]
+puts "First route setup slack at nominal limits: $worst_slack ns"
+
+# Up to three physical optimizations, with a reroute between them. A plain
+# route_design rips up the failing nets of a routed design and loses slack,
+# but the phys_opt_design after it often ends better than the one before.
+# See SCRIPTS_README.md.
+set repair_steps {
+    {phys_opt_design -directive AggressiveExplore}
+    {route_design -tns_cleanup}
+    {route_design}
+    {phys_opt_design -directive AlternateFlowWithRetiming}
+    {route_design -tns_cleanup}
+    {route_design}
+    {phys_opt_design -directive AggressiveExplore}
+}
+if {[info exists ::env(APPLETINI_FIRST_ROUTE_ONLY)] && $::env(APPLETINI_FIRST_ROUTE_ONLY) eq "1"} {
+    puts "First route only. Skipping fallback repairs."
+    set repair_steps {}
+}
+
+# Any step can lose slack. Save the design each time it is the best so far
+# and end with that design.
+set best_slack $worst_slack
+set best_checkpoint [file normalize finish_video_timing_best.dcp]
+if {$best_slack <= 0.005 && [llength $repair_steps]} {
+    write_checkpoint -force $best_checkpoint
+}
+foreach repair_step $repair_steps {
+    if {$best_slack > 0.005} {break}
+    puts "Setup slack $worst_slack ns at nominal limits, best $best_slack ns: $repair_step"
+    {*}$repair_step
+    set worst_slack [appletini_finish_setup_slack]
+    if {$worst_slack > $best_slack} {
+        set best_slack $worst_slack
+        write_checkpoint -force $best_checkpoint
+    }
+}
+if {$worst_slack < $best_slack} {
+    puts "Setup slack $worst_slack ns at nominal limits: restoring the design with $best_slack ns"
+    close_design
+    open_checkpoint $best_checkpoint
+    set worst_slack [appletini_finish_setup_slack]
+}
+file delete -force $best_checkpoint
+puts "Final setup slack at nominal limits: $worst_slack ns"

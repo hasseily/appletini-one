@@ -316,8 +316,10 @@ module apple_gs_fast_ram (
     end
     assign gs_probe_hit = grant_q && !gs_probe_blocked && l2_tag_q == {1'b1, probe_tag};
     assign gs_probe_data = l2_data_q;
-    wire [8:0] read_index = grant ? l2_slot(gs_probe_addr) :
-                            cpu_line && state == IDLE ? l2_slot(address[23:3]) : l2_index;
+    // Select the address from the port owner alone. The grant only
+    // enables a read, keeping late cancellation off the BRAM address pins.
+    wire [8:0] read_index = cpu_line && state == IDLE ? l2_slot(address[23:3]) :
+                            state == IDLE && !lookup ? l2_slot(gs_probe_addr) : l2_index;
     wire [8:0] tag_index = clearing ? clear_index[8:0] : l2_index;
     wire l2_hit = l2_tag_q == {1'b1, phys[23:12]};
     wire l2_fill = state == WAIT_LINE && line_done && run;

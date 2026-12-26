@@ -81,11 +81,13 @@ module apple_gs_cpu_ram (
     // Issue the mapped demand read in parallel with the two local tags.
     // A local match always wins, even if only one dirty byte is present.
     wire stop_probe = !rstn || drain || cancel_probe || gs_probe_blocked;
-    wire demand = issue && expansion && read_q && vector_q && !stop_probe;
+    // Cancel at the result register. A discarded read has no side effects,
+    // and the BRAM enable need not wait for a change in bus permission.
+    wire demand = issue && expansion && read_q && vector_q;
     logic demand_q, early_hit;
     logic [63:0] early_line;
     always_ff @(posedge clk) begin
-        demand_q <= demand;
+        demand_q <= demand && !stop_probe;
         early_hit <= demand_q && state == LOOKUP && !line_store && !hit0 && !hit1 &&
                      gs_probe_hit && !stop_probe;
         early_line <= gs_probe_data;
@@ -101,7 +103,7 @@ module apple_gs_cpu_ram (
                   (!addr[23] || (map.extended && addr[23:16] < 8'hE0));
     wire idle_pipe = !pending && !queued && !shadow_write && state == IDLE;
     wire cancel_fetch = stop_probe || (start && !rw);
-    wire fetch = arm && idle_pipe && !cancel_fetch && !(tried && next_line == tried_line);
+    wire fetch = arm && idle_pipe && !(tried && next_line == tried_line);
     assign gs_probe = demand || fetch;
     assign gs_probe_addr = pending ? a[23:3] : next_line;
     // New stores discard the prediction. Reject a hit on an older dirty
@@ -111,7 +113,7 @@ module apple_gs_cpu_ram (
     always_ff @(posedge clk) begin
         next_line <= {addr[23:16], addr[15:3] + 13'd1};
         arm <= !cancel_fetch && pc_read && rw && vector_n && linear && !(&addr[15:3]);
-        fetch_q <= fetch && !dirty_match;
+        fetch_q <= fetch && !cancel_fetch && !dirty_match;
         if (cancel_fetch) begin
             tried <= 0;
             fetch_valid <= 0;

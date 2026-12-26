@@ -305,7 +305,8 @@ def static_checks() -> None:
             "X_ROUTE must capture the SmartPort target before X_SP_ISSUE")
     require("wire         vtw_sp_active = vtw_smartport_visible;" in top and
             ".sp_active(vtw_sp_active)" in top and
-            ".sp_selected(gs_sp_available && b1_expansion_claim[7])" in top and
+            "gs_sp_selected = gs_sp_permitted && vtw_smartport_visible_q && b1_expansion_claim[7]" in top and
+            ".sp_selected(gs_sp_selected), .sp_changing(ab_read.addr_en)" in top and
             ".vtw_gs(gs_boot_run)" in top and
             ".vtw_valid(gs_boot_run ? gs_sp_valid : vtw_sp_req_valid)" in top,
             "the shared SmartPort port must use the active CPU and check each slot claim")

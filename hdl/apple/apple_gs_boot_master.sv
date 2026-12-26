@@ -52,7 +52,8 @@ module apple_gs_boot_master #(
     output logic sp_local_ready,
     output logic [7:0] sp_local_byte,
     // Shared with the //e accelerator, only after the physical slot claim.
-    input logic sp_selected = 1'b0, sp_ready = 1'b0, sp_reply = 1'b0,
+    input logic sp_selected = 1'b0, sp_changing = 1'b0,
+    input logic sp_ready = 1'b0, sp_reply = 1'b0,
     input logic [7:0] sp_rdata = 8'd0,
     output logic sp_valid, sp_rw,
     output logic [2:0] sp_target,
@@ -334,7 +335,7 @@ module apple_gs_boot_master #(
     assign sp_rw = issue_rw;
     assign sp_data = issue_data;
     assign sp_valid = state == CACHE_LOOKUP && issue_sp && !sp_sent &&
-                      valid && sp_selected && can_retire;
+                      valid && sp_selected && !sp_changing && can_retire;
     always_ff @(posedge clk) begin
         if (!rstn || !run || capture) sp_sent <= 0;
         else if (sp_valid && sp_ready) sp_sent <= 1;

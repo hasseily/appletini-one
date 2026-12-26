@@ -1461,9 +1461,12 @@ module apple_top(
     wire gs_menu_launch;
     logic gs_menu_start_q;
     wire gs_sp_owner_ok = gs_boot_busy ? gs_boot_run && gs_probe_armed_q : !gs_probe_armed_q;
-    wire gs_sp_available = gs_probe_host_ok && gs_sp_owner_ok && !gs_menu_start_q &&
-                           !vtw_enable_eff && vtw_smartport_visible &&
-                           iigs_rom_mask[7] && !iigs_bus_permissions.force_off;
+    wire gs_sp_permitted = gs_probe_host_ok && gs_sp_owner_ok && !gs_menu_start_q &&
+                           !vtw_enable_eff && iigs_rom_mask[7] && !iigs_bus_permissions.force_off;
+    wire gs_sp_available = gs_sp_permitted && vtw_smartport_visible;
+    // The private port can wait one clock for the new address-phase
+    // owner. Keep live slot decode out of the SmartPort FIFO enables.
+    wire gs_sp_selected = gs_sp_permitted && vtw_smartport_visible_q && b1_expansion_claim[7];
     wire gs_menu_trigger = gs_menu_launch && gs_probe_host_ok && !gs_boot_busy && !gs_sp_reserved &&
                            physical_ab_read.serve_en &&
                            !physical_ab_read.m2sel && physical_ab_read.rw &&
@@ -1569,7 +1572,7 @@ module apple_top(
         .sp_local(gs_sp_local), .sp_local_valid(gs_sp_local_valid), .sp_local_last(gs_sp_local_last),
         .sp_local_addr(gs_sp_cursor), .sp_payload(gs_sp_payload),
         .sp_local_ready(gs_sp_local_ready), .sp_local_byte(gs_sp_local_byte),
-        .sp_selected(gs_sp_available && b1_expansion_claim[7]),
+        .sp_selected(gs_sp_selected), .sp_changing(ab_read.addr_en),
         .sp_valid(gs_sp_valid), .sp_target(gs_sp_target), .sp_offset(gs_sp_offset),
         .sp_rw(gs_sp_rw), .sp_data(gs_sp_data), .sp_ready(vtw_sp_req_ready),
         .sp_reply(vtw_sp_resp_valid), .sp_rdata(vtw_sp_resp_rdata),

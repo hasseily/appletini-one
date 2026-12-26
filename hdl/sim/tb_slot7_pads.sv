@@ -313,6 +313,9 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                 guest_private_reads <= 0;
             end
         end else begin
+            if (card.gs_sp_valid && (card.ab_read.addr_en || !card.gs_sp_available ||
+                                     !card.b1_expansion_claim[7]))
+                $fatal(1,"GS private port used a changing or unclaimed slot");
             if (card.gs_sp_valid && card.vtw_sp_req_ready && !card.gs_sp_rw)
                 guest_private_setup <= guest_private_setup+1;
             if (card.vtw_sp_resp_valid && card.gs_sp_rw && card.gs_sp_offset != 11'h7F5) begin

@@ -98,7 +98,7 @@ module tb_gs_dma_banks;
     wire line_valid;
     logic line_done;
     int lines_read, accepts;
-    bit sp_selected, sp_ready, sp_reply;
+    bit sp_selected, sp_changing, sp_ready, sp_reply;
     wire sp_valid, sp_rw;
     wire [2:0] sp_target;
     wire [10:0] sp_offset;
@@ -121,7 +121,7 @@ module tb_gs_dma_banks;
         .line_accept(line_valid), .line_done, .line_rdata({8{8'hB7}}),
         .data_tick(phase==128), .slot_reply(1'b0), .slot_data(8'd0),
         .disk_tick(phase==117), .disk_data(8'd0), .external_disk(1'b0),
-        .sp_selected, .sp_ready, .sp_reply, .sp_rdata(8'h9C),
+        .sp_selected, .sp_changing, .sp_ready, .sp_reply, .sp_rdata(8'h9C),
         .sp_valid, .sp_rw, .sp_target, .sp_offset, .sp_data,
         .sp_request, .sp_grant, .sp_bank, .sp_bank_valid, .sp_copy(1'b0), .sp_finished(1'b0), .sp_write(1'b0),
         .sp_addr(16'd0), .sp_wdata(8'd0), .valid, .active(1'b1), .rw,
@@ -163,13 +163,19 @@ module tb_gs_dma_banks;
                 sp_target!==target || sp_data!==wdata)
                 $fatal(1,"private slot request %h",addr);
         end
+        // The previous owner can still be high on the edge that
+        // latches a new one. Even a ready card must not accept yet.
+        sp_ready=1; sp_changing=1;
+        @(negedge clk);
+        if (sp_valid || ack || accepts!=n) $fatal(1,"accepted stale slot owner at %h",addr);
+        sp_changing=0;
         if (withdraw) begin
             sp_selected=0;
             wait(ack);
-            if (rdata!==board_byte || accepts!=n || transfers!=x+1)
+            if ((!store && rdata!==board_byte) || accepts!=n || transfers!=x+1)
                 $fatal(1,"owner loss did not use the bus");
+            sp_ready=0;
         end else begin
-            sp_ready=1;
             repeat (5) begin
                 @(negedge clk);
                 if (sp_valid || ack) $fatal(1,"repeated or early request at %h",addr);
@@ -300,6 +306,8 @@ module tb_gs_dma_banks;
         access('h00CFF0,'h3A,1);
         private_slot('hE0CFF0,2);
         access('hE0C035,0,0,1);
+        private_slot('h00CFF0,2,1,1);
+        sp_selected=1;
         private_slot('h00CFF0,2,0,1);
         access('h00C800,'h9D);
         $display("PASS GS private SmartPort routing, remaps, stalls and owner loss");

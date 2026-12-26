@@ -1243,12 +1243,13 @@ controller keeps the current bank for `$C000–C06F`. Flat RAM, vector
 pulls, the private DMA bank, native Sound GLU writes and slot accesses
 retain their own rules.
 
-The controller uses 17 RAMB36E1 blocks for video and one each for the
-ROM cache, boot trace and L2 data. One RAMB18E1 holds the L2 tags.
-Each of the 16 graphics blocks stores 4,096 bytes and their valid bits.
-Run
-`vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
-when changing its memory ports.
+The controller uses 22 RAMB36E1 blocks. Graphics use 18 and text uses
+one. The ROM cache, boot trace and L2 data use one each. One RAMB18E1
+holds the L2 tags. The graphics store uses two blocks per bit for eight
+data bits and one valid bit. This layout avoids a 16-way read mux and
+the write enable decode that limited timing with sixteen 4K × 9 blocks.
+Run `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
+when changing the memory ports.
 
 On a physical read, the GS controller captures the slot reply, motherboard
 byte, slot select and address/R/W check together on `data_tick`. If the

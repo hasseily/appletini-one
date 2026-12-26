@@ -6,8 +6,8 @@ Run `python scripts/test_gs_dma_probe.py --phi975`. The L2 bench fills
 all 512 lines, reads them back in reverse order without a PSRAM request,
 then forces two banks into the same slot. It checks delayed PSRAM grants
 and replies, CPU writeback, paced accesses, aborted and completed
-SmartPort writes, split RAMRD/RAMWRT, all 16 graphics blocks and a new
-takeover. The boot bench runs both RAM sizes and both video modes.
+SmartPort writes, split RAMRD/RAMWRT, all sixteen 4 KiB graphics regions
+and a new takeover. The boot bench runs both RAM sizes and both video modes.
 
 Run `python scripts/test_vtw.py` to check that a stalled line request
 keeps its data. The GS allows one blocking request at a time, so the CPU
@@ -16,10 +16,10 @@ test changes the reply inputs outside the valid clock and sends cache
 invalidation notices before and with a reply.
 
 Run `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
-to check the controller alone. Expect 20 RAMB36E1 blocks and one
-RAMB18E1. The graphics array uses sixteen 4K × 9 blocks and the text
-pages use one. The L2 uses one full block for data and half a block for
-tags. The ROM cache and the boot trace use one full block each.
+to check the controller alone. Expect 22 RAMB36E1 blocks and one
+RAMB18E1. The graphics array uses 18 full blocks, two per bit including
+the valid bit. The text pages, ROM cache, boot trace and L2 data each
+use one full block. The L2 tags use the half block.
 
 ## Slow RAM in PSRAM
 

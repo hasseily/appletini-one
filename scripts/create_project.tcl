@@ -700,6 +700,25 @@ regenerate_bd_layout
 # Validate design
 validate_bd_design
 
+# Use whole-number values in the fabric clock MMCM: VCO 1200 MHz,
+# 1200 / 9 = 133.333 MHz and 1200 / 6 = 200 MHz. The wizard default (VCO
+# 1000 MHz with 7.5 and 7.5) uses fractional dividers, which add 3 ps of
+# clock uncertainty to each fabric path. Set the values after validation:
+# the wizard clears an override when the input frequency propagates.
+set_property -dict [list \
+    CONFIG.OVERRIDE_MMCM {true} \
+    CONFIG.MMCM_CLKFBOUT_MULT_F {9.000} \
+    CONFIG.MMCM_CLKOUT0_DIVIDE_F {9.000} \
+    CONFIG.MMCM_CLKOUT1_DIVIDE {6} \
+] [get_bd_cells clk_wiz_1]
+validate_bd_design
+foreach {name value} {MMCM_DIVCLK_DIVIDE 1 MMCM_CLKFBOUT_MULT_F 9.000 MMCM_CLKOUT0_DIVIDE_F 9.000 MMCM_CLKOUT1_DIVIDE 6} {
+    set actual [get_property CONFIG.$name [get_bd_cells clk_wiz_1]]
+    if {![string is double -strict $actual] || abs(double($actual) - $value) > 0.0005} {
+        error "Fabric clock MMCM $name is $actual, expected $value."
+    }
+}
+
 save_bd_design
 
 #set bd_files [get_files -quiet *zynq_ps_bd.bd]

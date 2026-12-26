@@ -4,6 +4,16 @@ if {$argc != 2} {
 }
 source [file join [file dirname [info script]] check_shared_cpu_clock.tcl]
 open_checkpoint [lindex $argv 0]
+# A fractional divider can produce the same period with higher uncertainty.
+set mmcm [get_cells zynq_ps_i/zynq_ps_bd_i/clk_wiz_1/inst/mmcm_adv_inst]
+if {[llength $mmcm] != 1} {error "Expected one fabric MMCM"}
+foreach {prop expected} {DIVCLK_DIVIDE 1 CLKFBOUT_MULT_F 9 CLKOUT0_DIVIDE_F 9 CLKOUT1_DIVIDE 6} {
+    set actual [get_property $prop $mmcm]
+    if {![string is double -strict $actual] || $actual != $expected} {
+        error "Fabric MMCM $prop is $actual, expected $expected"
+    }
+    puts "FABRIC_MMCM $prop $actual"
+}
 set reports [file normalize [lindex $argv 1]]
 file mkdir $reports
 set fast [check_shared_cpu_clock]

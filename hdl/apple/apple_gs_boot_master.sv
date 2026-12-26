@@ -21,6 +21,10 @@ module apple_gs_boot_master #(
     output logic [7:0] sh_wdata,
     input logic [7:0] sh_rdata = 8'd0,
     output globals::gs_ram_map_t ram_map,
+    input  logic gs_probe = 1'b0,
+    input  logic [23:3] gs_probe_addr = '0,
+    output logic gs_probe_hit, gs_probe_blocked,
+    output logic [63:0] gs_probe_data,
     input logic cpu_line = 1'b0,
     input logic [63:0] cpu_wline = 64'd0,
     output logic cpu_ack,
@@ -167,6 +171,7 @@ module apple_gs_boot_master #(
         .sh_en, .sh_we, .sh_word_we, .sh_addr, .sh_wdata, .sh_rdata,
         .ram_map, .initial_slots, .initial_intcxrom, .initial_intc8rom,
         .installed_rom3(rom3), .rom_read(cache_read), .rom_a14(mapped_a14),
+        .gs_probe, .gs_probe_addr, .gs_probe_hit, .gs_probe_blocked, .gs_probe_data,
         .cpu_line, .cpu_wline, .cpu_ack,
         .line_valid(ram_valid), .line_rw(ram_rw), .line_addr(ram_addr), .line_wdata(ram_wline),
         .line_accept, .line_done, .line_rdata

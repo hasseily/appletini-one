@@ -6,7 +6,13 @@
 module apple_gs_cpu_ram (
     input logic clk, rstn,
     input globals::gs_ram_map_t map,
-    input logic start, rw, vector_n,
+    input logic start, rw, vector_n, pc_read, cancel_probe,
+    output logic gs_probe,
+    output logic [23:3] gs_probe_addr,
+    input logic gs_probe_hit, gs_probe_blocked,
+    input logic [63:0] gs_probe_data,
+    output logic [31:0] upper_word,
+    output logic upper_valid,
     input logic [23:0] addr,
     input logic [7:0] wdata,
     output logic sh_en, sh_we,
@@ -25,7 +31,7 @@ module apple_gs_cpu_ram (
     output logic busy, waiting_line
 );
     typedef enum logic [3:0] {IDLE, BRAM, LOOKUP, ACCESS_LINE, REFILL,
-                              WRITEBACK, WAIT_LINE, FENCE, BUS, COMPLETE} state_t;
+                              WRITEBACK, WAIT_LINE, FENCE, BUS, COMPLETE, CHECK_DIRTY} state_t;
     state_t state;
     logic [23:0] a, line_target;
     logic read_q, vector_q, pending, direct, expansion, shadow_write, line_store, display_store;
@@ -72,6 +78,57 @@ module apple_gs_cpu_ram (
         .valid(queued), .head, .full, .room_for_two()
     );
     wire issue = state == IDLE && !queued && pending && !post;
+    // Issue the mapped demand read in parallel with the two local tags.
+    // A local match always wins, even if only one dirty byte is present.
+    wire stop_probe = !rstn || drain || cancel_probe || gs_probe_blocked;
+    wire demand = issue && expansion && read_q && vector_q && !stop_probe;
+    logic demand_q, early_hit;
+    logic [63:0] early_line;
+    always_ff @(posedge clk) begin
+        demand_q <= demand;
+        early_hit <= demand_q && state == LOOKUP && !line_store && !hit0 && !hit1 &&
+                     gs_probe_hit && !stop_probe;
+        early_line <= gs_probe_data;
+    end
+
+    // Look one line ahead in installed linear RAM only. The registered
+    // address keeps the PC increment off the shared BRAM address path.
+    // Never read past the program bank or fetch a miss from PSRAM.
+    logic [23:3] next_line, tried_line, fetch_tag;
+    logic arm, tried, fetch_q, fetch_valid;
+    logic [63:0] fetch_data;
+    wire linear = map.enabled && !map.all_banks && !base &&
+                  (!addr[23] || (map.extended && addr[23:16] < 8'hE0));
+    wire idle_pipe = !pending && !queued && !shadow_write && state == IDLE;
+    wire cancel_fetch = stop_probe || (start && !rw);
+    wire fetch = arm && idle_pipe && !cancel_fetch && !(tried && next_line == tried_line);
+    assign gs_probe = demand || fetch;
+    assign gs_probe_addr = pending ? a[23:3] : next_line;
+    // New stores discard the prediction. Reject a hit on an older dirty
+    // line too. No queued or active store can overlap a fetch launch.
+    wire dirty_match = (dirty[0] && tag[0] == next_line) ||
+                       (dirty[1] && tag[1] == next_line);
+    always_ff @(posedge clk) begin
+        next_line <= {addr[23:16], addr[15:3] + 13'd1};
+        arm <= !cancel_fetch && pc_read && rw && vector_n && linear && !(&addr[15:3]);
+        fetch_q <= fetch && !dirty_match;
+        if (cancel_fetch) begin
+            tried <= 0;
+            fetch_valid <= 0;
+        end else begin
+            if (fetch) begin
+                tried <= 1;
+                tried_line <= next_line;
+            end
+            if (fetch_q && gs_probe_hit) begin
+                fetch_valid <= 1;
+                fetch_tag <= tried_line;
+                fetch_data <= gs_probe_data;
+            end
+        end
+    end
+    wire fetch_use = start && pc_read && rw && vector_n && linear && idle_pipe &&
+                     fetch_valid && !stop_probe && fetch_tag == addr[23:3];
     wire low_store = issue && direct && !read_q;
     wire must_drain = drain && (|mask[0] || |mask[1]);
     assign busy = pending || queued || state != IDLE || shadow_write || must_drain;
@@ -95,6 +152,7 @@ module apple_gs_cpu_ram (
 
     always_ff @(posedge clk) begin
         if (start) begin
+            upper_valid <= 0;
             a <= {addr[23:17], local_slow ? slow_aux : addr[16], addr[15:0]};
             read_q <= rw;
             vector_q <= vector_n;
@@ -109,7 +167,7 @@ module apple_gs_cpu_ram (
         end
         shadow_write <= rstn && low_store && retire;
         if (!rstn) pending <= 0;
-        else if (start) pending <= 1;
+        else if (start) pending <= !fetch_use;
         else if ((post && retire) || (issue && (!low_store || retire))) pending <= 0;
         if (!rstn) begin
             state <= IDLE;
@@ -120,7 +178,14 @@ module apple_gs_cpu_ram (
         end else case (state)
             IDLE: begin
                 fence_to_bus <= issue;
-                if (pop) begin
+                if (fetch_use) begin
+                    result <= addr[2] ? fetch_data[63:32] : fetch_data[31:0];
+                    rbyte <= fetch_data[8*addr[2:0] +: 8];
+                    upper_word <= fetch_data[63:32];
+                    upper_valid <= 1;
+                    can_fill <= 1;
+                    state <= COMPLETE;
+                end else if (pop) begin
                     {line_target, line_byte} <= head;
                     line_store <= 1;
                     state <= LOOKUP;
@@ -167,17 +232,34 @@ module apple_gs_cpu_ram (
                     state <= ACCESS_LINE;
                 end else begin
                     way <= victim;
-                    if (dirty[victim]) state <= &mask[victim] ? WRITEBACK : REFILL;
-                    else begin
+                    if (dirty[victim]) begin
+                        if (demand_q) state <= CHECK_DIRTY;
+                        else state <= &mask[victim] ? WRITEBACK : REFILL;
+                    end else begin
                         tag[victim] <= line_target[23:3];
                         mask[victim] <= 0;
                         state <= ACCESS_LINE;
                     end
                 end
             end
-            ACCESS_LINE: begin
-                lru <= !way;
-                if (line_store) begin
+            ACCESS_LINE, CHECK_DIRTY: begin
+                if (state == ACCESS_LINE) lru <= !way;
+                if (early_hit && !stop_probe) begin
+                    // An unrelated dirty victim stays intact, including
+                    // its partial mask. The demand can still fill L0.
+                    result <= line_target[2] ? early_line[63:32] : early_line[31:0];
+                    rbyte <= early_line[8*lane +: 8];
+                    upper_word <= early_line[63:32];
+                    upper_valid <= 1;
+                    can_fill <= 1;
+                    if (state == ACCESS_LINE) begin
+                        data[way] <= early_line;
+                        mask[way] <= '1;
+                    end
+                    state <= COMPLETE;
+                end else if (state == CHECK_DIRTY) begin
+                    state <= &valid_bytes ? WRITEBACK : REFILL;
+                end else if (line_store) begin
                     data[way][8*lane +: 8] <= line_byte;
                     mask[way][lane] <= 1;
                     dirty[way] <= 1;
@@ -186,6 +268,8 @@ module apple_gs_cpu_ram (
                     // A just-written byte is readable without fetching
                     // its neighbors. L0 needs all four bytes of its word.
                     rbyte <= bytes[8*lane +: 8];
+                    upper_word <= bytes[63:32];
+                    upper_valid <= &valid_bytes;
                     result <= line_target[2] ? bytes[63:32] : bytes[31:0];
                     can_fill <= line_target[2] ? &valid_bytes[7:4] : &valid_bytes[3:0];
                     state <= COMPLETE;

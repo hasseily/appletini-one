@@ -81,6 +81,9 @@ module tb_apple_gs_boot_master;
     realtime fill_start;
     globals::gs_ram_map_t gs_ram_map;
     wire gs_line_req, gs_line_ack;
+    wire gs_probe, gs_probe_hit, gs_probe_blocked;
+    wire [23:3] gs_probe_addr;
+    wire [63:0] gs_probe_data;
     wire [63:0] gs_cpu_wline;
     wire extended, sh_en, sh_we, sh_word_we, line_valid, line_rw;
     wire [16:0] sh_addr;
@@ -332,6 +335,7 @@ module tb_apple_gs_boot_master;
         .gs_disk_timing(disk_timing),
         .gs_guest_slow(guest_slow), .gs_ram_fill(ram_fill), .gs_ram_flush(ram_flush),
         .gs_ram_map, .gs_line_req, .gs_line_ack, .gs_cpu_wline,
+        .gs_probe, .gs_probe_addr, .gs_probe_hit, .gs_probe_blocked, .gs_probe_data,
         .gs_extended(extended), .gs_ram_line(line_wdata),
         .sh_en, .sh_we, .sh_word_we, .sh_addr({1'b0,sh_addr}), .sh_wdata,
         .sh_wdata32(32'b0), .sh_rdata,
@@ -346,6 +350,7 @@ module tb_apple_gs_boot_master;
         .private_video, .video_local, .video_valid, .video_addr, .video_data, .video_ready,
         .sp_to_ram,
         .sh_en, .sh_we, .sh_word_we, .sh_addr, .sh_wdata, .sh_rdata,
+        .gs_probe, .gs_probe_addr, .gs_probe_hit, .gs_probe_blocked, .gs_probe_data,
         .ram_map(gs_ram_map), .cpu_line(gs_line_req), .cpu_wline(gs_cpu_wline), .cpu_ack(gs_line_ack),
         .line_valid, .line_rw, .line_addr, .line_wdata, .line_accept, .line_done, .line_rdata,
         .clk(clk), .rstn(reset_n), .start(start), .stop(stop), .allowed(allowed),

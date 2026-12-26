@@ -456,7 +456,7 @@ module vtw_acc_island #(
     assign msg_pop = bus_reply || notice_now || line_reply;
     assign flush = notice_now || ((bus_reply || line_reply) && bus_old) || (boot_flush_q && crst_n);
     assign cancel_probe = !free_q || !gs_q || !permit_c || invalidate || flush ||
-                          wiping_q || bus_reply || send_blocking;
+                          wiping_q || bus_reply || !ram_map_q.enabled || forward_cycle;
     wire stream_ok = crst_n && !cancel_probe;
     always_ff @(posedge clk) begin
         spare_q <= stream_ok && fill_write && pc_cycle && local_q && upper_valid &&
@@ -465,7 +465,9 @@ module vtw_acc_island #(
         spare_tag <= {a[23:16], 1'b0, msg_writable, a[15:10], epoch_q};
         spare_word <= upper_word;
     end
-    assign spare_write = spare_q && stream_ok && !is_store && !meta_write && !store_write;
+    // A fill just retired, so no new demand can write until a probe or
+    // request has latched. Check those flops instead of the late CPU CE.
+    assign spare_write = spare_q && stream_ok && !is_store && !sent_q && !probed_q;
 
     // Never sample old data from a slot that this transfer can change.
     // Bank 01 writes can invalidate a bank 00 alias. The registered PC

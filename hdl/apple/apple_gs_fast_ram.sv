@@ -247,8 +247,10 @@ module apple_gs_fast_ram (
     // Slow video RAM has its own copy. A write to an inhibited fast page
     // must never leak through an E0/E1 read. Bit 8 means the guest has
     // written the byte since takeover. Untouched bytes still read the GS.
-    // Use sixteen 4096 x 9 blocks. Bit-wide strips waste two RAMB36s.
-    (* ram_style = "block", ram_decomp = "power" *) logic [8:0] graphics [0:65535];
+    // Keep the default bit-wide strips (18 RAMB36). Sixteen 4096 x 9
+    // blocks save two RAMB36s but put a 16-way read mux and a block
+    // decode on the write enable, and both then limit timing.
+    (* ram_style = "block" *) logic [8:0] graphics [0:65535];
     (* ram_style = "block" *) logic [8:0] text_pages [0:4095];
     logic [8:0] graphics_q, text_q;
     wire [16:0] screen = sp_copy ? sp_addr[16:0] : phys[16:0];

@@ -111,7 +111,7 @@ def main() -> int:
             "impl_1": {
                 "STRATEGY": "Vivado Implementation Defaults",
                 "STEPS.OPT_DESIGN.ARGS.DIRECTIVE": "Explore",
-                "STEPS.PLACE_DESIGN.ARGS.DIRECTIVE": "ExtraNetDelay_high",
+                "STEPS.PLACE_DESIGN.ARGS.DIRECTIVE": "AltSpreadLogic_high",
                 "STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE": "Explore",
                 "STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE": "Explore",
                 "STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE": "Default",

@@ -168,8 +168,8 @@ module tb_apple_gs_l2;
         cpu(CONFLICT,1,64'hDD665544_CCBB1100);
         counts(516,3);
 
-        // Each 4 KiB block holds data and a validity bit. Exercise both
-        // banks across the A15 wrap without allocating PSRAM cache lines.
+        // Sample each 4 KiB region in both banks across the A15 wrap
+        // without allocating PSRAM cache lines.
         for (int bank=0; bank<2; bank++)
             for (int page=2; page<10; page++)
                 paced(24'hE00000+(bank<<16)+(page<<12),0,bank*16+page);

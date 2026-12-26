@@ -40,10 +40,15 @@ high-fanout-net, and QoR reports. Each build writes an immutable record under
 `.timing_runs/<build-id>/`. The two CSV files at the root of that directory
 track build results and the top ten setup paths.
 
-`configure_vivado_run_profile.tcl` gives new and existing projects one fixed
-profile: default synthesis, Explore logic optimization, ExtraNetDelay_high
-placement, Explore then AggressiveExplore pre-route physical optimization,
-and Explore routing. It clears old hooks and extra options and sets eight
+`create_project.tcl` sets the fabric MMCM to a 1,200 MHz VCO after the
+block design propagates the input clock. Dividing by 9 and 6 keeps the
+outputs at 133.33 and 200 MHz. `check_onee_cpu_clock.tcl` checks the
+integer factors on the routed design.
+
+`configure_vivado_run_profile.tcl` uses default synthesis, Explore logic
+optimization, AltSpreadLogic_high placement, Explore then AggressiveExplore
+pre-route physical optimization and Explore routing for new and existing
+projects. It clears old hooks and extra options and sets eight
 worker threads in each run. `-jobs 8` alone does not set the worker count.
 The route hook runs the post-route physical optimization and repair; the
 separate post-route run step stays disabled.
@@ -53,6 +58,11 @@ and tightens the nine 10 ns Apple control pad limits and the 8 ns PHI0
 release limit by the same amount.
 The default margin is 0.200 ns. Set `APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS`
 to select a margin from 0.200 to 1.000 ns in 0.001 ns steps.
+For the dev72 test build (`t72o_gmsp340`), set
+`APPLETINI_IMPLEMENTATION_SETUP_MARGIN_NS=0.340` and
+`APPLETINI_POSITIVE_SLACK_ONLY=1`. This requires positive setup slack
+at nominal limits. The release target remains +0.050 ns.
+
 The margin moves in three stages, and the pad limits move with it:
 
 | Stage | Hook | Margin at the default |

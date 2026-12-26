@@ -38,7 +38,7 @@ namespace eval appletini_run_profile {
         STEPS.OPT_DESIGN.IS_ENABLED 1 \
         STEPS.OPT_DESIGN.ARGS.DIRECTIVE Explore \
         STEPS.POWER_OPT_DESIGN.IS_ENABLED 0 \
-        STEPS.PLACE_DESIGN.ARGS.DIRECTIVE ExtraNetDelay_high \
+        STEPS.PLACE_DESIGN.ARGS.DIRECTIVE AltSpreadLogic_high \
         STEPS.POST_PLACE_POWER_OPT_DESIGN.IS_ENABLED 0 \
         STEPS.PHYS_OPT_DESIGN.IS_ENABLED 1 \
         STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore \
@@ -73,5 +73,5 @@ namespace eval appletini_run_profile {
     foreach run [get_runs -filter {IS_SYNTHESIS && SRCSET != sources_1}] {
         set_if_changed $run STEPS.SYNTH_DESIGN.TCL.PRE $threads_hook
     }
-    puts "Vivado profile: OPT Explore, PLACE ExtraNetDelay_high, PHYS Explore then AggressiveExplore, ROUTE Explore, routed PHYS AggressiveExplore and repair"
+    puts "Vivado profile: OPT Explore, PLACE [get_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE $impl], PHYS Explore then AggressiveExplore, ROUTE Explore, routed PHYS AggressiveExplore and repair"
 }

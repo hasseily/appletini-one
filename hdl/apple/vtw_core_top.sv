@@ -532,6 +532,10 @@ module vtw_core_top (
     // In disk time every CPU cycle, including an idle or ROM hit, must
     // wait for one PHI0. The reply FIFO carries the permit change.
     wire island_permit = gs_test_q ? gs_boot_run && !gs_disk_timing : acc_permit;
+    // The GS cache does not depend on the //e speed and mapping logic.
+    // Keep both modes' reset and invalidation rules on the shared queues.
+    wire gs_cache_run = gs_test_q && !acc_res_n && gs_boot_run && !gs_disk_timing &&
+                        !(gs_reply && gs_ram_flush);
     // Both hosts use the live divider. During GS
     // disk timing PHI0 alone paces every reply. Applying a new divider
     // then could hold a reply past the next disk byte's setup window.
@@ -567,7 +571,8 @@ module vtw_core_top (
         .req_addr(acc_pin_addr), .req_pc(acc_pin_pc), .req_wdata(acc_pin_wdata),
         .req_rw(acc_pin_rw), .req_vpa(acc_pin_vpa), .req_vda(acc_pin_vda),
         .req_active(acc_pin_active), .req_vector_n(gs_vector_n), .req_ticks(req_ticks),
-        .gs_probe, .gs_probe_addr, .gs_probe_hit, .gs_probe_blocked, .gs_probe_data,
+        .gs_cache_run, .gs_probe, .gs_probe_addr, .gs_probe_hit,
+        .gs_probe_blocked, .gs_probe_data,
         .req_line, .req_wline(gs_cpu_wline), .reply_line(gs_ram_line), .reply_map(gs_ram_map),
         .sh_en(gs_sh_en), .sh_we(gs_sh_we), .sh_addr(gs_sh_addr),
         .sh_wdata(gs_sh_data), .sh_word(gs_sh_word),

@@ -34,6 +34,10 @@ module apple_gs_fast_ram (
     output logic [7:0] sh_wdata,
     input  logic [7:0] sh_rdata,
     output globals::gs_ram_map_t ram_map,
+    input  logic gs_probe = 1'b0,
+    input  logic [23:3] gs_probe_addr = '0,
+    output logic gs_probe_hit, gs_probe_blocked,
+    output logic [63:0] gs_probe_data,
     input logic cpu_line,
     input logic [63:0] cpu_wline,
     output logic cpu_ack,
@@ -296,7 +300,22 @@ module apple_gs_fast_ram (
     // Start the synchronous read as the CPU line arrives. Paced and
     // SmartPort byte requests already have a registered physical address.
     wire [8:0] l2_index = l2_slot(phys[23:3]);
-    wire [8:0] read_index = cpu_line && state == IDLE ? l2_slot(address[23:3]) : l2_index;
+    // A probe borrows the synchronous L2 read port for one clock. A denial
+    // looks like a miss. It never changes the demand state or starts PSRAM.
+    assign gs_probe_blocked = !run || clearing || start || sp_local || sp_copy ||
+                              sp_write || dma_load || sp_draining;
+    wire grant = gs_probe && state == IDLE && !gs_probe_blocked &&
+                 !cpu_line && !lookup && !capture;
+    logic grant_q;
+    logic [11:0] probe_tag;
+    always_ff @(posedge clk) begin
+        grant_q <= rstn && grant;
+        probe_tag <= gs_probe_addr[23:12];
+    end
+    assign gs_probe_hit = grant_q && !gs_probe_blocked && l2_tag_q == {1'b1, probe_tag};
+    assign gs_probe_data = l2_data_q;
+    wire [8:0] read_index = grant ? l2_slot(gs_probe_addr) :
+                            cpu_line && state == IDLE ? l2_slot(address[23:3]) : l2_index;
     wire [8:0] tag_index = clearing ? clear_index[8:0] : l2_index;
     wire l2_hit = l2_tag_q == {1'b1, phys[23:12]};
     wire l2_fill = state == WAIT_LINE && line_done && run;
@@ -304,7 +323,7 @@ module apple_gs_fast_ram (
     always_ff @(posedge clk) begin
         if (clearing || l2_fill) l2_tags[tag_index] <= {!clearing, phys[23:12]};
         if (l2_fill) l2_data[l2_index] <= line_rw ? line_rdata : line;
-        if (state == DMA_LOOKUP || (state == IDLE && (cpu_line || lookup))) begin
+        if (grant || state == DMA_LOOKUP || (state == IDLE && (cpu_line || lookup))) begin
             l2_tag_q <= l2_tags[read_index];
             l2_data_q <= l2_data[read_index];
         end

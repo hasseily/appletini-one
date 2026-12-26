@@ -63,6 +63,10 @@ module vtw_acc_island #(
     input  globals::gs_ram_map_t reply_map = '0,
     input  logic [63:0] reply_line = 64'd0,
     output logic        req_line,
+    output logic gs_probe,
+    output logic [23:3] gs_probe_addr,
+    input  logic gs_probe_hit = 1'b0, gs_probe_blocked = 1'b0,
+    input  logic [63:0] gs_probe_data = '0,
     output logic [63:0] req_wline,
     output logic        sh_en, sh_we,
     output logic [16:0] sh_addr,
@@ -139,7 +143,8 @@ module vtw_acc_island #(
     wire local_done, local_fill, forward_cycle, line_valid, line_rw, waiting_line;
     wire [23:0] line_addr;
     wire [63:0] line_wdata;
-    wire [31:0] local_word;
+    wire [31:0] local_word, upper_word;
+    wire upper_valid, cancel_probe;
     wire [7:0] local_byte;
     wire [7:0] msg_byte = local_q ? local_byte : bus_byte;
     wire [31:0] msg_word = local_q ? local_word : bus_word;
@@ -230,6 +235,14 @@ module vtw_acc_island #(
     wire        writable = low ? low_entry[4] : main_entry[10];
 
     logic       fill_write, store_write, drop_write;
+    // One spare write on the clock after a lower-word instruction fill.
+    // A demand write, store probe or invalidation discards it without a stall.
+    logic spare_q;
+    logic [7:0] spare_index;
+    logic [19:0] spare_tag;
+    logic [31:0] spare_word;
+    wire spare_write;
+    wire [7:0] write_index = spare_write ? spare_index : main_index;
     // Each fill and each store holds its address for at least one
     // clock. Decode the target before driving the RAM write enables.
     logic low_q, rom_read_q, cacheable_q, gs_base_q, gs_ram_q;
@@ -245,7 +258,9 @@ module vtw_acc_island #(
     // A second L0 read port looks up the following program word. It
     // cannot issue a bus request or touch an I/O switch. A taken branch
     // or a new bank must match the full registered address below.
-    wire [15:2] ahead_pc = pc[15:2] + 14'd1;
+    // During a data access PC already points to the next instruction.
+    // Use this same read port to restore the fetch word on retirement.
+    wire [15:2] ahead_pc = pc[15:2] + 14'(pc_cycle);
     wire [7:0] ahead_slot = slot(ahead_pc);
     wire [19:0] ahead_entry = main_meta[ahead_slot];
     wire [4:0] ahead_low_entry = low_meta[ahead_pc[8:2]];
@@ -266,8 +281,8 @@ module vtw_acc_island #(
         always_ff @(posedge clk) begin
             if (lane_write && low_q)
                 low_mem[a[8:2]] <= lane_wdata;
-            if (lane_write && !low_q)
-                main_mem[main_slot] <= lane_wdata;
+            if ((lane_write && !low_q) || spare_write)
+                main_mem[write_index] <= spare_write ? spare_word[8*lane +: 8] : lane_wdata;
         end
     end
     // Register both the tag decision and the word before decode. A
@@ -294,9 +309,10 @@ module vtw_acc_island #(
     always_ff @(posedge clk) begin
         if (meta_write && (wiping_q || low_q))
             low_meta[low_index] <= {msg_writable, meta_epoch};
-        if (meta_write && (wiping_q || !low_q))
-            main_meta[main_index] <= rom_read_q && !wiping_q ? {a[23:16], 1'b1, alt_rom, a[15:10], rom_mask} :
-                                     {a[23:16], 1'b0, msg_writable, a[15:10], meta_epoch};
+        if ((meta_write && (wiping_q || !low_q)) || spare_write)
+            main_meta[write_index] <= spare_write ? spare_tag :
+                rom_read_q && !wiping_q ? {a[23:16], 1'b1, alt_rom, a[15:10], rom_mask} :
+                                          {a[23:16], 1'b0, msg_writable, a[15:10], meta_epoch};
     end
 
     // ------------------------------------------------------------------
@@ -390,6 +406,8 @@ module vtw_acc_island #(
     end
 `endif
     apple_gs_cpu_ram cpu_ram_i (
+        .gs_probe, .gs_probe_addr, .gs_probe_hit, .gs_probe_blocked, .gs_probe_data,
+        .pc_read(pc_cycle && is_read), .cancel_probe, .upper_word, .upper_valid,
         .clk(clk), .rstn(crst_n), .map(ram_map_q), .start(local_start),
         .rw, .vector_n, .addr(a), .wdata,
         .sh_en, .sh_we, .sh_addr, .sh_wdata, .sh_word,
@@ -437,6 +455,26 @@ module vtw_acc_island #(
     wire notice_now = msg_valid && msg_notice && !wiping_q;
     assign msg_pop = bus_reply || notice_now || line_reply;
     assign flush = notice_now || ((bus_reply || line_reply) && bus_old) || (boot_flush_q && crst_n);
+    assign cancel_probe = !free_q || !gs_q || !permit_c || invalidate || flush ||
+                          wiping_q || bus_reply || send_blocking;
+    wire stream_ok = crst_n && !cancel_probe;
+    always_ff @(posedge clk) begin
+        spare_q <= stream_ok && fill_write && pc_cycle && local_q && upper_valid &&
+                   gs_ram_q && !rom_read_q && a[23:17] != 0 && !a[2];
+        spare_index <= {main_slot[7:1], 1'b1};
+        spare_tag <= {a[23:16], 1'b0, msg_writable, a[15:10], epoch_q};
+        spare_word <= upper_word;
+    end
+    assign spare_write = spare_q && stream_ok && !is_store && !meta_write && !store_write;
+
+    // Never sample old data from a slot that this transfer can change.
+    // Bank 01 writes can invalidate a bank 00 alias. The registered PC
+    // and program bank must still match on the next program read.
+    wire clash = ahead_low ? a[8:2] == pc[8:2] : main_slot == ahead_slot;
+    wire resume_pc = stream_ok && !pc_cycle &&
+                     ((pbr == 0 && pc[15:12] < 12) || (pbr >= 2 && pbr < 8'hE0)) &&
+                     (free_hit || (reply_now && local_q && !clash &&
+                                   (is_store || (is_read && msg_fill && !rom_read_q))));
     // Probe only held cycles. An ordered request, store, reset or
     // invalidation ends the stream. ROM fills only validate one byte.
     always_ff @(posedge clk) begin
@@ -459,6 +497,12 @@ module vtw_acc_island #(
             word_tag_q <= a[23:2];
             word_q <= msg_word;
             hit_q <= 1;
+            stream_q <= 1;
+        end
+        if (resume_pc) begin
+            word_tag_q <= {pbr, pc[15:2]};
+            word_q <= ahead_word;
+            hit_q <= ahead_hit;
             stream_q <= 1;
         end
     end

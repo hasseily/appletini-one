@@ -13,7 +13,12 @@ module tb_apple_gs_l2;
     wire [23:0] line_addr;
     wire [7:0] rdata, sp_local_byte;
     wire line_valid, line_rw, cpu_ack, ready, sp_local_ready, sp_draining, clearing, mirror;
+    logic gs_probe = 0;
+    logic [23:3] gs_probe_addr;
+    wire gs_probe_hit, gs_probe_blocked;
+    wire [63:0] gs_probe_data;
     apple_gs_fast_ram dut (
+        .gs_probe, .gs_probe_addr, .gs_probe_hit, .gs_probe_blocked, .gs_probe_data,
         .clk, .rstn, .start, .busy(rstn), .run, .bus_in, .mode(2'd2), .clearing,
         .private_video(1'b1), .video_ready(1'b1), .bank_latch(1'b1), .slow_local(1'b1),
         .capture, .lookup, .retire(1'b0), .io_cycle(1'b0), .initial_slots('0),
@@ -122,6 +127,18 @@ module tb_apple_gs_l2;
         do @(negedge clk); while (sp_draining);
     endtask
 
+    task automatic probe(input logic [23:0] a, input bit hit, input logic [63:0] value);
+        @(negedge clk);
+        gs_probe = 1;
+        gs_probe_addr = a[23:3];
+        @(negedge clk);
+        if (gs_probe_hit !== hit || (hit && gs_probe_data !== value) || line_valid)
+            $fatal(1,"bad probe %h hit=%b data=%h",a,gs_probe_hit,gs_probe_data);
+        gs_probe = 0;
+        @(negedge clk);
+        if (gs_probe_hit || line_valid) $fatal(1,"persistent probe or speculative PSRAM");
+    endtask
+
     task automatic counts(input int r, w);
         if (reads != r || writes != w)
             $fatal(1,"expected %0d reads %0d writes, got %0d and %0d",r,w,reads,writes);
@@ -141,6 +158,15 @@ module tb_apple_gs_l2;
         end
         for (int i=511; i>=0; i--) cpu(A+8*i,1,DATA ^ i);
         counts(512,0);
+        probe(A,1,DATA);
+        probe(CONFLICT,0,0);
+        // An ordinary CPU line and a simultaneous probe need different slots.
+        gs_probe = 1;
+        gs_probe_addr = A[23:3];
+        cpu(A+8,1,DATA ^ 1);
+        if (gs_probe_hit) $fatal(1,"probe stole demand port");
+        gs_probe = 0;
+        counts(512,0);
         // A16 and A9 cancel in the index. The bank must still distinguish them.
         mem[CONFLICT[23:3]] = ~DATA;
         cpu(CONFLICT,1,~DATA);
@@ -153,13 +179,17 @@ module tb_apple_gs_l2;
         counts(514,1);
         // Discard an unfinished SmartPort merge. A new, unaligned command
         // must preserve every byte outside its transfer.
+        gs_probe = 1;
         dma(CONFLICT+1,1,0,8'hAA);
+        if (!gs_probe_blocked || gs_probe_hit) $fatal(1,"probe during SmartPort merge");
+        gs_probe = 0;
         end_dma();
         cpu(CONFLICT,1,DATA);
         dma(CONFLICT+2,1,0,8'hBB);
         dma(CONFLICT+3,1,1,8'hCC);
         end_dma();
         cpu(CONFLICT,1,64'h77665544_CCBB1100);
+        probe(CONFLICT,1,64'h77665544_CCBB1100);
         paced(CONFLICT+3,1,8'hCC);
         paced(CONFLICT+7,0,8'hDD);
         cpu(CONFLICT,1,64'hDD665544_CCBB1100);
@@ -190,6 +220,7 @@ module tb_apple_gs_l2;
         cpu(24'hE10310,1,64'h8899AABB_CCABEEFF);
         counts(516,6);
         takeover();
+        probe(24'hE10310,0,0);
         ramrd = 0;
         paced(24'hE02000,1,0,1);
         mem[24'hE10310 >> 3] = DATA;

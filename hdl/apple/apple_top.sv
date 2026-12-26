@@ -1411,6 +1411,9 @@ module apple_top(
     wire gs_guest_slow, gs_ram_fill, gs_ram_flush;
     globals::gs_ram_map_t gs_ram_map;
     wire gs_line_req, gs_line_ack;
+    wire gs_probe, gs_probe_hit, gs_probe_blocked;
+    wire [23:3] gs_probe_addr;
+    wire [63:0] gs_probe_data;
     wire [63:0] gs_cpu_wline;
     wire gs_sh_en, gs_sh_we, gs_sh_word_we;
     wire [16:0] gs_sh_addr;
@@ -1555,6 +1558,7 @@ module apple_top(
         .guest_slow(gs_guest_slow), .ram_fill(gs_ram_fill), .ram_flush(gs_ram_flush),
         .sh_en(gs_sh_en), .sh_we(gs_sh_we), .sh_word_we(gs_sh_word_we),
         .sh_addr(gs_sh_addr), .sh_wdata(gs_sh_wdata), .sh_rdata(vtw_sh_rdata),
+        .gs_probe, .gs_probe_addr, .gs_probe_hit, .gs_probe_blocked, .gs_probe_data,
         .ram_map(gs_ram_map), .cpu_line(gs_line_req), .cpu_wline(gs_cpu_wline), .cpu_ack(gs_line_ack),
         .line_valid(gs_line_valid), .line_rw(gs_line_rw), .line_addr(gs_line_addr),
         .line_wdata(gs_line_wdata), .line_accept(vtw_rw_req_ready),
@@ -2812,6 +2816,7 @@ module apple_top(
         .gs_boot_run(gs_boot_run), .gs_retired_cycles, .gs_disk_timing(gs_disk_timing), .gs_vector_n(gs_vector_n),
         .gs_pace_divider(gs_pace_divider),
         .gs_extended(gs_fast_extended), .gs_ram_map, .gs_line_req, .gs_line_ack, .gs_cpu_wline,
+        .gs_probe, .gs_probe_addr, .gs_probe_hit, .gs_probe_blocked, .gs_probe_data,
         .gs_guest_slow, .gs_ram_fill, .gs_ram_flush, .gs_ram_line(gs_line_wdata),
         .gs_test_valid(gs_cpu_valid), .gs_test_rw(gs_cpu_rw),
         .gs_test_vpa(gs_cpu_vpa), .gs_test_vda(gs_cpu_vda), .gs_test_active(gs_cpu_active),

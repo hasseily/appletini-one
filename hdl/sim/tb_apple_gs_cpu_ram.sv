@@ -18,9 +18,19 @@ module tb_apple_gs_cpu_ram;
     wire busy, waiting_line;
     logic [63:0] rline;
     logic [31:0] sh_word;
+    wire gs_probe, upper_valid;
+    wire [23:3] gs_probe_addr;
+    wire [31:0] upper_word;
+    logic pc_read = 0, cancel_probe = 0, gs_probe_hit = 0, gs_probe_blocked = 0;
+    logic [63:0] gs_probe_data;
+    logic [63:0] mem[0:63], expected[0:63];
+    bit allow_probe;
+    always @(posedge clk) begin
+        gs_probe_hit <= gs_probe && allow_probe;
+        gs_probe_data <= gs_probe && allow_probe ? mem[gs_probe_addr[8:3]] : 'x;
+    end
     apple_gs_cpu_ram dut (.*);
 
-    logic [63:0] mem[0:63], expected[0:63];
     logic [7:0] bram[0:131071];
     logic [63:0] slow[0:16383];
     int reads, writes, ports;
@@ -234,6 +244,36 @@ module tb_apple_gs_cpu_ram;
         $display("PASS GS posted stores: stack, backpressure, bypass, drain and reset");
     endtask
 
+    task automatic probe_test;
+        int nr, nw;
+        fence();
+        allow_probe = 1;
+        nr = reads;
+        nw = writes;
+        cycle(24'h020003,1,expected[0][31:24]);
+        if (!upper_valid || upper_word !== expected[0][63:32]) $fatal(1,"lost upper half");
+        cycle(24'h020000,0,8'hBC);
+        cycle(24'h020009,0,8'hDA);
+        cycle(24'h02001D,1,expected[3][47:40]);
+        if (reads != nr || writes != nw || dut.dirty !== 2'b11)
+            $fatal(1,"L2 hit evicted dirty victim");
+        // An L2 answer can be older than one valid local byte.
+        cycle(24'h020009,1,8'hDA);
+        if (upper_valid || fill) $fatal(1,"partial line promoted");
+        cycle(24'h02000A,1,expected[1][23:16]);
+        if (word[15:8] !== 8'hDA || reads != nr+1)
+            $fatal(1,"merge lost newer local byte");
+        fence();
+        gs_probe_blocked = 1;
+        nr = reads;
+        cycle(24'h020038,1,expected[7][7:0]);
+        if (reads != nr+1) $fatal(1,"failed to retry blocked probe");
+        gs_probe_blocked = 0;
+        allow_probe = 0;
+        fence();
+        $display("PASS GS demand probe, dirty bypass, partial merge and denial");
+    endtask
+
     task automatic slow_dispatch;
         int before_reads;
         fence();
@@ -342,6 +382,7 @@ module tb_apple_gs_cpu_ram;
         map.all_banks = 0;
         posted_stores();
         retained_lines();
+        probe_test();
         slow_dispatch();
         for (int n=0; n<4096; n++) begin
             int off;

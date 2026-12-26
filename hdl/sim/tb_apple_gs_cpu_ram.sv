@@ -22,6 +22,7 @@ module tb_apple_gs_cpu_ram;
 
     logic [63:0] mem[0:63], expected[0:63];
     logic [7:0] bram[0:131071];
+    logic [63:0] slow[0:16383];
     int reads, writes, ports;
     always @(posedge clk) if (sh_en) begin
         ports++;
@@ -38,7 +39,7 @@ module tb_apple_gs_cpu_ram;
         @(negedge clk);
         if (line_valid) begin
             command = {line_rw,line_addr,line_wdata};
-            if (line_addr[23:9] != 15'h100 || line_addr[2:0] != 0)
+            if ((line_addr[23:9] != 15'h100 && line_addr[23:17] != 7'h70) || line_addr[2:0] != 0)
                 $fatal(1,"bad line %h",line_addr);
             while (hold_line) @(negedge clk);
             repeat ($urandom_range(0,3)) begin
@@ -49,10 +50,11 @@ module tb_apple_gs_cpu_ram;
             index = line_addr[8:3];
             if (line_rw) begin
                 reads++;
-                rline = mem[index];
+                rline = line_addr[23:17]==7'h70 ? slow[line_addr[16:3]] : mem[index];
             end else begin
                 writes++;
-                mem[index] = line_wdata;
+                if (line_addr[23:17]==7'h70) slow[line_addr[16:3]] = line_wdata;
+                else mem[index] = line_wdata;
             end
             line_accept = 1;
             @(negedge clk);
@@ -232,6 +234,64 @@ module tb_apple_gs_cpu_ram;
         $display("PASS GS posted stores: stack, backpressure, bypass, drain and reset");
     endtask
 
+    task automatic slow_dispatch;
+        int before_reads;
+        fence();
+        cycle(24'hE10000,1,0,1); // No copy, no local access.
+        map.slow_local=1;
+        map.bank_latch=1;
+        slow[0]=64'h55555555_12345678;
+        slow[8192]=64'h12345678_FE00AF5C;
+        slow[14'h3A0]=64'h01234567_89ABCDEF;
+        slow[14'h23A0]=64'hFEDCBA98_76543210;
+        before_reads=reads;
+        repeat (8) begin
+            cycle(24'hE10000,1,8'h5C);
+            cycle(24'hE10001,1,8'hAF);
+            cycle(24'hE10002,1,0);
+            cycle(24'hE10003,1,8'hFE);
+            cycle(24'hE01D00,1,8'hEF);
+            cycle(24'hE01D01,1,8'hCD);
+        end
+        if (reads!=before_reads+2) $fatal(1,"dispatcher failed to reuse lines");
+        cycle(24'hE10003,0,8'hAB);
+        cycle(24'hE01D01,0,8'hCD);
+        cycle(24'hE00003,1,8'h12);
+        cycle(24'hE10003,1,8'hAB);
+        fence();
+        if (slow[8192]!==64'h12345678_AB00AF5C || slow[0]!==64'h55555555_12345678)
+            $fatal(1,"bad slow RAM merge");
+        map.altzp=1;
+        cycle(24'hE00003,1,8'hAB);
+        map.altzp=0;
+        map.bank_latch=0;
+        cycle(24'hE10003,1,8'h12);
+        map.bank_latch=1;
+        map.ramwrt=1;
+        cycle(24'hE01D00,0,8'h37);
+        cycle(24'hE01D00,1,8'hEF);
+        map.ramwrt=0;
+        map.ramrd=1;
+        cycle(24'hE01D00,1,8'h37);
+        map.ramrd=0;
+        cycle(24'hE11D00,1,8'h37);
+        fence();
+        if (slow[14'h23A0]!==64'hFEDCBA98_76543237 || slow[14'h3A0]!==64'h01234567_89ABCDEF)
+            $fatal(1,"split map corrupted slow RAM");
+        cycle(24'hE115FF,0,8'hFF,1);
+        cycle(24'hE015FF,1,0,1);
+        cycle(24'hE00400,1,0,1);
+        cycle(24'hE10BFF,0,8'h01,1);
+        cycle(24'hE02000,0,0,1);
+        cycle(24'hE19D00,0,8'h80,1);
+        cycle(24'hE19FFF,1,0,1);
+        cycle(24'hE0C000,1,0,1);
+        cycle(24'hE1C037,0,0,1);
+        cycle(24'hE0D000,1,0,1);
+        map.slow_local=0;
+        $display("PASS GS CPU slow RAM: 48 dispatcher reads, 2 line fills, zero bus requests, split banks and fences");
+    endtask
+
     initial begin
         map = '0;
         map.enabled = 1;
@@ -282,6 +342,7 @@ module tb_apple_gs_cpu_ram;
         map.all_banks = 0;
         posted_stores();
         retained_lines();
+        slow_dispatch();
         for (int n=0; n<4096; n++) begin
             int off;
             off = $urandom_range(0,n%3 ? 15 : 511);

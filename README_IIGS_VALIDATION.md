@@ -1,5 +1,24 @@
 # Apple IIgs support validation
 
+## Slow RAM in PSRAM
+
+Run `python scripts/test_gs_dma_probe.py --phi975`. On ROM 01 and 03 the
+loader must copy 28,672 bytes of slow RAM after the ROM. The test checks
+the address and value of every byte, the gaps around video memory, a
+wrong bus select and startup without the bank latch. The full boot must
+preserve the native ROM 01 text-page setting through the slow memory
+reads at `$BFD7` and `$BFD9`.
+
+The 65816 fixture writes a jump vector in `$E1/0000`, then calls it 128
+times with `JSL $E10000`. Each call reads the vector, two bytes in
+`$E1/0312` and `$E0/1D22`, and returns. The guest must cross a native
+handback, get the expected result each time and make no motherboard
+access to those bytes. The control run uses physical RAM and counts
+774 transfers, including six setup stores. The fixture times the 127
+intervals between entries. It measures this small loop in XSim, without
+the SANE floating-point code. Use Benchmark 5.2 tests 3 and 4 for a
+board comparison at the same acceleration and mirroring settings.
+
 ## Expansion data and retired cycles
 
 Run `python scripts/test_gs_dma_probe.py --phi975`. The motherboard

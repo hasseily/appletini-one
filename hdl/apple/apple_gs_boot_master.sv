@@ -105,7 +105,9 @@ module apple_gs_boot_master #(
     wire fast_cycle, fast_ready, clearing, mirror, all_banks;
     wire [7:0] fast_data;
     wire fast_range = !address[23] || (fast_extended && address[23:21] != 3'b111);
-    wire slow_video_bank = video_local && address[23:17] == 7'h70;
+    logic slow_copy;
+    wire slow_lookup = address[23:17] == 7'h70 &&
+                       (video_local || (slow_copy && address[15:14] != 3));
     wire sp_draining;
     wire ram_valid, ram_rw;
     wire [23:0] ram_addr;
@@ -122,7 +124,8 @@ module apple_gs_boot_master #(
     // replace the CPU's RAM reply or the fabric's partial SmartPort line.
     assign line_valid = (rom_valid && busy && !stopping) || ram_valid;
     assign line_rw = rom_io ? run : ram_rw;
-    assign line_addr = rom_io ? {6'h3F, rom_line, 3'b0} : ram_addr;
+    wire [5:0] line_prefix = slow_copy && !run ? 6'h38 : 6'h3F;
+    assign line_addr = rom_io ? {line_prefix, rom_line, 3'b0} : ram_addr;
     assign line_wdata = run ? ram_wline : rom_buffer;
 
     // Only fast low RAM and fixed ROM can pass an older display store.
@@ -149,7 +152,8 @@ module apple_gs_boot_master #(
     wire map_bank = address[23:17] == 0 || (fast_range && all_banks);
     apple_gs_fast_ram fast_ram_i (
         .clk, .rstn, .start(state == IDLE && start && allowed && bus_in.res),
-        .bus_in, .private_video, .bank_latch, .video_local, .video_valid,
+        .bus_in, .private_video, .bank_latch, .slow_local(slow_copy),
+        .video_local, .video_valid,
         .video_addr, .video_data, .video_ready,
         .busy, .run, .mode(ram_mode), .extended(fast_extended), .clearing,
         .capture, .lookup(state == CACHE_LOOKUP), .retire(ack && valid && bus_cycle),
@@ -365,7 +369,10 @@ module apple_gs_boot_master #(
     // uses. Only ROM 03 has the additional FC and FD banks. The cursor
     // wraps from FF to FC. Pack one little-endian PSRAM line at a time.
     // A failed bank select must not let a sweep enter slow RAM or I/O.
-    wire copy_live = live_ok && bus_in.m2sel;
+    // After the ROM, copy the two banks of ordinary slow RAM. Only
+    // these reads select the Mega II. Never sweep video or a switch.
+    wire [7:0] copy_bank = {slow_copy ? 6'h38 : 6'h3F, copy_addr[17:16]};
+    wire copy_live = live_ok && (bus_in.m2sel != slow_copy);
     wire copy_ok = data_tick ? copy_live : sampled_ok;
     wire [7:0] copy_byte = data_tick ? bus_in.data : sampled_bus_data;
     wire copy_sample = state == ROM_READ && fall && copy_ok && can_retire;
@@ -375,6 +382,7 @@ module apple_gs_boot_master #(
     always_ff @(posedge clk) begin
         if (!rstn || !busy) begin
             copy_addr <= 18'h20000;
+            slow_copy <= 0;
             rom_loaded <= 0;
             rom3 <= 0;
             rom_valid <= 0;
@@ -384,7 +392,14 @@ module apple_gs_boot_master #(
             if (copy_sample) begin
                 rom_buffer <= {copy_byte, rom_buffer[63:8]};
                 copy_addr <= copy_addr + 1'b1;
-                if (copy_addr == 18'h3FB59) rom3 <= copy_byte == 3;
+                if (slow_copy) begin
+                    case (copy_addr[15:0])
+                        16'h03FF: copy_addr <= {copy_addr[17:16], 16'h0C00};
+                        16'h1FFF: copy_addr <= {copy_addr[17:16], 16'hA000};
+                        16'hBFFF: copy_addr <= 18'h10000;
+                        default: ;
+                    endcase
+                end else if (copy_addr == 18'h3FB59) rom3 <= copy_byte == 3;
                 if (&copy_addr[2:0]) begin
                     rom_line <= copy_addr[17:3];
                     rom_valid <= 1;
@@ -404,7 +419,16 @@ module apple_gs_boot_master #(
                 if (run) begin
                     rom_buffer <= line_rdata;
                     buffered <= 1;
-                end else if (copy_last) rom_loaded <= 1;
+                end else if (slow_copy) begin
+                    if (rom_line == {2'b01, 13'h17FF}) rom_loaded <= 1;
+                end else if (copy_last) begin
+                    // Without the latch E1 would duplicate E0. Leave both
+                    // banks physical for this takeover if we cannot seed both.
+                    if (bank_latch) begin
+                        slow_copy <= 1;
+                        copy_addr <= 0;
+                    end else rom_loaded <= 1;
+                end
             end
         end
     end
@@ -750,7 +774,7 @@ module apple_gs_boot_master #(
                             // The native helper left E0 selected. This is
                             // the only connector store before guest start.
                             bus_addr <= 16'hC037;
-                            cpu_wdata <= {6'h3F, copy_addr[17:16]};
+                            cpu_wdata <= copy_bank;
                             cpu_write <= 1;
                             state <= SELECT_BANK;
                         end
@@ -772,7 +796,7 @@ module apple_gs_boot_master #(
                 end else if (grant_cycles[7] && !disk_write) begin
                     if (!mirror_busy) state <= YIELD_BUS;
                 end else if (capture && !stopping && !stop) begin
-                    if ((fast_range || slow_video_bank || cache_read ||
+                    if ((fast_range || slow_lookup || cache_read ||
                          (sp_window && address[23:17] == 7'h70 && !disk_timing)) && bus_cycle) state <= CACHE_LOOKUP;
                     else if (disk_timing) state <= ISSUE;
                     else if (!bus_cycle) begin
@@ -878,7 +902,7 @@ module apple_gs_boot_master #(
                         if (!copy_ok) begin
                             bus_addr <= PARK;
                             error <= 3;
-                            trace_fault <= {8'hA0, 6'h3F, copy_addr};
+                            trace_fault <= {8'hA0, copy_bank, copy_addr[15:0]};
                             state <= STOP_BUS;
                         end else if (&copy_addr[2:0]) begin
                             bus_addr <= PARK;

@@ -153,9 +153,19 @@ if __name__ == "__main__":
                 output = run("xsim", bench + "_snap", *phi, "--testplusarg", "ROM_MAP",
                              *(arg for opt in opts for arg in ("--testplusarg", opt)), "--runall")
                 marker = f"PASS GS ROM map revision={version} "
-                if marker not in output or "Fatal:" in output:
+                if marker not in output or "PASS GS dispatcher calls=128 " not in output or "Fatal:" in output:
                     raise RuntimeError(output)
                 print(next(line for line in output.splitlines() if line.startswith(marker)))
+                print(next(line for line in output.splitlines() if line.startswith("PASS GS dispatcher")))
+                print(next(line for line in output.splitlines() if line.startswith("TIMING GS dispatcher")))
+                if version == 1:
+                    control = run("xsim", bench + "_snap", *phi, "--testplusarg", "ROM_MAP",
+                                  "--testplusarg", "PHYSICAL_DISPATCH",
+                                  *(arg for opt in opts for arg in ("--testplusarg", opt)), "--runall")
+                    if "PASS GS dispatcher calls=128 " not in control or "Fatal:" in control:
+                        raise RuntimeError(control)
+                    print(next(line for line in control.splitlines() if line.startswith("PASS GS dispatcher")))
+                    print(next(line for line in control.splitlines() if line.startswith("TIMING GS dispatcher")))
             if not args.fast_only:
                 for halt in ("TEST_WAI", "TEST_STP"):
                     output = run("xsim", bench + "_snap", "--testplusarg", "PHI975",
@@ -192,8 +202,12 @@ if __name__ == "__main__":
                 continue
         else:
             output = run("xsim", bench + "_snap", *phi, "--runall")
+        if bench == "tb_apple_gs_cpu_ram":
+            if "PASS GS CPU slow RAM" not in output:
+                raise RuntimeError(output)
+            print(next(line for line in output.splitlines() if line.startswith("PASS GS CPU slow RAM")))
         if bench == "tb_gs_rom_copy" and not all(
-                f"PASS GS ROM copy version={v} bytes={n} " in output
+                f"PASS GS ROM copy version={v} bytes={n} slow=28672 " in output
                 for v, n in ((1, 131072), (3, 262144))):
             raise RuntimeError(output)
         if expected not in output or "Fatal:" in output:

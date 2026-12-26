@@ -200,9 +200,34 @@ claim:
     jne failed
     lda $C800
     jne failed
+    ; Build a long jump vector in slow RAM. The CPU must see each
+    ; posted store, even after an eviction and a native handback.
+    lda #$5C
+    sta f:$E10000
+    lda #<dispatch
+    sta f:$E10001
+    lda #>dispatch
+    sta f:$E10002
+    lda #$FF
+    sta f:$E10003
+    lda #$0A
+    sta f:$E10312
+    lda #$31
+    sta f:$E01D22
+    ldx #128
+call_tool:
+    jsl $E10000
+    cmp #$3B
+    jne failed
+    dex
+    bne call_tool
     lda #$A5
     sta $1628
     stp
+dispatch:
+    lda f:$E10312
+    eor f:$E01D22
+    rtl
 failed:
     sta $C04F
     stp

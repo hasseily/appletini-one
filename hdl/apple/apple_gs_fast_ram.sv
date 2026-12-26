@@ -8,6 +8,7 @@ module apple_gs_fast_ram (
     input  logic [1:0] mode,
     output logic extended, clearing,
     input  logic private_video, bank_latch, video_ready,
+    input  logic slow_local = 1'b0,
     output logic video_local, video_valid,
     output logic [16:0] video_addr,
     output logic [7:0] video_data,
@@ -76,7 +77,9 @@ module apple_gs_fast_ram (
         if (!rstn || !bus_in.res) begin
             initial_inhibit <= 0;
             rom3 <= 0;
-        end else if (!run && bus_in.data_en && !bus_in.m2sel) begin
+        // Our slow RAM sweep reads both marker addresses. Only the
+        // native helper can identify ROM 03 before the sweep starts.
+        end else if (!run && !slow_local && bus_in.data_en && !bus_in.m2sel) begin
             if (!bus_in.rw && bus_in.addr == 16'hC035) initial_inhibit <= bus_in.data[5:0];
             if (bus_in.rw && (bus_in.addr == 16'hBFD7 || bus_in.addr == 16'hBFD9))
                 rom3 <= bus_in.addr == 16'hBFD9;
@@ -87,6 +90,8 @@ module apple_gs_fast_ram (
     always_comb begin
         current_map = map_q;
         current_map.enabled = busy;
+        current_map.slow_local = slow_local;
+        current_map.bank_latch = bank_latch;
         current_map.extended = extended;
         current_map.rom3 = installed_rom3;
         current_map.text2_shadow = rom3 || !video_local;
@@ -106,6 +111,8 @@ module apple_gs_fast_ram (
                     if (bus_in.addr == 16'hC028) ram_map.rombank = !map_q.rombank;
                 end
             end
+            ram_map.slow_local = slow_local;
+            ram_map.bank_latch = bank_latch;
             ram_map.rdrom = 1;
             ram_map.intcxrom = initial_intcxrom;
             ram_map.intc8rom = initial_intc8rom;
@@ -120,6 +127,7 @@ module apple_gs_fast_ram (
                 8'h08, 8'h09: if (!rw) ram_map.altzp = address[0];
                 8'h0A, 8'h0B: if (!rw) ram_map.external_rom[3] = address[0];
                 8'h28: ram_map.rombank = !map_q.rombank;
+                8'h29: if (!rw) ram_map.bank_latch = wdata[0];
                 8'h2D: if (!rw)
                     {ram_map.external_rom[7:4], ram_map.external_rom[2:1]} = {wdata[7:4], wdata[2:1]};
                 8'h35: if (!rw) ram_map.inhibit = wdata[5:0];
@@ -210,7 +218,8 @@ module apple_gs_fast_ram (
             data_q <= sp_payload;
             flush_line <= &sp_addr[2:0] || sp_local_last;
         end else if (capture) begin
-            local_cycle <= slow_video || (busy && installed &&
+            local_cycle <= slow_video || globals::gs_slow_ram(current_map, address) ||
+                (busy && installed &&
                 (!mapped || globals::gs_low_ram(current_map, address[15:0], rw, vector_n)));
             shadow_q <= (shadow_write && !video_local) ||
                         (private_store && scan_control({odd, address[15:0]}));

@@ -25,6 +25,7 @@ package globals;
     // use these rules, including writes through a split RAMRD/RAMWRT map.
     typedef struct packed {
         logic enabled, extended, all_banks, flat_low;
+        logic slow_local, bank_latch;
         logic ramrd, ramwrt, store80, page2, hires, altzp;
         logic rdrom, lcram2, lc_write, text2_shadow;
         logic rom3, rombank, intcxrom, intc8rom;
@@ -64,6 +65,14 @@ package globals;
         if (a[15:9] == 0 || a[15:12] >= 12) return m.altzp;
         if (m.store80 && (a[15:10] == 1 || (m.hires && a[15:13] == 1))) return m.page2;
         return rw ? m.ramrd : m.ramwrt;
+    endfunction
+
+    // Keep the text and graphics windows, I/O and language card on
+    // their own paths. The motherboard shares the RAM sizing marker.
+    function automatic logic gs_slow_ram(input gs_ram_map_t m, input logic [23:0] a);
+        return m.slow_local && a[23:17] == 7'h70 &&
+               (a[15:10] == 0 || (a[15:10] >= 3 && a[15:13] == 0) ||
+                a[15:13] == 5) && a[15:0] != 16'h15FF;
     endfunction
 
     function automatic logic gs_display_write(input gs_ram_map_t m, input logic [15:0] a, input logic aux);

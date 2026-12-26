@@ -31,6 +31,16 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         wait (card.gs_boot_master_i.state == card.gs_boot_master_i.SELECT_BANK);
         @(negedge clk);
         release card.gs_boot_master_i.copy_addr;
+        wait (card.gs_boot_master_i.slow_copy || card.gs_boot_run || !card.gs_boot_busy);
+        if (card.gs_boot_master_i.slow_copy) begin
+            // Let the zero offset request a bank handback before
+            // skipping to the last slow line of the next grant.
+            wait (card.gs_boot_master_i.state == card.gs_boot_master_i.PARK_IN);
+            force card.gs_boot_master_i.copy_addr = 18'h1BFF8;
+            wait (card.gs_boot_master_i.state == card.gs_boot_master_i.SELECT_BANK);
+            @(negedge clk);
+            release card.gs_boot_master_i.copy_addr;
+        end
     end
     always @(posedge clk) begin
         vector_done <= card.gs_line_valid;
@@ -45,6 +55,10 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                 // next byte before the stop request crosses the AXI port.
                 for (int j=0; j<8; j++)
                     reply_line[8*j+:8] <= block_byte(16'hF820+j);
+            end else if (!card.gs_line_rw && card.gs_line_addr==24'hE1BFF8) begin
+                for (int j=0; j<8; j++)
+                    if (card.gs_line_wdata[8*j+:8] !== block_byte(16'hBFF8+j))
+                        $fatal(1,"wrong slow RAM byte %0d from pads",j);
             end else if (card.gs_line_addr!==24'hFFFFF8)
                 $fatal(1,"unexpected ROM line %h",card.gs_line_addr);
             else if (card.gs_line_rw) reply_line <= vector_line;
@@ -59,7 +73,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     always @(negedge phi0) if (guest && dir_a && bus_rw && card.gs_boot_run && addr[15:5]==11'h7C0)
         $fatal(1,"mapped guest ROM read reached the pads at %h",addr);
     always @(negedge phi0) if (guest && dir_a && !bus_rw && !card.gs_boot_run)
-        if (!dir_d || addr!==16'hC037 || data!==8'hFF)
+        if (!dir_d || addr!==16'hC037 || data!==(card.gs_boot_master_i.slow_copy ? 8'hE1 : 8'hFF))
             $fatal(1,"unsafe or missing pre-guest ROM select %h=%h",addr,data);
     initial begin
         force card.vtw_rw_req_ready = card.gs_line_valid;
@@ -75,7 +89,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     // The native CPU resumes with the fast opcode after the final
     // poll. Neither that fetch nor its bank reset selects the slot.
     wire helper_internal = guest && !dir_a && (rw ? address == 16'hBFEB : address == 16'hC037);
-    wire guest_fast = guest && dir_a && addr[15:12] != 4'hC && !slow_store;
+    wire guest_ram = guest && dir_a && addr[15:12] != 4'hC && !slow_store;
+    wire guest_fast = guest_ram && (card.gs_boot_run || !card.gs_boot_master_i.slow_copy);
     function automatic logic [7:0] block_byte(input logic [15:0] a);
         return a[7:0] ^ {a[13:8], 2'b01};
     endfunction
@@ -85,7 +100,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     logic open_apple = 1;
     assign data = !rw ? write_data : (address == 16'hC061 ? {open_apple,7'd0} : 8'hzz);
     assign data = sp_ram && dir_a && bus_rw ? block_byte(addr) : 8'hzz;
-    assign data = guest_fast && bus_rw && (!floppy_test || ram_ready) ?
+    assign data = guest_ram && bus_rw && (!floppy_test || ram_ready) ?
         (addr == 16'hFFFC ? 8'h00 : addr == 16'hFFFD ? 8'hF8 :
          addr[15:5] == 11'h7C0 ? guest_code[addr[4:0]] : block_byte(addr)) : 8'hzz;
     assign res_n = reset_release ? 1'bz : 1'b0;
@@ -404,8 +419,9 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         guest = 0;
         rw = 1;
         if (guest_private_reads != 1 || guest_private_setup != 3 || guest_private_polls < 2)
-            $fatal(1,"GS private reads=%0d setup=%0d polls=%0d",
-                   guest_private_reads,guest_private_setup,guest_private_polls);
+            $fatal(1,"GS private reads=%0d setup=%0d polls=%0d status=%h pc=%h",
+                   guest_private_reads,guest_private_setup,guest_private_polls,
+                   card.gs_boot_status,card.gs_boot_fetch);
         if (physical && returns < 7) $fatal(1,"missing physical DMA handbacks %0d",returns);
         if (!complete || card.gs_boot_busy || card.gs_sp_busy || dir_a || !b1_dma_n ||
             card.gs_boot_status[7:5] || bursts != (physical ? 8 : 0) ||

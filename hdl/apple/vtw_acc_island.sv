@@ -91,7 +91,7 @@ module vtw_acc_island #(
         pace_changed_q <= crst_n && pace_clocks_q != pace_clocks;
     end
 
-    localparam int REQ_WIDTH = 65 + 1 + 24 + 16 + 8 + 5 + 4;
+    localparam int REQ_WIDTH = 1 + 1 + 24 + 16 + 8 + 5 + 4;
     logic                 c2f_push;
     logic [REQ_WIDTH-1:0] c2f_data;
     wire                  c2f_full;
@@ -100,11 +100,11 @@ module vtw_acc_island #(
         .clk, .rstn(crst_n), .push(c2f_push), .data(c2f_data),
         .full(c2f_full), .room_for_two(), .valid(req_valid), .head(req_head), .pop(req_pop)
     );
-    assign {req_line, req_wline, req_respond, req_addr, req_pc, req_wdata,
+    assign {req_line, req_respond, req_addr, req_pc, req_wdata,
             req_rw, req_vpa, req_vda, req_active, req_vector_n, req_ticks} = req_head;
 
     // {notice only, old bytes, free, fill, writable, GS, byte, word}
-    localparam int MSG_WIDTH = $bits(globals::gs_ram_map_t) + 64 + 6 + 8 + 32;
+    localparam int MSG_WIDTH = 6 + 8 + 32;
     logic                 inv_pending_q;
     wire                  inv_now = inv_pending_q || invalidate;
     wire                  f2c_room;
@@ -113,7 +113,7 @@ module vtw_acc_island #(
     // word. Keep the late reply decision off the payload inputs.
     wire [4:0] msg_header = reply_valid ?
         {1'b0, inv_now, reply_free, reply_fill, reply_writable} : 5'b11000;
-    wire [MSG_WIDTH-1:0] f2c_wdata = {reply_map, reply_line, msg_header, reply_gs, reply_data, reply_word};
+    wire [MSG_WIDTH-1:0] f2c_wdata = {msg_header, reply_gs, reply_data, reply_word};
     always_ff @(posedge clk) begin
         if (!fab_rstn)
             inv_pending_q <= 1'b0;
@@ -129,12 +129,11 @@ module vtw_acc_island #(
         .full(), .room_for_two(f2c_room), .valid(msg_valid), .head(msg_head), .pop(msg_pop)
     );
     globals::gs_ram_map_t msg_map, ram_map_q;
-    wire [63:0] line_data;
+    logic [63:0] line_data;
     wire        msg_notice, bus_old, msg_free, bus_fill, msg_writable, msg_gs;
     wire [7:0]  bus_byte;
     wire [31:0] bus_word;
-    assign {msg_map, line_data, msg_notice, bus_old, msg_free, bus_fill, msg_writable,
-            msg_gs, bus_byte, bus_word} = msg_head;
+    assign {msg_notice, bus_old, msg_free, bus_fill, msg_writable, msg_gs, bus_byte, bus_word} = msg_head;
 
     logic local_q;
     wire local_done, local_fill, forward_cycle, line_valid, line_rw, waiting_line;
@@ -368,6 +367,28 @@ module vtw_acc_island #(
     // reply is pending, keep the new drain behind that reply.
     wire ram_accept = !c2f_full && (!sent_q || local_q);
     wire send_line = line_valid && ram_accept;
+    // The GS issues one blocking request at a time. Hold its wide fields
+    // once, outside the queues used by //e stores and notices. A notice
+    // can delay a reply but must never replace its data or RAM map.
+    always_ff @(posedge clk) begin
+        if (send_line) req_wline <= line_wdata;
+        if (reply_valid) begin
+            msg_map <= reply_map;
+            line_data <= reply_line;
+        end
+    end
+`ifndef SYNTHESIS
+    logic gs_reply_pending;
+    always @(posedge clk) begin
+        if (!crst_n) gs_reply_pending <= 0;
+        else begin
+            if (gs_reply_pending && reply_valid && !(line_reply || bus_reply))
+                $fatal(1,"GS reply overwritten before consumption");
+            if (reply_valid) gs_reply_pending <= reply_gs;
+            else if (line_reply || bus_reply) gs_reply_pending <= 0;
+        end
+    end
+`endif
     apple_gs_cpu_ram cpu_ram_i (
         .clk(clk), .rstn(crst_n), .map(ram_map_q), .start(local_start),
         .rw, .vector_n, .addr(a), .wdata,
@@ -387,11 +408,11 @@ module vtw_acc_island #(
     always_comb begin
         c2f_push = send_blocking || free_store || tick_only || send_line;
         // A tick report is an internal cycle with no reply.
-        c2f_data = {line_valid, line_wdata, send_blocking || line_valid,
+        c2f_data = {line_valid, send_blocking || line_valid,
                     line_valid ? line_addr : a, pc, wdata, line_valid ? line_rw : rw,
                     vpa, vda, active, vector_n, ticks_now};
         if (tick_only)
-            c2f_data = {1'b0, 64'd0, 1'b0, 24'd0, pc, 8'd0, 1'b1, 1'b0, 1'b0, 1'b1, 1'b1, ticks_now};
+            c2f_data = {1'b0, 1'b0, 24'd0, pc, 8'd0, 1'b1, 1'b0, 1'b0, 1'b1, 1'b1, ticks_now};
     end
 
     // A posted store needs a probe, and a blocking store always holds

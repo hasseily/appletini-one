@@ -15,7 +15,8 @@ SOURCES = (
     *VTW_SOURCES[:VTW_SOURCES.index("hdl/apple/vtw_core_top.sv") + 1],
     "hdl/apple/apple_gs_smartport_dma.sv",
     "hdl/sim/tb_apple_gs_cpu_ram.sv",
-    "hdl/apple/apple_gs_fast_ram.sv", "hdl/apple/apple_gs_boot_master.sv", "hdl/sim/tb_gs_boot_read_reply.sv",
+    "hdl/apple/apple_gs_fast_ram.sv", "hdl/sim/tb_apple_gs_l2.sv",
+    "hdl/apple/apple_gs_boot_master.sv", "hdl/sim/tb_gs_boot_read_reply.sv",
     "hdl/sim/tb_apple_gs_boot_master.sv", "hdl/sim/tb_gs_guest_dma.sv",
     "hdl/sim/tb_gs_dma_banks.sv", "hdl/sim/tb_gs_rom_copy.sv",
     "hdl/apple/applicard_card.sv",
@@ -25,6 +26,7 @@ SOURCES = (
 # release times. Check both boards whenever that counter changes.
 BENCHES = (
     ("tb_apple_gs_cpu_ram", "PASS GS CPU RAM"),
+    ("tb_apple_gs_l2", "PASS GS L2"),
     ("tb_gs_guest_dma", "PASS GS guest DMA"),
     ("tb_gs_rom_copy", "PASS GS ROM copy"),
     ("tb_gs_dma_banks", "PASS GS DMA banks"),
@@ -141,7 +143,7 @@ if __name__ == "__main__":
     run("xvlog", "--sv", xsim_glbl("xvlog.bat" if shutil.which("xvlog.bat") else "xvlog"),
         *(str(ROOT / path) for path in SOURCES))
     for bench, expected in BENCHES:
-        if args.fast_only and bench not in ("tb_apple_gs_cpu_ram", "tb_apple_gs_boot_master"):
+        if args.fast_only and bench not in ("tb_apple_gs_cpu_ram", "tb_apple_gs_l2", "tb_apple_gs_boot_master"):
             continue
         if args.boot_only and bench not in ("tb_gs_rom_copy", "tb_gs_boot_read_reply", "tb_gs_dma_banks",
                                              "tb_apple_gs_boot_master"):

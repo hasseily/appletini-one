@@ -37,7 +37,9 @@ module tb_vtw_acc_island;
         .reply_valid(reply_valid), .reply_data(reply_valid ? reply_data : 8'hA5), .reply_fill(reply_fill),
         .reply_word(reply_valid ? reply_word : 32'hDEAD_BEEF),
         .reply_writable(reply_writable), .reply_free(reply_free), .reply_gs(gs_test),
-        .reply_map(gs_map), .reply_line(64'hCCCCCCCCCCCCCCCC), .req_line, .req_wline,
+        .reply_map(reply_valid ? gs_map : '0),
+        .reply_line(reply_valid ? 64'hCCCCCCCCCCCCCCCC : 64'hDEADDEADDEADDEAD),
+        .req_line, .req_wline,
         .sh_en, .sh_we, .sh_addr, .sh_wdata, .sh_word,
         .invalidate(invalidate)
     );
@@ -96,7 +98,12 @@ module tb_vtw_acc_island;
                         $fatal(1,"unexpected GS line %h direction %b",req_addr,req_rw);
                     if (!req_rw && req_wline !== 64'hCCCCCCCCCCCCCC22+block_index*17)
                         $fatal(1,"incorrect posted line %h",req_wline);
-                    repeat (25) @(negedge clk);
+                    repeat (25) begin
+                        @(negedge clk);
+                        if (!req_valid || !req_line ||
+                            (!req_rw && req_wline !== 64'hCCCCCCCCCCCCCC22+block_index*17))
+                            $fatal(1,"GS line changed while stalled");
+                    end
                     // The GS clears the //e tick counter. Inject stale
                     // ticks to ensure a hit cannot hide a line request.
                     if (!rom_test && lines==0) force dut.tick_q=4'd8;

@@ -1,5 +1,26 @@
 # Apple IIgs support validation
 
+## IIgs RAM cache
+
+Run `python scripts/test_gs_dma_probe.py --phi975`. The L2 bench fills
+all 512 lines, reads them back in reverse order without a PSRAM request,
+then forces two banks into the same slot. It checks delayed PSRAM grants
+and replies, CPU writeback, paced accesses, aborted and completed
+SmartPort writes, split RAMRD/RAMWRT, all 16 graphics blocks and a new
+takeover. The boot bench runs both RAM sizes and both video modes.
+
+Run `python scripts/test_vtw.py` to check that a stalled line request
+keeps its data. The GS allows one blocking request at a time, so the CPU
+holds its outgoing line, incoming line and RAM map in registers. The
+test changes the reply inputs outside the valid clock and sends cache
+invalidation notices before and with a reply.
+
+Run `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
+to check the controller alone. Expect 20 RAMB36E1 blocks and one
+RAMB18E1. The graphics array uses sixteen 4K × 9 blocks and the text
+pages use one. The L2 uses one full block for data and half a block for
+tags. The ROM cache and the boot trace use one full block each.
+
 ## Slow RAM in PSRAM
 
 Run `python scripts/test_gs_dma_probe.py --phi975`. On ROM 01 and 03 the
@@ -14,8 +35,11 @@ times with `JSL $E10000`. Each call reads the vector, two bytes in
 `$E1/0312` and `$E0/1D22`, and returns. The guest must cross a native
 handback, get the expected result each time and make no motherboard
 access to those bytes. The control run uses physical RAM and counts
-774 transfers, including six setup stores. The fixture times the 127
-intervals between entries. It measures this small loop in XSim, without
+774 transfers, including six setup stores. The local path needs three
+PSRAM reads to merge the partial stores and three writes. All later
+refills hit the L2. The fixture times the 127 intervals between entries.
+At Max with 975 ns PHI0, the average fell from 1.312 µs on dev71 to
+0.862 µs with L2 on both ROM revisions. XSim measures this loop without
 the SANE floating-point code. Use Benchmark 5.2 tests 3 and 4 for a
 board comparison at the same acceleration and mirroring settings.
 
@@ -110,8 +134,6 @@ Run these checks from the project root.
 - `python scripts/test_slot7_pads.py` replays the native helper through
   the modeled pins with /M2SEL high on the native bank write and checks
   the return signal at the GS controller.
-- `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
-  checks for two cache blocks, one trace block and 19 video blocks.
 
 ## Shared 133 MHz clock experiment
 

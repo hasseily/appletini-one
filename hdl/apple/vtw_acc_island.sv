@@ -63,6 +63,7 @@ module vtw_acc_island #(
     input  globals::gs_ram_map_t reply_map = '0,
     input  logic [63:0] reply_line = 64'd0,
     output logic        req_line,
+    input  logic gs_cache_run = 1'b1,
     output logic gs_probe,
     output logic [23:3] gs_probe_addr,
     input  logic gs_probe_hit = 1'b0, gs_probe_blocked = 1'b0,
@@ -242,11 +243,15 @@ module vtw_acc_island #(
     logic [19:0] spare_tag;
     logic [31:0] spare_word;
     wire spare_write;
-    wire [7:0] write_index = spare_write ? spare_index : main_index;
+    // The write address and data can settle before the final enable.
+    // Only a held demand or a wipe can own the port on this clock.
+    wire spare_slot;
+    wire [7:0] write_index = spare_slot ? spare_index : main_index;
     // Each fill and each store holds its address for at least one
     // clock. Decode the target before driving the RAM write enables.
     logic low_q, rom_read_q, cacheable_q, gs_base_q, gs_ram_q;
     logic [1:0] write_lane_q;
+    logic [7:0] write_data_q;
     always_ff @(posedge clk) begin
         low_q <= low;
         rom_read_q <= rom_read;
@@ -254,6 +259,7 @@ module vtw_acc_island #(
         gs_base_q <= gs_base;
         gs_ram_q <= gs_ram;
         write_lane_q <= a[1:0];
+        write_data_q <= wdata;
     end
     // A second L0 read port looks up the following program word. It
     // cannot issue a bus request or touch an I/O switch. A taken branch
@@ -274,7 +280,7 @@ module vtw_acc_island #(
         (* ram_style = "distributed" *) logic [7:0] main_mem [0:255];
         wire lane_write = (fill_write && !rom_read_q) ||
                           ((store_write || fill_write) && write_lane_q == 2'(lane));
-        wire [7:0] lane_wdata = rom_read_q ? msg_byte : fill_write ? msg_word[8*lane +: 8] : wdata;
+        wire [7:0] lane_wdata = rom_read_q ? msg_byte : fill_write ? msg_word[8*lane +: 8] : write_data_q;
         assign ahead_word[8*lane +: 8] = ahead_low ? low_mem[ahead_pc[8:2]] : main_mem[ahead_slot];
         assign low_word[8*lane +: 8] = low_mem[a[8:2]];
         assign main_word[8*lane +: 8] = main_mem[main_slot];
@@ -282,7 +288,7 @@ module vtw_acc_island #(
             if (lane_write && low_q)
                 low_mem[a[8:2]] <= lane_wdata;
             if ((lane_write && !low_q) || spare_write)
-                main_mem[write_index] <= spare_write ? spare_word[8*lane +: 8] : lane_wdata;
+                main_mem[write_index] <= spare_slot ? spare_word[8*lane +: 8] : lane_wdata;
         end
     end
     // Register both the tag decision and the word before decode. A
@@ -310,7 +316,7 @@ module vtw_acc_island #(
         if (meta_write && (wiping_q || low_q))
             low_meta[low_index] <= {msg_writable, meta_epoch};
         if ((meta_write && (wiping_q || !low_q)) || spare_write)
-            main_meta[write_index] <= spare_write ? spare_tag :
+            main_meta[write_index] <= spare_slot ? spare_tag :
                 rom_read_q && !wiping_q ? {a[23:16], 1'b1, alt_rom, a[15:10], rom_mask} :
                                           {a[23:16], 1'b0, msg_writable, a[15:10], meta_epoch};
     end
@@ -455,7 +461,7 @@ module vtw_acc_island #(
     wire notice_now = msg_valid && msg_notice && !wiping_q;
     assign msg_pop = bus_reply || notice_now || line_reply;
     assign flush = notice_now || ((bus_reply || line_reply) && bus_old) || (boot_flush_q && crst_n);
-    assign cancel_probe = !free_q || !gs_q || !permit_c || invalidate || flush ||
+    assign cancel_probe = !free_q || !gs_q || !gs_cache_run || flush ||
                           wiping_q || bus_reply || !ram_map_q.enabled || forward_cycle;
     wire stream_ok = crst_n && !cancel_probe;
     always_ff @(posedge clk) begin
@@ -467,7 +473,8 @@ module vtw_acc_island #(
     end
     // A fill just retired, so no new demand can write until a probe or
     // request has latched. Check those flops instead of the late CPU CE.
-    assign spare_write = spare_q && stream_ok && !is_store && !sent_q && !probed_q;
+    assign spare_slot = spare_q && !sent_q && !probed_q && !wiping_q;
+    assign spare_write = spare_slot && stream_ok && !is_store;
 
     // Never sample old data from a slot that this transfer can change.
     // Bank 01 writes can invalidate a bank 00 alias. The registered PC

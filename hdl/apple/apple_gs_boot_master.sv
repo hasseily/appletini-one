@@ -51,6 +51,13 @@ module apple_gs_boot_master #(
     input logic [7:0] sp_payload = 8'd0,
     output logic sp_local_ready,
     output logic [7:0] sp_local_byte,
+    // Shared with the //e accelerator, only after the physical slot claim.
+    input logic sp_selected = 1'b0, sp_ready = 1'b0, sp_reply = 1'b0,
+    input logic [7:0] sp_rdata = 8'd0,
+    output logic sp_valid, sp_rw,
+    output logic [2:0] sp_target,
+    output logic [10:0] sp_offset,
+    output logic [7:0] sp_data,
     input logic valid, active, rw, vpa, vda, vector_n,
     input logic [23:0] address,
     input logic [7:0] wdata,
@@ -117,8 +124,18 @@ module apple_gs_boot_master #(
     assign line_addr = rom_io ? {6'h3F, rom_line, 3'b0} : ram_addr;
     assign line_wdata = run ? ram_wline : rom_buffer;
 
+    // Only fast low RAM and fixed ROM can pass an older display store.
+    // Freeze the map, physical bank and slot ownership until its PHI0
+    // write completes. The CPU's PSRAM line port runs independently.
+    wire cache_read, mapped_a14;
+    wire mirror_pending, mirror_full;
+    logic mirror_active, post_video, mirror_completed;
+    wire mirror_busy = mirror_pending || mirror_active;
+    wire mirror_allows_request = !mirror_busy ||
+        (address[23:17] == 0 && address[15:12] < 12) ||
+        (rw && address[23:18] == 6'h3F && (address[17] || rom3));
     wire capture = state == DISPATCH && valid && !ack && !disk_pending &&
-                   !sp_request && !sp_local && !sp_draining;
+                   !sp_request && !sp_local && !sp_draining && mirror_allows_request;
     logic issue_mapped, issue_io, issue_ram_marker;
     logic [1:0] patch_operand;
     logic [7:0] raw_data;
@@ -128,7 +145,6 @@ module apple_gs_boot_master #(
     // after the raw ROM cache, so checksum reads see the original bytes.
     assign rdata = patch_operand == 1 && raw_data == 8'h7F ? 8'hDE :
                    patch_operand == 2 && raw_data == 8'h60 ? 8'h01 : raw_data;
-    wire cache_read, mapped_a14;
     wire map_bank = address[23:17] == 0 || (fast_range && all_banks);
     apple_gs_fast_ram fast_ram_i (
         .clk, .rstn, .start(state == IDLE && start && allowed && bus_in.res),
@@ -140,7 +156,7 @@ module apple_gs_boot_master #(
         .local_cycle(fast_cycle), .mirror, .all_banks, .ready(fast_ready), .rdata(fast_data),
         .sp_copy, .sp_write(sp_write || (video_local && sp_to_ram)), .data_tick,
         .sp_addr(sp_local_addr), .sp_wdata, .sp_forward_scb,
-        .sp_local, .sp_local_valid(sp_local_valid && state == DISPATCH && !disk_hold),
+        .sp_local, .sp_local_valid(sp_local_valid && state == DISPATCH && !disk_hold && !mirror_busy),
         .sp_local_last, .sp_payload, .sp_to_ram,
         .sp_local_ready, .sp_local_byte, .sp_draining,
         .sh_en, .sh_we, .sh_word_we, .sh_addr, .sh_wdata, .sh_rdata,
@@ -276,6 +292,62 @@ module apple_gs_boot_master #(
     wire read_due = state == COMPLETE_READ || (state == ACCESS_READ && fall && !data_tick);
     wire can_retire = !stop && !stopping && rstn && allowed && bus_in.res && !bus_in.b1_dma_abort;
     wire accept_read = read_due && sampled_ok && valid && can_retire;
+
+    // Eight queued bytes plus the active cycle fit before the 128-cycle
+    // handback. Reserve twelve cycles for lookup and a full-queue stall.
+    // RAMWRT and 80STORE still select the real bank at the connector.
+    // Keep the 200 VGC scan control bytes and paced writes synchronous.
+    wire [23:0] mirror_head;
+    wire enqueue_video = state == CACHE_LOOKUP && fast_cycle && fast_ready &&
+                         mirror && post_video && !mirror_full && valid && can_retire;
+    wire launch_video = mirror_pending && fall && drive && run &&
+                        allowed && bus_in.res && !bus_in.b1_dma_abort;
+    vtw_cycle_queue #(.WIDTH(24), .ADDR_BITS(3)) video_queue_i (
+        .clk, .rstn(rstn && run), .push(enqueue_video), .pop(launch_video),
+        .data({issue_addr[15:0], issue_data}), .head(mirror_head),
+        .valid(mirror_pending), .full(mirror_full), .room_for_two()
+    );
+    always_ff @(posedge clk) begin
+        if (capture)
+            post_video <= !rw && !video_local && !disk_timing && !guest_slow &&
+                          !disk_hold && grant_cycles < 116 && address[23:17] == 0 &&
+                          bank == address[23:16] &&
+                          !(address[15:8] == 8'h9D && address[7:0] < 8'hC8);
+        if (!rstn || !run) mirror_active <= 0;
+        else if (fall) mirror_active <= launch_video;
+        mirror_completed <= mirror_active && fall;
+    end
+
+    // The first external C7 access establishes the real B1 expansion claim.
+    // Keep CFFF, reads of the write-only DPOP port and unclaimed accesses
+    // physical. Internal slots and flat RAM retain their normal decode.
+    wire sp_window = address[15:8] == 8'hC7 || address[15:11] == 5'h19;
+    wire sp_register = address[15:4] == 12'hCFF && address[3:0] <= 4'd5;
+    wire sp_candidate = sp_selected && !disk_timing && sp_window && bus_cycle &&
+                        ((map_bank && !flat_low) || address[23:17] == 7'h70) &&
+                        ram_map.external_rom[7] && !ram_map.intcxrom &&
+                        (!address[11] || !ram_map.intc8rom) &&
+                        (rw ? address[15:0] != 16'hCFFF && address[15:0] != 16'hCFF2 :
+                              sp_register);
+    logic issue_sp, sp_sent;
+    assign sp_offset = issue_addr[10:0];
+    assign sp_rw = issue_rw;
+    assign sp_data = issue_data;
+    assign sp_valid = state == CACHE_LOOKUP && issue_sp && !sp_sent &&
+                      valid && sp_selected && can_retire;
+    always_ff @(posedge clk) begin
+        if (!rstn || !run || capture) sp_sent <= 0;
+        else if (sp_valid && sp_ready) sp_sent <= 1;
+        if (capture) begin
+            issue_sp <= sp_candidate;
+            case (address[15:0])
+                16'hCFF0: sp_target <= 3'd2; // DATA
+                16'hCFF1: sp_target <= 3'd3; // CTRL
+                16'hCFF2: sp_target <= 3'd4; // DPOP
+                default: sp_target <= address[11] ? 3'd1 : 3'd0;
+            endcase
+        end
+    end
     always_ff @(posedge clk) begin
         if (capture) begin
             issue_rom <= cache_read;
@@ -339,6 +411,10 @@ module apple_gs_boot_master #(
     always @(negedge clk) begin
         if (rstn && busy !== (state != IDLE))
             $fatal(1, "Boot bus ownership changed relative to the state");
+        if (rstn && run && mirror_busy &&
+            (!(state == DISPATCH || state == CACHE_LOOKUP || state == ROM_WAIT) ||
+             !drive || disk_hold || sp_copy || sp_grant))
+            $fatal(1, "GS display writes overlapped an ordered transfer");
         if (rstn && valid && (state == ISSUE || state == CACHE_LOOKUP || disk_pending) &&
             {issue_addr, issue_data, issue_rw, issue_vector_n, issue_cycle} !==
             {address, wdata, rw, vector_n, bus_cycle})
@@ -355,7 +431,7 @@ module apple_gs_boot_master #(
     end
     // Reserve room for the whole 64-byte burst before our 128-cycle
     // handback. Leave the B1 grant and all pad enables under this master.
-    assign sp_grant = state == DISPATCH && !disk_hold && sp_request &&
+    assign sp_grant = state == DISPATCH && !disk_hold && !mirror_busy && sp_request &&
                       (sp_copy ? !(stopping && fall) :
                        !stopping && !stop && !ramrd && !ramwrt && bank == driver_bank &&
                        (!video_local || video_ready) && grant_cycles[7:6] == 0);
@@ -446,10 +522,10 @@ module apple_gs_boot_master #(
         if (data_tick || (disk_pending && disk_tick))
             trace_pins_q <= {bus_in.rw, bus_in.m2b0, bus_in.m2sel};
 
-        // The transfer counter changes with ACK only for a physical transfer.
-        // Pin samples describe that transfer, not a controller cache hit.
+        // A background video write can finish on a local CPU ACK.
+        // Count the write but keep its pins out of the CPU trace flag.
         trace_row_q <= {6'd0, bus_in.nmi, bus_in.irq, trace_c037_q,
-                        trace_pins_q, transfers[0] ^ trace_transfer_q,
+                        trace_pins_q, (transfers[0] ^ trace_transfer_q) && !mirror_completed,
                         vector_n, vpa, vda, rw, bank, address, rw ? rdata : wdata};
         trace_write_q <= rstn && ack && valid && bus_cycle;
         if (!rstn || trace_start) begin
@@ -583,6 +659,17 @@ module apple_gs_boot_master #(
                 cpu_write <= 0;
                 bus_addr <= PARK;
             end
+            // Reuse the registered pad drivers for back-to-back stores.
+            // The last byte stays on the bus until the next PHI0 fall.
+            if (fall && mirror_active) begin
+                transfers <= transfers + 1'b1;
+                cpu_write <= 0;
+                bus_addr <= PARK;
+            end
+            if (launch_video) begin
+                {bus_addr, cpu_wdata} <= mirror_head;
+                cpu_write <= 1;
+            end
             if (io_store) case (bus_addr)
                 16'hC002,16'hC003: ramrd <= bus_addr[0];
                 16'hC004,16'hC005: ramwrt <= bus_addr[0];
@@ -668,7 +755,7 @@ module apple_gs_boot_master #(
                         end
                     end
                 end
-                DISPATCH: if (sp_request && !disk_hold) begin
+                DISPATCH: if (sp_request && !disk_hold && !mirror_busy) begin
                     // Freeze the guest FIFO while the shared block engine
                     // uses the parked bus. Reselect the guest bank after each yield.
                     if (!sp_copy) begin
@@ -682,9 +769,10 @@ module apple_gs_boot_master #(
                         end
                     end
                 end else if (grant_cycles[7] && !disk_write) begin
-                    state <= YIELD_BUS;
-                end else if (valid && !ack && !sp_request && !sp_local && !sp_draining) begin
-                    if ((fast_range || slow_video_bank || cache_read) && bus_cycle) state <= CACHE_LOOKUP;
+                    if (!mirror_busy) state <= YIELD_BUS;
+                end else if (capture && !stopping && !stop) begin
+                    if ((fast_range || slow_video_bank || cache_read ||
+                         (sp_window && address[23:17] == 7'h70 && !disk_timing)) && bus_cycle) state <= CACHE_LOOKUP;
                     else if (disk_timing) state <= ISSUE;
                     else if (!bus_cycle) begin
                         ack <= 1;
@@ -692,9 +780,23 @@ module apple_gs_boot_master #(
                     end else state <= ISSUE;
                 end
                 CACHE_LOOKUP: begin
-                    if (fast_cycle) begin
-                        if (fast_ready && mirror) state <= ISSUE;
-                        else if (fast_ready && valid && (!disk_timing || disk_tick)) begin
+                    if (issue_sp) begin
+                        // A request can lose ownership before acceptance.
+                        // After acceptance wait for the byte, never replay a store.
+                        if (!sp_sent && !sp_selected) state <= ISSUE;
+                        else if (sp_sent && sp_reply && can_retire && valid) begin
+                            raw_data <= sp_rdata;
+                            ack <= 1;
+                            if (vda && vpa) last_fetch <= {8'd0, address};
+                            state <= DISPATCH;
+                        end
+                    end else if (fast_cycle) begin
+                        if (fast_ready && mirror) begin
+                            if (enqueue_video) begin
+                                ack <= 1;
+                                state <= DISPATCH;
+                            end else if (!post_video && !mirror_busy) state <= ISSUE;
+                        end else if (fast_ready && valid && (!disk_timing || disk_tick)) begin
                             raw_data <= fast_data;
                             ack <= 1;
                             if (vda && vpa) last_fetch <= {8'd0, address};
@@ -866,7 +968,7 @@ module apple_gs_boot_master #(
             endcase
             // Finish an active write before honoring a UART stop. Physical
             // revocation is immediate; never retry a possibly completed store.
-            if (stopping && busy && state != STOP_BUS && (!drive || fall)) begin
+            if (stopping && busy && state != STOP_BUS && !mirror_pending && (!drive || fall)) begin
                 disk_pending <= 0;
                 disk_hold <= 0;
                 cpu_write <= 0;

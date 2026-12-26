@@ -27,6 +27,7 @@ module smartport_kegs_dma (
     globals::AppleBus_read ab;
     globals::AppleBus_write reply, dma;
     globals::SoftSwitchState switches;
+    globals::gs_ram_map_t guest_map;
     globals::AxiSimple_common ps;
     AxiSimple_if axi();
     wire poll, guest_request, guest_copy, local_last, local_ready, write_cycle;
@@ -70,7 +71,7 @@ module smartport_kegs_dma (
         .board_model(8'h11), .native_enable(1'b0), .overlay_capture_drop(1'b0),
         .overlay_canvas_shr_active(1'b0), .overlay_replies_drained(1'b0),
         .as_common(ps), .as_client(axi), .vtw_valid(1'b0), .vtw_target('0), .vtw_addr('0),
-        .vtw_rw(1'b1), .vtw_wdata('0), .vtw_sss_snapshot('0),
+        .vtw_rw(1'b1), .vtw_wdata('0), .vtw_sss_snapshot('0), .vtw_gs(1'b0),
         .dma_available(enable), .dma_start(start), .dma_poll(poll), .dma_to_ram(to_ram),
         .dma_base(base), .dma_payload(payload), .dma_busy(busy), .dma_finished(finished),
         .dma_next_bank(next_bank), .dma_success(success), .dma_step(step), .dma_ram_byte(ram_byte)
@@ -78,6 +79,7 @@ module smartport_kegs_dma (
     apple_gs_smartport_dma core (
         .clk, .rstn, .allowed(enable), .bus_in(ab), .data_tick(tick),
         .guest, .guest_grant(guest_request), .guest_bank(bank), .guest_bank_valid(fresh),
+        .guest_map, .guest_poll(1'b0),
         .guest_byte(sh_rdata), .guest_extended(extended),
         .guest_private_video(1'b0), .guest_forward_scb(1'b0), .guest_request, .guest_copy,
         .start, .poll, .to_ram, .base, .payload, .busy, .finished, .success, .step,
@@ -97,7 +99,7 @@ module smartport_kegs_dma (
         .sp_local(local_active), .sp_local_valid(local_valid),
         .sp_local_last(local_last), .sp_payload(payload), .sp_to_ram(to_ram),
         .sp_local_ready(local_ready), .sp_local_byte(local_byte),
-        .cpu_line(1'b0), .cpu_wline(64'd0), .cpu_ack(), .ram_map(),
+        .cpu_line(1'b0), .cpu_wline(64'd0), .cpu_ack(), .ram_map(guest_map),
         .line_valid, .line_rw, .line_addr, .line_wdata, .line_accept, .line_done, .line_rdata
     );
 endmodule

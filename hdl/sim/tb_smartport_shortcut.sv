@@ -26,7 +26,7 @@ module tb_smartport_shortcut;
     logic smartport_irq;
 
     // vTW short-circuit port.
-    logic       vtw_valid = 0;
+    logic       vtw_valid = 0, vtw_gs = 0;
     logic [2:0] vtw_target = 0;
     logic [10:0] vtw_addr = 0;
     logic       vtw_rw = 1;
@@ -35,6 +35,12 @@ module tb_smartport_shortcut;
     logic       vtw_ready;
     logic       vtw_resp_valid;
     logic [7:0] vtw_resp_rdata;
+    logic dma_available = 0, dma_busy = 0, dma_next_bank = 0;
+    logic dma_finished = 0, dma_success = 0, dma_step = 0;
+    logic [7:0] dma_ram_byte;
+    wire dma_start, dma_to_ram, dma_poll, gs_private_poll;
+    wire [23:0] dma_base;
+    wire [7:0] dma_payload;
 
     smartport_card dut (
         .clk(clk),
@@ -56,6 +62,9 @@ module tb_smartport_shortcut;
         .overlay_capture_bank_aux(),
         .overlay_capture_base(),
         .overlay_capture_limit(),
+        .dma_available, .dma_start, .dma_poll, .dma_to_ram, .dma_base,
+        .dma_busy, .dma_next_bank, .dma_finished, .dma_success, .dma_step,
+        .dma_payload, .dma_ram_byte, .gs_private_poll, .vtw_gs,
         .vtw_valid(vtw_valid),
         .vtw_target(vtw_target),
         .vtw_addr(vtw_addr),
@@ -100,6 +109,15 @@ module tb_smartport_shortcut;
 
     int irq_count = 0;
     always @(posedge clk) if (rstn && smartport_irq) irq_count++;
+    int starts = 0, polls = 0;
+    always @(posedge clk) if (rstn) begin
+        if (dma_start) starts++;
+        if (gs_private_poll) begin
+            check(!vtw_ready && !vtw_resp_valid, "poll after acceptance and before reply");
+            polls++;
+        end
+        if (vtw_gs && dma_poll) $fatal(1, "private poll reached the physical port");
+    end
 
     // ------------------------------------------------------------------
     // vTW fast-port access: assert valid, fire on the first ready edge,
@@ -238,6 +256,116 @@ module tb_smartport_shortcut;
     logic [7:0]  rd, rd2;
     logic [31:0] st;
     logic [7:0]  rom0, rom0b, rom1, c8a;
+
+    task automatic gs_header(input logic [7:0] command, input logic [23:0] buffer);
+        logic [7:0] bytes [0:10];
+        bytes = '{command, 8'd3, 8'd1, buffer[7:0], buffer[15:8], buffer[23:16],
+                  8'd0, 8'd1, 8'd0, 8'd0, 8'd0};
+        foreach (bytes[i]) vtw_access(T_DATA, 0, 11'h7F0, bytes[i], rd);
+    endtask
+
+    task automatic gs_block(input logic [15:0] base, input logic [7:0] command);
+        vtw_access(T_C8_ROM, 0, 11'h7F3, base[7:0], rd);
+        vtw_access(T_C8_ROM, 0, 11'h7F4, base[15:8], rd);
+        vtw_access(T_C8_ROM, 0, 11'h7F5, command, rd);
+    endtask
+
+    task automatic end_dma(input bit success);
+        @(negedge clk);
+        dma_busy = 0;
+        dma_finished = 1;
+        dma_success = success;
+        @(negedge clk);
+        dma_finished = 0;
+        dma_success = 0;
+    endtask
+
+    task automatic gs_private_port;
+        int prior_irqs;
+        prior_irqs = irq_count;
+        axi_write(R_CONTROL, CTL_CLR_IN | CTL_CLR_OUT);
+        sss.sw_ramwrt = 0;
+        sss.io_select = 0; // No physical C7 access during this private command.
+        dma_available = 1;
+        vtw_gs = 1;
+        gs_header(8'h41, 24'h012345);
+        vtw_access(T_CTRL, 0, 11'h7F1, 2, rd);
+        axi_read(R_STATUS, st);
+        check(irq_count == prior_irqs + 1 && st_exec(st) && !st_exec_vtw(st) && st_in(st) == 11,
+              "GS executes once with a native extended header");
+        axi_read(R_SSS, st);
+        check(!st[22] && st[21:14] == 8'h12 && !st[2], "GS uses the motherboard snapshot");
+        axi_write(R_CONTROL, CTL_CLR_IN | CTL_ACK_EXEC | CTL_SET_DIRECT);
+        for (int i = 0; i < 128; i++)
+            axi_write(R_OUT_PUSH4, 32'h03020100 + 32'h04040404 * (i % 64));
+        axi_write(R_OUT_PUSH, 0);
+        axi_write(R_CONTROL, CTL_SET_READY);
+        vtw_access(T_CTRL, 1, 11'h7F1, 0, rd);
+        check(rd == 8'h80, "no GS direct flag or DMA offer before status pop");
+        vtw_access(T_DPOP, 1, 11'h7F2, 0, rd);
+        vtw_access(T_DATA, 1, 11'h7F0, 0, rd);
+        check(rd == 0, "DPOP reads preserve the GS status byte");
+        vtw_access(T_DPOP, 0, 11'h7F2, 0, rd);
+        vtw_access(T_CTRL, 1, 11'h7F1, 0, rd);
+        check(rd == 8'h90, "GS offers DMA after exactly one pop");
+        sss.sw_ramrd = 1;
+        gs_block(16'h2345, 8'hD1);
+        vtw_access(T_CTRL, 1, 11'h7F1, 0, rd);
+        check(starts == 0 && rd == 8'h80, "RAMRD inhibits private block DMA");
+        sss.sw_ramrd = 0;
+        gs_block(16'h2346, 8'hD1);
+        check(starts == 0, "mismatched GS extended address rejected");
+        gs_block(16'h2345, 8'hD1);
+        check(starts == 1 && dma_to_ram && dma_base == 24'h012345, "GS extended read starts once");
+        dma_busy = 1;
+        vtw_access(T_C8_ROM, 1, 11'h7F5, 0, rd);
+        check(polls == 1 && rd == 8'h80, "private busy poll once");
+        dma_next_bank = 1;
+        vtw_access(T_C8_ROM, 1, 11'h7F5, 0, rd);
+        check(polls == 2 && rd == 2, "private bank change poll");
+        dma_next_bank = 0;
+        end_dma(0);
+        vtw_access(T_C8_ROM, 1, 11'h7F5, 0, rd);
+        vtw_access(T_DATA, 1, 11'h7F0, 0, rd2);
+        check(rd == 0 && rd2 == 1 && polls == 3, "retry kept the first payload byte");
+        gs_block(16'h2345, 8'hD1);
+        dma_busy = 1;
+        for (int i = 0; i < 512; i++) begin
+            @(negedge clk);
+            check(dma_payload == 8'(i+1), "retry reads all 512 bytes in order");
+            dma_step = 1;
+            @(negedge clk);
+            dma_step = 0;
+        end
+        end_dma(1);
+        vtw_access(T_C8_ROM, 1, 11'h7F5, 0, rd);
+        axi_read(R_STATUS, st);
+        check(starts == 2 && polls == 4 && rd == 1 && st_out(st) == 0, "GS read commit and poll");
+
+        gs_header(8'h42, 24'h921234);
+        vtw_access(T_CTRL, 1, 11'h7F1, 0, rd);
+        check(rd[5:4] == 1, "write offer uses the GS protocol");
+        gs_block(16'h1234, 8'hD2);
+        check(starts == 3 && !dma_to_ram && dma_base == 24'h921234, "GS extended write address");
+        dma_busy = 1;
+        for (int i = 0; i < 512; i++) begin
+            @(negedge clk);
+            dma_ram_byte = 8'(i);
+            dma_step = 1;
+        end
+        @(negedge clk);
+        dma_step = 0;
+        end_dma(1);
+        vtw_access(T_CTRL, 0, 11'h7F1, 2, rd);
+        axi_read(R_STATUS, st);
+        check(irq_count == prior_irqs + 2 && st_in(st) == 523 && !st_exec_vtw(st),
+              "GS write appends the block once before EXECUTE");
+        for (int i = 0; i < 523; i++) begin
+            axi_read(R_IN_HEAD, st);
+            if (i >= 11) check(st[8:0] == {1'b1, 8'(i-11)}, "GS block write data");
+            axi_write(R_CONTROL, CTL_POP_IN);
+        end
+    endtask
 
     initial begin
         ab_read = '0;
@@ -525,6 +653,7 @@ module tb_smartport_shortcut;
         axi_read(R_STATUS, st);
         check(st_in(st) == 0, "wrapped IN ring drains exactly");
 
+        gs_private_port();
         if (fails == 0) $display("SP SHORTCUT PASS");
         else            $display("SP SHORTCUT FAILED: %0d checks", fails);
         $finish;

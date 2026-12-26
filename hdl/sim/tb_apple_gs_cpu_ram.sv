@@ -12,7 +12,10 @@ module tb_apple_gs_cpu_ram;
     wire [63:0] line_wdata;
     wire [31:0] word;
     wire [7:0] rbyte;
-    logic accept = 0, response = 0, retire = 0;
+    logic bus_accept = 0, line_accept = 0, response = 0, retire = 0;
+    logic hold_line = 0, drain = 0;
+    wire accept = bus_accept || line_accept;
+    wire busy, waiting_line;
     logic [63:0] rline;
     logic [31:0] sh_word;
     apple_gs_cpu_ram dut (.*);
@@ -27,11 +30,45 @@ module tb_apple_gs_cpu_ram;
             sh_word[k*8 +: 8] <= bram[{sh_addr[16:2],2'b00}+k];
     end
 
-    // Stall the request, the memory response and the CPU independently.
-    task automatic cycle(input logic [23:0] a, input logic rd,
-                         input logic [7:0] value, input bit bus=0, local_rom=0);
+    // PSRAM operates independently of the CPU. A posted writeback can
+    // complete during a later store or with no CPU request at all.
+    initial forever begin
         logic [88:0] command;
         int index;
+        @(negedge clk);
+        if (line_valid) begin
+            command = {line_rw,line_addr,line_wdata};
+            if (line_addr[23:9] != 15'h100 || line_addr[2:0] != 0)
+                $fatal(1,"bad line %h",line_addr);
+            while (hold_line) @(negedge clk);
+            repeat ($urandom_range(0,3)) begin
+                @(negedge clk);
+                if (!line_valid || command !== {line_rw,line_addr,line_wdata})
+                    $fatal(1,"unstable command");
+            end
+            index = line_addr[8:3];
+            if (line_rw) begin
+                reads++;
+                rline = mem[index];
+            end else begin
+                writes++;
+                mem[index] = line_wdata;
+            end
+            line_accept = 1;
+            @(negedge clk);
+            line_accept = 0;
+            repeat ($urandom_range(1,5)) begin
+                if (line_valid || forward_cycle) $fatal(1,"overlapping line or bus request");
+                @(negedge clk);
+            end
+            response = 1;
+            @(negedge clk);
+            response = 0;
+        end
+    end
+
+    task automatic cycle(input logic [23:0] a, input logic rd,
+                         input logic [7:0] value, input bit bus=0, keep_lines=0);
         @(negedge clk);
         start = 1;
         addr = a;
@@ -39,42 +76,13 @@ module tb_apple_gs_cpu_ram;
         wdata = value;
         @(negedge clk);
         start = 0;
-        while (!done && !forward_cycle) begin
-            if (line_valid) begin
-                command = {line_rw,line_addr,line_wdata};
-                if (line_addr[23:9] != 15'h100 || line_addr[2:0] != 0)
-                    $fatal(1,"bad line %h",line_addr);
-                repeat ($urandom_range(0,3)) begin
-                    @(negedge clk);
-                    if (!line_valid || command !== {line_rw,line_addr,line_wdata})
-                        $fatal(1,"unstable command");
-                end
-                index = line_addr[8:3];
-                if (line_rw) begin
-                    reads++;
-                    rline = mem[index];
-                end else begin
-                    writes++;
-                    if (line_wdata !== expected[index]) $fatal(1,"writeback %h",line_addr);
-                    mem[index] = line_wdata;
-                end
-                accept = 1;
-                @(negedge clk);
-                accept = 0;
-                repeat ($urandom_range(1,5)) begin
-                    if (done || line_valid || forward_cycle) $fatal(1,"early completion");
-                    @(negedge clk);
-                end
-                response = 1;
-                @(negedge clk);
-                response = 0;
-            end else @(negedge clk);
-        end
+        while (!done && !forward_cycle) @(negedge clk);
         if (forward_cycle !== bus) $fatal(1,"wrong route at %h",a);
         if (bus) begin
-            if (!local_rom) for (int k=0; k<64; k++)
+            if (dut.queued || waiting_line) $fatal(1,"forwarded %h before older stores",a);
+            if (!keep_lines) for (int k=0; k<64; k++)
                 if (mem[k] !== expected[k]) $fatal(1,"dirty at fence %d",k);
-            accept = 1;
+            bus_accept = 1;
         end else begin
             repeat ($urandom_range(0,2)) @(negedge clk);
             if (!done || (rd && (rbyte !== value || word[a[1:0]*8 +: 8] !== value)))
@@ -84,12 +92,144 @@ module tb_apple_gs_cpu_ram;
             retire = 1;
         end
         @(negedge clk);
-        accept = 0;
+        bus_accept = 0;
         retire = 0;
     endtask
 
     task automatic fence;
         cycle(24'h00CFF5,1,0,1);
+    endtask
+
+    task automatic check_fence(input logic [23:0] target, input bit rd);
+        int before_writes;
+        before_writes=writes;
+        cycle(24'h02005A,0,~expected[11][23:16]);
+        cycle(target,rd,0,1);
+        if (writes!=before_writes+1) $fatal(1,"missing writeback before %h",target);
+    endtask
+
+    task automatic retained_lines;
+        int before_reads, before_writes;
+        fence();
+        // One clean line and one partial dirty line. Every poll must
+        // still reach the controller. Neither line should touch PSRAM.
+        cycle(24'h020048,1,expected[9][7:0]);
+        cycle(24'h020050,0,8'h5A);
+        before_reads=reads;
+        before_writes=writes;
+        repeat(3) begin
+            cycle(24'h00C000,1,0,1,1);
+            cycle(24'h01C011,1,0,1,1);
+            cycle(24'hE0C019,1,0,1,1);
+            cycle(24'hE1C01F,1,0,1,1);
+            cycle(24'h00C02E,1,0,1,1);
+            cycle(24'hE0C02F,1,0,1,1);
+            cycle(24'h00C061,1,0,1,1);
+            cycle(24'hE1C063,1,0,1,1);
+            cycle(24'h000400,0,8'h31,1,1);
+            cycle(24'h012000,0,8'h32,1,1);
+            cycle(24'h019D00,0,8'h33,1,1);
+            cycle(24'h020048,1,expected[9][7:0]);
+            cycle(24'h020050,1,8'h5A);
+        end
+        if (reads!=before_reads || writes!=before_writes)
+            $fatal(1,"status or shadow evicted an expansion line");
+        // SmartPort must see the modified byte. Its own write to the
+        // clean line must become visible on the next CPU read.
+        fence();
+        if (writes!=before_writes+1 || reads!=before_reads+1)
+            $fatal(1,"partial line did not drain at DMA fence");
+        mem[9][7:0]=8'hA8;
+        expected[9]=mem[9];
+        cycle(24'h020048,1,8'hA8);
+        check_fence(24'h00C000,0); // 80STORE
+        check_fence(24'hE0C010,1); // keyboard strobe
+        check_fence(24'h00C02E,0); // write to a status address
+        check_fence(24'h00C036,0); // speed
+        check_fence(24'hE0C054,1); // page switch
+        check_fence(24'h00C081,1); // language card
+        check_fence(24'h00C0EF,0); // IWM
+        check_fence(24'h00C700,1); // external slot
+        check_fence(24'hE1CFF5,1); // SmartPort in slow bank
+        check_fence(24'hE12000,0); // direct slow-bank store
+        $display("PASS GS retained clean and dirty expansion lines across polls and shadow stores");
+    endtask
+
+    task automatic posted_stores;
+        int before_writes;
+        // A paced store must not reach the shadow port until the CPU
+        // actually retires it. Read it at the earliest possible start.
+        @(negedge clk);
+        addr=24'h0001FE; wdata=8'h42; rw=0; start=1;
+        @(negedge clk);
+        start=0;
+        repeat(9) begin
+            if (!done || !fill || sh_en) $fatal(1,"unretired stack store");
+            @(negedge clk);
+        end
+        retire=1;
+        @(negedge clk);
+        retire=0;
+        if (!sh_en || !sh_we || sh_wdata!=8'h42 || sh_addr!=17'h001FE)
+            $fatal(1,"missing posted stack byte");
+        rw=1; wdata=8'hFF; start=1;
+        @(negedge clk);
+        start=0;
+        wait(done);
+        @(negedge clk);
+        if (rbyte!==8'h42) $fatal(1,"immediate stack readback");
+        retire=1;
+        @(negedge clk);
+        retire=0;
+
+        // A third line forces a partial victim to refill, then write
+        // back. Fill the queue behind it and check for a proper stall.
+        fence();
+        hold_line=1;
+        before_writes=writes;
+        cycle(24'h020080,0,8'h07);
+        cycle(24'h020088,0,8'hA8);
+        cycle(24'h020090,0,8'hA0);
+        wait (line_valid);
+        cycle(24'h020091,0,8'hA1);
+        cycle(24'h020092,0,8'hA2);
+        cycle(24'h020092,0,8'hB2);
+        cycle(24'h020093,0,8'hA3);
+        if (!dut.full || !busy || writes!=before_writes || !line_valid)
+            $fatal(1,"posted stores stalled on older eviction");
+        fork
+            begin
+                repeat(8) begin
+                    @(negedge clk);
+                    if (done || forward_cycle) $fatal(1,"retired past a full queue");
+                end
+                hold_line=0;
+            end
+            cycle(24'h020094,0,8'hA4);
+        join
+        cycle(24'h020092,1,8'hB2);
+        cycle(24'h020094,1,8'hA4);
+        cycle(24'h020090,1,8'hA0);
+        // Revoking free mode drains even with no subsequent CPU cycle.
+        drain=1;
+        @(negedge clk);
+        while (busy) begin
+            if (forward_cycle) $fatal(1,"unexpected request on permit loss");
+            @(negedge clk);
+        end
+        for (int k=0;k<64;k++)
+            if (mem[k]!==expected[k]) $fatal(1,"posted line not drained at %d",k);
+        drain=0;
+        // A reset must cancel a queued write and any pending reply.
+        cycle(24'h0200A0,0,8'hDD);
+        rstn=0;
+        repeat(3) @(negedge clk);
+        expected[20]=mem[20];
+        if (busy || sh_en || line_valid || done || forward_cycle) $fatal(1,"queue survived reset");
+        rstn=1;
+        cycle(24'h0200A0,1,expected[20][7:0]);
+        fence();
+        $display("PASS GS posted stores: stack, backpressure, bypass, drain and reset");
     endtask
 
     initial begin
@@ -140,6 +280,8 @@ module tb_apple_gs_cpu_ram;
         map.all_banks = 1;
         cycle(24'h020009,1,0,1);
         map.all_banks = 0;
+        posted_stores();
+        retained_lines();
         for (int n=0; n<4096; n++) begin
             int off;
             off = $urandom_range(0,n%3 ? 15 : 511);

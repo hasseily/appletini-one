@@ -175,7 +175,8 @@ if __name__ == "__main__":
             for mode, other in (("FAST8", []), ("FAST14", []), ("FAST14", ["--testplusarg", "SP_FAULT"]),
                                 ("FAST8", ["--testplusarg", "PRIVATE_VIDEO"]),
                                 ("FAST8", ["--testplusarg", "PRIVATE_VIDEO", "--testplusarg", "VIDEO_ROM01"]),
-                                ("FAST14", ["--testplusarg", "PRIVATE_VIDEO"])):
+                                ("FAST14", ["--testplusarg", "PRIVATE_VIDEO"]),
+                                ("FAST14", ["--testplusarg", "PRIVATE_VIDEO", "--testplusarg", "SP_FAULT"])):
                 copy = ["--testplusarg", "FULL_COPY"] if "VIDEO_ROM01" in other else []
                 output = run("xsim", bench + "_snap", *phi, "--testplusarg", mode, *other, *copy, "--runall")
                 if copy and "PASS GS installed ROM to PSRAM to guest, 16384 lines" not in output:
@@ -184,7 +185,7 @@ if __name__ == "__main__":
                     raise RuntimeError(output)
                 flags = [mode, *(other[1::2])]
                 for line in output.splitlines():
-                    if line.startswith(("TIMING HGR", "TIMING SmartPort CTRL", "PASS GS fast RAM", "PASS GS installed ROM")):
+                    if line.startswith(("TIMING HGR", "TIMING SmartPort", "PASS GS fast RAM", "PASS GS installed ROM")):
                         print(*flags, line)
             # All accelerated modes run the same boot checks, including stop and restart.
             if args.fast_only:

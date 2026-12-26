@@ -1430,6 +1430,12 @@ module apple_top(
     wire gs_sp_next_bank, gs_sp_local, gs_sp_local_valid, gs_sp_local_last, gs_sp_local_ready;
     wire [7:0] gs_sp_payload, gs_sp_byte, gs_sp_wdata;
     wire gs_sp_reserved = gs_sp_start || gs_sp_busy;
+    wire gs_sp_valid, gs_sp_rw, gs_sp_private_poll;
+    wire [2:0] gs_sp_target;
+    wire [10:0] gs_sp_offset;
+    wire [7:0] gs_sp_data;
+    wire vtw_sp_req_ready, vtw_sp_resp_valid;
+    wire [7:0] vtw_sp_resp_rdata;
     // Before the accelerated core runs, only the ROM loader may
     // write, and only to select a fixed ROM bank through $C037.
     wire gs_rom_select = gs_boot_bus.wr_addr == 16'hC037 && gs_boot_wdata[7:2] == 6'h3F;
@@ -1519,6 +1525,7 @@ module apple_top(
         .bus_in(gs_dma_read), .data_tick(physical_data_tick),
         .guest(gs_boot_busy), .guest_bank_valid(gs_sp_bank_valid), .guest_bank(gs_sp_bank), .guest_grant(gs_sp_guest_grant),
         .guest_extended(gs_fast_extended), .guest_byte(vtw_sh_rdata),
+        .guest_map(gs_ram_map), .guest_poll(gs_sp_private_poll),
         .next_bank(gs_sp_next_bank), .local_active(gs_sp_local), .local_valid(gs_sp_local_valid),
         .local_addr(gs_sp_cursor), .local_last(gs_sp_local_last),
         .local_ready(gs_sp_local_ready), .local_byte(gs_sp_local_byte),
@@ -1562,6 +1569,10 @@ module apple_top(
         .sp_local(gs_sp_local), .sp_local_valid(gs_sp_local_valid), .sp_local_last(gs_sp_local_last),
         .sp_local_addr(gs_sp_cursor), .sp_payload(gs_sp_payload),
         .sp_local_ready(gs_sp_local_ready), .sp_local_byte(gs_sp_local_byte),
+        .sp_selected(gs_sp_available && b1_expansion_claim[7]),
+        .sp_valid(gs_sp_valid), .sp_target(gs_sp_target), .sp_offset(gs_sp_offset),
+        .sp_rw(gs_sp_rw), .sp_data(gs_sp_data), .sp_ready(vtw_sp_req_ready),
+        .sp_reply(vtw_sp_resp_valid), .sp_rdata(vtw_sp_resp_rdata),
         .sp_write(gs_sp_write), .sp_addr(gs_sp_bus.wr_addr), .sp_wdata(gs_sp_wdata),
         .bus_out(gs_boot_bus), .write_cycle(gs_boot_write), .write_data(gs_boot_wdata),
         .valid(gs_cpu_valid), .active(gs_cpu_active), .rw(gs_cpu_rw),
@@ -2265,9 +2276,6 @@ module apple_top(
     logic [10:0] vtw_sp_req_addr;
     logic        vtw_sp_req_rw;
     logic [7:0]  vtw_sp_req_wdata;
-    logic        vtw_sp_req_ready;
-    logic        vtw_sp_resp_valid;
-    logic [7:0]  vtw_sp_resp_rdata;
     logic [22:0] vtw_sp_sss_snapshot;
 
     globals::AppleBus_read smartport_ab_read;
@@ -2332,11 +2340,14 @@ module apple_top(
         .overlay_capture_bank_aux(overlay_capture_bank_aux),
         .overlay_capture_base(overlay_capture_base),
         .overlay_capture_limit(overlay_capture_limit),
-        .vtw_valid(vtw_sp_req_valid),
-        .vtw_target(vtw_sp_req_target),
-        .vtw_addr(vtw_sp_req_addr),
-        .vtw_rw(vtw_sp_req_rw),
-        .vtw_wdata(vtw_sp_req_wdata),
+        // The GS and //e CPUs are mutually exclusive. A GS command
+        // retains the GS block protocol even on the private card port.
+        .vtw_gs(gs_boot_run), .gs_private_poll(gs_sp_private_poll),
+        .vtw_valid(gs_boot_run ? gs_sp_valid : vtw_sp_req_valid),
+        .vtw_target(gs_boot_run ? gs_sp_target : vtw_sp_req_target),
+        .vtw_addr(gs_boot_run ? gs_sp_offset : vtw_sp_req_addr),
+        .vtw_rw(gs_boot_run ? gs_sp_rw : vtw_sp_req_rw),
+        .vtw_wdata(gs_boot_run ? gs_sp_data : vtw_sp_req_wdata),
         .vtw_sss_snapshot(vtw_sp_sss_snapshot),
         .vtw_ready(vtw_sp_req_ready),
         .vtw_resp_valid(vtw_sp_resp_valid),

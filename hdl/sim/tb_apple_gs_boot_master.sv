@@ -76,7 +76,8 @@ module tb_apple_gs_boot_master;
     wire [16:0] video_addr;
     wire [7:0] video_data;
     int local_graphics, local_text, local_palette, local_dma;
-    int fill_count;
+    int fill_count, fill_retired, fill_overlap;
+    bit fill_read, fill_tail, fill_io;
     realtime fill_start;
     globals::gs_ram_map_t gs_ram_map;
     wire gs_line_req, gs_line_ack;
@@ -166,24 +167,62 @@ module tb_apple_gs_boot_master;
     wire local_fill = video_valid && video_ready && video_addr[16:10]==7'h08;
     wire physical_fill = owns && phase==period-1 && write_cycle && dma_bank==0 &&
                          offset[15:10]==6'h08;
+    // Count CPU progress at retirement, independently of both the fabric
+    // acknowledgement and the actual store on the motherboard pins.
     always @(posedge clk) if (run && !real_rom && !sizing && !floppy) begin
         if (dut.capture && !rw && address==24'h002000) fill_start=$realtime;
+        if (vtw.acc_island_i.crst_n && vtw.acc_island_i.ce) begin
+            if (vtw.acc_island_i.is_store && vtw.acc_island_i.a[23:10]==14'h0008)
+                fill_retired++;
+            else if (!private_video && fill_retired>fill_count && !physical_fill &&
+                     vtw.acc_island_i.free_hit)
+                fill_overlap++;
+        end
         if (local_fill || physical_fill) begin
-            if (local_fill!=private_video || physical_fill==private_video ||
+            if (fill_count>=1024 || local_fill!=private_video || physical_fill==private_video ||
+                (physical_fill && (!bus_out.wr_addr_rw_en || mem_rw || aux_write || shadow[1])) ||
                 (local_fill ? video_addr[9:0] : offset[9:0]) !== {fill_count[1:0],fill_count[9:2]} ||
                 (local_fill ? video_data : byte_out) !== fill_count[9:2])
                 $fatal(1,"wrong HGR destination, address or byte at %0d",fill_count);
             fill_count++;
+            // Include the last PHI0 store or renderer handshake in the time.
+            if (fill_count==1024)
+                $display("TIMING HGR 1024 stores private=%b ns=%0.2f overlap=%0d",
+                         private_video,$realtime-fill_start,fill_overlap);
         end
-        if (ack && !rw && address==24'h0023FF)
-            $display("TIMING HGR 1024 stores private=%b ns=%0.2f",private_video,$realtime-fill_start);
+        if (!private_video && owns && phase==period-1 && bus_out.wr_addr_rw_en &&
+            fill_retired && !fill_io) begin
+            // gs_boot_fixture reads slow RAM, writes $2400, then inhibits
+            // HGR shadowing. Neither the read nor the switch may pass a store.
+            if (mem_rw && {dma_bank,offset}==24'hE023FE) begin
+                if (fill_read || fill_retired!=1024 || fill_count!=1024 || slow_ram['h23FE]!==8'hFE)
+                    $fatal(1,"HGR slow read before drain, retired=%d physical=%d",fill_retired,fill_count);
+                if (!fill_overlap)
+                    $fatal(1,"no private CPU read retired while a mirrored HGR store was pending");
+                fill_read=1;
+            end
+            if (!mem_rw && {dma_bank,offset}==24'h002400) begin
+                if (!fill_read || fill_tail || byte_out!==8'h72)
+                    $fatal(1,"HGR tail store out of order");
+                fill_tail=1;
+            end
+            if (!mem_rw && io && offset==16'hC035) begin
+                if (!fill_tail || slow_ram['h2400]!==8'h72 || byte_out!==8'h02)
+                    $fatal(1,"SHADOW changed before the last HGR store");
+                fill_io=1;
+            end
+        end
     end
     wire [7:0] sp_wdata, sp_byte;
     globals::AppleBus_write sp_bus;
     wire sp_poll = bus_in.serve_en && slot && mem_rw && offset == 16'hCFF5;
+    // Local blocks have no /M2SEL sample. Revoke just the block transfer
+    // at the same byte that the physical fault test rejects on the pins.
+    wire local_fault = fault && sp_target==24'h000800 && sp_to_ram && sp_local && sp_bytes==91;
     apple_gs_smartport_dma dma (
-        .clk, .rstn(reset_n), .allowed(allowed && run), .bus_in, .data_tick(phase==period-2),
+        .clk, .rstn(reset_n), .allowed(allowed && run && !local_fault), .bus_in, .data_tick(phase==period-2),
         .guest(busy), .guest_bank_valid(sp_bank_valid), .guest_bank(sp_bank), .guest_grant(sp_grant),
+        .guest_map(gs_ram_map), .guest_poll(1'b0),
         .guest_byte(sh_rdata), .guest_extended(extended),
         .next_bank(sp_next_bank), .local_active(sp_local), .local_valid(sp_local_valid),
         .local_last(sp_local_last), .local_addr(sp_local_addr),
@@ -299,6 +338,11 @@ module tb_apple_gs_boot_master;
         .trace_index, .trace_data, .trace_count, .trace_skip,
         .finished(finished), .rdata(rdata), .status(status), .last_fetch(last_fetch), .transfers(transfers)
     );
+    // The fixture covers private and mirrored blocks, RAM saves and an
+    // inhibited repeat of the same SCB buffer. Only visible writes need B1.
+    wire aux_physical = sp_to_ram && ((scb_block && !shadow[3]) ||
+                        (!private_video && (sp_base==16'h0BEE || sp_base==16'h9F00)));
+    int local_bytes;
     always @(posedge clk) begin
         if (!bus_out.assert_dma) owns<=0;
         else if (phase==0) owns<=1;
@@ -323,7 +367,7 @@ module tb_apple_gs_boot_master;
                     if (sp_success || sp_bytes || sp_bursts) $fatal(1,"DMA touched the handoff loop");
                     aux_retries++;
                 end else begin
-                    if (!sp_success || sp_bytes!=512 || sp_bursts!=8 ||
+                    if (!sp_success || sp_bytes!=512 || sp_bursts!=(aux_physical ? 8 : 0) ||
                         aux_video != (private_video && sp_to_ram ?
                             (scb_block && !shadow[3] ? 512 : sp_base == 16'h9F00 ? 256 :
                              sp_base == 16'h0BEE && !video_rom01 ? 18 : 0) : 0))
@@ -334,13 +378,25 @@ module tb_apple_gs_boot_master;
                 end
             end else if (sp_success && sp_to_ram) sp_commits++;
             if (!crossing && !aux_block && !sp_to_ram) begin
-                if (!sp_success || sp_bytes!=512 || sp_bursts!=8 || local_main['h1000]!==8'h5C ||
+                if (!sp_success || sp_bytes!=512 || sp_bursts!=0 || local_main['h1000]!==8'h5C ||
                     local_main['h1040]!==8'h81 || local_main['h11FF]!==8'hDA)
                     $fatal(1,"private block save failed");
                 saved_block=1;
             end
-            $display("TIMING SmartPort DMA bytes=%0d bursts=%0d success=%b elapsed_ns=%0d",
-                     sp_bytes,sp_bursts,sp_success,$time-dma_start);
+            if (sp_target[23:17]==0 && local_bytes!=(sp_bursts ? 0 : sp_bytes))
+                $fatal(1,"local DMA %h accesses=%0d steps=%0d",sp_target,local_bytes,sp_bytes);
+            $display("TIMING SmartPort DMA bytes=%0d bursts=%0d success=%b elapsed_ns=%0d addr=%h to_ram=%b",
+                     sp_bytes,sp_bursts,sp_success,$time-dma_start,sp_target,sp_to_ram);
+        end
+        if (sp_local && sp_target[23:17]==0) begin
+            if (sp_request || sp_copy || sp_grant || line_valid)
+                $fatal(1,"local low-bank DMA requested the bus or PSRAM");
+            if (sh_en) begin
+                if (sh_addr!==sp_target+local_bytes || sh_we!==sp_to_ram ||
+                    (sh_we && sh_wdata!==block0[local_bytes]))
+                    $fatal(1,"bad local DMA port at %h byte %0d",sh_addr,local_bytes);
+                local_bytes++;
+            end
         end
         if (video_valid && video_ready) begin
             if (!private_video) $fatal(1,"unexpected private write");
@@ -464,6 +520,7 @@ module tb_apple_gs_boot_master;
                         dma_scb=0;
                         sp_bytes <= 0;
                         sp_bursts=0;
+                        local_bytes=0;
                         sp_to_ram<=byte_out==8'hD1;
                         sp_start<=1;
                         sp_status<=8'h80;
@@ -922,7 +979,7 @@ module tb_apple_gs_boot_master;
                     if (sp_busy || boot_dma_requests != (pio ? 0 : 1) ||
                         (!pio && sp_bytes != (fault ? 91 : 512)) ||
                         (pio || fault ? sp_commits!=0 || data_index!=512 : sp_commits!=1 ||
-                         data_index!=0 || sp_bursts!=8))
+                         data_index!=0 || sp_bursts!=(private_video ? 0 : 8)))
                         $fatal(1,"SmartPort bytes=%0d commits=%0d pops=%0d",sp_bytes,sp_commits,data_index);
                     for (int i=0;i<512;i++) if (local_main['h800+i]!==block0[i])
                         $fatal(1,"boot block differs at %d",i);
@@ -939,11 +996,13 @@ module tb_apple_gs_boot_master;
                                local_ram_hits,local_low_hits,slow_cycles,fast_cycles);
                     if (video_local!=private_video || (private_video &&
                         (local_graphics!=1 || local_text!=1 || local_palette!=1 ||
-                         local_dma!=(video_rom01 ? 0 : 512) ||
+                         // PIO retries the whole block after a partial DMA.
+                         local_dma!=(video_rom01 ? 0 : fault ? 91+512 : 512) ||
                          slow_ram['h2400]!==0 || main_ram['h800]!==0)))
                         $fatal(1,"private video count mismatch gfx=%d text=%d palette=%d DMA=%d",
                                local_graphics,local_text,local_palette,local_dma);
-                    if (!saved_block || fill_count!=1024 || extended!=(ram_mode==2) ||
+                    if (!saved_block || fill_count!=1024 || fill_retired!=1024 ||
+                        (!private_video && !fill_io) || extended!=(ram_mode==2) ||
                         test_ram_reads!=0 || !line_ops ||
                         expansion['hC037]!==0 || main_ram['hC037]!==0 || main_ram['h300]!==0 ||
                         aux_ram['hBFE0]!==8'hA9 || local_main['h300]!==1 || local_main['h301]!==1 ||

@@ -303,16 +303,49 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
     // Start the real guest 65816 at $F800. The CPU issues the same
     // $C037 and $CFF3-5 sequence as GSDMA against the prepared FIFO.
     // Stand in for the resident native helper during each handback.
-    task automatic guest_block(input bit to_ram, input logic [15:0] base, input logic [7:0] bank);
+    int guest_private_setup, guest_private_polls, guest_local_steps, guest_private_reads;
+    always @(posedge clk) begin
+        if (!card.gs_boot_run) begin
+            if (!guest) begin
+                guest_private_setup <= 0;
+                guest_private_polls <= 0;
+                guest_local_steps <= 0;
+                guest_private_reads <= 0;
+            end
+        end else begin
+            if (card.gs_sp_valid && card.vtw_sp_req_ready && !card.gs_sp_rw)
+                guest_private_setup <= guest_private_setup+1;
+            if (card.vtw_sp_resp_valid && card.gs_sp_rw && card.gs_sp_offset != 11'h7F5) begin
+                case ({card.gs_sp_target, card.gs_sp_offset})
+                    {3'd0,11'h700}: if (card.vtw_sp_resp_rdata !== 8'hC9) $fatal(1,"bad GS C700");
+                    {3'd1,11'h001}: if (card.vtw_sp_resp_rdata !== 8'h20) $fatal(1,"bad GS C801");
+                    {3'd3,11'h7F1}: if (card.vtw_sp_resp_rdata !== 8'h90) $fatal(1,"bad GS CTRL");
+                    default: $fatal(1,"unexpected GS SmartPort read %h",card.gs_sp_offset);
+                endcase
+                guest_private_reads <= guest_private_reads+1;
+            end
+            if (card.gs_sp_private_poll) guest_private_polls <= guest_private_polls+1;
+            if (card.gs_sp_step && card.gs_sp_local) guest_local_steps <= guest_local_steps+1;
+        end
+    end
+
+    task automatic guest_block(input bit to_ram, input logic [15:0] base,
+                               input logic [7:0] bank, input bit plain);
+        logic [15:0] probe;
+        bit physical;
         int cycles, bytes, bursts, span, poll, returns;
         bit complete, initialized;
+        // Only writes into the enabled video shadow need paced bursts.
+        physical = to_ram && !plain;
+        probe = plain ? 16'hCFF1 : to_ram ? 16'hC700 : 16'hC801;
         guest_code = '{
-            8'h78, 8'hA9, bank, 8'h8D, 8'h37, 8'hC0,  // SEI, select buffer bank
+            8'h78, 8'hAD, probe[7:0], probe[15:8], // SEI, read private slot ROM, C8 ROM or CTRL
+            8'hA9, bank, 8'h8D, 8'h37, 8'hC0,    // select buffer bank
             8'hA9, base[7:0], 8'h8D, 8'hF3, 8'hCF,
             8'hA9, base[15:8], 8'h8D, 8'hF4, 8'hCF,
             8'hA9, to_ram ? 8'hD1 : 8'hD2, 8'h8D, 8'hF5, 8'hCF,
             8'hAD, 8'hF5, 8'hCF, 8'h30, 8'hFB, 8'h80, 8'hFE, // poll, spin
-            8'hEA, 8'hEA, 8'hEA, 8'hEA
+            8'hEA
         };
         initialized = 0;
         guest = 1;
@@ -348,6 +381,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             end
             if (card.gs_boot_run && card.gs_boot_master_i.state==card.gs_boot_master_i.PARK_IN)
                 returns++;
+            if (dir_a && (addr == probe || (addr >= 16'hCFF3 && addr <= 16'hCFF5)))
+                $fatal(1,"private GS SmartPort register reached pins %h",addr);
             if (card.gs_sp_guest_copy) begin
                 if (span == 0) bursts++;
                 span++;
@@ -358,18 +393,29 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                     $fatal(1, "guest block byte %d pad %h rw=%b dir=%b data=%h",bytes,addr,bus_rw,dir_d,data);
                 bytes++;
             end else span = 0;
-            if (!complete && card.gs_boot_fetch == 24'h00F81A) begin
+            if (!complete && card.gs_boot_fetch == 24'h00F81D) begin
                 complete = 1;
                 control_write('hCC, 32'h4753_1900);
             end
         end
         guest = 0;
         rw = 1;
-        if (returns < 7) $fatal(1,"missing physical DMA handbacks %0d",returns);
+        if (guest_private_reads != 1 || guest_private_setup != 3 || guest_private_polls < 2)
+            $fatal(1,"GS private reads=%0d setup=%0d polls=%0d",
+                   guest_private_reads,guest_private_setup,guest_private_polls);
+        if (physical && returns < 7) $fatal(1,"missing physical DMA handbacks %0d",returns);
         if (!complete || card.gs_boot_busy || card.gs_sp_busy || dir_a || !b1_dma_n ||
-            card.gs_boot_status[7:5] || bursts != 8 || bytes != 512)
-            $fatal(1,"guest block status=%h pc=%h bytes=%d bursts=%d DMA status=%h",
-                card.gs_boot_status,card.gs_boot_fetch,bytes,bursts,card.smartport_card_i.dma_status_q);
+            card.gs_boot_status[7:5] || bursts != (physical ? 8 : 0) ||
+            bytes != (physical ? 512 : 0) || guest_local_steps != (physical ? 0 : 512))
+            $fatal(1,"guest status=%h pc=%h bus=%d local=%d bursts=%d DMA status=%h",
+                card.gs_boot_status,card.gs_boot_fetch,bytes,guest_local_steps,bursts,card.smartport_card_i.dma_status_q);
+        if (to_ram) for (int i = base; i < base+512; i++) begin
+            if ((bank[0] ? card.vtw_core_top_i.shadow_i.mem_aux[i >> 2][8*(i%4) +: 8] :
+                           card.vtw_core_top_i.shadow_i.mem_main[i >> 2][8*(i%4) +: 8]) !== block_byte(i))
+                $fatal(1,"GS SmartPort RAM mismatch %h:%h",bank,i[15:0]);
+        end
+        $display("GS vTW SmartPort to_ram=%b bank=%h base=%h bus=%0d local=%0d bursts=%0d cycles=%0d",
+                 to_ram,bank,base,bytes,guest_local_steps,bursts,cycles);
         // Read the reset vector through the same registers as the UART dump.
         common.araddr = 'hCF;
         repeat (2) @(negedge clk);
@@ -393,7 +439,6 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
             end
             if (!found) $fatal(1,"trace missed reset vector");
         end
-        $display("GS vTW SmartPort to_ram=%b bytes=%0d bursts=%0d cycles=%0d",to_ram,bytes,bursts,cycles);
     endtask
     // Same RAM loop as the branch case in gs_floppy_fixture.a65, here
     // through the physical B1 grant, data taps, pin drivers and slot map.
@@ -566,13 +611,14 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                  external_slot,drive_35,via_ed,switched_stores,device_disk_writes,video_writes);
     endtask
     task automatic gs_sp_block(input bit to_ram, input int fault, input bit accelerated = 0,
-                               input bit crossing = 0, input bit aux = 0);
+                               input bit crossing = 0, input bit aux = 0, input bit plain = 0);
         logic [15:0] base;
         logic [7:0] frame[0:10], bank;
         logic [23:0] target;
         int header, bytes, bursts, cycles, burst_bytes;
         bit owned;
-        base = aux ? 16'h0BEE : crossing ? 16'hFFF7 : fault == 1 ? 16'hBE01 : 16'h4823;
+        base = plain ? 16'h1013 : aux ? 16'h0BEE : crossing ? 16'hFFF7 :
+               fault == 1 ? 16'hBE01 : 16'h4823;
         bank = aux ? 8'h01 : crossing ? (fault == 7 ? 8'hDF : 8'h04) : 0;
         target = {bank, base};
         header = (crossing || aux) ? 11 : to_ram ? 6 : 10;
@@ -617,7 +663,7 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                    card.smartport_card_i.out_count_q,card.smartport_card_i.exec_pending_q);
         // READY stays set from the last PS reply until the next EXEC.
         read_byte('hCFF1, 'h90);
-        if (accelerated) guest_block(to_ram, base, bank);
+        if (accelerated) guest_block(to_ram, base, bank, plain);
         else begin
             write_byte('hC037, fault == 2 ? 1 : bank);
             write_byte('hCFF3, base[7:0]);
@@ -854,6 +900,8 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
                 gs_sp_block(0, 0, 1);
                 gs_sp_block(1, 0, 1, 0, 1);
                 gs_sp_block(0, 0, 1, 0, 1);
+                gs_sp_block(1, 0, 1, 0, 0, 1);
+                gs_sp_block(1, 0, 1, 0, 1, 1);
                 guest_floppy(0);
                 guest_floppy(1);
                 guest_device_writes(0,0);

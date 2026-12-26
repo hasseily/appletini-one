@@ -20,6 +20,13 @@ module tb_vtw_acc_island;
     logic [7:0] reply_data = 0;
     logic [31:0] reply_word = 0;
     logic invalidate = 0;
+    bit gs_test = 1;
+    globals::gs_ram_map_t gs_map;
+    wire req_line, sh_en, sh_we;
+    wire [63:0] req_wline;
+    wire [16:0] sh_addr;
+    wire [7:0] sh_wdata;
+    logic [31:0] sh_word;
 
     vtw_acc_island #(.FOLD_OPERANDS(1'b1)) dut (
         .clk(clk), .res_n(res_n), .nmi_n(1'b1), .irq_n(1'b1),
@@ -29,9 +36,107 @@ module tb_vtw_acc_island;
         .req_active(req_active), .req_ticks(req_ticks), .req_pop(req_pop),
         .reply_valid(reply_valid), .reply_data(reply_valid ? reply_data : 8'hA5), .reply_fill(reply_fill),
         .reply_word(reply_valid ? reply_word : 32'hDEAD_BEEF),
-        .reply_writable(reply_writable), .reply_free(reply_free), .reply_gs(1'b0),
+        .reply_writable(reply_writable), .reply_free(reply_free), .reply_gs(gs_test),
+        .reply_map(gs_map), .reply_line(64'hCCCCCCCCCCCCCCCC), .req_line, .req_wline,
+        .sh_en, .sh_we, .sh_addr, .sh_wdata, .sh_word,
         .invalidate(invalidate)
     );
+
+    // The first writeback returns while the guest executes BRA * from
+    // L0, with no CPU request waiting for a reply. Revoke permission
+    // then and check the two remaining lines before the next bus cycle.
+    int gs_hits;
+    bit gs_zp_hit, gs_line_tick, gs_line_flush;
+    logic [31:0] shadow [0:1023];
+    always @(posedge clk) if (gs_test && ready) begin
+        if (sh_en) begin
+            if (sh_we) shadow[sh_addr[11:2]][8*sh_addr[1:0] +: 8] <= sh_wdata;
+            sh_word <= shadow[sh_addr[11:2]];
+        end
+        if (dut.free_hit && dut.a == 24'h000074) begin
+            if (dut.l0_byte !== 8'h22) $fatal(1,"stale zero page after posted write");
+            gs_zp_hit <= 1;
+        end
+        if (dut.free_hit && dut.a == 24'h00101E) gs_hits++;
+        if (dut.send_line && dut.tick_report && (dut.free_hit || dut.free_idle))
+            gs_line_tick <= 1;
+        if (dut.line_reply) begin
+            if (dut.bus_reply || !dut.msg_pop || dut.notice_now)
+                $fatal(1,"GS line treated as a CPU reply or notice");
+            if (dut.bus_old && dut.flush) gs_line_flush <= 1;
+        end
+    end
+    task automatic gs_posts(input bit rom_test);
+        int lines;
+        int block_index;
+        gs_map='0;
+        gs_map.enabled=1;
+        gs_map.rdrom=1;
+        lines=0;
+        shadow[0]=32'h748511A9; // LDA #11, STA 74
+        shadow[1]=32'h22A974A5; // LDA 74, LDA #22
+        shadow[2]=32'h74A57485; // STA 74, LDA 74
+        shadow[3]=32'h0200108F; // STA 02/0010
+        shadow[4]=32'h188F33A9; // LDA #33, STA 02/0018
+        shadow[5]=32'h44A90200; // LDA #44
+        shadow[6]=32'h208FEAEA; // NOP, NOP, STA 02/0020
+        shadow[7]=rom_test ? 32'h00AF0200 : 32'hFE800200; // LDA FE/0000 or BRA *
+        shadow[8]=32'hFE80FE00;
+        repeat(5) @(negedge clk);
+        permit=1; reply_free=1; res_n=1;
+        repeat(3500) begin
+            @(negedge clk);
+            req_pop=0; reply_valid=0; invalidate=0;
+            if (req_valid) begin
+                if (!req_respond) $fatal(1,"GS put an unacknowledged write in the bus FIFO");
+                if (req_line) begin
+                    // Evict 0010, then drain way zero (0020) and way one (0018).
+                    block_index = lines < 2 ? 0 : lines < 4 ? 2 : 1;
+                    if (req_addr !== 24'h020010+block_index*8 || req_rw !== !(lines%2))
+                        $fatal(1,"unexpected GS line %h direction %b",req_addr,req_rw);
+                    if (!req_rw && req_wline !== 64'hCCCCCCCCCCCCCC22+block_index*17)
+                        $fatal(1,"incorrect posted line %h",req_wline);
+                    repeat (25) @(negedge clk);
+                    // The GS clears the //e tick counter. Inject stale
+                    // ticks to ensure a hit cannot hide a line request.
+                    if (!rom_test && lines==0) force dut.tick_q=4'd8;
+                    if (!rom_test && lines==1) begin
+                        release dut.tick_q;
+                        if (dut.sent_q || gs_hits<3) $fatal(1,"CPU stalled on a posted writeback");
+                        permit=0;
+                    end
+                    // A notice ahead of a reply, then one with it.
+                    if (lines==2) begin
+                        invalidate=1;
+                        @(negedge clk);
+                    end
+                    lines++;
+                end else if (rom_test && permit && req_addr==24'hFE0000) begin
+                    if (lines!=2 || !req_rw) $fatal(1,"ROM drained dirty RAM");
+                    permit=0;
+                    repeat(25) begin
+                        @(negedge clk);
+                        if (dut.send_line || dut.waiting_line || locked)
+                            $fatal(1,"GS drain overtook a pending ROM reply");
+                    end
+                    reply_data=8'h55;
+                end else if (!permit) begin
+                    if (!gs_zp_hit || lines!=6 || dut.ram_busy)
+                        $fatal(1,"GS permit loss bypassed pending stores");
+                    if ((!rom_test && !gs_line_tick) || !gs_line_flush)
+                        $fatal(1,"missed GS overlap tick=%b flush=%b",gs_line_tick,gs_line_flush);
+                    $display("PASS GS background line replies, drained before lock (ROM pending=%b)",rom_test);
+                    res_n=0; reply_free=0;
+                    return;
+                end else begin
+                    if (!req_rw && req_active) $fatal(1,"GS posted store escaped to bus");
+                    reply_data = req_addr[15:0]==16'hFFFD ? 8'h10 : 8'h00;
+                end
+                req_pop=1; reply_valid=1;
+            end
+        end
+        $fatal(1,"GS posted write timeout at %h lines=%d",dut.a,lines);
+    endtask
 
     // A notice can coincide with a local cache cycle. It must never
     // supply a byte to a waiting CPU or a word to the cache.
@@ -68,7 +173,7 @@ module tb_vtw_acc_island;
     // first byte of the following word and the target of a taken branch.
     logic [7:0] cpu_mem [int unsigned];
     int stream_reads, next_words;
-    always @(posedge clk) if (dut.crst_n && dut.ce) begin
+    always @(posedge clk) if (!gs_test && dut.crst_n && dut.ce) begin
         if (dut.is_store && !fixed(dut.a))
             cpu_mem[dut.a] = dut.wdata;
         if (dut.free_hit && dut.stream) begin
@@ -172,7 +277,7 @@ module tb_vtw_acc_island;
         reply_valid = 0;
     endtask
 
-    always @(posedge clk) begin
+    always @(posedge clk) if (!gs_test) begin
         invalidate <= ($urandom_range(0, 399) == 0);
         if ($urandom_range(0, 999) == 0) begin
             free_mode = !free_mode;
@@ -208,6 +313,9 @@ module tb_vtw_acc_island;
     end
 
     initial begin
+        gs_posts(0);
+        gs_posts(1);
+        gs_test=0;
         for (int run = 0; run < 60; run++) begin
             salt = $urandom;
             res_n = 0;

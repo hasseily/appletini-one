@@ -17,7 +17,7 @@ static void clock_edge()
 {
     d.clk = 0;
     d.eval();
-    if (d.guest && d.bus_copy && d.tick) {
+    if (d.guest && ((d.bus_copy && d.tick) || (d.local_active && d.sh_en))) {
         // Model the private low-bank BRAM at its actual 17-bit address.
         assert(d.sh_en && d.sh_addr == d.base + steps && d.sh_we == d.to_ram);
         if (d.sh_we) set_memory_c(d.sh_addr, d.sh_wdata, 1);

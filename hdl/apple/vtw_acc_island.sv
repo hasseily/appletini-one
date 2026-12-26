@@ -4,8 +4,9 @@
 // The return queue holds replies and invalidation notices.
 //
 // A program hit in the current word or an internal cycle can complete
-// every clock. Other cache reads register the lookup first. The //e can
-// post writable stores. With permit low each cycle waits for the bus.
+// every clock. Other cache reads register the lookup first. The //e
+// posts to the bus FIFO and the GS posts only to its private RAM.
+// With permit low each cycle waits for the bus.
 //
 // pace_clocks sets the average clocks per guest cycle. A stall can
 // save up to sixteen clocks of credit beyond the next guest period.
@@ -136,7 +137,7 @@ module vtw_acc_island #(
             msg_gs, bus_byte, bus_word} = msg_head;
 
     logic local_q;
-    wire local_done, local_fill, forward_cycle, line_valid, line_rw;
+    wire local_done, local_fill, forward_cycle, line_valid, line_rw, waiting_line;
     wire [23:0] line_addr;
     wire [63:0] line_wdata;
     wire [31:0] local_word;
@@ -325,7 +326,11 @@ module vtw_acc_island #(
     logic       slow_q;
     wire        pace_off = pace_clocks_q == 0 && !slow_q;
     wire        response = msg_valid && !msg_notice;
-    wire        reply_now = sent_q && (local_q ? local_done : response) && !wiping_q && pace_ok_q;
+    // Only one request can need a bus reply. The RAM engine owns a
+    // line reply even when the CPU runs from L0 or waits in WAI.
+    wire        line_reply = response && waiting_line && !wiping_q;
+    wire        reply_now = sent_q && (local_q ? local_done : response && !waiting_line) &&
+                             !wiping_q && pace_ok_q;
     wire        bus_reply = reply_now && !local_q;
     wire        slow_next = bus_reply ? msg_gs && msg_writable : slow_q;
     always_ff @(posedge clk) begin
@@ -355,14 +360,21 @@ module vtw_acc_island #(
                       !(free_q && ((is_read && (!probed_q || present)) || is_idle || wants_store));
     wire use_private = free_q && gs_q && ram_map_q.enabled;
     wire local_start = need_reply && use_private;
-    wire send_blocking = ((need_reply && !use_private) || forward_cycle) && !c2f_full;
-    wire send_line = line_valid && !c2f_full;
+    wire ram_busy;
+    // On loss of permission the engine can still be writing an older
+    // store. Let it finish before sending any PHI0-paced request.
+    wire send_blocking = ((need_reply && !use_private && !ram_busy) || forward_cycle) && !c2f_full;
+    // A ROM refill can retain dirty lines. If permit falls while its
+    // reply is pending, keep the new drain behind that reply.
+    wire ram_accept = !c2f_full && (!sent_q || local_q);
+    wire send_line = line_valid && ram_accept;
     apple_gs_cpu_ram cpu_ram_i (
         .clk(clk), .rstn(crst_n), .map(ram_map_q), .start(local_start),
         .rw, .vector_n, .addr(a), .wdata,
         .sh_en, .sh_we, .sh_addr, .sh_wdata, .sh_word,
         .forward_cycle, .line_valid, .line_rw, .line_addr, .line_wdata,
-        .accept(!c2f_full), .response(response && local_q), .rline(line_data),
+        .accept(ram_accept), .response(line_reply), .rline(line_data), .waiting_line,
+        .drain(gs_q && !free_q), .busy(ram_busy),
         .done(local_done), .fill(local_fill), .word(local_word), .rbyte(local_byte), .retire(reply_now)
     );
     assign ce = free_hit || free_idle || free_store || reply_now;
@@ -371,7 +383,7 @@ module vtw_acc_island #(
 
     wire [3:0] cycle_ticks = (free_hit && fold) ? 4'd2 : 4'd1;
     wire [3:0] ticks_now = tick_q + cycle_ticks;
-    wire tick_only = (free_hit || free_idle) && tick_report && !c2f_full;
+    wire tick_only = !gs_q && (free_hit || free_idle) && tick_report && !c2f_full;
     always_comb begin
         c2f_push = send_blocking || free_store || tick_only || send_line;
         // A tick report is an internal cycle with no reply.
@@ -402,8 +414,8 @@ module vtw_acc_island #(
 
     // A notice at the head is taken at once, also while a reply is awaited.
     wire notice_now = msg_valid && msg_notice && !wiping_q;
-    assign msg_pop = bus_reply || notice_now || (response && (local_q || !sent_q) && !wiping_q);
-    assign flush = notice_now || (reply_now && msg_old) || (boot_flush_q && crst_n);
+    assign msg_pop = bus_reply || notice_now || line_reply;
+    assign flush = notice_now || ((bus_reply || line_reply) && bus_old) || (boot_flush_q && crst_n);
     // Probe only held cycles. An ordered request, store, reset or
     // invalidation ends the stream. ROM fills only validate one byte.
     always_ff @(posedge clk) begin
@@ -495,7 +507,7 @@ module vtw_acc_island #(
 
             // Requests sent while free need a few clocks to reach the
             // controller. Report locked only after that.
-            if (free_q)
+            if (free_q || ram_busy)
                 locked_count_q <= 3'd0;
             else if (!locked_raw)
                 locked_count_q <= locked_count_q + 3'd1;

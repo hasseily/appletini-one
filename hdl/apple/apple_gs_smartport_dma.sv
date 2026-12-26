@@ -2,6 +2,7 @@
 
 // The slot ROM selects the DMA bank and polls $CFF5 with interrupts masked.
 // Release the bus every 64 bytes and before crossing a physical bank.
+// In the accelerated guest, keep transfers to private RAM off the bus.
 module apple_gs_smartport_dma (
     input  logic                   clk,
     input  logic                   rstn,
@@ -14,6 +15,8 @@ module apple_gs_smartport_dma (
     input  logic                   guest_bank_valid,
     input  logic [7:0]             guest_bank,
     input  logic                   guest_grant,
+    input  globals::gs_ram_map_t   guest_map,
+    input  logic                   guest_poll = 1'b0,
     input  logic                   guest_extended = 1'b0,
     output logic                   local_active,
     output logic                   local_valid,
@@ -55,8 +58,22 @@ module apple_gs_smartport_dma (
     wire bank_valid = guest ? guest_bank_valid : bank_valid_q;
     wire bank_ok = bank_valid && selected_bank == expected_bank_q;
     wire expansion = base[23:16] >= 2;
-    wire use_private = guest && expansion;
-    wire [7:0] limit_bank = use_private && !guest_extended ? 8'h80 : 8'hE0;
+    wire [7:0] limit_bank = guest && !guest_extended ? 8'h80 : 8'hE0;
+    // The ROM sets up an unambiguous linear buffer. Reject a stale
+    // command if a split read/write bank or 80STORE override intervened.
+    wire low_mapped = guest && guest_map.enabled;
+    wire split = guest_map.ramrd || guest_map.ramwrt ||
+                 (guest_map.store80 && guest_map.page2);
+    // Each independently inhibited display region spans at least 1 KiB.
+    // A 512-byte block can touch at most two. The 200 scan controls
+    // are narrower, so test their full interval against the buffer.
+    wire [15:0] last_addr = base[15:0] + 16'd511;
+    wire display = globals::gs_display_write(guest_map, base[15:0], base[16]) ||
+                   globals::gs_display_write(guest_map, last_addr, base[16]);
+    wire scan = base[16] && !guest_map.inhibit[3] &&
+                base[15:0] <= 16'h9DC7 && last_addr >= 16'h9D00;
+    wire needs_bus = to_ram && (guest_private_video ? scan : display);
+    wire use_private = guest && (expansion || (guest_map.enabled && !needs_bus));
     // Only linear installed RAM may cross a bank. Exclude the slow banks,
     // mapped I/O and the guest helper in auxiliary RAM.
     // The 32-byte handoff loop at $01:BFE0 must survive every vTW burst.
@@ -65,7 +82,7 @@ module apple_gs_smartport_dma (
     wire safe_range = expansion ?
         (base[23:16] < limit_bank &&
          (base[23:16] != limit_bank - 1'b1 || base[15:0] <= 16'hFE00)) :
-        (base[15:0] >= 16'h0200 && base[15:0] <= low_last_start);
+        (base[15:0] >= 16'h0200 && base[15:0] <= low_last_start && !(low_mapped && split));
     wire fall = phi_q && !bus_in.phi0;
     wire rise = !phi_q && bus_in.phi0;
     wire sample_ok = bus_in.m2sel && bus_in.addr == cursor_q[15:0] &&
@@ -166,8 +183,9 @@ module apple_gs_smartport_dma (
                         request_q <= 0;
                         guest_request <= 0;
                         state_q <= DONE;
-                    end else if (poll && !bus_in.m2sel && bus_in.rw &&
-                                 bus_in.addr == 16'hCFF5) begin
+                    end else if ((guest_q && guest_poll) ||
+                                 (poll && !bus_in.m2sel && bus_in.rw &&
+                                  bus_in.addr == 16'hCFF5)) begin
                         if (private_q) begin
                             state_q <= LOCAL_COPY;
                             timeout_q <= '1;

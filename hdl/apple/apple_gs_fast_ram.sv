@@ -195,13 +195,17 @@ module apple_gs_fast_ram (
     typedef enum logic [2:0] {IDLE, BRAM, SEND, WAIT_LINE, MERGE, DONE, DMA_LOOKUP, CPU_DONE} state_t;
     state_t state;
     logic dma_line, flush_line;
-    wire dma_load = sp_local_valid && state == IDLE && busy;
+    wire dma_load = sp_local_valid && state == IDLE && busy && !clearing && !video_valid;
     always_ff @(posedge clk) begin
         if (cpu_line && state == IDLE) begin
             phys <= address;
         end else if (dma_load) begin
-            // Expansion RAM has no low-bank MMU or video aliases here.
+            // The command already selected the physical guest bank.
+            // The low banks use this port even during a native handback.
             phys <= sp_addr;
+            low_q <= sp_addr[23:17] == 0;
+            slow_q <= 0;
+            video_store_q <= sp_to_ram && globals::gs_display_write(current_map, sp_addr[15:0], sp_addr[16]);
             read_q <= !sp_to_ram;
             data_q <= sp_payload;
             flush_line <= &sp_addr[2:0] || sp_local_last;
@@ -219,11 +223,11 @@ module apple_gs_fast_ram (
         end
     end
 
-    // The slot ROM has already checked the low-bank mapping for DMA. Mirror
-    // disk reads at the physical sample tick. Disk writes sample this port
-    // at PHI0 fall, after the synchronous read has settled.
+    // Physical copies follow the PHI0 data tick. Local copies issue
+    // once per byte and use the same synchronous BRAM as the CPU.
     wire low_access = lookup && local_cycle && low_q && state == IDLE;
-    assign sh_en = busy && ((clearing && !clear_index[15]) || sp_copy || low_access);
+    wire dma_low = state == DMA_LOOKUP && low_q && sp_local;
+    assign sh_en = busy && ((clearing && !clear_index[15]) || sp_copy || low_access || dma_low);
     assign sh_word_we = clearing;
     assign sh_we = clearing || (sp_copy ? sp_write && data_tick : !read_q);
     assign sh_addr = clearing ? {clear_index[14:0], 2'b00} :
@@ -245,7 +249,7 @@ module apple_gs_fast_ram (
     wire dma_video = sp_copy && sp_write && data_tick &&
                      globals::gs_display_write(current_map, sp_addr[15:0], sp_addr[16]);
     wire cpu_video = lookup && local_cycle && state == IDLE && video_store_q && !video_valid;
-    wire video_write = video_local && (cpu_video || dma_video);
+    wire video_write = video_local && (cpu_video || dma_video || (dma_low && video_store_q));
     wire [8:0] slow_byte = phys[15:13] == 0 ? text_q : graphics_q;
     logic slow_miss;
     assign mirror = shadow_q || (slow_q && read_q && slow_miss);
@@ -277,7 +281,7 @@ module apple_gs_fast_ram (
     assign line_addr = {phys[23:3], 3'b000};
     assign line_wdata = line;
     assign ready = state == DONE && !dma_line && !video_valid;
-    assign sp_local_ready = state == DONE && dma_line;
+    assign sp_local_ready = state == DONE && dma_line && !video_valid;
     assign sp_draining = dma_line;
     assign sp_local_byte = rdata;
     always_ff @(posedge clk) begin
@@ -305,7 +309,9 @@ module apple_gs_fast_ram (
                     state <= SEND;
                 end
             end
-            DMA_LOOKUP: if (cached && tag == phys[23:3]) state <= MERGE;
+            DMA_LOOKUP: if (!sp_local) state <= IDLE;
+            else if (low_q) state <= read_q ? BRAM : DONE;
+            else if (cached && tag == phys[23:3]) state <= MERGE;
             else begin
                 line_rw <= 1;
                 state <= SEND;
@@ -339,7 +345,9 @@ module apple_gs_fast_ram (
                 line_rw <= 0;
                 state <= dma_line && !flush_line ? DONE : SEND;
             end
-            DONE: if (dma_line || !lookup) state <= IDLE;
+            // Hold the acknowledgement until the renderer has accepted
+            // this byte. Never repeat its BRAM write under backpressure.
+            DONE: if (dma_line ? (!video_valid || !sp_local) : !lookup) state <= IDLE;
             default: state <= IDLE;
         endcase
         // An aborted partial line must not leak into a subsequent CPU

@@ -168,47 +168,72 @@ a B1, a spare disk, and readback on the motherboard CPU after a write.
 
 ## B1 IIgs SmartPort block DMA
 
-The slot 7 ROM can use DMA with either the motherboard 65816 or vTW.
-Both use one block engine for ProDOS and standard SmartPort block
-reads and writes. The ARM still services each disk command. The FPGA
-moves the 512-byte payload. Other commands and A3 boards keep the byte
-loop. The //e vTW can copy directly through its own shadow RAM.
+The native IIgs and the accelerator use the same 512-byte block
+protocol for ProDOS, SmartPort and extended SmartPort reads and writes.
+The ARM still services each disk command. The FPGA moves the payload.
 
-The card offers CTRL bit 4 only for a complete eligible frame. The
-ROM masks interrupts, checks the RAM mapping, saves `$C037`, selects
-bank zero and reads it back. It writes the buffer address to `$CFF3/4`
-and the command to `$CFF5` (`$D1` to RAM or `$D2` from RAM). Hardware
-requires an observed bank-zero write, a buffer wholly in
-`$00/0200–BFFF` and a fresh `$CFF5` poll before each 64-byte burst.
-With vTW off, the engine parks on a read of `$FFFF` at each end of a
-burst and releases the bus between bursts. The wrapper uses the same
-B1 grant and write window as the GS probe.
+The first external slot 7 ROM access claims the card on the B1 bus.
+While the claim holds, the GS guest can read the slot and expansion
+ROMs and use the SmartPort FIFO and DMA registers inside the FPGA.
+It still uses the GS command flags and soft switches. The //e direct
+copy flag stays clear. Internal ROM, flat RAM and another card's
+expansion window keep their own mapping. The guest releases the
+expansion claim at `$CFFF` on the physical bus.
 
-With vTW on, the boot master keeps sole control of the bus. A guest
-write of zero to its private `$C037` qualifies the request. The master
-selects physical bank zero and starts a burst only when it has at least
-64 PHI0 cycles left before handback. It parks at `$BFD2`, holds guest
-requests during the burst and invalidates RAM aliases at the start.
-The block engine allows up to two grant intervals for the next guest
-poll, including ROM fetches and bank switches. The native timeout stays
-at 4,096 fabric clocks.
+The card offers CTRL bit 4 for a complete frame with a linear mapping.
+The ROM masks interrupts, saves `$C037`, selects the buffer bank, writes
+the low address to `$CFF3/4` and sends `$D1` to RAM or `$D2` from RAM
+at `$CFF5`. Each transfer needs a fresh bank selection and a poll.
+The accelerator drains pending RAM stores and invalidates guest RAM
+aliases before the copy. Buffers in banks 0 and 1 must fit in
+`$0200–BFFF`. The guest also reserves `$01/BFE0–BFFF` for the native
+helper. A block in expansion RAM can cross into the next installed bank.
 
-The ROM polls `$CFF5` while bit 7 is set. Only `$01` skips the CPU
-copy. The ROM restores the bank and interrupt state before it returns
-or retries. The card advances the public FIFO pointer only after all
-512 bytes and the final park. On a lost grant, the CPU can rewrite a
-partial destination in RAM or supply a fresh payload after the write
-header. The PS never receives a partial DMA payload as a disk request.
+- The guest reads source blocks directly from Appletini RAM. A disk
+  read into RAM also stays local unless it needs a motherboard write.
+  With mirroring on, the hardware checks both ends of the block against
+  the active video shadows. With mirroring off, it checks for any
+  overlap with the 200 enabled scan controls at `$01/9D00–9DC7`.
+  Local video updates wait for the renderer to accept each byte.
+- The B1 sends physical blocks in bursts of up to 64 bytes. The native
+  engine parks at `$FFFF` and releases the bus between bursts. The
+  accelerator keeps the boot master in charge of the pins and reserves
+  room for each burst before the next handback. Each burst needs a new
+  poll. A physical bank crossing requests a new bank through status
+  `$02`.
 
-`python scripts/test_smartport_rom.py` checks both ROM entry points.
-`python scripts/test_slot7_pads.py` checks the production B1 pins,
-including an out-of-range buffer, a nonzero bank, denied and lost
-grants, and a missing poll. In simulation each direction took eight
-bursts and 537 PHI0 cycles with continuous polls. That count excludes
-the ROM's instructions and disk service time. For a hardware check,
-start with RAM32, compare a known block both ways and check the saved
-bank. Then compare BenchmarkeD with the same image, CPU speed and file
-size. The simulation does not measure file throughput.
+The ROM polls while bit 7 stays set. Only `$01` skips the CPU copy.
+The ROM restores the bank and interrupt state before it returns or
+retries. The card advances the public FIFO pointer only after the full
+block succeeds. A lost grant leaves the original payload or command
+header available for a retry.
+
+## GS accelerated video and RAM ordering
+
+With mirroring on, the guest can retire a video store after it updates
+local RAM and queues the byte. Eight entries hold addresses and bytes
+for the current physical bank. The bus sends them in order on PHI0
+cycles. Pending writes can overlap low RAM, fixed ROM and CPU cache
+hits. A full queue stalls the guest. The queue drains before a bank
+change, a slow RAM read, I/O, DMA, handback or a normal stop. Reset or
+loss of the grant cancels outstanding writes. The scan controls, timed
+floppy cycles and guest slow mode keep synchronous writes.
+
+Run `python scripts/test_gs_dma_probe.py` for RAM ordering, mirror
+backpressure, 1,024 ordered HGR writes, the following slow read and
+SHADOW change, DMA retries and handbacks. Run
+`python scripts/test_slot7_pads.py` for B1 pin ownership, private
+SmartPort registers, main and auxiliary payload bytes and physical
+bursts. `python scripts/test_smartport_rom.py` checks the ROM protocol.
+For a board check, use RAM32, compare known blocks in both directions
+and check the saved bank. Compare the same disk, file and speed when
+measuring throughput.
+
+With `--phi975`, the 14 MB XSim fixture sent all 1,024 HGR writes in
+1.263 ms with the queue, compared with 2.444 ms with synchronous
+writes. Both times include the final motherboard write. The CPU
+completed 4,010 cache reads while writes waited for the bus. The
+fixture models PHI0 and memory. It does not measure the physical card.
 
 ## B1 read probe
 

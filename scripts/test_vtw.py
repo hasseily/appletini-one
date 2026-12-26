@@ -305,8 +305,10 @@ def static_checks() -> None:
             "X_ROUTE must capture the SmartPort target before X_SP_ISSUE")
     require("wire         vtw_sp_active = vtw_smartport_visible;" in top and
             ".sp_active(vtw_sp_active)" in top and
-            ".vtw_valid(vtw_sp_req_valid)" in top,
-            "apple_top must give the SmartPort shortcut the slot-7 visibility and wire the port")
+            ".sp_selected(gs_sp_available && b1_expansion_claim[7])" in top and
+            ".vtw_gs(gs_boot_run)" in top and
+            ".vtw_valid(gs_boot_run ? gs_sp_valid : vtw_sp_req_valid)" in top,
+            "the shared SmartPort port must use the active CPU and check each slot claim")
     require("xl_is_overlay_post" in core_top and
             "overlay_capture_armed" in core_top and
             "xl_decoded[16] == overlay_capture_bank_aux" in core_top and

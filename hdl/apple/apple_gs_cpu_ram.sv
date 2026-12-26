@@ -1,7 +1,8 @@
 `timescale 1ns / 1ps
-// Private GS RAM, entirely on the 65816 clock. One guest cycle can be
-// outstanding. The address and data stay fixed until completion. A bus
-// cycle that can expose memory drains both lines before it reaches the FIFO.
+// Private GS RAM on the 65816 clock. A store retires into the shadow
+// write register or expansion queue. Hits see the CPU's updated L0.
+// All other requests wait for the older stores to reach RAM or the two
+// write-back lines. A bus access that can expose RAM drains those too.
 module apple_gs_cpu_ram (
     input logic clk, rstn,
     input globals::gs_ram_map_t map,
@@ -20,35 +21,61 @@ module apple_gs_cpu_ram (
     output logic done, fill,
     output logic [31:0] word,
     output logic [7:0] rbyte,
-    input logic retire
+    input logic retire, drain,
+    output logic busy, waiting_line
 );
-    typedef enum logic [3:0] {IDLE, ROUTE, BRAM, LOOKUP, ACCESS_LINE, REFILL,
+    typedef enum logic [3:0] {IDLE, BRAM, LOOKUP, ACCESS_LINE, REFILL,
                               WRITEBACK, WAIT_LINE, FENCE, BUS, COMPLETE} state_t;
     state_t state;
-    logic [23:0] a;
-    logic read_q, vector_q;
-    logic [7:0] data_q;
+    logic [23:0] a, line_target;
+    logic read_q, vector_q, pending, direct, expansion, shadow_write, line_store, display_store;
+    logic [7:0] data_q, line_byte;
+    logic [16:0] phys;
     logic [20:0] tag [0:1];
     logic [63:0] data [0:1];
     logic [7:0] mask [0:1];
     logic [1:0] dirty;
-    logic lru, way, draining, reading;
+    logic lru, way, draining, reading, fence_to_bus;
     logic [31:0] result;
     logic can_fill;
-    wire [16:0] phys = globals::gs_low_address(map, a[16:0], read_q);
-    wire base = a[23:17] == 0;
-    wire direct = base && globals::gs_low_ram(map, a[15:0], read_q, vector_q) &&
-                  (read_q || !globals::gs_display_write(map, a[15:0], phys[16]));
-    wire expansion = !base && !map.all_banks && (!a[23] || (map.extended && a[23:16] < 8'hE0));
-    wire hit0 = |mask[0] && tag[0] == a[23:3];
-    wire hit1 = |mask[1] && tag[1] == a[23:3];
+    wire [16:0] low_address = globals::gs_low_address(map, addr[16:0], rw);
+    wire base = addr[23:17] == 0;
+    wire display = base && !rw && globals::gs_display_write(map, addr[15:0], low_address[16]);
+    // These reads sample the keyboard, switches (including VBL), scan
+    // counters or pushbuttons. Still perform the bus cycle every time.
+    // C010 clears the strobe. Keep it and all device accesses ordered.
+    wire status_read = read_q && vector_q && globals::gs_iolc(map, a[23:16]) &&
+                       a[15:8] == 8'hC0 &&
+                       (a[7:0] == 8'h00 || (a[7:4] == 1 && |a[3:0]) ||
+                        a[7:1] == 7'h17 || (a[7:2] == 6'h18 && |a[1:0]));
+    wire rom_read = read_q && (globals::gs_fixed_rom(map, a) ||
+                               globals::gs_rom_alias(map, a, vector_q));
+    wire hit0 = |mask[0] && tag[0] == line_target[23:3];
+    wire hit1 = |mask[1] && tag[1] == line_target[23:3];
     wire victim = !mask[0] ? 1'b0 : !mask[1] ? 1'b1 : lru;
     wire [7:0] valid_bytes = mask[way];
     wire [63:0] bytes = data[way];
-    wire [2:0] lane = a[2:0];
+    wire [2:0] lane = line_target[2:0];
 
-    assign sh_en = state == ROUTE && direct;
-    assign sh_we = !read_q;
+    // A queued expansion byte is already a physical address. Take its
+    // data and tag together, even if a dirty victim needs two requests.
+    wire queued, full;
+    wire [31:0] head;
+    wire post = pending && !read_q && expansion;
+    wire pop = state == IDLE && queued;
+    vtw_cycle_queue #(.WIDTH(32), .ADDR_BITS(2)) stores_i (
+        .clk, .rstn, .push(post && retire), .data({a, data_q}), .pop,
+        .valid(queued), .head, .full, .room_for_two()
+    );
+    wire issue = state == IDLE && !queued && pending && !post;
+    wire low_store = issue && direct && !read_q;
+    wire must_drain = drain && (|mask[0] || |mask[1]);
+    assign busy = pending || queued || state != IDLE || shadow_write || must_drain;
+    assign waiting_line = state == WAIT_LINE;
+    // The shadow write commits on the clock after retirement. A new
+    // start may replace the address and data only on that same edge.
+    assign sh_en = rstn && (shadow_write || (issue && direct && read_q));
+    assign sh_we = shadow_write;
     assign sh_addr = phys;
     assign sh_wdata = data_q;
     assign forward_cycle = state == BUS;
@@ -56,11 +83,11 @@ module apple_gs_cpu_ram (
     assign line_rw = state == REFILL;
     assign line_addr = {tag[way], 3'b0};
     assign line_wdata = bytes;
-    assign done = state == COMPLETE;
+    assign done = state == COMPLETE || low_store || (post && !full);
     assign word = result;
     // Bank one can alias the bank-zero L0 through RAMRD. Drop its
     // logical word on stores, and never allocate bank-one reads in L0.
-    assign fill = can_fill;
+    assign fill = (pending && expansion) || can_fill;
 
     always_ff @(posedge clk) begin
         if (start) begin
@@ -68,7 +95,18 @@ module apple_gs_cpu_ram (
             read_q <= rw;
             vector_q <= vector_n;
             data_q <= wdata;
+            phys <= low_address;
+            display_store <= display;
+            direct <= base && !display && globals::gs_low_ram(map, addr[15:0], rw, vector_n);
+            expansion <= !base && !map.all_banks &&
+                         (!addr[23] || (map.extended && addr[23:16] < 8'hE0));
+            can_fill <= addr[23:16] == 0 && addr[15:12] < 12 &&
+                        (rw || map.ramrd == map.ramwrt || addr[15:9] == 0);
         end
+        shadow_write <= rstn && low_store && retire;
+        if (!rstn) pending <= 0;
+        else if (start) pending <= 1;
+        else if ((post && retire) || (issue && (!low_store || retire))) pending <= 0;
         if (!rstn) begin
             state <= IDLE;
             mask[0] <= 0;
@@ -76,18 +114,25 @@ module apple_gs_cpu_ram (
             dirty <= 0;
             lru <= 0;
         end else case (state)
-            IDLE: if (start) state <= ROUTE;
-            ROUTE: begin
-                if (direct) begin
-                    can_fill <= a[23:16] == 0 && a[15:12] < 12 &&
-                                (read_q || map.ramrd == map.ramwrt || a[15:9] == 0);
-                    state <= read_q ? BRAM : COMPLETE;
-                end else if (expansion) state <= LOOKUP;
-                // Local ROM refills cannot observe or change private RAM.
-                // Keep dirty expansion lines until an actual bus access.
-                else if (read_q && (globals::gs_fixed_rom(map, a) ||
-                                    globals::gs_rom_alias(map, a, vector_q))) state <= BUS;
-                else state <= FENCE;
+            IDLE: begin
+                fence_to_bus <= issue;
+                if (pop) begin
+                    {line_target, line_byte} <= head;
+                    line_store <= 1;
+                    state <= LOOKUP;
+                end else if (issue) begin
+                    if (direct) begin
+                        if (read_q) state <= BRAM;
+                    end else if (expansion) begin
+                        line_target <= a;
+                        line_store <= 0;
+                        state <= LOOKUP;
+                    // A shadow write targets only low RAM and video.
+                    // Let the boot master complete it (including any
+                    // mirror or SCB transfer) without evicting expansion.
+                    end else if (!drain && (rom_read || status_read || display_store)) state <= BUS;
+                    else state <= FENCE;
+                end else if (!pending && must_drain) state <= FENCE;
             end
             // Register the synchronous BRAM output before the CPU ALU.
             BRAM: begin
@@ -108,7 +153,7 @@ module apple_gs_cpu_ram (
                 end else begin
                     mask[0] <= 0;
                     mask[1] <= 0;
-                    state <= BUS;
+                    state <= fence_to_bus ? BUS : IDLE;
                 end
             end
             LOOKUP: begin
@@ -120,7 +165,7 @@ module apple_gs_cpu_ram (
                     way <= victim;
                     if (dirty[victim]) state <= &mask[victim] ? WRITEBACK : REFILL;
                     else begin
-                        tag[victim] <= a[23:3];
+                        tag[victim] <= line_target[23:3];
                         mask[victim] <= 0;
                         state <= ACCESS_LINE;
                     end
@@ -128,18 +173,17 @@ module apple_gs_cpu_ram (
             end
             ACCESS_LINE: begin
                 lru <= !way;
-                if (!read_q) begin
-                    data[way][8*lane +: 8] <= data_q;
+                if (line_store) begin
+                    data[way][8*lane +: 8] <= line_byte;
                     mask[way][lane] <= 1;
                     dirty[way] <= 1;
-                    can_fill <= 1;
-                    state <= COMPLETE;
+                    state <= IDLE;
                 end else if (valid_bytes[lane]) begin
                     // A just-written byte is readable without fetching
                     // its neighbors. L0 needs all four bytes of its word.
                     rbyte <= bytes[8*lane +: 8];
-                    result <= a[2] ? bytes[63:32] : bytes[31:0];
-                    can_fill <= a[2] ? &valid_bytes[7:4] : &valid_bytes[3:0];
+                    result <= line_target[2] ? bytes[63:32] : bytes[31:0];
+                    can_fill <= line_target[2] ? &valid_bytes[7:4] : &valid_bytes[3:0];
                     state <= COMPLETE;
                 end else state <= REFILL;
             end
@@ -152,7 +196,7 @@ module apple_gs_cpu_ram (
                     for (int i = 0; i < 8; i++)
                         if (!valid_bytes[i]) data[way][8*i +: 8] <= rline[8*i +: 8];
                     mask[way] <= '1;
-                    state <= draining || tag[way] != a[23:3] ? WRITEBACK : ACCESS_LINE;
+                    state <= draining || tag[way] != line_target[23:3] ? WRITEBACK : ACCESS_LINE;
                 end else begin
                     dirty[way] <= 0;
                     mask[way] <= 0;

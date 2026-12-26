@@ -7,7 +7,9 @@ module tb_gs_dma_banks;
     int phase, handbacks, selectors, stores;
     logic [1:0] host_step;
     logic [7:0] dma_bank=8'hE0;
-    bit flat, sp_request;
+    bit flat, sp_request, stop, revoke;
+    bit video_full;
+    int video_count;
     logic vector_n=1;
     wire sp_grant, sp_bank_valid;
     wire [7:0] sp_bank;
@@ -32,6 +34,7 @@ module tb_gs_dma_banks;
     );
     always @(posedge clk) begin
         phase <= phase==129 ? 0 : phase+1;
+        if (run && dut.mirror_full) video_full=1;
         // Keep the final poll on the pins through the data phase even
         // though the controller requests DMA at the address strobe.
         if (!rstn) host_step<=0;
@@ -46,6 +49,12 @@ module tb_gs_dma_banks;
                     $fatal(1,"unexpected bank select %h -> %h",dma_bank,write_data);
                 dma_bank<=write_data;
                 selectors++;
+            end else if (dut.mirror_active) begin
+                if (dma_bank!==1 || bus_out.wr_addr!==16'h2200+video_count ||
+                    write_data!==(8'hA5 ^ video_count[7:0]))
+                    $fatal(1,"posted video byte %0d at %h/%h = %h",
+                           video_count,dma_bank,bus_out.wr_addr,write_data);
+                video_count++;
             end else begin
                 if (dut.state==dut.SELECT_BANK)
                     $fatal(1,"selector would overwrite %h/%h",dma_bank,bus_out.wr_addr);
@@ -66,7 +75,7 @@ module tb_gs_dma_banks;
         bus_in.nmi=1;
         bus_in.phi0=phase>=65;
         bus_in.b1_dma_wait=!owned;
-        bus_in.b1_dma_abort=abort_request;
+        bus_in.b1_dma_abort=abort_request || revoke;
         bus_in.addr=bus_out.wr_addr;
         bus_in.rw=bus_out.wr_rw;
         bus_in.data=board_byte;
@@ -88,22 +97,32 @@ module tb_gs_dma_banks;
     // Each PSRAM request completes one clock after acceptance.
     wire line_valid;
     logic line_done;
-    int lines_read;
+    int lines_read, accepts;
+    bit sp_selected, sp_ready, sp_reply;
+    wire sp_valid, sp_rw;
+    wire [2:0] sp_target;
+    wire [10:0] sp_offset;
+    wire [7:0] sp_data;
+    always @(posedge clk) if (sp_valid && sp_ready) accepts++;
     always @(posedge clk) begin
         line_done <= line_valid;
         if (line_valid) begin
-            if (!dut.line_rw || (dut.line_addr !== 24'h02C030 && dut.line_addr !== 24'hFF8120)) $fatal(1,"wrong PSRAM line");
+            if (!dut.line_rw || !(dut.line_addr inside {24'h02C030,24'hFF8120,24'hFFC700,24'hFFC800,
+                                                         24'hFFC300,24'hFFCFF0,24'hFFCFF8}))
+                $fatal(1,"wrong PSRAM line %h",dut.line_addr);
             if (dut.line_addr==24'h02C030) lines_read++;
         end
     end
     apple_gs_boot_master dut (
-        .clk, .rstn, .start, .stop(1'b0), .allowed(1'b1), .bus_in, .bus_out,
+        .clk, .rstn, .start, .stop, .allowed(1'b1), .bus_in, .bus_out,
         // Exercise physical bank changes with the external slot 7 ROM selected.
         .initial_intcxrom(1'b0), .initial_slots(7'h40),
         .ram_mode(2'd0), .sh_rdata(8'h3A), .line_valid,
         .line_accept(line_valid), .line_done, .line_rdata({8{8'hB7}}),
         .data_tick(phase==128), .slot_reply(1'b0), .slot_data(8'd0),
         .disk_tick(phase==117), .disk_data(8'd0), .external_disk(1'b0),
+        .sp_selected, .sp_ready, .sp_reply, .sp_rdata(8'h9C),
+        .sp_valid, .sp_rw, .sp_target, .sp_offset, .sp_data,
         .sp_request, .sp_grant, .sp_bank, .sp_bank_valid, .sp_copy(1'b0), .sp_finished(1'b0), .sp_write(1'b0),
         .sp_addr(16'd0), .sp_wdata(8'd0), .valid, .active(1'b1), .rw,
         .vpa, .vda(1'b1), .vector_n, .address, .wdata, .rdata,
@@ -118,11 +137,49 @@ module tb_gs_dma_banks;
         writes=stores;
         valid=1; address=addr; rw=!store; vpa=code && !store;
         wdata=data; board_byte=hit ? ~data : data;
-        wait(ack);
-        @(negedge clk);
+        while (!ack) begin
+            @(negedge clk);
+            if (sp_valid) $fatal(1,"unexpected private port at %h",addr);
+        end
         if (transfers!=previous+!hit || stores!=writes+store || (!store && rdata!==data))
             $fatal(1,"access %h hit=%b store=%b got %h expected %h transfers %d writes %d",
                    addr,hit,store,rdata,data,transfers-previous,stores-writes);
+        @(negedge clk);
+        valid=0;
+    endtask
+
+    // Exercise both backpressure and a delayed reply. Neither side can
+    // repeat an accepted store while the other is busy.
+    task automatic private_slot(input logic [23:0] addr, input logic [2:0] target,
+                                input bit store=0, withdraw=0);
+        int x, n;
+        @(negedge clk);
+        x=transfers; n=accepts;
+        valid=1; address=addr; rw=!store; vpa=0; wdata=8'h42; board_byte=8'h7A;
+        wait(sp_valid || ack);
+        repeat (4) begin
+            @(negedge clk);
+            if (!sp_valid || ack || sp_rw!==rw || sp_offset!==addr[10:0] ||
+                sp_target!==target || sp_data!==wdata)
+                $fatal(1,"private slot request %h",addr);
+        end
+        if (withdraw) begin
+            sp_selected=0;
+            wait(ack);
+            if (rdata!==board_byte || accepts!=n || transfers!=x+1)
+                $fatal(1,"owner loss did not use the bus");
+        end else begin
+            sp_ready=1;
+            repeat (5) begin
+                @(negedge clk);
+                if (sp_valid || ack) $fatal(1,"repeated or early request at %h",addr);
+            end
+            sp_reply=1;
+            @(negedge clk);
+            if (sp_valid || !ack || rdata!==8'h9C || accepts!=n+1 || transfers!=x)
+                $fatal(1,"private slot completion %h",addr);
+            sp_ready=0; sp_reply=0;
+        end
         @(negedge clk);
         valid=0;
     endtask
@@ -157,6 +214,24 @@ module tb_gs_dma_banks;
             selectors!=selects_before+1 || sp_bank!==dest)
             $fatal(1,"wrong SmartPort grant for %h",dest);
         sp_request=0;
+    endtask
+
+    task automatic post_video(input int count);
+        int n;
+        n=transfers;
+        video_count=0;
+        video_full=0;
+        for (int i=0; i<count; i++) begin
+            @(negedge clk);
+            valid=1; address=24'h012200+i; wdata=8'hA5 ^ i[7:0]; rw=0; vpa=0;
+            do @(negedge clk); while (!ack);
+            if (video_count >= i+1 || !dut.mirror_busy)
+                $fatal(1,"video %d waited for pins",i);
+            @(negedge clk);
+            valid=0;
+        end
+        if (transfers!=n+video_count || (count>8 && !video_full))
+            $fatal(1,"video queue missed backpressure or transfer count");
     endtask
 
     int old_returns, old_selects;
@@ -197,6 +272,79 @@ module tb_gs_dma_banks;
         switch_to('hE1,1);
         access('hE0C035,0,0,1);
         access('hFF8123,'hB7,1);
+        // A real slot claim is a prerequisite. Recheck the guest map
+        // even if the card still sees slot 7 selected at the connector.
+        access('h00C700,'hC9);
+        sp_selected=1;
+        private_slot('h00C700,0);
+        private_slot('h01C810,1);
+        private_slot('hE0CFF0,2);
+        private_slot('hE1CFF1,3,1);
+        private_slot('h00CFF2,4,1);
+        private_slot('h00CFF5,1);
+        private_slot('h00CFF5,1,1);
+        access('h00CFF2,'h29); // write-only, no private read response
+        access('h00CFFF,'h32);
+        access('h00C007,0,0,1);
+        access('h00C700,'hB7,1);
+        access('h00CFF0,'hB7,1);
+        access('h00C006,0,0,1);
+        access('h00C02D,0,0,1);
+        access('h00C700,'hB7,1);
+        access('h00C02D,'h80,0,1);
+        access('h00C300,'hB7,1);
+        access('h00C800,'hB7,1);
+        access('h00CFFF,'h24);
+        access('h00C035,'h40,0,1);
+        access('h00C700,'h3A,1);
+        access('h00CFF0,'h3A,1);
+        private_slot('hE0CFF0,2);
+        access('hE0C035,0,0,1);
+        private_slot('h00CFF0,2,0,1);
+        access('h00C800,'h9D);
+        $display("PASS GS private SmartPort routing, remaps, stalls and owner loss");
+        // Use a fresh grant and a known shadow map. Bank changes and
+        // DMA must wait through the final active write as well as the FIFO.
+        wait(dut.state==dut.PARK_IN);
+        wait(dut.state==dut.DISPATCH);
+        switch_to(1);
+        access('h019D00,'h80,0,1);
+        access('h019DC7,'h00,0,1);
+        access('h00C036,0,0,1);
+        access('h012200,'hB2,0,1);
+        access('h00C036,'h80,0,1);
+        old_selects=selectors;
+        post_video(24);
+        sp_request=1;
+        while (video_count<24) begin
+            @(negedge clk);
+            if (selectors!=old_selects || sp_grant) $fatal(1,"DMA passed queued video");
+        end
+        sp_request=0;
+        if (dut.mirror_busy) $fatal(1,"video did not drain");
+        post_video(7);
+        stop=1;
+        wait(!run);
+        @(negedge clk);
+        if (video_count!=7 || bus_out.assert_dma || bus_out.wr_addr_rw_en)
+            $fatal(1,"stop lost queued video");
+        stop=0; start=1;
+        @(negedge clk); start=0;
+        wait(run);
+        switch_to(1);
+        post_video(6);
+        wait(dut.mirror_active);
+        @(negedge clk); revoke=1;
+        @(negedge clk); revoke=0;
+        if (run || bus_out.assert_dma || bus_out.wr_addr_rw_en || dut.error!=4)
+            $fatal(1,"lost grant did not revoke posted video");
+        start=1;
+        @(negedge clk); start=0;
+        wait(run);
+        repeat(400) @(negedge clk);
+        if (video_count || dut.mirror_busy || transfers)
+            $fatal(1,"posted byte escaped into the next session");
+        $display("PASS GS posted video queue, pacing, SCBs, DMA, stop and grant loss");
         $display("PASS GS DMA banks: local RAM, direct I/O and SmartPort selects, local ROM and flat handbacks");
         $finish;
     end

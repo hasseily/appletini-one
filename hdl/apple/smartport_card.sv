@@ -18,10 +18,10 @@
 //                 port would drain at bus rate. Writes never replay
 //                 (parked R/W reads back as 1), so consumption is an
 //                 explicit write.
-//   $CFF1 CTRL  : read  = {ready,direct,fast,gs,4'b0} -- bit7 marks a response;
+//   $CFF1 CTRL  : read  = {ready,direct,fast,gs,pio[1:0],2'b0} -- bit7 marks a response;
 //                         bit6 means a vTW read block already landed in
 //                         shadow memory and has no FIFO payload to drain
-//                         bit5 is set only on vTW reads, so the ROM may
+//                         bit5 is set only on //e vTW reads, so the ROM may
 //                         preflight a write without changing native flow
 //                         bit4 offers IIgs block DMA for either CPU
 //                 write = EXECUTE: firmware finished streaming the
@@ -49,7 +49,7 @@
 // PS AxiSimple map (word index):
 //   0 STATUS  (RO): [10:0] in_count, [26:16] out_count,
 //                   [28] exec_pending, [29] ready,
-//                   [30] reserved, [31] command came from vTW
+//                   [30] reserved, [31] command came from //e vTW
 //   1 IN_HEAD (RO): [7:0] oldest unpopped IN byte, [8] valid
 //   2 OUT_PUSH(WO): pushes wdata[7:0] into the OUT FIFO
 //   3 CONTROL (WO): [0] pop one IN byte     [1] clear IN FIFO
@@ -110,13 +110,13 @@ module smartport_card (
 
     /* vTW short-circuit port. The accelerator classifies its own core's
      * slot-7 accesses (using its private soft-switch state) and drives
-     * this port to reach the card's ROM/FIFO logic fabric-internally,
-     * so disk I/O runs at core speed instead of 1 MHz bus cycles. The
-     * vTW only drives it while it owns slot 7 (post boot-handoff), so it
-    * never races the bus path. target: 0=slot ROM, 1=C8 ROM, 2=DATA,
-     * 3=CTRL, 4=DPOP. vtw_sss_snapshot comes from the same private state
-     * that maps the core's next memory cycle. 2-cycle read latency
-     * (registered ROM/FIFO). */
+     * this port to reach the card's ROM/FIFO logic at core speed.
+     * The master checks slot 7 and C8 ownership before each request.
+     * Targets are 0=slot ROM, 1=C8 ROM or GS registers, 2=DATA, 3=CTRL,
+     * 4=DPOP. The IIgs uses the physical soft switches and block protocol.
+     * The //e supplies its private MMU snapshot for direct copies. */
+    input  logic                     vtw_gs = 1'b0,
+    output logic                     gs_private_poll,
     input  logic                     vtw_valid,
     input  logic [2:0]               vtw_target,
     input  logic [10:0]              vtw_addr,
@@ -174,7 +174,7 @@ module smartport_card (
     logic ready_q;          // CTRL bit7: PS posted a response
     logic direct_q;         // CTRL bit6: vTW shadow already has read payload
     logic exec_pending_q;   // EXECUTE seen, PS has not acked
-    logic exec_vtw_q;       // EXECUTE arrived through the vTW fast port
+    logic exec_vtw_q;       // //e direct-copy command
     /* Diagnostic: DPOP writes that found the OUT FIFO empty. Any
      * nonzero here means the firmware consumed more bytes than the PS
      * pushed for some command -- silent zero-fill of block tails,
@@ -332,32 +332,47 @@ module smartport_card (
     // writes (a DPOP/DATA read must stay side-effect-free -- the parked
     // bus argument holds equally for the accelerator).
     wire vtw_data_write = vtw_fire && !vtw_rw && (vtw_target == VTW_TGT_DATA);
-    wire vtw_ctrl_write = vtw_fire && !vtw_rw && (vtw_target == VTW_TGT_CTRL);
+    wire private_ctrl_write = vtw_fire && !vtw_rw && (vtw_target == VTW_TGT_CTRL);
+    wire vtw_ctrl_write = private_ctrl_write && !vtw_gs;
     wire vtw_pop_write  = vtw_fire && !vtw_rw && (vtw_target == VTW_TGT_DPOP);
 
     // Unified access events (bus OR accelerator) driving card state.
     wire        data_write_ev   = ab_data_write || vtw_data_write;
     wire [7:0]  data_write_byte = ab_data_write ? ab_read.data : vtw_wdata;
-    wire        ctrl_write_ev   = ab_ctrl_write || vtw_ctrl_write;
+    wire        ctrl_write_ev   = ab_ctrl_write || private_ctrl_write;
     wire [7:0]  ctrl_write_byte = ab_ctrl_write ? ab_read.data : vtw_wdata;
     wire        pop_write_ev    = ab_pop_write  || vtw_pop_write;
 
-    // Only the physical C8 owner may submit a block. Check the command
-    // prefix before the PS drains it, and require an intact FIFO frame.
+    // Check the command prefix before the PS drains it. Both GS paths
+    // share a single setup sequence and a single FIFO commit point.
     logic [1:0] dma_setup_q;
     logic dma_read_frame_q, dma_cap_q, dma_offer_q;
     logic [7:0] dma_status_q;
     logic dma_lo_q, dma_hi_q, dma_cmd_q;
+    wire gs_c8 = vtw_gs && vtw_target == VTW_TGT_C8_ROM;
+    wire gs_dma_cmd = gs_c8 && vtw_addr == 11'h7F5;
+    wire gs_pio_port = gs_c8 && vtw_addr == 11'h7F8;
+    wire gs_c8_write = vtw_fire && !vtw_rw && gs_c8;
+    wire dma_lo_write = (sp_wr && dma_lo_q) || (gs_c8_write && vtw_addr == 11'h7F3);
+    wire dma_hi_write = (sp_wr && dma_hi_q) || (gs_c8_write && vtw_addr == 11'h7F4);
+    wire dma_cmd_write = (sp_wr && dma_cmd_q) || (vtw_fire && !vtw_rw && gs_dma_cmd);
+    wire [7:0] dma_setup_byte = gs_c8_write ? vtw_wdata : ab_read.data;
+    wire [7:0] dma_status_byte = dma_next_bank ? 8'h02 : dma_status_q;
+    // Register the private poll to keep slot ownership and GS request
+    // decode off the DMA state path. It reaches DMA before the CPU reply.
+    always_ff @(posedge clk)
+        gs_private_poll <= rstn && ab_read.res && vtw_fire && vtw_rw && gs_dma_cmd;
+
     // Retain the extended address before the ARM drains the list. Never
     // infer a bank from an old transfer or from the ProDOS block number.
     logic [23:0] dma_list_q;
     logic dma_count_ok_q, dma_ext_read_q;
     always_ff @(posedge clk) begin
-        if (ab_data_write) case (in_count_q)
-            1: dma_count_ok_q <= ab_read.data == 3;
-            3: dma_list_q[7:0] <= ab_read.data;
-            4: dma_list_q[15:8] <= ab_read.data;
-            5: dma_list_q[23:16] <= ab_read.data;
+        if (data_write_ev) case (in_count_q)
+            1: dma_count_ok_q <= data_write_byte == 3;
+            3: dma_list_q[7:0] <= data_write_byte;
+            4: dma_list_q[15:8] <= data_write_byte;
+            5: dma_list_q[23:16] <= data_write_byte;
             default: ;
         endcase
     end
@@ -386,7 +401,7 @@ module smartport_card (
         end else begin
             if (ctrl_write_ev) begin
                 dma_ext_read_q <= dma_extended && in_head == 8'h41;
-                dma_read_frame_q <= ab_ctrl_write &&
+                dma_read_frame_q <= !vtw_ctrl_write &&
                     ((in_head == 1 && in_count_q == 6 && ctrl_write_byte == 1) ||
                      (in_head == 1 && in_count_q == 10 && ctrl_write_byte == 2) ||
                      (dma_extended && in_head == 8'h41 && ctrl_write_byte == 2));
@@ -399,25 +414,25 @@ module smartport_card (
                     dma_setup_q <= 0;
                 end else if (!dma_cap_q) begin
                     dma_setup_q <= 0;
-                    if (sp_wr && (dma_lo_q || dma_cmd_q))
+                    if (dma_lo_write || dma_cmd_write)
                         dma_status_q <= 0;
-                end else if (sp_wr && dma_lo_q) begin
-                    dma_base[7:0] <= ab_read.data;
+                end else if (dma_lo_write) begin
+                    dma_base[7:0] <= dma_setup_byte;
                     dma_setup_q <= 1;
                     dma_status_q <= 0;
-                end else if (sp_wr && dma_hi_q && dma_setup_q == 1) begin
-                    dma_base[15:8] <= ab_read.data;
+                end else if (dma_hi_write && dma_setup_q == 1) begin
+                    dma_base[15:8] <= dma_setup_byte;
                     dma_setup_q <= 2;
-                end else if (sp_wr && dma_cmd_q) begin
+                end else if (dma_cmd_write) begin
                     dma_setup_q <= 0;
                     dma_status_q <= 0;
                     if (dma_setup_q == 2 && !exec_pending_q &&
                         (!dma_use_bank || dma_base[15:0] == dma_list_q[15:0]) &&
-                        ((ab_read.data == 8'hD1 && dma_read_ok) ||
-                         (ab_read.data == 8'hD2 && dma_write_ok))) begin
+                        ((dma_setup_byte == 8'hD1 && dma_read_ok) ||
+                         (dma_setup_byte == 8'hD2 && dma_write_ok))) begin
                         dma_start <= 1;
                         dma_base[23:16] <= dma_use_bank ? dma_list_q[23:16] : 8'd0;
-                        dma_to_ram <= ab_read.data == 8'hD1;
+                        dma_to_ram <= dma_setup_byte == 8'hD1;
                         dma_status_q <= 8'h80;
                     end
                 end
@@ -479,6 +494,7 @@ module smartport_card (
     logic pio_port_q, pio_window_q, pio_allowed_q;
     logic pio_active, pio_ok, pio_store, pio_read_done, pio_write_done;
     logic [1:0] pio_offer;
+    wire [7:0] bus_ctrl_byte = {ready_q, direct_q, 1'b0, dma_offer_q, pio_offer, 2'b0};
     logic [7:0] pio_code, pio_byte;
     logic [9:0] pio_ptr;
     always_ff @(posedge clk) begin
@@ -595,7 +611,7 @@ module smartport_card (
                 ab_write_d.wr_data_en = 1'b1;
             end
             else if (ab_c8_read) begin
-                ab_write_d.wr_data    = dma_cmd_q ? (dma_next_bank ? 8'h02 : dma_status_q) :
+                ab_write_d.wr_data    = dma_cmd_q ? dma_status_byte :
                                         pio_port_q ? {7'd0, pio_ok} :
                                         pio_window_q ? pio_code : c8_rom_data_q;
                 ab_write_d.wr_data_en = 1'b1;
@@ -608,7 +624,7 @@ module smartport_card (
                 ab_write_d.wr_data_en = 1'b1;
             end
             else if (ab_ctrl_read) begin
-                ab_write_d.wr_data    = {ready_q, direct_q, 1'b0, dma_offer_q, pio_offer, 2'b0};
+                ab_write_d.wr_data    = bus_ctrl_byte;
                 ab_write_d.wr_data_en = 1'b1;
             end
             else if (!overlay_reply_hold_q) begin
@@ -697,12 +713,16 @@ module smartport_card (
             vtw_resp_valid <= 1'b0;
             if (vtw_fire) begin
                 vtw_busy_q      <= 1'b1;
-                vtw_tgt_q       <= vtw_target;
+                vtw_tgt_q       <= (gs_dma_cmd || gs_pio_port) ? VTW_TGT_CTRL : vtw_target;
                 vtw_rom_data_q  <= (vtw_target == VTW_TGT_C8_ROM)
                                        ? c8_rom[vtw_addr]
                                        : slot_byte(vtw_addr[7:0]);
                 vtw_data_snap_q <= out_empty ? 8'h00 : out_head;
-                vtw_ctrl_snap_q <= {ready_q, direct_q, 1'b1, 5'b00000};
+                if (vtw_gs)
+                    vtw_ctrl_snap_q <= gs_dma_cmd ? dma_status_byte :
+                                       gs_pio_port ? {7'd0, pio_ok} : bus_ctrl_byte;
+                else
+                    vtw_ctrl_snap_q <= {ready_q, direct_q, 1'b1, 5'b00000};
             end
             else if (vtw_busy_q) begin
                 vtw_busy_q     <= 1'b0;
@@ -735,9 +755,7 @@ module smartport_card (
                 out_wr_q <= '0;
             end
             if (axi_set_ready) ready_q        <= 1'b1;
-            /* Only a command accepted through the private vTW port may
-             * suppress the ROM's payload drain. Native commands ignore an
-             * accidental DIRECT request from PS software. */
+            // Only //e vTW can suppress the ROM's payload drain.
             if (axi_set_direct && exec_vtw_q) direct_q <= 1'b1;
             if (axi_ack_exec) begin
                 exec_pending_q <= 1'b0;

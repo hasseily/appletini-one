@@ -47,8 +47,20 @@ The //e 65816 and 65C02 share the primary fabric read port. The
 65816 also has 512 bytes for zero page and stack and 1 KiB of tagged
 words on its CPU clock. A shadow RAM miss now returns the whole word
 to that cache. A hold, remap or host write cancels a pending fill.
-The IIgs reuses the same 1 KiB for reads in ROM banks `$FE–FF`.
-Its 2 KiB controller ROM cache still handles local misses.
+The IIgs uses the CPU cache for private RAM and the installed ROM,
+including mapped ROM aliases. Its 2 KiB controller ROM cache handles
+local ROM misses. The GS writes low RAM through a one-byte register
+and queues up to four expansion stores for its two eight-byte lines.
+A store updates or drops the matching CPU cache entry at retirement.
+A read miss waits for older stores. The controller merges partial
+lines before it writes them to PSRAM.
+
+The GS keeps these lines across shadow display stores and reads of
+`$C000`, `$C011–C01F`, `$C02E–C02F` and `$C061–C063`. The motherboard
+still supplies each status byte. Mapping changes, DMA, other devices
+and loss of free execution drain the lines. See the
+[GS bus rules](README_IIGS_SAFETY.md#gs-accelerated-video-and-ram-ordering)
+for mirrored writes.
 
 A cache hit takes two fabric clocks: lookup captures the byte or write
 mapping and its tag, then execute checks the tag and completes the CPU

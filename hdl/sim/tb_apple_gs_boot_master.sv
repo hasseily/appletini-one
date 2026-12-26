@@ -104,6 +104,9 @@ module tb_apple_gs_boot_master;
     logic [7:0] local_main [65536];
     bit full_copy, map_test;
     int map_reads, map_hits, slot_reads, c8_reads, c3_reads;
+    int slow_calls, first_call_grant, slow_grants, slow_lines, slow_bus;
+    realtime first_call_time;
+    bit physical_dispatch;
     bit [3:0] high_hits;
 
     function automatic logic [7:0] fixture_rom(input logic [23:0] a);
@@ -111,7 +114,7 @@ module tb_apple_gs_boot_master;
         return a[16] ? rom_ff[a[15:0]] : rom_fe[a[15:0]];
     endfunction
     wire installed_rom3 = rom_ff[16'hFB59] == 3;
-    int delay_count, line_ops, rom_writes;
+    int delay_count, line_ops, rom_writes, slow_writes;
     always @(posedge clk) begin
         line_accept <= 0;
         line_done <= 0;
@@ -135,6 +138,27 @@ module tb_apple_gs_boot_master;
                 // The remaining CPU cases start with a populated image.
                 for (int lane=0; lane<8; lane++)
                     line_rdata[8*lane +: 8] <= fixture_rom(line_addr+lane);
+            end
+        end else if (line_valid && line_addr[23:17] == 7'h70) begin
+            if ((!full_copy && !map_test) || !busy || line_addr[2:0] || line_addr[15:0]>=16'hC000)
+                $fatal(1,"unexpected slow PSRAM command %h",line_addr);
+            line_accept <= 1;
+            delay_count=19;
+            if (!run) begin
+                if (line_rw) $fatal(1,"read before slow copy");
+                for (int k=0;k<8;k++)
+                    if (line_wdata[8*k+:8] !== slow_ram[line_addr[15:0]+k])
+                        $fatal(1,"bad slow RAM seed %h",line_addr);
+                slow_writes++;
+            end else begin
+                slow_lines++;
+                if (!line_rw && gs_line_req && line_wdata!==expected_ram[line_addr[23:3]])
+                    $fatal(1,"slow line mismatch at %h",line_addr);
+            end
+            if (line_rw) line_rdata <= psram[line_addr[23:3]];
+            else begin
+                psram[line_addr[23:3]] <= line_wdata;
+                expected_ram[line_addr[23:3]] <= line_wdata;
             end
         end else if (line_valid) begin
             if (!busy || line_addr[2:0] || line_addr < 24'h020000 ||
@@ -428,6 +452,12 @@ module tb_apple_gs_boot_master;
         if (dut.state==dut.CACHE_LOOKUP && valid && dut.issue_rom && dut.rom_hit) rom_hits++;
         if (!real_rom && owns && phase==period-1 && bus_out.wr_addr_rw_en && mem_rw &&
             selected==0 && offset==16'h1234) test_ram_reads++;
+        if (map_test && run && owns && bus_out.wr_addr_rw_en && phase==period-1 &&
+            dma_bank[7:1]==7'h70 && (offset<16'h0400 || offset[15:8]==8'h1D)) begin
+            slow_bus++;
+            if (!physical_dispatch)
+                $fatal(1,"dispatcher access reached the motherboard at %h:%h",dma_bank,offset);
+        end
         if (map_test && run && phase==period-1 && owns && bus_out.wr_addr_rw_en && mem_rw) begin
             // Only the external reads in gs_rom_map_fixture may get here.
             if (offset==16'hC700) slot_reads++;
@@ -637,7 +667,20 @@ module tb_apple_gs_boot_master;
                                      vtw.shadow_i.mem_main[guest_addr[15:2]];
     wire guest_opcode = vtw.acc_island_i.vpa && vtw.acc_island_i.vda && vtw.acc_island_i.rw;
     always @(posedge clk) if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce) begin
+        if (full_copy && dut.fast_ram_i.rom3 !== installed_rom3)
+            $fatal(1,"slow RAM sweep changed native TEXT2 capability");
         guest_cycles++;
+        if (map_test && guest_opcode && guest_addr==24'hE10000) begin
+            if (!slow_calls) begin
+                first_call_grant=host_resets;
+                first_call_time=$realtime;
+            end
+            slow_calls++;
+            slow_grants=host_resets-first_call_grant;
+            if (slow_calls==128)
+                $display("TIMING GS dispatcher physical=%b ns_per_call=%0.2f",physical_dispatch,
+                         ($realtime-first_call_time)/127.0);
+        end
         if (map_test && guest_addr[23:8]==16'h00F8 && vtw.acc_island_i.is_read) begin
             map_reads++;
             if (vtw.acc_island_i.free_hit) map_hits++;
@@ -889,6 +932,12 @@ module tb_apple_gs_boot_master;
         $readmemh("smartport_a2retronet_style_c800.mem",c8);
         $readmemh("prodos_block0.mem",block0);
         if (map_test) begin
+            // Use preloaded lines here. The full boot test runs the copier.
+            physical_dispatch=$test$plusargs("PHYSICAL_DISPATCH");
+            if (!physical_dispatch) force dut.slow_copy=1;
+            seed_line(24'hE10000>>3);
+            seed_line(24'hE10312>>3);
+            seed_line(24'hE01D22>>3);
             $readmemh("gs_rom_map_fixture.mem",rom_ff,16'hF400);
             rom_ff['hFFFC]=0; rom_ff['hFFFD]='hF4;
             rom_ff['hFB59]=video_rom01 ? 1 : 3;
@@ -942,6 +991,10 @@ module tb_apple_gs_boot_master;
             begin
                 if (map_test) begin
                     wait(local_main['h1628]==8'hA5);
+                    if (slow_calls!=128 || !slow_grants ||
+                        (physical_dispatch ? (slow_bus!=774 || slow_lines!=0) : !slow_lines))
+                        $fatal(1,"dispatcher calls=%0d handbacks=%0d lines=%0d",slow_calls,slow_grants,slow_lines);
+                    $display("PASS GS dispatcher calls=%0d handbacks=%0d PSRAM lines=%0d bus=%0d",slow_calls,slow_grants,slow_lines,slow_bus);
                     if (high_hits!==(installed_rom3 ? 4'hF : 4'h0))
                         $fatal(1,"wrong fixed ROM bank hits %b",high_hits);
                     if (map_reads!=768 || map_hits<480 || slot_reads!=4 || c8_reads!=4 || c3_reads!=1)
@@ -1021,6 +1074,7 @@ module tb_apple_gs_boot_master;
                     $fclose(trace_fd);
                     trace_fd=0;
                 end
+                if (full_copy && slow_writes!=3584) $fatal(1,"slow RAM copy %d",slow_writes);
                 if (full_copy) $display("PASS GS installed ROM to PSRAM to guest, %0d lines",rom_writes);
                 $display("TIMING guest ns=%0.2f cycles=%0d local_reads=%0d local_internal=%0d handoffs=%0d",
                     $realtime,guest_cycles,local_hits,internal_cycles,cache_handoffs);

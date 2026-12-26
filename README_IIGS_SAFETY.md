@@ -984,8 +984,8 @@ This bench mode expects Appletini to be the only DMA master.
    the boot master.
 
 The FPGA serves mapped RAM and system ROM locally. The motherboard
-handles external slot cycles, I/O and slow RAM outside the private
-video window. For an Appletini slot read the master takes the selected card
+handles external slot cycles, I/O, slow language-card RAM and the
+shared RAM described below. For an Appletini slot read the master takes the selected card
 reply internally while its slave data driver stays off. The vTW FIFO
 carries VPB with each request. When I/O and language-card mapping is
 enabled, vector pulls read the local copy of bank `$FF`. The native
@@ -1140,7 +1140,7 @@ screen can show old data. Video register writes still reach the IIgs.
 
 The local video copy covers both text pages and `$2000–9FFF` in both
 slow banks, including SHR controls and palettes. Fast writes follow
-the shadow switches. A direct slow-bank read of a byte the guest has
+the shadow switches. A direct slow-bank video read of a byte the guest has
 yet to write reads the motherboard. The guest keeps separate fast
 and slow values when it inhibits shadowing.
 
@@ -1176,12 +1176,31 @@ Appletini PSRAM. If the ROM revision byte at `$FF/FB59` is 3, it also
 copies `$FC–FD`. This uses 128 KiB on ROM 01 and 256 KiB on ROM 03,
 above the 14 MB guest range. The firmware contains no motherboard ROM.
 
+After the ROM copy, the loader copies 28 KiB of slow RAM to the same
+addresses in PSRAM. It reads `$0000–03FF`, `$0C00–1FFF` and `$A000–BFFF`
+in both `$E0` and `$E1`. These ranges exclude text, graphics, I/O and
+the language card. If `$C029` bit 0 is clear at the end of the ROM copy,
+the loader cannot distinguish the two banks, so it leaves both on
+the motherboard for this session.
+
+The guest uses the two 8-byte CPU lines for this RAM. Each access
+selects the physical bank before lookup or queuing a store. This
+accounts for ALTZP, RAMRD, RAMWRT and the bank latch. The logical CPU
+cache does not allocate these aliases. The controller uses the same
+PSRAM addresses for paced accesses. Native handbacks keep the copy.
+Stores stay private until the next takeover discards the copy.
+Offset `$15FF` in both banks keeps the existing physical access and
+the guest's separate RAM-valid bit in auxiliary memory. SmartPort
+still uses the CPU loop for buffers in slow RAM. A physical DMA card
+cannot see the private copy.
+
 The loader selects a bank through `$C037` after the native helper restores
 `$E0`. It reads eight consecutive bytes, parks on `$BFD2` and writes one
 PSRAM line. It yields at bank boundaries and before the grant expires.
-Status states 11 and 12 mean ROM read and PSRAM wait. A missing sample,
-wrong address, write or asserted `/M2SEL` during a ROM read ends the copy
-with error 3. Stop, reset and grant loss cannot start a partial image.
+Status states 11 and 12 mean copy read and PSRAM wait. The loader
+expects `/M2SEL` high for ROM and low for slow RAM. A wrong select,
+missing sample, wrong address or write ends the copy with error 3.
+Stop, reset and grant loss cannot start a partial image.
 The guest starts after the final PSRAM write completes and the native
 helper restores `$E0`. The boot trace and guest counters exclude the copy.
 

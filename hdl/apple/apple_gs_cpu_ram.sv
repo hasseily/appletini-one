@@ -40,6 +40,10 @@ module apple_gs_cpu_ram (
     logic can_fill;
     wire [16:0] low_address = globals::gs_low_address(map, addr[16:0], rw);
     wire base = addr[23:17] == 0;
+    // Store the physical bank in the queue and tag. A split RAMRD/RAMWRT
+    // map can give the same logical byte two different destinations.
+    wire local_slow = globals::gs_slow_ram(map, addr);
+    wire slow_aux = (addr[16] && map.bank_latch) || globals::gs_use_aux(map, addr[15:0], rw);
     wire display = base && !rw && globals::gs_display_write(map, addr[15:0], low_address[16]);
     // These reads sample the keyboard, switches (including VBL), scan
     // counters or pushbuttons. Still perform the bus cycle every time.
@@ -91,15 +95,15 @@ module apple_gs_cpu_ram (
 
     always_ff @(posedge clk) begin
         if (start) begin
-            a <= addr;
+            a <= {addr[23:17], local_slow ? slow_aux : addr[16], addr[15:0]};
             read_q <= rw;
             vector_q <= vector_n;
             data_q <= wdata;
             phys <= low_address;
             display_store <= display;
             direct <= base && !display && globals::gs_low_ram(map, addr[15:0], rw, vector_n);
-            expansion <= !base && !map.all_banks &&
-                         (!addr[23] || (map.extended && addr[23:16] < 8'hE0));
+            expansion <= local_slow || (!base && !map.all_banks &&
+                         (!addr[23] || (map.extended && addr[23:16] < 8'hE0)));
             can_fill <= addr[23:16] == 0 && addr[15:12] < 12 &&
                         (rw || map.ramrd == map.ramwrt || addr[15:9] == 0);
         end

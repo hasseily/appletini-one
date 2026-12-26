@@ -52,19 +52,30 @@ including mapped ROM aliases. Its 2 KiB controller ROM cache handles
 local ROM misses. The GS writes low RAM through a one-byte register
 and queues up to four expansion stores for its two eight-byte lines.
 A store updates or drops the matching CPU cache entry at retirement.
-A read miss waits for older stores. The controller merges partial
-lines before it writes them to PSRAM.
+A read miss waits for older stores. The CPU merges partial lines before
+it sends them to the controller.
 
-The GS keeps these lines across shadow display stores and reads of
+The GS keeps the two CPU lines across shadow display stores and reads of
 `$C000`, `$C011–C01F`, `$C02E–C02F` and `$C061–C063`. The motherboard
 still supplies each status byte. Mapping changes, DMA, other devices
 and loss of free execution drain the lines. See the
 [GS bus rules](README_IIGS_SAFETY.md#gs-accelerated-video-and-ram-ordering)
 for mirrored writes.
 
-A cache hit takes two fabric clocks: lookup captures the byte or write
-mapping and its tag, then execute checks the tag and completes the CPU
-cycle. A writable address hit commits its byte to shadow BRAM on that edge.
+The IIgs controller holds a 4 KiB direct-mapped L2 for expansion RAM
+and local slow RAM. It indexes 512 eight-byte lines by physical address
+after bank selection. CPU refills, paced byte accesses and SmartPort DMA
+share this cache. A completed PSRAM read or write replaces the indexed
+line. SmartPort holds partial writes separately until the end of a line
+or block. Aborting a partial write leaves the clean copy intact.
+The L2 survives I/O, map changes and native handbacks. Takeover clears
+its tags while the FPGA clears the low banks. ROM, low RAM and the
+private video copy use separate storage.
+
+A 65C02 TURBO cache hit takes two fabric clocks. The first captures
+the byte or write mapping and its tag. The second checks the tag and
+completes the CPU cycle. A writable address hit commits its byte to
+shadow BRAM on that edge.
 The captured store selects the bank and byte lane early. The BRAM enable
 waits for retirement, so a pause, remap or host write can still block the
 store on that edge. The copy engine checks permission as it enters its

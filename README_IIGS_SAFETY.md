@@ -1243,8 +1243,10 @@ controller keeps the current bank for `$C000–C06F`. Flat RAM, vector
 pulls, the private DMA bank, native Sound GLU writes and slot accesses
 retain their own rules.
 
-The controller uses one RAMB36E1 block for the ROM cache, one for the
-boot trace and 19 for video. Run
+The controller uses 17 RAMB36E1 blocks for video and one each for the
+ROM cache, boot trace and L2 data. One RAMB18E1 holds the L2 tags.
+Each of the 16 graphics blocks stores 4,096 bytes and their valid bits.
+Run
 `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
 when changing its memory ports.
 

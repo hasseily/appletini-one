@@ -991,8 +991,11 @@ module tb_apple_gs_boot_master;
             begin
                 if (map_test) begin
                     wait(local_main['h1628]==8'hA5);
+                    // Each of three partial lines needs one merge read and
+                    // one writeback. All later refills must hit the L2.
                     if (slow_calls!=128 || !slow_grants ||
-                        (physical_dispatch ? (slow_bus!=774 || slow_lines!=0) : !slow_lines))
+                        (physical_dispatch ? (slow_bus!=774 || slow_lines!=0) :
+                                             (slow_bus!=0 || slow_lines!=6)))
                         $fatal(1,"dispatcher calls=%0d handbacks=%0d lines=%0d",slow_calls,slow_grants,slow_lines);
                     $display("PASS GS dispatcher calls=%0d handbacks=%0d PSRAM lines=%0d bus=%0d",slow_calls,slow_grants,slow_lines,slow_bus);
                     if (high_hits!==(installed_rom3 ? 4'hF : 4'h0))

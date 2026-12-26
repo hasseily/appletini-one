@@ -200,7 +200,8 @@ module apple_gs_fast_ram (
     wire shadow_write = busy && mapped && !rw && globals::gs_display_write(current_map, address[15:0], odd);
     wire private_store = video_local && (shadow_write || (slow_video && !rw));
     logic [7:0] data_q;
-    typedef enum logic [2:0] {IDLE, BRAM, SEND, WAIT_LINE, MERGE, DONE, DMA_LOOKUP, CPU_DONE} state_t;
+    typedef enum logic [3:0] {IDLE, BRAM, L2_CHECK, SEND, WAIT_LINE,
+                              MERGE, DONE, DMA_LOOKUP, CPU_DONE} state_t;
     state_t state;
     logic dma_line, flush_line;
     wire dma_load = sp_local_valid && state == IDLE && busy && !clearing && !video_valid;
@@ -246,7 +247,8 @@ module apple_gs_fast_ram (
     // Slow video RAM has its own copy. A write to an inhibited fast page
     // must never leak through an E0/E1 read. Bit 8 means the guest has
     // written the byte since takeover. Untouched bytes still read the GS.
-    (* ram_style = "block" *) logic [8:0] graphics [0:65535];
+    // Use sixteen 4096 x 9 blocks. Bit-wide strips waste two RAMB36s.
+    (* ram_style = "block", ram_decomp = "power" *) logic [8:0] graphics [0:65535];
     (* ram_style = "block" *) logic [8:0] text_pages [0:4095];
     logic [8:0] graphics_q, text_q;
     wire [16:0] screen = sp_copy ? sp_addr[16:0] : phys[16:0];
@@ -277,15 +279,41 @@ module apple_gs_fast_ram (
         end else if (video_ready) video_valid <= 0;
     end
 
-    // A CPU line command holds the FIFO head through CPU_DONE. It
-    // invalidates the fabric copy before reading or replacing a line.
-    // Paced byte writes are write-through. While the guest is parked, DMA can
-    // merge consecutive bytes into this same line. Flush at each boundary
-    // and wait for the final write before committing the FIFO.
-    logic cached, whole_line;
-    assign cpu_ack = state == CPU_DONE && cpu_line;
-    logic [20:0] tag;
+    // Clean 4 KiB L2 for expansion RAM and the local E0/E1 pages.
+    // Fold the physical line number at 7 and 14 bits. Given A23:12,
+    // the index recovers A11:5 first, then A4:3, so 12 tag bits suffice.
+    // Clear valid bits during the low-bank wipe, before the loader can
+    // replace PSRAM behind us. ROM and video use separate ports.
+    (* ram_style = "block" *) logic [63:0] l2_data [0:511];
+    (* ram_style = "block" *) logic [12:0] l2_tags [0:511];
+    logic [63:0] l2_data_q;
+    logic [12:0] l2_tag_q;
+    function automatic logic [8:0] l2_slot(input logic [23:3] a);
+        return a[11:3] ^ a[18:10] ^ {2'b0, a[23:17]};
+    endfunction
+    // Start the synchronous read as the CPU line arrives. Paced and
+    // SmartPort byte requests already have a registered physical address.
+    wire [8:0] l2_index = l2_slot(phys[23:3]);
+    wire [8:0] read_index = cpu_line && state == IDLE ? l2_slot(address[23:3]) : l2_index;
+    wire [8:0] tag_index = clearing ? clear_index[8:0] : l2_index;
+    wire l2_hit = l2_tag_q == {1'b1, phys[23:12]};
+    wire l2_fill = state == WAIT_LINE && line_done && run;
     logic [63:0] line;
+    always_ff @(posedge clk) begin
+        if (clearing || l2_fill) l2_tags[tag_index] <= {!clearing, phys[23:12]};
+        if (l2_fill) l2_data[l2_index] <= line_rw ? line_rdata : line;
+        if (state == DMA_LOOKUP || (state == IDLE && (cpu_line || lookup))) begin
+            l2_tag_q <= l2_tags[read_index];
+            l2_data_q <= l2_data[read_index];
+        end
+    end
+
+    // A CPU line command holds the FIFO head through CPU_DONE. All
+    // writes reach PSRAM. Only the completed line enters L2. SmartPort
+    // advances one byte at a time and parks the guest through the block,
+    // so only that stream can reuse an in-progress line between bytes.
+    logic whole_line, dma_continue;
+    assign cpu_ack = state == CPU_DONE && cpu_line;
     assign line_valid = state == SEND && run;
     assign line_addr = {phys[23:3], 3'b000};
     assign line_wdata = line;
@@ -296,34 +324,31 @@ module apple_gs_fast_ram (
     always_ff @(posedge clk) begin
         if (!rstn || !run) begin
             state <= IDLE;
-            cached <= 0;
+            dma_continue <= 0;
             dma_line <= 0;
             whole_line <= 0;
         end else case (state)
             IDLE: if (cpu_line) begin
                 whole_line <= 1;
-                cached <= 0;
                 line <= cpu_wline;
                 line_rw <= rw;
-                state <= SEND;
+                state <= rw ? L2_CHECK : SEND;
             end else if (dma_load) begin
                 dma_line <= 1;
                 state <= DMA_LOOKUP;
             end else if (lookup && local_cycle && !video_valid) begin
                 dma_line <= 0;
                 if (low_q || slow_q) state <= BRAM;
-                else if (cached && tag == phys[23:3]) state <= MERGE;
-                else begin
-                    line_rw <= 1;
-                    state <= SEND;
-                end
+                else state <= L2_CHECK;
             end
             DMA_LOOKUP: if (!sp_local) state <= IDLE;
             else if (low_q) state <= read_q ? BRAM : DONE;
-            else if (cached && tag == phys[23:3]) state <= MERGE;
-            else begin
+            else state <= dma_continue ? MERGE : L2_CHECK;
+            L2_CHECK: begin
                 line_rw <= 1;
-                state <= SEND;
+                line <= l2_data_q;
+                if (l2_hit) state <= whole_line ? CPU_DONE : MERGE;
+                else state <= SEND;
             end
             BRAM: begin
                 rdata <= slow_q ? slow_byte[7:0] : sh_rdata;
@@ -336,23 +361,21 @@ module apple_gs_fast_ram (
                 state <= IDLE;
             end
             WAIT_LINE: if (line_done) begin
-                if (whole_line) begin
-                    line <= line_rdata;
-                    state <= CPU_DONE;
-                end else if (line_rw) begin
-                    line <= line_rdata;
-                    tag <= phys[23:3];
-                    cached <= 1;
-                    state <= MERGE;
-                end else state <= DONE;
+                if (line_rw) line <= line_rdata;
+                if (whole_line) state <= CPU_DONE;
+                else state <= line_rw ? MERGE : DONE;
             end
-            MERGE: if (read_q) begin
-                rdata <= line[8*phys[2:0] +: 8];
-                state <= DONE;
-            end else begin
-                line[8*phys[2:0] +: 8] <= data_q;
-                line_rw <= 0;
-                state <= dma_line && !flush_line ? DONE : SEND;
+            MERGE: if (dma_line && !sp_local) state <= IDLE;
+            else begin
+                dma_continue <= dma_line && !flush_line;
+                if (read_q) begin
+                    rdata <= line[8*phys[2:0] +: 8];
+                    state <= DONE;
+                end else begin
+                    line[8*phys[2:0] +: 8] <= data_q;
+                    line_rw <= 0;
+                    state <= dma_line && !flush_line ? DONE : SEND;
+                end
             end
             // Hold the acknowledgement until the renderer has accepted
             // this byte. Never repeat its BRAM write under backpressure.
@@ -362,7 +385,7 @@ module apple_gs_fast_ram (
         // An aborted partial line must not leak into a subsequent CPU
         // load. Drain any accepted PSRAM transaction before reuse.
         if (dma_line && !sp_local) begin
-            cached <= 0;
+            dma_continue <= 0;
             if (state == IDLE) dma_line <= 0;
         end
     end

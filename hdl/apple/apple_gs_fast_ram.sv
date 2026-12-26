@@ -302,8 +302,10 @@ module apple_gs_fast_ram (
     wire [8:0] l2_index = l2_slot(phys[23:3]);
     // A probe borrows the synchronous L2 read port for one clock. A denial
     // looks like a miss. It never changes the demand state or starts PSRAM.
+    // sp_write is the direction, which can remain high between commands
+    // in private video mode. Only an active transfer owns the port.
     assign gs_probe_blocked = !run || clearing || start || sp_local || sp_copy ||
-                              sp_write || dma_load || sp_draining;
+                              dma_load || sp_draining;
     wire grant = gs_probe && state == IDLE && !gs_probe_blocked &&
                  !cpu_line && !lookup && !capture;
     logic grant_q;

@@ -13,7 +13,7 @@ module tb_apple_gs_l2;
     wire [23:0] line_addr;
     wire [7:0] rdata, sp_local_byte;
     wire line_valid, line_rw, cpu_ack, ready, sp_local_ready, sp_draining, clearing, mirror;
-    logic gs_probe = 0;
+    logic gs_probe = 0, sp_write = 0;
     logic [23:3] gs_probe_addr;
     wire gs_probe_hit, gs_probe_blocked;
     wire [63:0] gs_probe_data;
@@ -24,7 +24,7 @@ module tb_apple_gs_l2;
         .capture, .lookup, .retire(1'b0), .io_cycle(1'b0), .initial_slots('0),
         .initial_intcxrom(1'b0), .initial_intc8rom(1'b0), .installed_rom3(1'b1),
         .address, .wdata, .rw, .vector_n(1'b1), .ramrd, .ramwrt, .flat_low(1'b0),
-        .ready, .rdata, .mirror, .sp_copy(1'b0), .sp_write(1'b0), .data_tick(1'b0), .sp_wdata('0),
+        .ready, .rdata, .mirror, .sp_copy(1'b0), .sp_write, .data_tick(1'b0), .sp_wdata('0),
         .sp_addr, .sp_local, .sp_local_valid, .sp_local_last, .sp_to_ram, .sp_payload,
         .sp_local_ready, .sp_draining, .sp_local_byte, .sh_rdata('0),
         .cpu_line, .cpu_wline, .cpu_ack, .line_valid, .line_rw, .line_addr, .line_wdata,
@@ -158,7 +158,9 @@ module tb_apple_gs_l2;
         end
         for (int i=511; i>=0; i--) cpu(A+8*i,1,DATA ^ i);
         counts(512,0);
+        sp_write = 1; // idle SmartPort with its last direction held
         probe(A,1,DATA);
+        sp_write = 0;
         probe(CONFLICT,0,0);
         // An ordinary CPU line and a simultaneous probe need different slots.
         gs_probe = 1;

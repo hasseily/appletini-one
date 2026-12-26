@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check timing-hook rejection and exact restoration with a small Tcl model."""
 
+import os
 from pathlib import Path
 import tempfile
 import tkinter
@@ -44,6 +45,11 @@ set nominal_repairs {}
 set reroutes {}
 set slack 0.1
 set slack_after {}
+# The saved design: its slack, how often the hook wrote and reopened it.
+set saved_slack ""
+set saves 0
+set restores 0
+set design_open 1
 set shared_cpu 0
 proc get_cells {args} {return [expr {$::shared_cpu ? "cpu_state" : ""}]}
 proc get_pins {args} {return cpu_clock_pin}
@@ -144,11 +150,36 @@ proc set_max_delay {args} {
         set ::dir_limit $limit
     }
 }
+proc write_checkpoint {args} {
+    if {[llength $args] != 2 || [lindex $args 0] ne "-force" ||
+        [file tail [lindex $args 1]] ne "finish_video_timing_best.dcp"} {
+        error "Unexpected checkpoint options: $args"
+    }
+    if {$::uncertainty != 0.0 || $::pixel_uncertainty != 0.0 || $::accelerator_uncertainty != 0.0 ||
+        $::dir_limit != 10.0 || $::phi_limit != 8.0} {
+        error "Saved a design with a temporary margin"
+    }
+    set ::saved_slack $::slack
+    incr ::saves
+    close [open [lindex $args 1] w]
+}
+proc close_design {args} {
+    if {!$::design_open} {error "No design to close"}
+    set ::design_open 0
+}
+proc open_checkpoint {args} {
+    if {$::design_open} {error "Reopened the saved design before closing the current one"}
+    if {$::saved_slack eq "" || ![file exists [lindex $args 0]]} {error "No saved design: $args"}
+    set ::slack $::saved_slack
+    set ::design_open 1
+    incr ::restores
+}
 proc route_design {args} {
     if {$::uncertainty != 0.0 || $::pixel_uncertainty != 0.0 || $::accelerator_uncertainty != 0.0} {
         error "Reroute ran with a temporary margin"
     }
     lappend ::reroutes $args
+    if {[llength $::slack_after]} {set ::slack_after [lassign $::slack_after ::slack]}
 }
 proc phys_opt_design {args} {
     set margin [expr {$::repair_margin eq "" ? $::model_margin : $::repair_margin}]
@@ -509,25 +540,47 @@ def main() -> int:
     assert int(interp.eval("llength $nominal_repairs")) == 0
     assert int(interp.eval("llength $reroutes")) == 0
 
-    # Low nominal slack: repair and reroute until it passes, three times at most.
-    for after, repairs in (("-0.050 0.020", 2), ("-0.050 -0.040 -0.030", 3), ("0.006", 1)):
-        interp = model()
-        source(interp, APPLY)
-        interp.setvar("slack", "-0.100")
-        interp.setvar("slack_after", after)
-        source(interp, FINISH)
-        require_nominal(interp)
-        expected = ["-directive AggressiveExplore", "-directive AlternateFlowWithRetiming",
-                    "-directive AggressiveExplore"][:repairs]
-        assert list(interp.splitlist(interp.eval("set nominal_repairs"))) == expected
-        assert list(interp.splitlist(interp.eval("set reroutes"))) == ["-tns_cleanup", ""] * repairs
-    interp = model()
-    source(interp, APPLY)
-    interp.setvar("slack", "0.005")
-    source(interp, FINISH)
-    assert int(interp.eval("llength $nominal_repairs")) == 1
+    # Low nominal slack: up to three physical optimizations with a reroute
+    # between them. The hook ends with the best slack it saw and removes
+    # its saved design. Columns: start, slack after each step (optimize,
+    # cleanup, reroute, optimize, cleanup, reroute, optimize), passes,
+    # reroute commands, saves, restores, final slack.
+    directives = ["-directive AggressiveExplore", "-directive AlternateFlowWithRetiming",
+                  "-directive AggressiveExplore"]
+    home = os.getcwd()
+    with tempfile.TemporaryDirectory() as work:
+        try:
+            for start, after, repairs, reroutes, saves, restores, final in (
+                    ("-0.100", "-0.050 -0.050 -0.060 0.020", 2, 2, 3, 0, 0.020),
+                    ("-0.100", "-0.050 -0.050 -0.200 -0.040 -0.040 -0.300 -0.030", 3, 4, 4, 0, -0.030),
+                    ("-0.100", "0.006", 1, 0, 2, 0, 0.006),
+                    ("0.005", "", 1, 0, 2, 0, 0.1),
+                    # The dev72 log of December 26, 2026: each reroute loses
+                    # slack and the best design comes from the second pass.
+                    ("-0.277", "-0.277 -0.277 -0.441 -0.231 -0.231 -0.387 -0.233", 3, 4, 2, 1, -0.231),
+                    # A small pass at nominal limits is never traded for a miss.
+                    ("0.003", "0.003 0.003 -0.150 -0.020 -0.020 -0.200 -0.050", 3, 4, 1, 1, 0.003),
+                    # A reroute that passes ends the repair.
+                    ("-0.010", "-0.010 -0.010 0.008", 1, 2, 2, 0, 0.008)):
+                interp = model()
+                interp.call("cd", work)
+                source(interp, APPLY)
+                interp.setvar("slack", start)
+                interp.setvar("slack_after", after)
+                source(interp, FINISH)
+                require_nominal(interp)
+                assert list(interp.splitlist(interp.eval("set nominal_repairs"))) == directives[:repairs]
+                assert list(interp.splitlist(interp.eval("set reroutes"))) == ["-tns_cleanup", ""] * (reroutes // 2)
+                assert int(interp.eval("set saves")) == saves, (start, after)
+                assert int(interp.eval("set restores")) == restores, (start, after)
+                assert int(interp.eval("set design_open")) == 1
+                assert float(interp.eval("set slack")) == final, (start, after)
+                assert not list(Path(work).iterdir()), "The hook left its saved design behind"
+        finally:
+            # Tcl cd moved the process; leave the folder before its removal.
+            os.chdir(home)
 
-    print("PASS: default/selected margins, finite configuration, fabric-first timing, one routed repair, exact nominal restoration and failure gates")
+    print("PASS: default/selected margins, finite configuration, fabric-first timing, one routed repair, exact nominal restoration, best-result fallback and failure gates")
     return 0
 
 

@@ -80,10 +80,22 @@ After routing, `finish_video_timing.tcl` applies the routing margin to the
 pixel and accelerator clocks and runs one `phys_opt_design -directive AggressiveExplore`
 across all path groups. It then restores all three clocks and the Apple
 output requirements. If setup slack at nominal
-limits is 0.005 ns or less, it runs `phys_opt_design` and reroutes, up to
-three times, with AggressiveExplore, AlternateFlowWithRetiming and
-AggressiveExplore in turn. Applying the pixel margin before placement was
-measured and rejected.
+limits is 0.005 ns or less, it runs `phys_opt_design` up to three more
+times, with AggressiveExplore, AlternateFlowWithRetiming and
+AggressiveExplore in turn. Between two of them it reroutes with
+`route_design -tns_cleanup` and `route_design`. Applying the pixel margin
+before placement was measured and rejected.
+
+The hook measures the design after each of these commands. It saves the
+design each time the slack is the best so far, and it reopens the saved
+design at the end if the last result is worse. A plain `route_design`
+rips up the failing nets of a routed design and loses slack, but the next
+`phys_opt_design` then often ends better than the one before. One dev72
+log shows -0.277 ns after the first route, -0.441 ns after the reroute and
+-0.231 ns after the next `phys_opt_design`. Three `phys_opt_design` runs
+on the same design with no reroute stayed at -0.277 ns. Until December 26,
+2026 the hook also rerouted after the last `phys_opt_design` and kept that
+result: -0.358 ns in the same log.
 
 Three December 2026 moonshot builds failed the old profile by 0.16 to 0.52 ns.
 The same steps, run by hand from each build's post-opt checkpoint, passed by

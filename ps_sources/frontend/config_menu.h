@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "settings_api.h"
 
 #define CONFIG_USB_SD_DISCARD 2U
 
@@ -476,6 +477,8 @@ void config_menu_set_usb_bindings_editable(config_menu_t *menu, uint8_t editable
 void config_menu_set_usb_owned(config_menu_t *menu, uint8_t usb_owned);
 uint8_t config_menu_handle_input(config_menu_t *menu, ui_input_t input);
 uint8_t config_menu_physical_iigs(const config_menu_t *menu);
+uint8_t config_menu_border_fills_background(const config_menu_t *menu);
+uint8_t config_menu_glow_locked(const config_menu_t *menu);
 const char *config_menu_usb_binding_action_text(const config_menu_t *menu, uint32_t action);
 const char *config_menu_usb_binding_source_text(usb_hid_menu_source_t source);
 uint8_t config_menu_usb_binding_capture_action(const config_menu_t *menu);
@@ -498,6 +501,8 @@ usb_hid_menu_source_t config_menu_usb_screenshot_1080p_binding_source(
     const config_menu_t *menu);
 usb_hid_menu_source_t config_menu_usb_vtw_binding_source(
     const config_menu_t *menu, uint32_t action);
+uint8_t config_menu_remote(void *ctx, uint8_t op, const char *key, const char *value,
+                           settings_reply_t *reply);
 void config_menu_draw(uint16_t *fb, const config_menu_t *menu, uint8_t usb_owned);
 
 #endif

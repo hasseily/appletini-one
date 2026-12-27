@@ -224,11 +224,13 @@ def test_border_flood_excludes_bezel_and_debugging() -> None:
 
     require("menu->show_bezel =" not in coerce and "menu->show_debugging =" not in coerce,
             "flood must preserve the user's bezel and debugging choices")
-    require("hgr_draw_check_item_dimmed : hgr_draw_check_item" in main_tabs and
-            re.search(r"menu->item_focus == CONFIG_VIDEO_ITEM_BEZEL\),\s+"
-                      r"\(uint8_t\)\(menu->border_flood != 0U\)", main_tabs) is not None,
-            "flood must visibly disable bezel and debugging controls")
-    require(source.count("menu->item_focus >= CONFIG_VIDEO_ITEM_SHOW_BEZEL") >= 2 and
+    require("return menu != NULL && menu->border_enabled && menu->border_flood;" in source and
+            "const uint8_t flood = config_menu_border_fills_background(menu);" in main_tabs and
+            "flood ? hgr_draw_check_item_dimmed : hgr_draw_check_item" in main_tabs and
+            re.search(r"menu->item_focus == CONFIG_VIDEO_ITEM_BEZEL\),\s+flood,", main_tabs),
+            "only an active border fill may disable the bezel and debug overlay")
+    require(source.count("config_menu_border_fills_background(menu) &&") >= 2 and
+            source.count("menu->item_focus >= CONFIG_VIDEO_ITEM_SHOW_BEZEL") >= 2 and
             source.count("menu->item_focus <= CONFIG_VIDEO_ITEM_DEBUG") >= 2,
             "disabled flood-conflicting controls must reject adjustment and activation")
 

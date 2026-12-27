@@ -399,10 +399,10 @@ void config_menu_draw_video(uint16_t *fb,
         return;
     }
 
+    const uint8_t flood = config_menu_border_fills_background(menu);
     void (*draw_exclusive_check)(uint16_t *, int, int, int,
                                  uint8_t, uint8_t, const char *) =
-        (menu->border_flood != 0u) ?
-            hgr_draw_check_item_dimmed : hgr_draw_check_item;
+        flood ? hgr_draw_check_item_dimmed : hgr_draw_check_item;
 
     /* Keep source settings, display effects, and border controls together.
      * Draw in focus order so the compact menu keeps the same grouping. */
@@ -504,12 +504,14 @@ void config_menu_draw_video(uint16_t *fb,
         menu->video_output_mono ? right_w : w,
         (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_BLUR),
         menu->video_blur_strength, label_w);
-    hgr_draw_video_glow_item(fb,
-                             x,
-                             y + (row_h * 6),
-                             half_w,
-                             (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_GLOW),
-                             menu->video_glow_strength, label_w);
+    if (config_menu_glow_locked(menu)) {
+        cmui_value_row_aligned(fb, x, y + (row_h * 6), half_w, 0U, 1U,
+                               "Phosphor glow", "Blur off", label_w);
+    } else {
+        hgr_draw_video_glow_item(fb, x, y + (row_h * 6), half_w,
+                                 (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_GLOW),
+                                 menu->video_glow_strength, label_w);
+    }
     hgr_draw_video_ghosting_item(fb,
                                  right_x,
                                  y + (row_h * 6),
@@ -581,7 +583,7 @@ void config_menu_draw_video(uint16_t *fb,
                          y + (row_h * 10),
                          w,
                          (uint8_t)(menu->item_focus == CONFIG_VIDEO_ITEM_BEZEL),
-                         (uint8_t)(menu->border_flood != 0U),
+                         flood,
                          "Bezel",
                          config_menu_bezel_text(menu), label_w);
     draw_exclusive_check(fb,

@@ -16,6 +16,7 @@
 #include "net_service.h"
 #include "onewww.h"
 #include "glyph_api.h"
+#include "settings_api.h"
 #include "net_transport_test.h"
 #include "video_rom_service.h"
 
@@ -1236,6 +1237,7 @@ static void sp_glyph_check_reset(void)
             g_devices[i].next_read_block = 0U;
         }
         glyph_api_reset();
+        settings_api_reset();
         net_transport_test_reset(sequence);
         net_service_reset();
         onewww_reset();
@@ -1277,6 +1279,8 @@ static uint16_t build_sp_status(const sp_device_t *dev,
     if (unit == 0x00U) {
         /* Unit 0 = SmartPort controller. Always present. */
         switch (status_code) {
+        case SETTINGS_SELECTOR:
+            return settings_api_status(g_scratch);
         case MEMORY_API_SELECTOR:
             memory_api_status(g_scratch, &memory_api_hardware);
             return MEMORY_API_STATUS_SIZE;
@@ -1990,6 +1994,7 @@ static void execute_command(void)
             uint16_t payload_length = 0U;
             if (unit != 0U || (list[4] != MEMORY_API_SELECTOR &&
                                list[4] != GLYPH_API_SELECTOR &&
+                               list[4] != SETTINGS_SELECTOR &&
                                list[4] != ONEWWW_SELECTOR &&
                                list[4] != NET_SELECTOR)) {
                 result = ERR_BADCTL;
@@ -2005,7 +2010,9 @@ static void execute_command(void)
              * padding, so do not impose a new zero-padding requirement. */
             if (list[0] != 3U || len < 12U ||
                 (uint32_t)payload_length + 12U != len) {
-                result = (list[4] == NET_SELECTOR)
+                result = (list[4] == SETTINGS_SELECTOR)
+                    ? settings_api_control(NULL, 0U)
+                    : (list[4] == NET_SELECTOR)
                     ? net_service_control(NULL, 0U)
                     : (list[4] == ONEWWW_SELECTOR)
                     ? onewww_control(NULL, 0U)
@@ -2013,7 +2020,9 @@ static void execute_command(void)
                     ? glyph_api_execute(NULL, 0U, &sp_glyph_backend)
                     : memory_api_execute(NULL, 0U, &memory_api_hardware);
             } else {
-                result = (list[4] == NET_SELECTOR)
+                result = (list[4] == SETTINGS_SELECTOR)
+                    ? settings_api_control(g_cmd_buf + 12U, payload_length)
+                    : (list[4] == NET_SELECTOR)
                     ? net_service_control(g_cmd_buf + 12U, payload_length)
                     : (list[4] == ONEWWW_SELECTOR)
                     ? onewww_control(g_cmd_buf + 12U, payload_length)
@@ -2450,6 +2459,7 @@ int smartport_service_init(uint32_t uart_base)
 
     g_uart_base = uart_base;
     glyph_api_reset();
+    settings_api_reset();
     net_transport_test_reset(0U);
     net_service_reset();
     g_glyph_reset_sequence_valid = 0U;

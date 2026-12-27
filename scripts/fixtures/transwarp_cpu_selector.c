@@ -4,6 +4,7 @@
 #include "config_menu_internal.h"
 #include "card_control_regs.h"
 #include "boot_menu_service.h"
+#include "video_blur.h"
 
 static uint8_t host, dimmed;
 static unsigned draws, saves, requests;
@@ -178,6 +179,17 @@ int main(void)
     config_menu_adjust_gs_options(&menu, -1);
     assert(gs_divider == 3);
     check_row(&menu, "65816", 1);
+    /* GS navigation skips Glow in both directions while Blur is off. */
+    menu.tab = CONFIG_TAB_VIDEO;
+    menu.item_focus = CONFIG_VIDEO_ITEM_BLUR;
+    menu.video_blur_strength = APPLETINI_VIDEO_BLUR_OFF;
+    config_menu_next_item(&menu);
+    assert(menu.item_focus == CONFIG_VIDEO_ITEM_GHOSTING);
+    config_menu_prev_item(&menu);
+    assert(menu.item_focus == CONFIG_VIDEO_ITEM_BLUR);
+    menu.video_blur_strength = APPLETINI_VIDEO_BLUR_LIGHT;
+    config_menu_next_item(&menu);
+    assert(menu.item_focus == CONFIG_VIDEO_ITEM_GLOW);
     /* The USB menu opens on Enable after takeover. Exercise real navigation,
      * row state and the register write, including the case with private RAM. */
     menu.tab = CONFIG_TAB_TRANSWARP;
@@ -217,6 +229,8 @@ int main(void)
     /* Keys use the live request register and never save a profile. */
     const unsigned before_keys = saves;
     assert(vtw_gs_speeds[VTW_GS_DEFAULT_INDEX].divider == 47U);
+    assert(VTW_GS_TURBO_INDEX == 0U && vtw_gs_speeds[0].divider == 0U);
+    assert(!strcmp(vtw_gs_speeds[0].name, "TURBO"));
     for (unsigned mode = GS_RAM_8MB; mode <= GS_RAM_14MB; ++mode) {
         boot_menu_service_set_gs_options(mode, 0, 4);
         uint32_t saved_control = gs_control;
@@ -232,7 +246,7 @@ int main(void)
             boot_menu_service_gs_speed_key(1);
             assert(gs_divider == dividers[i] && (gs_control & 0xff) == (saved_control & 0xff));
         }
-        boot_menu_service_gs_speed_key(1);
+        assert(!strcmp(boot_menu_service_gs_speed_key(1), "TURBO"));
         assert(gs_divider == 0);
         boot_menu_service_gs_speed_key(-1);
         assert(gs_divider == 3);
@@ -244,7 +258,7 @@ int main(void)
         boot_menu_service_set_gs_options(mode, 1, 0);
         boot_menu_service_gs_speed_key(0);
         assert(gs_divider == 47);
-        boot_menu_service_gs_speed_key(0);
+        assert(!strcmp(boot_menu_service_gs_speed_key(0), "TURBO"));
         assert(gs_divider == 0 && mirror);
         boot_menu_service_set_gs_options(mode, 1, 47);
         boot_menu_service_gs_speed_key(0);

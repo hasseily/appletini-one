@@ -496,29 +496,53 @@ static uint8_t vtw_host_zero(uint16_t address)
                            CARD_CTRL_VTW_SYNC_STATUS_DONE);
 }
 
-/* Both IIgs actions pulse RESET. The ROM samples the physical Open Apple
- * key for cold boot. Never run the legacy warm-vector writes on this bus. */
-static uint8_t vtw_reset_iigs(void)
+/* STOP lets the GS finish a write. The FPGA refuses HOLD while the GS
+ * owns the bus, a SmartPort DMA is pending or a new guest is starting. */
+uint8_t vtw_service_hold_iigs_reset(uint8_t *command_sent)
 {
-    XTime start;
-    if (!(REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG) & CARD_CTRL_GS_RESET_AVAILABLE_BIT))
+    if (command_sent) *command_sent = 0U;
+    if (g_state != VTW_ST_IDLE ||
+        !(REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG) & CARD_CTRL_GS_RESET_AVAILABLE_BIT))
         return 0U;
 
-    if (REG_READ(CARD_CTRL_GS_BOOT_REG) & 0x1FU) {
+    if (REG_READ(CARD_CTRL_GS_BOOT_REG) & CARD_CTRL_GS_BOOT_ACTIVE_MASK) {
+        if (command_sent) *command_sent = 1U;
         REG_WRITE(CARD_CTRL_GS_BOOT_REG, CARD_CTRL_GS_BOOT_STOP);
-        if (!vtw_wait_status(CARD_CTRL_GS_BOOT_REG, 0x1FU, 0U)) return 0U;
+        if (!vtw_wait_status(CARD_CTRL_GS_BOOT_REG, CARD_CTRL_GS_BOOT_ACTIVE_MASK, 0U))
+            return 0U;
     }
     if (!vtw_wait_status(CARD_CTRL_GS_PROBE_CTRL_REG, CARD_CTRL_GS_PROBE_ARM_BIT, 0U))
         return 0U;
 
-    REG_WRITE(CARD_CTRL_GS_BOOT_REG, CARD_CTRL_GS_RESET_HOLD);
-    uint8_t ok = vtw_wait_status(CARD_CTRL_APPLE_RESET_STATUS_REG,
-                                 CARD_CTRL_APPLE_RESET_RES_BIT, 0U);
-    XTime_GetTime(&start);
-    while (ok && !vtw_ms_elapsed(start, 10U)) {}
+    /* SmartPort can still own DMA after its command queue drains. Retry
+     * once after 10 ms. A second HOLD cannot extend the FPGA timer. */
+    for (unsigned attempt = 0U; attempt < 2U; ++attempt) {
+        const uint32_t probe = REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG);
+        if ((probe & (CARD_CTRL_GS_RESET_AVAILABLE_BIT | CARD_CTRL_GS_PROBE_ARM_BIT)) !=
+                CARD_CTRL_GS_RESET_AVAILABLE_BIT ||
+            (REG_READ(CARD_CTRL_GS_BOOT_REG) & CARD_CTRL_GS_BOOT_ACTIVE_MASK)) {
+            if (attempt == 0U) return 0U;
+            break;
+        }
+        if (command_sent) *command_sent = 1U;
+        REG_WRITE(CARD_CTRL_GS_BOOT_REG, CARD_CTRL_GS_RESET_HOLD);
+        if (vtw_wait_status(CARD_CTRL_APPLE_RESET_STATUS_REG, CARD_CTRL_APPLE_RESET_RES_BIT, 0U))
+            return 1U;
+    }
     REG_WRITE(CARD_CTRL_GS_BOOT_REG, CARD_CTRL_GS_RESET_RELEASE);
-    return ok && vtw_wait_status(CARD_CTRL_APPLE_RESET_STATUS_REG,
-                                  CARD_CTRL_APPLE_RESET_RES_BIT, CARD_CTRL_APPLE_RESET_RES_BIT);
+    return 0U;
+}
+
+/* The ROM samples the physical Open Apple key for cold boot. */
+static uint8_t vtw_reset_iigs(void)
+{
+    XTime start;
+    if (!vtw_service_hold_iigs_reset(NULL)) return 0U;
+    XTime_GetTime(&start);
+    while (!vtw_ms_elapsed(start, 10U)) {}
+    REG_WRITE(CARD_CTRL_GS_BOOT_REG, CARD_CTRL_GS_RESET_RELEASE);
+    return vtw_wait_status(CARD_CTRL_APPLE_RESET_STATUS_REG,
+                           CARD_CTRL_APPLE_RESET_RES_BIT, CARD_CTRL_APPLE_RESET_RES_BIT);
 }
 
 uint8_t vtw_service_reset_host(uint8_t cold)
@@ -537,7 +561,7 @@ uint8_t vtw_service_reset_host(uint8_t cold)
         return 0U;
 
     if (id == 4U && mode == CARD_MACHINE_MODE_IIGS)
-        return g_state == VTW_ST_IDLE && vtw_reset_iigs();
+        return vtw_reset_iigs();
 
     if (!boot_menu_service_host_bus_master_allowed() ||
         !((id == 1U && mode == CARD_MACHINE_MODE_IIPLUS) ||

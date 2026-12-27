@@ -35,6 +35,8 @@
 #define MOUSE_BUTTON_4 8U
 #define MOUSE_BUTTON_5 16U
 #define MOUSE_BUTTON_APPLE_MASK 3U
+#define MOUSE_SENSITIVITY_MIN 3U
+#define MOUSE_SENSITIVITY_MAX 150U
 #define MOUSE_SENSITIVITY_BASE 100U
 #define MOUSE_BOOT_WHEEL_INDEX 3U
 #define UART0_BASE 0U
@@ -339,6 +341,13 @@ static int test_mouse_source(void)
     CHECK(mock_keys[4], "selected combo retains its keyboard");
     hid_process_report(pad, pad_motion, sizeof(pad_motion));
     CHECK(mock_mouse_dx == 4 && mock_mouse_buttons == 2, "selected combo retains its mouse");
+    usb_hid_service_set_sensitivity(25U);
+    hid_process_report(pad, pad_motion, sizeof(pad_motion));
+    CHECK(mock_mouse_dx == 1 && mock_mouse_buttons == 2, "25 percent scales USB motion only");
+    usb_hid_service_set_sensitivity(150U);
+    hid_process_report(pad, pad_motion, sizeof(pad_motion));
+    CHECK(mock_mouse_dx == 6 && mock_mouse_buttons == 2, "150 percent scales the same USB report");
+    usb_hid_service_set_sensitivity(100U);
     usbh_hid_stop(combo_hid);
     CHECK(!guest_mouse_connected && !mock_mouse_buttons, "unplugging the bound mouse releases the guest");
     writes = mock_mouse_writes;

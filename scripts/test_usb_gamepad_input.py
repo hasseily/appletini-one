@@ -43,7 +43,7 @@ FUNCTIONS = (
     "usb_hid_service_mouse_devices", "usb_hid_service_set_mouse_source",
     "mouse_refresh_sources", "mouse_slot_contributes", "mouse_card_aggregate_buttons",
     "mouse_card_publish_buttons", "mouse_mark_connected", "mouse_release_slot",
-    "mouse_apply_motion", "mouse_scale_delta",
+    "mouse_apply_motion", "mouse_scale_delta", "usb_hid_service_set_sensitivity",
     "hid_collect_button_item", "hid_collect_desktop_item",
     "hid_report_info_has_absolute_joystick", "hid_report_info_has_relative_mouse",
     "hid_pop_relative_detent", "hid_prepare_relative_report", "hid_poll_relative_inputs", "hid_clear_relative_inputs",

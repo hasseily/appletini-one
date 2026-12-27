@@ -157,7 +157,8 @@ def test_fixed_units_and_offline_media() -> None:
         fixture = REPO_ROOT / "scripts/fixtures/smartport_units_harness.c"
         subprocess.run([compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
                         "-Wno-unused-variable", "-Wno-unused-function", "-O2", "-I", tmp,
-                        "-I", str(SMARTPORT_C.parent), str(fixture), "-o", str(exe)],
+                        "-I", str(SMARTPORT_C.parent), str(fixture),
+                        str(SMARTPORT_C.parent / "settings_api.c"), "-o", str(exe)],
                        env=env, check=True)
         subprocess.run([str(exe)], env=env, check=True)
 

@@ -1341,6 +1341,7 @@ run_step(
             "../../../ps_sources/frontend/memory_api.c",
             "../../../ps_sources/frontend/memory_api_hw.c",
             "../../../ps_sources/frontend/glyph_api.c",
+            "../../../ps_sources/frontend/settings_api.c",
             "../../../ps_sources/frontend/video_rom_service.c",
             "../../../ps_sources/frontend/no_slot_clock_control.c",
             "../../../ps_sources/frontend/onee_service.c",

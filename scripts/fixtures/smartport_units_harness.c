@@ -1,3 +1,4 @@
+#define TEST_SETTINGS_TRANSPORT
 #include "smartport_host.h"
 
 static uint8_t disk_block[SP_BLOCK_SIZE];
@@ -152,6 +153,19 @@ int main(void)
 {
     for (unsigned vtw = 0; vtw <= 1; ++vtw) {
         origin = vtw ? SP_ST_EXEC_VTW : 0;
+        settings_api_reset();
+        request(SP_FAMILY_SP, 0, 0, SETTINGS_SELECTOR);
+        CHECK(g_response_len == 131 && !g_response[0] && !memcmp(g_response + 3, "ACFG", 4));
+        g_cmd_buf[0] = 4;
+        g_cmd_buf[10] = 4;
+        g_cmd_buf[12] = SETTINGS_VERSION;
+        g_cmd_buf[13] = SETTINGS_READ;
+        g_cmd_buf[14] = 17;
+        request_length = 16;
+        execute_command();
+        CHECK(g_response_len == 1 && !g_response[0]);
+        request(SP_FAMILY_SP, 0, 0, SETTINGS_SELECTOR);
+        CHECK(g_response[3 + 15] == 1 && g_response[3 + 96] == 17);
         test_extended();
         memset(g_devices, 0, sizeof(g_devices));
         scan(0);

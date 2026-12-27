@@ -1,5 +1,42 @@
 # Apple IIgs support validation
 
+The IIgs menu calls the uncapped speed **TURBO**. Earlier tests call it
+**Max** or **Max (cached)**. All three names refer to saved preset 0.
+
+## Boot prompt and GS/OS settings
+
+- The boot timer runs at about 133 MHz. The old comparator treated
+  "Wait for key" ($FFFFFFFF) as a finite delay of about 32 seconds.
+  The FPGA now excludes both that value and "Open menu" ($FFFFFFFE)
+  from expiration. The ROM still distinguishes them. The XSim test
+  in tb_boot_menu_iigs_policy.sv checks rollover, A and Escape, both
+  timed delays and transition from a temporary USB hold.
+- On a powered IIgs, check that the prompt still accepts A or Escape
+  after two minutes. Check both timed choices separately.
+- GS/OS uses native IIgs RGB. The GS/OS panel leaves legacy decoder
+  settings alone. Hide the border after selecting the border color fill.
+  Show and hide the bezel and debug overlay separately. Enable the
+  border again and confirm that fill hides both. Choose Bezel around
+  the border to restore the saved choices.
+
+## Reboot card on a physical IIgs
+
+**Boot Settings → Golden updater → Reboot card** saves media and settings,
+checks the Golden boot address, then stops any running GS accelerator.
+The FPGA can refuse RESET during a SmartPort transfer. The ARM checks
+the RESET pin and retries once after 10 ms. It then parks the board
+before stopping CPU1. Park keeps RESET low and returns the DMA grant.
+This path leaves the startup firmware choice and legacy DMA policy alone.
+
+- Run `python scripts/test_multiboot_frontend.py` for native and accelerated
+  reboots, failed saves, a busy probe, a missed RESET and park failures.
+- Run `python scripts/test_slot7_pads.py` to check the physical RESET
+  input, DMA grant and board park acknowledgment in simulation.
+- On a board, use an SD card with no pending updates. Try Reboot card
+  from the initial prompt, then from a running system with acceleration
+  off and on. Check the Golden startup log and saved boot choice each
+  time. Finish all disk writes before each reboot.
+
 ## IIgs RAM cache
 
 Run `python scripts/test_gs_dma_probe.py --phi975`. The L2 bench fills

@@ -84,6 +84,7 @@
 #include "apple_fb_handoff.h"
 #include "video_rom_service.h"
 #include "onewww.h"
+#include "settings_api.h"
 #include "../lib/amp.h"
 
 /*
@@ -445,11 +446,19 @@ static void    video_ghosting_set(uint8_t strength)
     compositor_set_video_ghosting(g_video_ghosting_shadow);
 }
 
+/* Keep the saved strength when Blur temporarily disables Glow on a IIgs. */
+static uint8_t video_glow_effective(void)
+{
+    return config_menu_glow_locked(g_config_menu_state) ?
+           APPLETINI_VIDEO_GLOW_OFF : g_video_glow_shadow;
+}
+
 static uint8_t video_blur_get(void) { return g_video_blur_shadow; }
 static void    video_blur_set(uint8_t strength)
 {
     g_video_blur_shadow = appletini_video_blur_clamp(strength);
     compositor_set_video_blur(g_video_blur_shadow);
+    compositor_set_video_glow(video_glow_effective());
 }
 
 static uint8_t video_pixel_mask_get(void) { return g_video_pixel_mask_shadow; }
@@ -463,7 +472,7 @@ static uint8_t video_glow_get(void) { return g_video_glow_shadow; }
 static void    video_glow_set(uint8_t strength)
 {
     g_video_glow_shadow = appletini_video_glow_clamp(strength);
-    compositor_set_video_glow(g_video_glow_shadow);
+    compositor_set_video_glow(video_glow_effective());
 }
 
 static uint8_t video_dot_bleed_get(void) { return g_video_dot_bleed_shadow; }
@@ -2412,6 +2421,28 @@ static int control_hold_apple_reset(uint32_t *saved_ctrl, uint8_t *requested)
     return -1;
 }
 
+/* Only a physical IIgs may use the GS reset interlock for Reboot card.
+ * Check both the boot ROM report and the live FPGA identity. */
+static uint8_t control_iigs_reboot_ready(void)
+{
+    const uint32_t required = CARD_CTRL_GS_PROBE_IIGS_BIT |
+        CARD_CTRL_GS_PROBE_B1_BIT | CARD_CTRL_GS_RESET_AVAILABLE_BIT;
+    const uint32_t probe = REG_READ(CARD_CTRL_GS_PROBE_CTRL_REG);
+
+    return boot_menu_service_machine_id() == 4U &&
+           boot_menu_service_gs_probe_allowed() &&
+           (probe & (required | CARD_CTRL_GS_PROBE_FAULT_BIT)) == required &&
+           (REG_READ(CARD_CTRL_GS_BOOT_REG) & 0xFF000000U) == CARD_CTRL_GS_BOOT_SIGNATURE &&
+           (REG_READ(CARD_CTRL_APPLE_RESET_STATUS_REG) & CARD_CTRL_APPLE_RESET_RES_BIT) != 0U;
+}
+
+static uint8_t control_iigs_media_idle(void)
+{
+    disk2_activity_t disk;
+    return !smartport_service_has_pending() &&
+           disk2_service_get_activity(&disk) == 0 && !disk.write_busy && !disk.write_dirty;
+}
+
 typedef struct handoff_state {
     uint32_t saved_vtw_ctrl;
     uint32_t saved_onee_request;
@@ -2421,13 +2452,13 @@ typedef struct handoff_state {
     uint8_t temporary_isolation;
     uint8_t resume_onee;
     uint8_t boot_register_attempted;
-    uint8_t cpu1_hold_attempted;
+    uint8_t shutdown_started;
 } handoff_state_t;
 
 static void control_handoff_failed(config_menu_t *menu, const handoff_state_t *state,
                                    const char *error)
 {
-    uint8_t halted = state->cpu1_hold_attempted;
+    uint8_t halted = state->shutdown_started;
 
     uart_puts(UART0_BASE, error);
     uart_puts(UART0_BASE, "\r\n");
@@ -2445,8 +2476,8 @@ static void control_handoff_failed(config_menu_t *menu, const handoff_state_t *s
         halted = 1U;
     }
     if (halted) {
-        /* CPU1 can only start cold. Keep reset/isolation and the DMA claim.
-         * CPU0 can still draw a full-screen error without a new Apple frame. */
+        /* We cannot resume a stopped GS guest, undo a board park or
+         * restart CPU1 in place. Keep reset/isolation and the DMA claim. */
         g_firmware_switch_fault = 1U;
         uart_puts(UART0_BASE, "Power cycle required\r\n");
         compositor_set_paused(0U);
@@ -2476,6 +2507,7 @@ static void control_service_firmware_switch(config_menu_t *menu)
     uint32_t golden_offset = MB_GOLDEN_OFFSET;
     handoff_state_t state = {0};
     uint8_t request_attempted = 0U;
+    uint8_t gs_reboot = 0U;
     const char *error = NULL;
 
     if (product == MB_PRODUCT_NONE) {
@@ -2539,7 +2571,13 @@ static void control_service_firmware_switch(config_menu_t *menu)
     }
     state.dma_reserved = 1U;
     if (control_onee_isolated() == 0U) {
-        if (boot_menu_service_host_bus_master_allowed() == 0U) {
+        if (golden_updater && boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS) {
+            if (!control_iigs_reboot_ready()) {
+                error = "IIGS BUS NOT READY; REBOOT CANCELLED";
+                goto failed;
+            }
+            gs_reboot = 1U;
+        } else if (boot_menu_service_host_bus_master_allowed() == 0U) {
             if (control_hold_quiet_connector(&state.saved_onee_request,
                                                &state.temporary_isolation) != 0) {
                 error = "APPLE BUS CANNOT BE ISOLATED FOR THIS SWITCH";
@@ -2611,7 +2649,29 @@ static void control_service_firmware_switch(config_menu_t *menu)
         error = "GOLDEN BOOT REGISTER CHECK FAILED; SWITCH CANCELLED";
         goto failed;
     }
-    state.cpu1_hold_attempted = 1U;
+    /* The IIgs keeps running during the SD writes. Recheck before STOP,
+     * then convert the short RESET pulse to a sticky park without delay. */
+    if (gs_reboot && (!control_iigs_reboot_ready() || !control_iigs_media_idle())) {
+        error = "IIGS BUS OR STORAGE BUSY; REBOOT CANCELLED";
+        goto failed;
+    }
+    if (gs_reboot) {
+        if (!vtw_service_hold_iigs_reset(&state.shutdown_started)) {
+            error = state.shutdown_started ? "IIGS RESET HOLD FAILED; POWER CYCLE REQUIRED" :
+                                             "IIGS BUS BUSY; REBOOT CANCELLED";
+            goto failed;
+        }
+        if (board_revision_park_bus() != 0 ||
+            (REG_READ(CARD_CTRL_APPLE_RESET_STATUS_REG) & CARD_CTRL_APPLE_RESET_RES_BIT)) {
+            error = "IIGS BUS PARK FAILED; POWER CYCLE REQUIRED";
+            goto failed;
+        }
+        if (!control_iigs_media_idle()) {
+            error = "IIGS STORAGE BUSY AFTER PARK; POWER CYCLE REQUIRED";
+            goto failed;
+        }
+    }
+    state.shutdown_started = 1U;
     if (amp_hold_core1() != 0) {
         error = "CPU1 HOLD FAILED";
         goto failed;
@@ -2624,7 +2684,7 @@ static void control_service_firmware_switch(config_menu_t *menu)
     if (state.apple_reset_requested != 0U) {
         /* Clear acceleration without briefly releasing the host RESET. */
         REG_WRITE(CARD_CTRL_VTW_CTRL_REG, CARD_CTRL_VTW_CTRL_APPLE_RES_BIT);
-    } else {
+    } else if (!gs_reboot) {
         vtw_service_onee_stop();
         vtw_service_set_enabled(0U);
     }
@@ -2635,7 +2695,11 @@ static void control_service_firmware_switch(config_menu_t *menu)
     uart_puts(UART0_BASE, golden_updater ?
         "Saved media; rebooting into Golden updater\r\n" :
         "multiboot: saved media; rebooting through golden\r\n");
-    if (board_revision_park_bus() != 0) {
+    if (gs_reboot && (REG_READ(CARD_CTRL_APPLE_RESET_STATUS_REG) & CARD_CTRL_APPLE_RESET_RES_BIT)) {
+        error = "IIGS RESET LOST; POWER CYCLE REQUIRED";
+        goto failed;
+    }
+    if (!gs_reboot && board_revision_park_bus() != 0) {
         error = "APPLE BUS PARK TIMED OUT; POWER CYCLE REQUIRED";
         goto failed;
     }
@@ -2759,7 +2823,7 @@ static void control_service_golden_boot_update(config_menu_t *menu)
         error = "Boot register check failed; verified trial retained";
         goto failed;
     }
-    state.cpu1_hold_attempted = 1U;
+    state.shutdown_started = 1U;
     if (amp_hold_core1() != 0) {
         error = "CPU1 hold failed; reboot the card";
         goto failed;
@@ -3740,7 +3804,7 @@ static void ui_collect_debug_overlay_snapshot(debug_overlay_snapshot_t *snapshot
     snapshot->video7_auto_mono = video7_auto_mono_enable_get();
     snapshot->video_ghosting_strength = video_ghosting_get();
     snapshot->video_blur_strength = video_blur_get();
-    snapshot->video_glow_strength = video_glow_get();
+    snapshot->video_glow_strength = video_glow_effective();
     snapshot->video_dot_bleed = video_dot_bleed_get();
 
     snapshot->compositor_frames_published = g_compositor_frames_published;
@@ -3832,10 +3896,9 @@ static int ui_compose_frame(uint16_t *fb,
 {
     static XTime s_base_draw_ticks = 0U;
     XTime t0 = 0U, t1 = 0U;
-    const uint8_t show_debugging =
-        (menu != NULL && !menu->border_flood && menu->show_debugging != 0U) ? 1U : 0U;
-    const uint8_t show_bezel =
-        (menu == NULL || (!menu->border_flood && menu->show_bezel != 0U)) ? 1U : 0U;
+    const uint8_t flood = config_menu_border_fills_background(menu);
+    const uint8_t show_debugging = menu != NULL && !flood && menu->show_debugging;
+    const uint8_t show_bezel = menu == NULL || (!flood && menu->show_bezel);
     const uint8_t show_disk_activity =
         (menu == NULL || menu->disk2_activity_visible != 0U) ? 1U : 0U;
     const uint8_t draw_disk_activity_after_menu =
@@ -4597,20 +4660,35 @@ static void ui_apply_size_multiplier(const config_menu_t *menu)
     memset(&g_storage_activity, 0, sizeof(g_storage_activity));
 }
 
+/* A CDev edit does not close the OSD. Refresh even on a static desktop. */
+static uint8_t ui_remote_settings(void *ctx, uint8_t op, const char *key,
+                                  const char *value, settings_reply_t *reply)
+{
+    const uint8_t result = config_menu_remote(ctx, op, key, value, reply);
+    if (op == SETTINGS_SET && (result == SETTINGS_OK || result == SETTINGS_UNSAVED) &&
+        strncmp(key, "video.", 6) == 0) {
+        compositor_request_full_refresh();
+    }
+    return result;
+}
+
 static void ui_apply_output_mode(config_menu_t *menu, uint8_t force)
 {
-    const uint8_t requested = config_menu_output_mode(menu);
+    const uint8_t preview = settings_api_preview_mode();
+    const uint8_t requested = preview == SETTINGS_NONE ? config_menu_output_mode(menu) : preview;
 
     if (force == 0U && requested == compositor_output_mode()) {
+        if (preview != SETTINGS_NONE) settings_api_preview_result(1);
         return;
     }
     const int rc = display_output_apply(requested, cherryusb_background_poll);
+    if (preview != SETTINGS_NONE) settings_api_preview_result(rc == 0);
     if (rc != 0) {
-        menu->output_mode = compositor_output_mode();
+        if (preview == SETTINGS_NONE) menu->output_mode = compositor_output_mode();
         (void)snprintf(menu->status, sizeof(menu->status),
                        "Could not set %s; output remains %s",
                        display_mode_get(requested)->name,
-                       display_mode_get(menu->output_mode)->name);
+                       display_mode_get(compositor_output_mode())->name);
         const uint32_t hw_status = REG_READ(FB_MODE_STATUS_REG);
         if ((hw_status & FB_MODE_SIGNATURE_MASK) == FB_MODE_SIGNATURE &&
             (hw_status & (FB_MODE_HELD | FB_MODE_LOCKED)) != FB_MODE_LOCKED) {
@@ -5405,6 +5483,10 @@ int main(void)
         smartport_service_poll();
         video_rom_service_poll();
         onewww_poll();
+        XTime settings_time;
+        XTime_GetTime(&settings_time);
+        settings_api_poll((uint32_t)(settings_time / ((COUNTS_PER_SECOND) / 1000U)),
+                          config_menu_is_active(&config_menu), ui_remote_settings, &config_menu);
         usb0_priority_checkpoint();
         disk2_service_poll();
         usb0_priority_checkpoint();

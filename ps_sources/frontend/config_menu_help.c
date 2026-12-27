@@ -190,7 +190,7 @@ HELP(boot_bind_tw_speed,
 
 HELP(boot_bind_gs_speed,
     "GS 2.8MHz switches between 2.8 MHz and your saved speed. GS SPEED+ and GS SPEED- step",
-    "from 1 MHz to Max. These keys work while acceleration runs and leave the saved speed alone.");
+    "from 1 MHz to TURBO. These keys work during acceleration and leave the saved speed alone.");
 
 HELP(boot_bind_tw_slug,
     "Toggles the 0.05 MHz slug speed for debugging, active at all times.",
@@ -318,7 +318,7 @@ HELP(video_blur,
 
 HELP(video_glow,
     "Phosphor glow adds light around bright pixels. Strength sets the added light.",
-    "Its halo uses a fixed native filter, so Blur does not change its radius.",
+    "On the IIgs, turn on Blur to use Glow. Turning Blur off keeps your saved Glow strength.",
     "Larger size multipliers enlarge the halo with the picture.");
 
 HELP(video_format_badge,
@@ -696,7 +696,7 @@ HELP(transwarp_gs_mirror,
 
 HELP(transwarp_gs_speed,
     "Left and Right change and save the speed. The IIgs starts at 2.8 MHz by default.",
-    "Set temporary speed keys in Boot Settings. Max runs without a cap.",
+    "Set temporary speed keys in Boot Settings. TURBO runs without a speed cap.",
     "Software can still select 1 MHz. Motherboard access and disk timing can slow the CPU.");
 
 static const help_override_t transwarp_overrides[] = {

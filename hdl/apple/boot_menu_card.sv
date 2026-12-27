@@ -140,10 +140,10 @@ module boot_menu_card (
     logic ps_close_requested_q;
     logic timeout_expired_q;
     logic key_overflow_q;
-    /* "Always show menu" boot mode: the PS writes the sentinel timeout
-     * 0xFFFFFFFE, which never expires, and the ROM reads this status bit to
-     * open the config menu straight away instead of waiting for 'A'. */
+    // The two largest values select modes, not deadlines. Only FFFFFFFE
+    // tells the ROM to open the menu. FFFFFFFF waits for A or Esc.
     wire  boot_open_menu = (timeout_ticks_q == 32'hFFFF_FFFE);
+    wire  boot_no_timeout = boot_open_menu || (timeout_ticks_q == 32'hFFFF_FFFF);
     logic [7:0] last_event_q;
     /* Machine identification reported by the boot ROM: command byte
      * $2i latches i here. 0 = not yet reported. Ids: 1=II/II+, 2=IIe,
@@ -677,8 +677,10 @@ module boot_menu_card (
                 end
 
                 if (window_active_q && !timeout_expired_q && !menu_request_write) begin
-                    if ((timeout_ticks_q == 32'd0) ||
-                        (timer_q >= (timeout_ticks_q - 32'd1))) begin
+                    // Count during the temporary USB hold so a later finite
+                    // deadline still runs from the start of the prompt.
+                    if (!boot_no_timeout && ((timeout_ticks_q == 32'd0) ||
+                        (timer_q >= (timeout_ticks_q - 32'd1)))) begin
                         timeout_expired_q <= 1'b1;
                         window_active_q <= 1'b0;
                         boot_eligible_q <= 1'b0;

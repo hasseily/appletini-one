@@ -64,6 +64,10 @@ def main():
     if compiler is None:
         raise RuntimeError('Native compiler required')
     real = dict((name, extract_function(source, name)) for name in CORE)
+    # The menu and GS settings service share the video dispatch. Older
+    # revisions tested with --negative-config keep it in the menu wrapper.
+    if 'config_menu_apply_video_control' in calls(real['config_menu_apply_video_item'][1]):
+        real['config_menu_apply_video_control'] = extract_function(source, 'config_menu_apply_video_control')
     manager = (FRONT / 'profile_manager.c').read_text()
     for name in ('profile_manager_join_path', 'profile_manager_cfg_path',
                  'profile_manager_thumb_path', 'profile_paths_fit'):

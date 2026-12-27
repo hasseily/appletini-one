@@ -704,6 +704,7 @@ def test_always_show_menu_opens_menu_without_prompt() -> None:
     rom = read(BOOT_MENU_SLOT_A65)
 
     require("CONFIG_BOOT_TIMEOUT_UNLIMITED" in config and
+            "BOOT_TIMEOUT_TICKS_UNLIMITED 0xFFFFFFFFU" in config and
             "CONFIG_BOOT_TIMEOUT_OPEN_MENU" in config and
             "BOOT_TIMEOUT_TICKS_OPEN_MENU 0xFFFFFFFEU" in config,
             "config menu must define the Unlimited and Always-show-menu modes")

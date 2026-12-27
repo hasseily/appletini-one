@@ -383,6 +383,49 @@ uint8_t boot_menu_service_gs_vtw_available(void)
            (REG_READ(BOOT_MENU_REG_GS_VTW) & BOOT_MENU_GS_AVAILABLE) != 0U;
 }
 
+uint8_t boot_menu_service_gs_live_speed(void)
+{
+    const uint32_t required = BOOT_MENU_GS_ENABLED | BOOT_MENU_GS_BUSY |
+                              BOOT_MENU_GS_AVAILABLE | BOOT_MENU_GS_FAST_RAM;
+    if (!g_gs_boot_rom_installed) return 0xffU;
+    const uint32_t live = REG_READ(BOOT_MENU_REG_GS_VTW);
+    if ((live & 0xff000000U) != BOOT_MENU_GS_VTW_SIGNATURE ||
+        (live & required) != required) return 0xffU;
+    for (unsigned i = 0; i < VTW_GS_SPEED_COUNT; ++i) {
+        if (vtw_gs_speeds[i].divider == (uint8_t)(live >> 8)) return (uint8_t)i;
+    }
+    return 0xffU;
+}
+
+/* A settings edit owns one field. Preserve live overrides and boot-only
+ * fields even if the saved profile differs from the running system. */
+static uint8_t gs_update_option(uint32_t field, uint32_t value)
+{
+    if (!boot_menu_service_gs_ram_available()) return 0;
+    const uint32_t live = REG_READ(BOOT_MENU_REG_GS_VTW);
+    if ((live & 0xff000000U) != BOOT_MENU_GS_VTW_SIGNATURE) return 0;
+    if (live & BOOT_MENU_GS_ENABLED) {
+        const uint32_t mask = 0xff00U | BOOT_MENU_GS_OPTIONS;
+        const uint32_t next = (live & mask & ~field) | value;
+        REG_WRITE(BOOT_MENU_REG_GS_VTW, next);
+        if ((REG_READ(BOOT_MENU_REG_GS_VTW) & mask) != next) return 0;
+    }
+    g_gs_options = (g_gs_options & ~field) | value;
+    return 1;
+}
+
+uint8_t boot_menu_service_gs_set_speed(uint8_t index)
+{
+    if (index >= VTW_GS_SPEED_COUNT) return 0;
+    return gs_update_option(0xff00U, (uint32_t)vtw_gs_speeds[index].divider << 8);
+}
+
+uint8_t boot_menu_service_gs_set_mirror(uint8_t mirror)
+{
+    /* Fast RAM latches private video at the next takeover. */
+    return gs_update_option(BOOT_MENU_GS_PRIVATE_VIDEO, mirror ? 0 : BOOT_MENU_GS_PRIVATE_VIDEO);
+}
+
 /* Read the live divider so a menu edit supersedes an override. The
  * saved options stay intact for a second toggle or the next reset. */
 const char *boot_menu_service_gs_speed_key(int8_t direction)
@@ -407,11 +450,11 @@ const char *boot_menu_service_gs_speed_key(int8_t direction)
         return "UNKNOWN SPEED";
     }
 
-    /* The saved order is Max, 1 MHz, 2.8 MHz, ... . Clamp at each end. */
-    if (direction > 0 && index != VTW_GS_MAX_INDEX) {
-        index = index + 1U == VTW_GS_SPEED_COUNT ? VTW_GS_MAX_INDEX : index + 1U;
+    /* The saved order is TURBO, 1 MHz, 2.8 MHz, ... . Clamp at each end. */
+    if (direction > 0 && index != VTW_GS_TURBO_INDEX) {
+        index = index + 1U == VTW_GS_SPEED_COUNT ? VTW_GS_TURBO_INDEX : index + 1U;
     } else if (direction < 0 && index != VTW_GS_MIN_INDEX) {
-        index = index == VTW_GS_MAX_INDEX ? VTW_GS_SPEED_COUNT - 1U : index - 1U;
+        index = index == VTW_GS_TURBO_INDEX ? VTW_GS_SPEED_COUNT - 1U : index - 1U;
     }
     target = vtw_gs_speeds[index].divider;
     if (target != current) {

@@ -148,6 +148,36 @@ module tb_boot_menu_iigs_policy;
         as_common.wstrb = 4'h0;
     endtask
 
+    task automatic check_prompt_deadline(input logic [31:0] ticks,
+                                         input bit indefinite,
+                                         input bit open_menu);
+        fabric_reset();
+        set_timeout(ticks);
+        open_boot_window();
+        // Skip to two clocks before the old deadline, then let the real
+        // counter and comparator run through it (and wrap for both sentinels).
+        @(negedge clk);
+        force dut.timer_q = dut.timeout_ticks_q - 32'd2;
+        #1;
+        release dut.timer_q;
+        @(posedge clk); #1;
+        check(dut.timer_q == ticks - 1 && dut.window_active_q &&
+              !dut.apple_status_byte[0], "prompt stays open before its deadline");
+        @(posedge clk); #1;
+        check(dut.window_active_q == indefinite &&
+              dut.apple_status_byte[0] == !indefinite,
+              "only finite deadlines end the prompt");
+        repeat (4) @(posedge clk);
+        #1;
+        check(dut.apple_status_byte[6] == open_menu &&
+              dut.boot_eligible_q == indefinite &&
+              dut.timeout_expired_q == !indefinite,
+              "prompt and direct menu stay distinct across counter rollover");
+        apple_command(8'h03);
+        check(dut.menu_requested_q == indefinite && !dut.window_active_q,
+              "menu request still works after an indefinite wait");
+    endtask
+
     task automatic check_alias_ignored;
         apple_command(8'h01);
         apple_command(8'h26);
@@ -283,6 +313,34 @@ module tb_boot_menu_iigs_policy;
         apple_command(8'h23);
         check(machine_id == 4'd1 && !iigs_policy_fault,
               "enhanced vTW report preserves native II+ pin semantics");
+
+        check_prompt_deadline(32'd399_000_000, 0, 0);
+        check_prompt_deadline(32'd665_000_000, 0, 0);
+        check_prompt_deadline(32'hFFFF_FFFD, 0, 0);
+        check_prompt_deadline(32'hFFFF_FFFE, 1, 1);
+        check_prompt_deadline(32'hFFFF_FFFF, 1, 0);
+        // Esc still hands off to storage after waiting past the old timeout.
+        open_boot_window();
+        @(negedge clk);
+        force dut.timer_q = 32'hFFFF_FFFE;
+        #1;
+        release dut.timer_q;
+        repeat (4) @(posedge clk);
+        check(!dut.apple_status_byte[0], "no automatic boot on wrap");
+        apple_command(8'h02);
+        check(dut.handoff_pending_q && !dut.window_active_q && !dut.menu_requested_q,
+              "Esc ends the unlimited boot prompt");
+
+        // USB enumeration temporarily holds the prompt with FFFFFFFF.
+        // Publishing a shorter, already elapsed deadline must release it.
+        fabric_reset();
+        set_timeout(32'hFFFF_FFFF);
+        open_boot_window();
+        repeat (12) @(posedge clk);
+        set_timeout(32'd10);
+        @(posedge clk); #1;
+        check(!dut.window_active_q && dut.timeout_expired_q,
+              "finite deadline includes time spent waiting for USB");
 
         // Reporting is independent of the prompt timeout on both host paths.
         fabric_reset();

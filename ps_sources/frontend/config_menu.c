@@ -2764,6 +2764,19 @@ static void config_menu_migrate_vtw_slowdown_mask(config_menu_t *menu)
     menu->vtw_slowdown_mask &= VTW_SLOW_VALID_MASK;
 }
 
+/* The compositor fills the area outside the picture only while the border
+ * is on. Keep the saved fill choice when the user hides the border. */
+uint8_t config_menu_glow_locked(const config_menu_t *menu)
+{
+    return config_menu_physical_iigs(menu) &&
+           menu->video_blur_strength == APPLETINI_VIDEO_BLUR_OFF;
+}
+
+uint8_t config_menu_border_fills_background(const config_menu_t *menu)
+{
+    return menu != NULL && menu->border_enabled && menu->border_flood;
+}
+
 static void config_menu_apply_border(config_menu_t *menu)
 {
     if (menu == NULL) {
@@ -6375,6 +6388,10 @@ static void config_menu_clamp_item(config_menu_t *menu)
         menu->item_focus == CONFIG_VIDEO_ITEM_DOT_BLEED) {
         menu->item_focus = CONFIG_VIDEO_ITEM_PIXEL_MASK;
     }
+    if (menu->tab == CONFIG_TAB_VIDEO && menu->item_focus == CONFIG_VIDEO_ITEM_GLOW &&
+        config_menu_glow_locked(menu)) {
+        menu->item_focus = CONFIG_VIDEO_ITEM_BLUR;
+    }
 }
 
 static void config_menu_on_tab_entered(config_menu_t *menu)
@@ -6425,6 +6442,10 @@ static void config_menu_next_item(config_menu_t *menu)
         menu->item_focus == CONFIG_VIDEO_ITEM_DOT_BLEED) {
         menu->item_focus = CONFIG_VIDEO_ITEM_BLUR;
     }
+    if (menu->tab == CONFIG_TAB_VIDEO && menu->item_focus == CONFIG_VIDEO_ITEM_GLOW &&
+        config_menu_glow_locked(menu)) {
+        menu->item_focus = CONFIG_VIDEO_ITEM_GHOSTING;
+    }
 }
 
 static void config_menu_prev_item(config_menu_t *menu)
@@ -6438,6 +6459,10 @@ static void config_menu_prev_item(config_menu_t *menu)
     if (menu->tab == CONFIG_TAB_VIDEO && menu->video_output_mono == 0U &&
         menu->item_focus == CONFIG_VIDEO_ITEM_DOT_BLEED) {
         menu->item_focus = CONFIG_VIDEO_ITEM_PIXEL_MASK;
+    }
+    if (menu->tab == CONFIG_TAB_VIDEO && menu->item_focus == CONFIG_VIDEO_ITEM_GLOW &&
+        config_menu_glow_locked(menu)) {
+        menu->item_focus = CONFIG_VIDEO_ITEM_BLUR;
     }
 }
 
@@ -6909,9 +6934,9 @@ static void config_menu_adjust_gs_options(config_menu_t *menu, int8_t delta)
 }
 
 /* A single video edit must not reapply the slot, CPU or media settings. */
-static void config_menu_apply_video_item(config_menu_t *menu)
+static void config_menu_apply_video_control(config_menu_t *menu, unsigned item)
 {
-    switch (menu->item_focus) {
+    switch (item) {
     case CONFIG_VIDEO_ITEM_SCANLINES:
         if (menu->platform.set_scanlines)
             menu->platform.set_scanlines(menu->platform.ctx, menu->scanlines_mode);
@@ -6935,6 +6960,284 @@ static void config_menu_apply_video_item(config_menu_t *menu)
     case CONFIG_VIDEO_ITEM_BADGE: config_menu_apply_format_badge(menu); break;
     default: break;
     }
+}
+
+static void config_menu_apply_video_item(config_menu_t *menu)
+{
+    config_menu_apply_video_control(menu, menu->item_focus);
+}
+
+/* The settings service exports only the documented keys. Do not use the
+ * complete file as a reply: it contains paths, bindings and network data. */
+typedef enum {
+    REMOTE_LOCKED, REMOTE_MENU, REMOTE_MODE, REMOTE_VIDEO, REMOTE_TONE,
+    REMOTE_AUDIO, REMOTE_PLAYERS, REMOTE_CLOCK, REMOTE_DISK_SOUND, REMOTE_MOUSE,
+    REMOTE_SPEED, REMOTE_MIRROR, REMOTE_STREAM, REMOTE_TIMEOUT, REMOTE_BOOT,
+    REMOTE_OVERLAY
+} remote_action_t;
+
+typedef struct {
+    const char *key;
+    remote_action_t action;
+    unsigned item;
+} remote_setting_t;
+
+static const remote_setting_t remote_settings[] = {
+    { "video.resolution", REMOTE_MODE, 0 },
+    { "video.size_multiplier", REMOTE_MENU, 0 },
+    { "video.border.enabled", REMOTE_VIDEO, CONFIG_VIDEO_ITEM_BORDER },
+    { "video.border.color", REMOTE_VIDEO, CONFIG_VIDEO_ITEM_BORDER_COLOR },
+    { "video.border.outside", REMOTE_VIDEO, CONFIG_VIDEO_ITEM_BORDER_FLOOD },
+    { "video.bezel.visible", REMOTE_OVERLAY, CONFIG_VIDEO_ITEM_SHOW_BEZEL },
+    { "video.format.badge", REMOTE_VIDEO, CONFIG_VIDEO_ITEM_BADGE },
+    { "video.debug.overlay", REMOTE_OVERLAY, CONFIG_VIDEO_ITEM_DEBUG },
+    { "video.scanlines", REMOTE_VIDEO, CONFIG_VIDEO_ITEM_SCANLINES },
+    { "video.pixel_mask", REMOTE_VIDEO, CONFIG_VIDEO_ITEM_PIXEL_MASK },
+    { "video.blur", REMOTE_VIDEO, CONFIG_VIDEO_ITEM_BLUR },
+    { "video.glow", REMOTE_VIDEO, CONFIG_VIDEO_ITEM_GLOW },
+    { "video.ghosting", REMOTE_VIDEO, CONFIG_VIDEO_ITEM_GHOSTING },
+    { "video.brightness", REMOTE_TONE, 0 },
+    { "video.black_level", REMOTE_TONE, 0 },
+    { "video.contrast", REMOTE_TONE, 0 },
+    { "video.gamma", REMOTE_TONE, 0 },
+    { "vtw.enabled", REMOTE_LOCKED, 0 },
+    { "vtw.iigs.local_ram", REMOTE_LOCKED, 0 },
+    { "vtw.iigs.speed", REMOTE_SPEED, 0 },
+    { "vtw.iigs.video_mirror", REMOTE_MIRROR, 0 },
+    { "ethernet.slot1.enabled", REMOTE_LOCKED, 0 },
+    { "printing.ssc.enabled", REMOTE_LOCKED, 0 },
+    { "slot2.card", REMOTE_LOCKED, 0 },
+    { "phasor.slot4.enabled", REMOTE_LOCKED, 0 },
+    { "applicard.slot5.enabled", REMOTE_LOCKED, 0 },
+    { "slot5.processor", REMOTE_LOCKED, 0 },
+    { "disk2.slot6.enabled", REMOTE_LOCKED, 0 },
+    { "clock.enabled", REMOTE_CLOCK, 0 },
+    { "smartport.ram32.enabled", REMOTE_LOCKED, 0 },
+    { "usb.sdd.stream.enabled", REMOTE_STREAM, 0 },
+    { "disk2.activity.visible", REMOTE_MENU, 0 },
+    { "disk2.sound.volume", REMOTE_DISK_SOUND, 0 },
+    { "phasor.volume", REMOTE_AUDIO, 0 },
+    { "phasor.eq.bass", REMOTE_AUDIO, 0 },
+    { "phasor.eq.mid", REMOTE_AUDIO, 0 },
+    { "phasor.eq.treble", REMOTE_AUDIO, 0 },
+    { "phasor.psg.mode", REMOTE_AUDIO, 0 },
+    { "phasor.mockingboard.only", REMOTE_AUDIO, 0 },
+    { "phasor.ssi.volume_db", REMOTE_AUDIO, 0 },
+    { "phasor.ssi.pan.0", REMOTE_AUDIO, 0 },
+    { "phasor.ssi.pan.1", REMOTE_AUDIO, 0 },
+    { "phasor.pan.1", REMOTE_AUDIO, 0 },
+    { "phasor.pan.2", REMOTE_AUDIO, 0 },
+    { "phasor.pan.3", REMOTE_AUDIO, 0 },
+    { "phasor.pan.4", REMOTE_AUDIO, 0 },
+    { "phasor.pan.5", REMOTE_AUDIO, 0 },
+    { "phasor.pan.6", REMOTE_AUDIO, 0 },
+    { "phasor.pan.7", REMOTE_AUDIO, 0 },
+    { "phasor.pan.8", REMOTE_AUDIO, 0 },
+    { "phasor.pan.9", REMOTE_AUDIO, 0 },
+    { "phasor.pan.10", REMOTE_AUDIO, 0 },
+    { "phasor.pan.11", REMOTE_AUDIO, 0 },
+    { "phasor.pan.12", REMOTE_AUDIO, 0 },
+    { "slot2.player1.device", REMOTE_PLAYERS, 0 },
+    { "slot2.player2.device", REMOTE_PLAYERS, 1 },
+    { "slot2.player3.device", REMOTE_PLAYERS, 2 },
+    { "slot2.player4.device", REMOTE_PLAYERS, 3 },
+    { "boot.menu.seconds", REMOTE_TIMEOUT, 0 },
+    { "boot.device", REMOTE_BOOT, 0 },
+    { "ethernet.config.enabled", REMOTE_LOCKED, 0 },
+    { "ethernet.address.mode", REMOTE_LOCKED, 0 },
+    { "mouse.sensitivity", REMOTE_MOUSE, 0 }
+};
+
+static const remote_setting_t *remote_find(const char *key)
+{
+    for (unsigned i = 0; i < sizeof(remote_settings)/sizeof(remote_settings[0]); ++i) {
+        if (!strcmp(key, remote_settings[i].key)) return &remote_settings[i];
+    }
+    return NULL;
+}
+
+/* The native ADB mouse bypasses the USB MouseCard and its scale factor. */
+static uint8_t remote_mouse_available(const config_menu_t *menu)
+{
+    if (menu->slot2_card != SLOT2_CARD_MOUSE || !boot_menu_service_slot_rom_allowed(2U))
+        return 0;
+    usb_hid_service_status_t status;
+    usb_hid_service_get_status(&status);
+    return status.ready;
+}
+
+static int remote_export(config_menu_t *menu, settings_reply_t *reply,
+                         const remote_setting_t *check, const char *expected)
+{
+    static char file[APPLETINI_CFG_MAX];
+    int matched = !check;
+    int n = config_menu_build_settings(menu, 1, file);
+    reply->length = 0;
+    if (n <= 0) return -1;
+    for (char *line = file, *end; line < file + n; line = end + 1) {
+        end = memchr(line, '\n', file + n - line);
+        if (!end) return -1;
+        char *equals = memchr(line, '=', end - line);
+        if (!equals) continue;
+        *equals = 0;
+        const remote_setting_t *entry = remote_find(line);
+        *equals = '=';
+        if (!entry) continue;
+        if (entry->action == REMOTE_MOUSE && !remote_mouse_available(menu)) continue;
+        if (entry == check) {
+            *end = 0;
+            matched = config_menu_str_ieq(equals + 1, expected);
+            *end = '\n';
+        }
+        const size_t bytes = (size_t)(end + 1 - line);
+        if (reply->length + bytes > sizeof(reply->text)) return -1;
+        memcpy(reply->text + reply->length, line, bytes);
+        reply->length += (uint16_t)bytes;
+    }
+    return matched;
+}
+
+static uint8_t remote_change(config_menu_t *menu, uint8_t op, const char *key,
+                             const char *value, settings_reply_t *reply)
+{
+    const remote_setting_t *entry = remote_find(key);
+    if (!entry) return SETTINGS_UNKNOWN;
+    if (entry->action == REMOTE_LOCKED) return SETTINGS_LOCKED;
+    if (menu->active) return SETTINGS_MENU_OPEN;
+    if ((entry->action == REMOTE_MIRROR || entry->action == REMOTE_SPEED) &&
+        !boot_menu_service_gs_ram_available()) return SETTINGS_LOCKED;
+    if (entry->action == REMOTE_VIDEO && entry->item == CONFIG_VIDEO_ITEM_GLOW &&
+        config_menu_glow_locked(menu)) {
+        strcpy(reply->message, "Turn on Blur to use Glow.");
+        return SETTINGS_LOCKED;
+    }
+    if (entry->action == REMOTE_MOUSE && !remote_mouse_available(menu)) {
+        strcpy(reply->message, "USB mouse speed requires an active slot 2 USB MouseCard.");
+        return SETTINGS_LOCKED;
+    }
+    if (entry->action == REMOTE_OVERLAY && config_menu_border_fills_background(menu)) {
+        strcpy(reply->message, "Choose Bezel around the border or hide the border first.");
+        return SETTINGS_LOCKED;
+    }
+    if (entry->action == REMOTE_PLAYERS &&
+        entry->item >= config_menu_slot2_player_count(menu->slot2_card)) {
+        strcpy(reply->message, "This player is unavailable on the slot 2 card.");
+        return SETTINGS_LOCKED;
+    }
+
+    /* The file parser silently substitutes defaults. Only commit a canonical
+     * round trip on the staged copy. No hardware or file I/O before this. */
+    config_menu_t *candidate = config_menu_stage_settings(menu);
+    config_menu_parse_key_value(candidate, key, value);
+    int valid = remote_export(candidate, reply, entry, value);
+    if (valid < 0) return SETTINGS_FAILED;
+    if (!valid) return SETTINGS_INVALID;
+    if (entry->action == REMOTE_BOOT && candidate->boot_device == CONFIG_BOOT_DEVICE_DISK2 &&
+        !menu->disk2_slot6_enabled) {
+        strcpy(reply->message, "Enable Disk II in slot 6 first.");
+        return SETTINGS_LOCKED;
+    }
+    if (entry->action == REMOTE_STREAM && candidate->sdd_stream_enabled &&
+        (menu->usb0_sd_remote_active || menu->ethernet_ftp_sd_remote_active)) {
+        strcpy(reply->message, "Stop SD sharing first.");
+        return SETTINGS_LOCKED;
+    }
+    if (entry->action == REMOTE_MODE && op != SETTINGS_KEEP &&
+        candidate->output_mode != menu->output_mode) {
+        reply->preview_mode = candidate->output_mode;
+        strcpy(reply->message, "Click Keep within 15 seconds to use this resolution.");
+        return SETTINGS_PREVIEW;
+    }
+    if (entry->action == REMOTE_SPEED &&
+        !boot_menu_service_gs_set_speed(candidate->vtw_iigs_speed)) return SETTINGS_FAILED;
+    if (entry->action == REMOTE_MIRROR &&
+        !boot_menu_service_gs_set_mirror(candidate->vtw_iigs_video_mirror)) return SETTINGS_FAILED;
+
+    config_menu_parse_key_value(menu, key, value);
+    void *ctx = menu->platform.ctx;
+    switch (entry->action) {
+    case REMOTE_VIDEO:
+        config_menu_apply_video_control(menu, entry->item);
+        break;
+    case REMOTE_TONE:
+        if (menu->platform.set_video_tone) menu->platform.set_video_tone(ctx, menu->video_tone);
+        break;
+    case REMOTE_AUDIO:
+        config_menu_phasor_apply(menu);
+        break;
+    case REMOTE_PLAYERS:
+        if (menu->platform.set_slot2_player_devices)
+            menu->platform.set_slot2_player_devices(ctx, menu->slot2_player_devices);
+        break;
+    case REMOTE_CLOCK:
+        if (menu->platform.set_clock_enabled) menu->platform.set_clock_enabled(ctx, menu->clock_enabled);
+        break;
+    case REMOTE_DISK_SOUND:
+        config_menu_apply_disk2_sound(menu);
+        break;
+    case REMOTE_MOUSE:
+        if (menu->platform.set_mouse_sensitivity)
+            menu->platform.set_mouse_sensitivity(ctx, menu->mouse_sensitivity);
+        break;
+    case REMOTE_SPEED:
+        strcpy(reply->message, boot_menu_service_gs_live_speed() == SETTINGS_NONE ?
+               "Speed saved for the next accelerated boot." : "Running speed changed.");
+        break;
+    case REMOTE_MIRROR:
+        strcpy(reply->message, "Video mirror applies at the next accelerated boot.");
+        break;
+    case REMOTE_STREAM:
+        if (menu->platform.set_sdd_stream_enabled)
+            menu->platform.set_sdd_stream_enabled(ctx, menu->sdd_stream_enabled);
+        break;
+    case REMOTE_BOOT:
+        if (menu->platform.set_boot_handoff)
+            menu->platform.set_boot_handoff(ctx, menu->boot_device == CONFIG_BOOT_DEVICE_DISK2 ?
+                                             CONFIG_BOOT_HANDOFF_DISK2 : CONFIG_BOOT_HANDOFF_SMARTPORT);
+        break;
+    case REMOTE_TIMEOUT:
+        if (menu->platform.set_boot_timeout_ticks)
+            menu->platform.set_boot_timeout_ticks(ctx, config_menu_boot_timeout_ticks(menu->boot_timeout_mode));
+        break;
+    default:
+        break; /* The frontend reads these fields each frame. */
+    }
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) {
+        snprintf(reply->message, sizeof(reply->message), "%.62s", menu->status);
+        return SETTINGS_UNSAVED;
+    }
+    if (entry->action == REMOTE_OVERLAY && entry->item == CONFIG_VIDEO_ITEM_SHOW_BEZEL) {
+        config_menu_save_active_profile_if_selected(menu, 0U);
+        if (menu->status_warning) {
+            snprintf(reply->message, sizeof(reply->message), "%.62s", menu->status);
+            return SETTINGS_UNSAVED;
+        }
+    }
+    return SETTINGS_OK;
+}
+
+uint8_t config_menu_remote(void *ctx, uint8_t op, const char *key, const char *value,
+                           settings_reply_t *reply)
+{
+    config_menu_t *menu = ctx;
+    reply->config_version = APPLETINI_CFG_VERSION;
+    if (!config_menu_physical_iigs(menu)) {
+        strcpy(reply->message, "Requires an Apple IIgs.");
+        return SETTINGS_LOCKED;
+    }
+    uint8_t rc = SETTINGS_OK;
+    if (op == SETTINGS_SET || op == SETTINGS_KEEP)
+        rc = remote_change(menu, op, key, value, reply);
+    if (op == SETTINGS_REVERT) strcpy(reply->message, "Resolution reverted.");
+    if (rc != SETTINGS_PREVIEW && remote_export(menu, reply, NULL, NULL) < 0) {
+        reply->length = 0;
+        return SETTINGS_FAILED;
+    }
+    reply->live_speed = boot_menu_service_gs_live_speed();
+    uint32_t map = boot_menu_service_iigs_slot_map();
+    reply->slots_valid = (map & CARD_CTRL_IIGS_SLOT_MAP_VALID_BIT) != 0;
+    reply->slots = (uint8_t)map;
+    return rc;
 }
 
 static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delta)
@@ -7100,6 +7403,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
 
     if (menu->tab == CONFIG_TAB_VIDEO &&
         menu->item_focus == CONFIG_VIDEO_ITEM_GLOW) {
+        if (config_menu_glow_locked(menu)) return 1U;
         int32_t strength =
             (int32_t)menu->video_glow_strength + (int32_t)delta;
         if (strength < 0) {
@@ -7160,7 +7464,7 @@ static uint8_t config_menu_adjust_focused_value(config_menu_t *menu, int8_t delt
     }
 
     if (menu->tab == CONFIG_TAB_VIDEO &&
-        menu->border_flood != 0u &&
+        config_menu_border_fills_background(menu) &&
         menu->item_focus >= CONFIG_VIDEO_ITEM_SHOW_BEZEL &&
         menu->item_focus <= CONFIG_VIDEO_ITEM_DEBUG) {
         return 1u;
@@ -8392,7 +8696,7 @@ static void config_menu_activate_item(config_menu_t *menu)
         break;
 
     case CONFIG_TAB_VIDEO:
-        if (menu->border_flood != 0u &&
+        if (config_menu_border_fills_background(menu) &&
             menu->item_focus >= CONFIG_VIDEO_ITEM_SHOW_BEZEL &&
             menu->item_focus <= CONFIG_VIDEO_ITEM_DEBUG) {
             break;
@@ -8445,6 +8749,7 @@ static void config_menu_activate_item(config_menu_t *menu)
                 (uint8_t)((menu->video_blur_strength + 1U) %
                           (APPLETINI_VIDEO_BLUR_MAX + 1U));
         } else if (menu->item_focus == CONFIG_VIDEO_ITEM_GLOW) {
+            if (config_menu_glow_locked(menu)) break;
             menu->video_glow_strength =
                 (uint8_t)((menu->video_glow_strength + 1U) %
                           (APPLETINI_VIDEO_GLOW_MAX + 1U));

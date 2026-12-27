@@ -488,10 +488,10 @@ static void test_reg_write(uint32_t address,uint32_t value) {
             card_regs[reg_index(address)]=0x19000000U;
             card_regs[reg_index(CARD_CTRL_GS_PROBE_CTRL_REG)]&=~CARD_CTRL_GS_PROBE_ARM_BIT;
         } else if(value==CARD_CTRL_GS_RESET_HOLD) {
-            assert(!gs_hold && !(card_regs[reg_index(address)]&0x1FU));
+            assert(!(card_regs[reg_index(address)]&0x1FU));
             assert(!(card_regs[reg_index(CARD_CTRL_GS_PROBE_CTRL_REG)]&CARD_CTRL_GS_PROBE_ARM_BIT));
+            if (!gs_hold) ++reset_writes; /* Active FPGA timer ignores repeated HOLD. */
             gs_hold=1;
-            ++reset_writes;
         } else {
             assert(value==CARD_CTRL_GS_RESET_RELEASE && gs_hold);
             gs_hold=0;

@@ -5,6 +5,11 @@
 #include "smartport_service.h"
 #include "memory_api.h"
 #include "glyph_api.h"
+#include "settings_api.h"
+#ifndef TEST_SETTINGS_TRANSPORT
+#define settings_api_status(...) unexpected()
+#define settings_api_control(...) unexpected()
+#endif
 #include "net_service.h"
 #include "net_transport_test.h"
 #include "onewww.h"

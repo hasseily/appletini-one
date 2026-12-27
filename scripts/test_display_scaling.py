@@ -40,6 +40,8 @@ def main():
     overlay_palette = overlay[overlay.index("#define RGB565_CONST"):
                               overlay.index("static linear_text_overlay_config_t")]
     overlay_drawing = overlay[overlay.index("static const uint8_t *glyph_for"):]
+    # Supply the board clock to the same conversion helper the compositor uses.
+    (BUILD / "xiltimer.h").write_text("#define COUNTS_PER_SECOND 666666687U / 2U\n")
     source = BUILD / "display_scaling.c"
     source.write_text(r'''
 #include <stdio.h>
@@ -67,7 +69,7 @@ static uint8_t s_force_full_refresh;
 static uint8_t s_border_enabled, s_border_flood, s_scanlines_mode;
 static uint8_t s_video_ghosting_strength, s_video_blur_strength, s_video_glow_strength;
 typedef uint64_t XTime;
-#define COUNTS_PER_SECOND 666666687U / 2U
+#include "timer_us.h"
 static unsigned source_reads;
 static void count_source_read(uint32_t *dst, const uint32_t *src, int width) {
     ++source_reads;
@@ -704,7 +706,7 @@ int main(void) {
     env["PATH"] = str(Path(compiler).resolve().parent) + os.pathsep + env["PATH"]
     subprocess.run([compiler, "-std=c11", "-O2", "-funsigned-char", "-Wall", "-Wextra", "-Werror",
                     "-Wno-unused-function", "-Wno-unused-variable",
-                    "-I" + str(ROOT / "ps_sources/frontend"),
+                    "-I" + str(BUILD), "-I" + str(ROOT / "ps_sources/frontend"),
                     "-I" + str(ROOT / "ps_sources/lib"), str(source),
                     str(ROOT / "ps_sources/lib/fb16.c"),
                     str(ROOT / "ps_sources/frontend/compositor_layout.c"),

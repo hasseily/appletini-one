@@ -31,6 +31,10 @@ void vtw_service_prepare_boot_start(void);
 /* Pulse RESET. A cold boot clears the II+/IIe warm vector. On the IIgs,
  * hold Open Apple on the host keyboard to request a cold boot. */
 uint8_t vtw_service_reset_host(uint8_t cold);
+/* The IIgs reset timer expires after about 31 ms. On success the caller
+ * must park the board immediately, before stopping either ARM core.
+ * If supplied, command_sent distinguishes a refusal from a failed STOP or HOLD. */
+uint8_t vtw_service_hold_iigs_reset(uint8_t *command_sent);
 /* CPU0 gives this cold-start transition priority over USB and storage. */
 uint8_t vtw_service_boot_start_pending(void);
 /* One live speed-apply attempt should precede the first storage service poll.

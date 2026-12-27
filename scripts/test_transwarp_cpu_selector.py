@@ -24,7 +24,7 @@ def main():
                                  "boot_menu_service_gs_vtw_available",
                                  "boot_menu_service_gs_ram_available",
                                  "boot_menu_service_gs_speed_key", "boot_menu_service_apple_reset"]),
-        ("config_menu.c", ["config_menu_physical_iigs", "config_menu_tab_labels",
+        ("config_menu.c", ["config_menu_physical_iigs", "config_menu_glow_locked", "config_menu_tab_labels",
                            "config_menu_boot_usb_binding_position", "config_menu_boot_usb_binding_item_at",
                            "config_menu_boot_usb_binding_move_vertical", "config_menu_gs_item_count", "config_menu_tab_item_count", "config_menu_next_item",
                            "config_menu_prev_item",

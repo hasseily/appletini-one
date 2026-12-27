@@ -1002,7 +1002,34 @@ module tb_slot7_pads #(parameter bit RUN_MATRIX = 1);
         end
         write_byte('hC0F0, 2);
         read_byte('hC600, 'hA2); read_byte('hC601, 'h20);
+        if (gs && b1 && slot == 7 && !dma_held) begin
+            // Match Reboot card on a powered IIgs. The short reset must
+            // reach the connector before the sticky board park takes over.
+            common.araddr = 'hC8;
+            repeat (4) @(negedge clk);
+            if ((ctrl.rdata & 'h10F) !== 'h106) $fatal(1, "GS not ready for reboot %h",ctrl.rdata);
+            common.araddr = 'hCC;
+            repeat (4) @(negedge clk);
+            if (ctrl.rdata[31:24] !== 'h19 || ctrl.rdata[4:0] !== 0)
+                $fatal(1, "GS master not idle %h",ctrl.rdata);
+            common.araddr = 'h09;
+            repeat (4) @(negedge clk);
+            if (ctrl.rdata[8] !== 1) $fatal(1, "RESET low before Reboot card");
+            control_write('hCC, 32'h4753_1902);
+            if (res_n !== 0 || card.gs_reset_hold_q !== 1)
+                $fatal(1, "GS hold did not assert RESET at the pin");
+            // ARM polls the return path through the 280-clock RESET filter.
+            repeat (5) cycle(0, 1, 0, 0);
+            if (ctrl.rdata[8] !== 0 || res_n !== 0 || card.gs_reset_hold_q !== 1)
+                $fatal(1, "GS hold did not reach the RESET status register");
+        end
         config_write(32'hB01D0008); cycle('hC705, 1, 0, 0);
+        if (gs && b1 && slot == 7 && !dma_held) begin
+            if (status[3] !== 1 || parked !== 1 || aux_oe !== 1 || main_oe !== 0 ||
+                card.gs_reset_hold_q !== 0 || res_n !== 0 || ctrl.rdata[8] !== 0)
+                $fatal(1, "Park did not take over GS RESET and return the DMA grant");
+            $display("PASS IIgs Reboot card reset and board park at the connector");
+        end
     endtask
     if (RUN_MATRIX) initial begin
         common = '0;

@@ -237,12 +237,15 @@ typedef struct {
                  "hgr_draw_video_ghosting_item", "hgr_draw_video_blur_item", "hgr_draw_video_glow_item"):
         code += function(menu, name)
     code += r"""
+static uint8_t config_menu_physical_iigs(const config_menu_t *m) { return m && physical_iigs; }
 static const char *config_menu_video_output_text(uint8_t v) { return v ? "Monochrome" : "Color"; }
 static const char *config_menu_border_color_text(uint8_t c) { (void)c; return "Black"; }
 static const char *config_menu_border_outside_text(uint8_t f) { return f ? "Flood" : "Bezel"; }
 static const char *config_menu_video_rom_text(const config_menu_t *m) { (void)m; return "Enhanced US"; }
 static const char *config_menu_bezel_text(const config_menu_t *m) { (void)m; return "bezel.png"; }
 """
+    code += function(menu, "config_menu_border_fills_background")
+    code += function(menu, "config_menu_glow_locked")
     code += function(tabs, "config_menu_draw_video")
     code += r"""
 typedef unsigned UINT;
@@ -771,6 +774,15 @@ int main(void)
         m.video_output_mono=0;
         for (unsigned gs=0; gs<2; ++gs) {
             physical_iigs=gs;
+            for (unsigned blur=0; blur<4; ++blur) {
+                m.video_blur_strength=blur;
+                m.video_glow_strength=APPLETINI_VIDEO_GLOW_STRONG;
+                cmui_compact_begin();
+                config_menu_draw_video(fb,&m,0,0,1480);
+                unsigned row=compact_index(CONFIG_VIDEO_ITEM_GLOW,0);
+                assert(s_compact_rows[row].dimmed == (gs && !blur));
+                assert(m.video_glow_strength==APPLETINI_VIDEO_GLOW_STRONG);
+            }
             for (unsigned selected=0;selected<CONFIG_TAB_COUNT;++selected) {
                 cmui_compact_begin();
                 cmui_compact_entry("Focused setting","value",1,0);
@@ -800,6 +812,7 @@ int main(void)
                 m.video_blur_strength=strength;
                 m.video_glow_strength=strength;
                 m.video_ghosting_strength=strength;
+                m.border_enabled=(strength>>1)&1;
                 m.border_flood=strength&1;
                 field_labels[FIELD_VARIANT]=config_menu_video_variant_label(&m);
                 record_fields=1; recorded_fields=0; pending_field=-1;
@@ -825,9 +838,11 @@ int main(void)
                     assert(field_x[field]>field_x[field-1]);
                 }
                 if (mono) assert(field_y[FIELD_DOT]==field_y[FIELD_BLUR]);
-                if (m.border_flood) {
+                if (m.border_enabled && m.border_flood) {
                     assert(field_fg[FIELD_BEZEL]==CMUI_COLOR_DIM);
                     assert(field_bg[FIELD_BEZEL]==CMUI_COLOR_ROW_DISABLED);
+                } else {
+                    assert(field_bg[FIELD_BEZEL]!=CMUI_COLOR_ROW_DISABLED);
                 }
             }
             printf("PASS: %s Video value columns x=%d/%d, all modes/strengths/color+mono and row order\n",

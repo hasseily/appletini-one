@@ -477,7 +477,9 @@ def test_settings_menu_controls_debug_overlay_and_bezel() -> None:
             "frontend bezel loader must support custom, SD auto paths, then embedded fallback")
     require("ui_init_bezel();" not in frontend_main,
             "boot must preserve the configured bezel selection")
-    require("menu == NULL || (!menu->border_flood && menu->show_bezel != 0U)" in frontend_main and
+    require("const uint8_t flood = config_menu_border_fills_background(menu);" in frontend_main and
+            "menu == NULL || (!flood && menu->show_bezel)" in frontend_main and
+            "menu != NULL && !flood && menu->show_debugging" in frontend_main and
             "fb16_clear(fb, FB16_COLOR_BLACK);" in frontend_main,
             "frontend must allow the boot menu to disable bezel drawing")
     require("static void ui_prepare_static_background(uint16_t *fb, uint8_t show_bezel)" in frontend_main and

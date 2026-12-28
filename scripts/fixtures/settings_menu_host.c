@@ -1,4 +1,4 @@
-/* Real GS option handling, menu ACL and snapshot filtering with mock I/O. */
+/* Test the settings menu and snapshot filters on both hosts with mock I/O. */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,16 +10,32 @@
 
 static uint32_t host_control, g_gs_options;
 static unsigned writes, saves, profile_saves, refreshes;
-static uint8_t is_gs = 1, external_slot2 = 1, usb_ready, mouse_speed;
+static uint8_t host_mode = CARD_MACHINE_MODE_IIGS, g_machine_identity_fault, usb_ready, mouse_speed;
+static uint32_t g_iigs_slot_map = 0x848001f6U;
+static uint8_t pal;
+static unsigned video_item, speed_changes;
+static vtw_cpu_t applied_cpu;
+static vtw_speed_t applied_speed;
+static void apply_speed(void *ctx, vtw_cpu_t cpu, vtw_speed_t speed, uint8_t force)
+{
+    assert(!ctx && force);
+    applied_cpu = cpu;
+    applied_speed = speed;
+    ++speed_changes;
+}
+static uint8_t is_pal(void *ctx) { assert(!ctx); return pal; }
+uint8_t boot_menu_service_machine_mode(void) { return host_mode; }
 static uint8_t g_video_blur_shadow, g_video_glow_shadow, rendered_glow;
 static config_menu_t *g_config_menu_state;
 static void compositor_set_video_blur(uint8_t blur) { assert(blur == g_video_blur_shadow); }
 static void compositor_set_video_glow(uint8_t glow) { rendered_glow = glow; }
 static void set_mouse_speed(void *ctx, uint8_t speed) { assert(!ctx); mouse_speed = speed; }
-uint8_t boot_menu_service_slot_rom_allowed(uint8_t slot) { assert(slot == 2); return external_slot2; }
 void usb_hid_service_get_status(usb_hid_service_status_t *s) { s->ready = usb_ready; }
 static const char *config_menu_video_blur_config(uint8_t strength);
 static const char *config_menu_video_glow_config(uint8_t strength);
+static const char *config_menu_video_mono_color_config(uint8_t color);
+static const char *config_menu_video_color_mode_config(uint8_t mode);
+static const char *config_menu_video_dot_bleed_config(uint8_t level);
 static void compositor_request_full_refresh(void) { ++refreshes; }
 static void config_menu_save_active_profile_if_selected(config_menu_t *m, uint8_t path_changed)
 {
@@ -39,15 +55,18 @@ static uint8_t g_gs_boot_rom_installed = 1, accept_write = 1, save_result = CONF
 #define CONFIG_BOOT_HANDOFF_DISK2 2
 #define config_menu_boot_timeout_ticks(mode) 0
 #define config_menu_apply_video_control(menu, item) do { \
+    video_item = (item); \
     if ((item) == CONFIG_VIDEO_ITEM_BLUR) video_blur_set((menu)->video_blur_strength); \
     else if ((item) == CONFIG_VIDEO_ITEM_GLOW) video_glow_set((menu)->video_glow_strength); \
-    else assert((item) == CONFIG_VIDEO_ITEM_BORDER || (item) == CONFIG_VIDEO_ITEM_BORDER_FLOOD); \
 } while (0)
 #define config_menu_apply_disk2_sound(menu) abort()
 #define config_menu_phasor_apply(menu) abort()
 #define config_menu_slot2_player_count(card) 2
-uint8_t config_menu_physical_iigs(const config_menu_t *menu) { return is_gs && menu != NULL; }
-uint32_t boot_menu_service_iigs_slot_map(void) { return 0x808001f6U; }
+uint32_t boot_menu_service_iigs_slot_map(void)
+{
+    assert(host_mode == CARD_MACHINE_MODE_IIGS);
+    return g_iigs_slot_map;
+}
 uint8_t config_menu_save_settings(config_menu_t *menu)
 {
     ++saves;
@@ -58,17 +77,27 @@ uint8_t config_menu_save_settings(config_menu_t *menu)
 static int config_menu_build_settings(config_menu_t *m, int global, char *file)
 {
     assert(global);
-    return sprintf(file, "vtw.enabled=ON\nvtw.iigs.local_ram=14\n"
+    return sprintf(file, "vtw.enabled=%s\nvtw.iigs.local_ram=14\n"
                    "smartport.disk.1.path=hidden\nethernet.ip=hidden\n"
                    "vtw.iigs.speed=%u\nvtw.iigs.video_mirror=%s\n"
                    "video.blur=%s\nvideo.glow=%s\nmouse.sensitivity=%u\n"
                    "video.border.enabled=%s\nvideo.border.outside=%s\n"
-                   "video.bezel.visible=%s\nvideo.debug.overlay=%s\n",
+                   "video.bezel.visible=%s\nvideo.debug.overlay=%s\n"
+                   "video.output=%s\nvideo.mono.color=%s\nvideo.color.mode=%s\n"
+                   "video.video7.monochrome=%s\nvideo.dhgr.col140m=%s\nvideo.dot.bleed=%s\n"
+                   "vtw.cpu=%s\nvtw.turbo.enabled=%s\nvtw.speed.mode=hidden\nvtw.pace.divider=hidden\n",
+                   m->vtw_enabled ? "ON" : "OFF",
                    m->vtw_iigs_speed, m->vtw_iigs_video_mirror ? "ON" : "OFF",
                    config_menu_video_blur_config(m->video_blur_strength),
                    config_menu_video_glow_config(m->video_glow_strength), (unsigned)m->mouse_sensitivity,
                    m->border_enabled ? "ON" : "OFF", m->border_flood ? "FLOOD" : "BEZEL",
-                   m->show_bezel ? "ON" : "OFF", m->show_debugging ? "ON" : "OFF");
+                   m->show_bezel ? "ON" : "OFF", m->show_debugging ? "ON" : "OFF",
+                   m->video_output_mono ? "MONOCHROME" : "COLOR",
+                   config_menu_video_mono_color_config(m->video_mono_color),
+                   config_menu_video_color_mode_config(m->video_color_mode),
+                   m->video7_auto_mono_enabled ? "ON" : "OFF", m->dhgr_col140m_enabled ? "ON" : "OFF",
+                   config_menu_video_dot_bleed_config(m->video_dot_bleed),
+                   vtw_cpu_name(m->vtw_cpu), m->vtw_turbo_enabled ? "ON" : "OFF");
 }
 
 /* PRODUCTION */
@@ -79,6 +108,34 @@ static int change(const char *key, const char *value)
 {
     memset(&reply, 0, sizeof(reply));
     return ui_remote_settings(&menu, SETTINGS_SET, key, value, &reply);
+}
+
+static void test_host_dispatch(void)
+{
+    /* Boot ROM IDs: II/II+, //e, enhanced //e, IIgs. Exercise the queue
+     * and the menu together. A SET must wait for the frontend poll. */
+    uint8_t buf[512];
+    uint8_t set[] = "\x02\x02\x01\x00" "video.blur=MEDIUM";
+    menu.onee_mode_state = CONFIG_MENU_ONEE_MODE_OFF;
+    save_result = CONFIG_SAVED;
+    for (uint8_t id = 1; id <= 4; ++id) {
+        host_mode = machine_mode_from_id(id);
+        settings_api_reset();
+        unsigned before = saves;
+        menu.video_blur_strength = 0;
+        assert(settings_api_control(set, sizeof(set) - 1) == 0);
+        assert(settings_api_status(buf) == 128 && buf[15] == 1);
+        assert(saves == before && !menu.video_blur_strength);
+        settings_api_poll(1, 0, ui_remote_settings, &menu);
+        assert(settings_api_status(buf) > 128 && buf[15] == 2 && buf[5] == SETTINGS_OK);
+        assert(buf[96] == 1 && buf[100] == (id == 4));
+        assert(menu.video_blur_strength == APPLETINI_VIDEO_BLUR_MEDIUM && saves == before + 1);
+    }
+    host_mode = machine_mode_from_id(1);
+    assert(change("video.color.mode", "RGB") == SETTINGS_OK);
+    assert(change("vtw.speed", "3") == SETTINGS_OK && applied_cpu == VTW_CPU_65C02);
+    g_machine_identity_fault = 1;
+    assert(change("video.output", "COLOR") == SETTINGS_LOCKED);
 }
 
 int main(void)
@@ -94,6 +151,8 @@ int main(void)
     assert(reply.slots_valid && reply.slots == 0xf6 && reply.live_speed == 7);
     assert(reply.length == strlen(reply.text) && !strstr(reply.text, "hidden"));
     assert(strstr(reply.text, "vtw.iigs.speed=6\n"));
+    assert(!strstr(reply.text, "vtw.cpu=") && !strstr(reply.text, "video.output="));
+    assert(change("vtw.speed", "3") == SETTINGS_UNKNOWN);
     for (size_t i = 0; i < sizeof(remote_settings)/sizeof(remote_settings[0]); ++i) {
         if (remote_settings[i].action == REMOTE_LOCKED)
             assert(change(remote_settings[i].key, "OFF") == SETTINGS_LOCKED);
@@ -157,10 +216,10 @@ int main(void)
     assert(change("video.glow", "OFF") == SETTINGS_LOCKED && saves == before);
     assert(change("video.blur", "MEDIUM") == SETTINGS_OK && rendered_glow == 3);
     assert(change("video.blur", "OFF") == SETTINGS_OK && !rendered_glow);
-    is_gs = 0;
+    host_mode = CARD_MACHINE_MODE_IIE;
     video_glow_set(3);
     assert(rendered_glow == 3);
-    is_gs = 1;
+    host_mode = CARD_MACHINE_MODE_IIGS;
     video_glow_set(3);
     assert(!rendered_glow && video_glow_get() == 3);
 
@@ -171,9 +230,9 @@ int main(void)
     const char *mouse = "mouse.sensitivity";
     assert(change(mouse, "25") == SETTINGS_LOCKED && !strstr(reply.text, mouse));
     usb_ready = 1;
-    external_slot2 = 0;
+    g_iigs_slot_map &= ~(4U << CARD_CTRL_IIGS_SLOT_ROM_SHIFT);
     assert(change(mouse, "25") == SETTINGS_LOCKED && !strstr(reply.text, mouse));
-    external_slot2 = 1;
+    g_iigs_slot_map |= 4U << CARD_CTRL_IIGS_SLOT_ROM_SHIFT;
     menu.slot2_card = SLOT2_CARD_FOUR_PLAY;
     assert(change(mouse, "25") == SETTINGS_LOCKED && !strstr(reply.text, mouse));
     assert(saves == before && !mouse_speed && menu.mouse_sensitivity == 100);
@@ -183,5 +242,59 @@ int main(void)
     usb_ready = 0;
     assert(change(mouse, "100") == SETTINGS_LOCKED && !strstr(reply.text, mouse));
     assert(saves == before + 1 && mouse_speed == 25);
-    puts("PASS settings menu, GS speed, mirror, Blur/Glow, USB MouseCard, locks and save errors");
+    host_mode = CARD_MACHINE_MODE_UNKNOWN;
+    before = saves;
+    assert(change("video.output", "MONOCHROME") == SETTINGS_LOCKED);
+    assert(!reply.length && saves == before);
+    host_mode = CARD_MACHINE_MODE_IIE;
+    menu.platform.is_apple_video_50hz = is_pal;
+    menu.platform.set_vtw_speed = apply_speed;
+    assert(config_menu_remote(&menu, SETTINGS_READ, NULL, NULL, &reply) == SETTINGS_OK);
+    assert(!reply.slots_valid && !reply.slots && reply.live_speed == SETTINGS_NONE);
+    assert(strstr(reply.text, "vtw.cpu=65C02\nvtw.speed=6\n") && !strstr(reply.text, "hidden"));
+    assert(!strstr(reply.text, "vtw.iigs.") && strstr(reply.text, "video.output=COLOR\n"));
+    assert(change(speed, "1") == SETTINGS_UNKNOWN && change(mirror, "ON") == SETTINGS_UNKNOWN);
+    assert(change("vtw.cpu", "65816") == SETTINGS_LOCKED);
+    assert(change("vtw.turbo.enabled", "ON") == SETTINGS_LOCKED);
+    assert(change("vtw.speed", "7") == SETTINGS_LOCKED && strstr(reply.message, "Turbo"));
+    assert(change("vtw.speed", "02") == SETTINGS_INVALID && change("vtw.speed", "8") == SETTINGS_INVALID);
+    assert(change("vtw.speed", "CUSTOM") == SETTINGS_INVALID);
+    assert(change("video.color.mode", "PAL_ACCURATE_TV") == SETTINGS_LOCKED);
+    assert(change("video.output", "invalid") == SETTINGS_INVALID);
+    assert(saves == before && !speed_changes && !writes && !menu.video_output_mono);
+    assert(change("vtw.speed", "2") == SETTINGS_OK && applied_cpu == VTW_CPU_65C02);
+    assert(applied_speed.mode == CARD_CTRL_VTW_SPEED_DIVIDED && applied_speed.divider == 37);
+    assert(saves == before + 1 && speed_changes == 1 && strstr(reply.text, "vtw.speed=2\n"));
+    assert(change("video.output", "MONOCHROME") == SETTINGS_OK && menu.video_output_mono);
+    assert(video_item == CONFIG_VIDEO_ITEM_OUTPUT);
+    assert(change("video.mono.color", "green") == SETTINGS_OK && menu.video_mono_color == APPLE_VIDEO_MONO_GREEN);
+    assert(video_item == CONFIG_VIDEO_ITEM_VARIANT && strstr(reply.text, "video.mono.color=GREEN\n"));
+    assert(change("video.dhgr.col140m", "ON") == SETTINGS_OK && video_item == CONFIG_VIDEO_ITEM_COL140M);
+    assert(change("video.video7.monochrome", "ON") == SETTINGS_OK && video_item == CONFIG_VIDEO_ITEM_VIDEO7);
+    assert(change("video.dot.bleed", "STRONG") == SETTINGS_OK && video_item == CONFIG_VIDEO_ITEM_DOT_BLEED);
+    assert(change("video.glow", "LIGHT") == SETTINGS_OK && rendered_glow == 1);
+    assert(change("video.output", "COLOR") == SETTINGS_OK && !menu.video_output_mono);
+    assert(change("video.color.mode", "RGB") == SETTINGS_OK && menu.video_color_mode == APPLE_VIDEO_COLOR_RGB);
+    pal = 1;
+    assert(change("video.color.mode", "PAL_ACCURATE_TV") == SETTINGS_OK);
+    assert(menu.video_color_mode == APPLE_VIDEO_COLOR_PAL_ACCURATE_TV);
+
+    /* A stand-alone ONE//e defaults to the 65816 even without a host. */
+    host_mode = CARD_MACHINE_MODE_UNKNOWN;
+    menu.onee_mode_state = CONFIG_MENU_ONEE_MODE_RUNNING;
+    menu.vtw_enabled = 0;
+    usb_ready = 1;
+    assert(change(mouse, "50") == SETTINGS_OK && mouse_speed == 50);
+    menu.vtw_65816_speed = (vtw_speed_t){CARD_CTRL_VTW_SPEED_DIVIDED, 23};
+    assert(change("vtw.speed", "7") == SETTINGS_LOCKED);
+    assert(!menu.vtw_enabled && strstr(reply.text, "vtw.enabled=ON\nvtw.cpu=65816\nvtw.speed=CUSTOM\n"));
+    assert(change("vtw.speed", "1") == SETTINGS_OK && applied_cpu == VTW_CPU_65816);
+    assert(applied_speed.mode == CARD_CTRL_VTW_SPEED_DIVIDED && applied_speed.divider == 47);
+    assert(menu.vtw_65c02_speed.divider == 37 && strstr(reply.text, "vtw.speed=1\n"));
+    menu.vtw_turbo_enabled = 1;
+    save_result = CONFIG_SAVE_DEFERRED;
+    assert(change("vtw.speed", "7") == SETTINGS_UNSAVED && strstr(reply.message, "SD unavailable"));
+    assert(applied_speed.mode == CARD_CTRL_VTW_SPEED_TURBO && strstr(reply.text, "vtw.speed=7\n"));
+    test_host_dispatch();
+    puts("PASS II/II+, IIe, enhanced IIe, IIgs and ONE//e settings, speed, video, USB MouseCard, locks and save errors");
 }

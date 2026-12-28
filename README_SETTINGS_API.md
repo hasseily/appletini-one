@@ -1,10 +1,18 @@
-# Appletini IIgs settings service v2
+# Appletini settings service v2
 
-The Appletini ONE+ frontend handles SmartPort selector `$89` on controller
-unit 0. Set IIgs slot 7 to **Your Card**. The GS/OS CDev uses the standard
-SmartPort entry at `$C70D` through FWEntry. The service needs ARM firmware
-with protocol 2, starting with F1.4.0dev74. It uses the existing FPGA and
-slot ROM.
+Appletini ONE supports this service on the Apple //e. ONE+ supports the
+Apple II, II+, //e and IIgs. Standalone ONE//e uses the //e settings.
+The API works independently of Apple II DeskTop, which needs 128 KB
+and double hi-res graphics.
+
+Use standard SmartPort at `$C70D`, controller unit 0, selector `$89`.
+On a IIgs, set slot 7 to **Your Card**. The GS/OS CDev calls the ROM
+through FWEntry. Before sending a private command, check the slot 7
+SmartPort signature and STATUS code 3 for `Appletini SP` at offset 9.
+Use a 512-byte buffer and pad the three-parameter list to nine bytes.
+The existing FPGA and slot ROM support the service. The ARM firmware
+must support the current host. A GS-only v2 build returns result 3 and
+no settings on other machines. Check READ before enabling controls.
 
 ## Using the service
 
@@ -64,7 +72,7 @@ up to 384 bytes of text. Ignore reserved bytes. Check that X + 256 * Y equals
 | 16 | 16 | Short firmware version, zero padded |
 | 32 | 64 | Message field, use the length at 14 |
 | 96 | 2 | Request ID |
-| 98 | 1 | Running speed preset or `$FF` if inactive or unknown |
+| 98 | 1 | IIgs running speed preset or `$FF` if inactive, unknown or on another host |
 | 99 | 1 | IIgs `$C02D` slot mask, bit n set for slot n set to Your Card |
 | 100 | 1 | Bit 0 validates the slot mask |
 | 102 | 2 | Active preview ID or zero |
@@ -86,13 +94,12 @@ up to 384 bytes of text. Ignore reserved bytes. Check that X + 256 * Y equals
 The snapshot contains LF-terminated `key=value` lines. Treat absent keys
 as unavailable. The ARM allowlist excludes disk paths, network addresses,
 bindings, SuperSprite and other settings that could interrupt the service.
-It exposes 63 keys. The 12 read-only keys cover accelerator enable, RAM
-size, slot assignments and processors, the SmartPort RAM disk and network
-configuration. The service checks player availability, Disk II boot eligibility
-and USB streaming conflicts before applying an edit.
+The IIgs has up to 63 keys (12 read-only). Other hosts have up to 69
+(13 read-only). The card keeps accelerator enable, slot assignments,
+processors, RAM size, the SmartPort RAM disk and network setup read-only.
+It checks player availability, Disk II boot eligibility and USB streaming
+conflicts before applying an edit.
 
-The IIgs panel omits the legacy output, monitor decoder, mono tint, Video-7,
-DHGR mix and dot bleed settings. The display uses the IIgs video path.
 A border color fill locks the bezel and debug overlay only when the border
 is enabled. Turn the border off or select the bezel background to edit them.
 
@@ -116,8 +123,27 @@ is enabled. Turn the border off or select the bezel background to edit them.
   resetting, failing the mode change or reaching the deadline ends the
   trial. Other SET requests must wait. Read again after cancellation.
 
-The GS/OS panel shows the card's answer and refreshes the Speed page so
-keyboard changes appear separately from the saved preset.
+### Apple II, II+, //e and standalone ONE//e
+
+These machines omit the three `vtw.iigs.*` keys. They support these controls
+in addition to the shared settings. Glow works independently of Blur.
+
+| Key | Values |
+| --- | --- |
+| `video.output` | `COLOR`, `MONOCHROME` |
+| `video.mono.color` | `WHITE`, `GREEN`, `AMBER` |
+| `video.color.mode` | `COMPOSITE_MONITOR`, `IDEALIZED`, `RGB`, `COLOR_TV`. Only 50 Hz video accepts `PAL_ACCURATE_COMPOSITE` and `PAL_ACCURATE_TV`. |
+| `video.video7.monochrome`, `video.dhgr.col140m` | `OFF`, `ON` |
+| `video.dot.bleed` | `OFF`, `LIGHT`, `MEDIUM`, `STRONG` |
+| `vtw.cpu` | `65C02` or `65816` for the saved preset, read-only |
+| `vtw.turbo.enabled` | `OFF` or `ON`, read-only. Enable Turbo in the card menu before selecting preset 7. |
+| `vtw.speed` | Saved preset 0 through 7. A custom divider reads as `CUSTOM`. |
+
+Preset numbers follow the selected CPU's speed menu. In order, the 65C02
+uses 1, 2.6, 3.6, 7, 13, 26, 33 MHz and TURBO. The 65816 uses 1, 2.8, 7,
+14, 28, 33, 44.4 MHz and TURBO. One SET updates both mode and divider
+for that CPU. If it runs now, the command also clears a keyboard override.
+ONE//e reports `vtw.enabled=ON` and leaves the physical host's choice intact.
 
 ## Source and checks
 
@@ -128,8 +154,10 @@ keyboard changes appear separately from the saved preset.
   applies the edit and saves through the menu. `boot_menu_service.c` edits
   only the divider or video bit, preserving the other control fields.
 - Run `python scripts/test_settings_api.py`, `python scripts/test_smartport_service.py`
-  and `python scripts/test_smartport_rom.py` for the protocol, GS register,
+  and `python scripts/test_smartport_rom.py` for the protocol, host selection,
   SmartPort dispatch and ROM checks. The menu test uses mock I/O and storage.
+- On a II, II+, //e or ONE//e, read the settings, change the monochrome
+  tint and select a speed. Check the card menu and restart to check the save.
 - On a IIgs, check that RAM and enable remain dim. Change speed, override it
   with a key and toggle mirroring. The running preset should stay at the key
   override. Restart into acceleration to check mirroring. Try a resolution

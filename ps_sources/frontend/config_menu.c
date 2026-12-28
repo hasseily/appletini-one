@@ -5658,6 +5658,15 @@ static vtw_speed_t config_menu_vtw_speed(const config_menu_t *menu, vtw_cpu_t cp
     return cpu == VTW_CPU_65816 ? menu->vtw_65816_speed : menu->vtw_65c02_speed;
 }
 
+static void config_menu_apply_vtw_speed(config_menu_t *menu, vtw_cpu_t cpu, vtw_speed_t speed)
+{
+    if (cpu == VTW_CPU_65816) menu->vtw_65816_speed = speed;
+    else menu->vtw_65c02_speed = speed;
+    if (menu->platform.set_vtw_speed != NULL) {
+        menu->platform.set_vtw_speed(menu->platform.ctx, cpu, speed, 1U);
+    }
+}
+
 const char *config_menu_vtw_speed_label(const config_menu_t *menu)
 {
     if (menu == NULL) {
@@ -5771,13 +5780,11 @@ void config_menu_set_vtw_speed(config_menu_t *menu,
         config_menu_set_status(menu, 1U, "ENABLE TURBO SPEED FIRST");
         return;
     }
-    const vtw_cpu_t cpu = config_menu_vtw_cpu(menu);
-    vtw_speed_t *speed = cpu == VTW_CPU_65816 ? &menu->vtw_65816_speed : &menu->vtw_65c02_speed;
-    speed->mode = speed_mode <= CARD_CTRL_VTW_SPEED_TURBO ? speed_mode : CARD_CTRL_VTW_SPEED_FULL;
-    speed->divider = pace_divider >= 2U ? pace_divider : 2U;
-    if (menu->platform.set_vtw_speed != NULL) {
-        menu->platform.set_vtw_speed(menu->platform.ctx, cpu, *speed, 1U);
-    }
+    const vtw_speed_t speed = {
+        speed_mode <= CARD_CTRL_VTW_SPEED_TURBO ? speed_mode : CARD_CTRL_VTW_SPEED_FULL,
+        pace_divider >= 2U ? pace_divider : 2U
+    };
+    config_menu_apply_vtw_speed(menu, config_menu_vtw_cpu(menu), speed);
     config_menu_save_settings(menu);
 }
 
@@ -6973,7 +6980,7 @@ typedef enum {
     REMOTE_LOCKED, REMOTE_MENU, REMOTE_MODE, REMOTE_VIDEO, REMOTE_TONE,
     REMOTE_AUDIO, REMOTE_PLAYERS, REMOTE_CLOCK, REMOTE_DISK_SOUND, REMOTE_MOUSE,
     REMOTE_SPEED, REMOTE_MIRROR, REMOTE_STREAM, REMOTE_TIMEOUT, REMOTE_BOOT,
-    REMOTE_OVERLAY
+    REMOTE_OVERLAY, REMOTE_VTW_SPEED
 } remote_action_t;
 
 typedef struct {
@@ -7001,9 +7008,6 @@ static const remote_setting_t remote_settings[] = {
     { "video.contrast", REMOTE_TONE, 0 },
     { "video.gamma", REMOTE_TONE, 0 },
     { "vtw.enabled", REMOTE_LOCKED, 0 },
-    { "vtw.iigs.local_ram", REMOTE_LOCKED, 0 },
-    { "vtw.iigs.speed", REMOTE_SPEED, 0 },
-    { "vtw.iigs.video_mirror", REMOTE_MIRROR, 0 },
     { "ethernet.slot1.enabled", REMOTE_LOCKED, 0 },
     { "printing.ssc.enabled", REMOTE_LOCKED, 0 },
     { "slot2.card", REMOTE_LOCKED, 0 },
@@ -7048,10 +7052,33 @@ static const remote_setting_t remote_settings[] = {
     { "mouse.sensitivity", REMOTE_MOUSE, 0 }
 };
 
-static const remote_setting_t *remote_find(const char *key)
+static const remote_setting_t remote_gs_settings[] = {
+    { "vtw.iigs.local_ram", REMOTE_LOCKED, 0 },
+    { "vtw.iigs.speed", REMOTE_SPEED, 0 },
+    { "vtw.iigs.video_mirror", REMOTE_MIRROR, 0 }
+};
+
+static const remote_setting_t remote_legacy_settings[] = {
+    { .key = "video.output", .action = REMOTE_VIDEO, .item = CONFIG_VIDEO_ITEM_OUTPUT },
+    { .key = "video.mono.color", .action = REMOTE_VIDEO, .item = CONFIG_VIDEO_ITEM_VARIANT },
+    { .key = "video.color.mode", .action = REMOTE_VIDEO, .item = CONFIG_VIDEO_ITEM_VARIANT },
+    { .key = "video.video7.monochrome", .action = REMOTE_VIDEO, .item = CONFIG_VIDEO_ITEM_VIDEO7 },
+    { .key = "video.dhgr.col140m", .action = REMOTE_VIDEO, .item = CONFIG_VIDEO_ITEM_COL140M },
+    { .key = "video.dot.bleed", .action = REMOTE_VIDEO, .item = CONFIG_VIDEO_ITEM_DOT_BLEED },
+    { .key = "vtw.cpu", .action = REMOTE_LOCKED },
+    { .key = "vtw.turbo.enabled", .action = REMOTE_LOCKED },
+    { .key = "vtw.speed", .action = REMOTE_VTW_SPEED }
+};
+
+static const remote_setting_t *remote_find(const char *key, uint8_t gs)
 {
     for (unsigned i = 0; i < sizeof(remote_settings)/sizeof(remote_settings[0]); ++i) {
         if (!strcmp(key, remote_settings[i].key)) return &remote_settings[i];
+    }
+    const remote_setting_t *extra = gs ? remote_gs_settings : remote_legacy_settings;
+    const size_t count = (gs ? sizeof(remote_gs_settings) : sizeof(remote_legacy_settings)) / sizeof(*extra);
+    for (size_t i = 0; i < count; ++i) {
+        if (!strcmp(key, extra[i].key)) return &extra[i];
     }
     return NULL;
 }
@@ -7059,17 +7086,39 @@ static const remote_setting_t *remote_find(const char *key)
 /* The native ADB mouse bypasses the USB MouseCard and its scale factor. */
 static uint8_t remote_mouse_available(const config_menu_t *menu)
 {
-    if (menu->slot2_card != SLOT2_CARD_MOUSE || !boot_menu_service_slot_rom_allowed(2U))
+    if (menu->slot2_card != SLOT2_CARD_MOUSE ||
+        (menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
+         !boot_menu_service_slot_rom_allowed(2U)))
         return 0;
     usb_hid_service_status_t status;
     usb_hid_service_get_status(&status);
     return status.ready;
 }
 
+/* ONE//e always runs the accelerator and can choose a different default
+ * CPU from the host. Expose mode and divider together as one preset. */
+static int remote_export_vtw(const config_menu_t *menu, settings_reply_t *reply)
+{
+    const vtw_cpu_t cpu = config_menu_vtw_cpu(menu);
+    const vtw_speed_t speed = config_menu_vtw_speed(menu, cpu);
+    const int index = vtw_preset_index(vtw_speed_ladder(cpu), speed.mode, speed.divider);
+    const size_t space = sizeof(reply->text) - reply->length;
+    const char digit[] = { (char)('0' + index), 0 };
+    const int n = snprintf(reply->text + reply->length, space,
+                           "vtw.enabled=%s\nvtw.cpu=%s\nvtw.speed=%s\n",
+                           (menu->onee_mode_state == CONFIG_MENU_ONEE_MODE_RUNNING ||
+                            menu->vtw_enabled) ? "ON" : "OFF",
+                           vtw_cpu_name(cpu), index < 0 ? "CUSTOM" : digit);
+    if (n < 0 || (size_t)n >= space) return 0;
+    reply->length += (uint16_t)n;
+    return 1;
+}
+
 static int remote_export(config_menu_t *menu, settings_reply_t *reply,
                          const remote_setting_t *check, const char *expected)
 {
     static char file[APPLETINI_CFG_MAX];
+    const uint8_t gs = config_menu_physical_iigs(menu);
     int matched = !check;
     int n = config_menu_build_settings(menu, 1, file);
     reply->length = 0;
@@ -7080,10 +7129,15 @@ static int remote_export(config_menu_t *menu, settings_reply_t *reply,
         char *equals = memchr(line, '=', end - line);
         if (!equals) continue;
         *equals = 0;
-        const remote_setting_t *entry = remote_find(line);
+        const remote_setting_t *entry = remote_find(line, gs);
         *equals = '=';
         if (!entry) continue;
         if (entry->action == REMOTE_MOUSE && !remote_mouse_available(menu)) continue;
+        if (!gs && !strcmp(entry->key, "vtw.enabled")) {
+            if (!remote_export_vtw(menu, reply)) return -1;
+            continue;
+        }
+        if (!strcmp(entry->key, "vtw.cpu")) continue;
         if (entry == check) {
             *end = 0;
             matched = config_menu_str_ieq(equals + 1, expected);
@@ -7097,10 +7151,27 @@ static int remote_export(config_menu_t *menu, settings_reply_t *reply,
     return matched;
 }
 
+static uint8_t remote_save(config_menu_t *menu, const remote_setting_t *entry,
+                           settings_reply_t *reply)
+{
+    if (config_menu_save_settings(menu) != CONFIG_SAVED) {
+        snprintf(reply->message, sizeof(reply->message), "%.62s", menu->status);
+        return SETTINGS_UNSAVED;
+    }
+    if (entry->action == REMOTE_OVERLAY && entry->item == CONFIG_VIDEO_ITEM_SHOW_BEZEL) {
+        config_menu_save_active_profile_if_selected(menu, 0U);
+        if (menu->status_warning) {
+            snprintf(reply->message, sizeof(reply->message), "%.62s", menu->status);
+            return SETTINGS_UNSAVED;
+        }
+    }
+    return SETTINGS_OK;
+}
+
 static uint8_t remote_change(config_menu_t *menu, uint8_t op, const char *key,
                              const char *value, settings_reply_t *reply)
 {
-    const remote_setting_t *entry = remote_find(key);
+    const remote_setting_t *entry = remote_find(key, config_menu_physical_iigs(menu));
     if (!entry) return SETTINGS_UNKNOWN;
     if (entry->action == REMOTE_LOCKED) return SETTINGS_LOCKED;
     if (menu->active) return SETTINGS_MENU_OPEN;
@@ -7125,6 +7196,20 @@ static uint8_t remote_change(config_menu_t *menu, uint8_t op, const char *key,
         return SETTINGS_LOCKED;
     }
 
+    if (entry->action == REMOTE_VTW_SPEED) {
+        const vtw_cpu_t cpu = config_menu_vtw_cpu(menu);
+        const vtw_ladder_t ladder = vtw_speed_ladder(cpu);
+        const int index = value[0] - '0';
+        if (index < 0 || index >= ladder.count || value[1]) return SETTINGS_INVALID;
+        const vtw_preset_t *preset = &ladder.presets[index];
+        if (preset->mode == CARD_CTRL_VTW_SPEED_TURBO && !menu->vtw_turbo_enabled) {
+            strcpy(reply->message, "Enable Turbo in the Appletini menu first.");
+            return SETTINGS_LOCKED;
+        }
+        config_menu_apply_vtw_speed(menu, cpu, (vtw_speed_t){preset->mode, preset->divider});
+        return remote_save(menu, entry, reply);
+    }
+
     /* The file parser silently substitutes defaults. Only commit a canonical
      * round trip on the staged copy. No hardware or file I/O before this. */
     config_menu_t *candidate = config_menu_stage_settings(menu);
@@ -7132,6 +7217,11 @@ static uint8_t remote_change(config_menu_t *menu, uint8_t op, const char *key,
     int valid = remote_export(candidate, reply, entry, value);
     if (valid < 0) return SETTINGS_FAILED;
     if (!valid) return SETTINGS_INVALID;
+    if (!strcmp(key, "video.color.mode") &&
+        !config_menu_video_color_mode_allowed(menu, candidate->video_color_mode)) {
+        strcpy(reply->message, "PAL modes require 50 Hz video.");
+        return SETTINGS_LOCKED;
+    }
     if (entry->action == REMOTE_BOOT && candidate->boot_device == CONFIG_BOOT_DEVICE_DISK2 &&
         !menu->disk2_slot6_enabled) {
         strcpy(reply->message, "Enable Disk II in slot 6 first.");
@@ -7202,18 +7292,7 @@ static uint8_t remote_change(config_menu_t *menu, uint8_t op, const char *key,
     default:
         break; /* The frontend reads these fields each frame. */
     }
-    if (config_menu_save_settings(menu) != CONFIG_SAVED) {
-        snprintf(reply->message, sizeof(reply->message), "%.62s", menu->status);
-        return SETTINGS_UNSAVED;
-    }
-    if (entry->action == REMOTE_OVERLAY && entry->item == CONFIG_VIDEO_ITEM_SHOW_BEZEL) {
-        config_menu_save_active_profile_if_selected(menu, 0U);
-        if (menu->status_warning) {
-            snprintf(reply->message, sizeof(reply->message), "%.62s", menu->status);
-            return SETTINGS_UNSAVED;
-        }
-    }
-    return SETTINGS_OK;
+    return remote_save(menu, entry, reply);
 }
 
 uint8_t config_menu_remote(void *ctx, uint8_t op, const char *key, const char *value,
@@ -7221,8 +7300,12 @@ uint8_t config_menu_remote(void *ctx, uint8_t op, const char *key, const char *v
 {
     config_menu_t *menu = ctx;
     reply->config_version = APPLETINI_CFG_VERSION;
-    if (!config_menu_physical_iigs(menu)) {
-        strcpy(reply->message, "Requires an Apple IIgs.");
+    const uint8_t gs = config_menu_physical_iigs(menu);
+    /* A physical II/II+ or //e needs a valid identity report. A running
+     * ONE//e owns its virtual slots even without a host report. */
+    if (!menu || (!gs && menu->onee_mode_state != CONFIG_MENU_ONEE_MODE_RUNNING &&
+                  !boot_menu_service_host_bus_master_allowed())) {
+        strcpy(reply->message, "Apple II host not identified.");
         return SETTINGS_LOCKED;
     }
     uint8_t rc = SETTINGS_OK;
@@ -7233,8 +7316,8 @@ uint8_t config_menu_remote(void *ctx, uint8_t op, const char *key, const char *v
         reply->length = 0;
         return SETTINGS_FAILED;
     }
-    reply->live_speed = boot_menu_service_gs_live_speed();
-    uint32_t map = boot_menu_service_iigs_slot_map();
+    reply->live_speed = gs ? boot_menu_service_gs_live_speed() : SETTINGS_NONE;
+    uint32_t map = gs ? boot_menu_service_iigs_slot_map() : 0U;
     reply->slots_valid = (map & CARD_CTRL_IIGS_SLOT_MAP_VALID_BIT) != 0;
     reply->slots = (uint8_t)map;
     return rc;

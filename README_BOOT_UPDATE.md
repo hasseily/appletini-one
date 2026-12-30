@@ -30,8 +30,12 @@ The card verifies the download, saves media and settings, then uses the
 same RESET and bus park sequence as **Reboot card**. Golden installs the
 firmware from SD and keeps the saved startup choice. If the reboot fails
 after verification, the file stays on SD. Retry **Install staged firmware**
-or move the file out of the SD root before the next reboot. Golden Boot
-self-updates, including local `BOOT.BIN`, remain unavailable on a IIgs.
+or move the file out of the SD root before the next reboot.
+
+The same B1 IIgs initial menu supports Golden Boot updates. Choose
+**Update boot...** for an online update or **Update Golden Boot...** for
+a local `BOOT.BIN`. The local option works without Ethernet. A IIgs
+without a working B1 RESET path can still check versions.
 
 With the cable unplugged, the About row waits for a link. Reconnecting the
 cable starts a fresh DHCP request if the saved configuration uses DHCP.
@@ -205,6 +209,13 @@ The button appears when `BOOT.BIN` is present. It is disabled outside the
 allowed startup/isolation state; file presence alone does not validate it.
 The updater checks the image and a verified recovery-capable firmware before
 writing. The menu also saves media and obtains a safe Apple-bus hold.
+
+On a IIgs, the card checks the file, primary Golden and recovery firmware
+before it stops the accelerator. It then checks menu ownership and disk
+activity again, asserts RESET and parks the bus before writing the trial
+slot. Park keeps RESET low during the write. A failure before shutdown
+returns to the menu. If the display asks for a power cycle, the updater
+has stopped. Power the card off and back on before retrying.
 
 The update writes and verifies trial Golden at `0x00100000`, then boots it.
 That running trial verifies and repairs primary Golden at `0x00000000`,

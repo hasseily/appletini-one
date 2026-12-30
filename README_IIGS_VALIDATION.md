@@ -50,8 +50,21 @@ This path leaves the startup firmware choice and legacy DMA policy alone.
 - On B1 hardware, start with no pending firmware files and a compatible
   Golden. Enable Ethernet. In the initial menu, try a version check with
   slot 1 set to Printer, then Your Card. Cancel and retry. Confirm that
-  About blocks both Golden self-update options. After boot, open About
-  again and verify it directs you to the initial menu.
+  About offers Golden updates when RESET is available. After boot, open
+  About again and verify it directs you to the initial menu.
+- Run `python scripts/test_golden_menu_runtime.py` for both local and online
+  Golden updates. The host test injects failures during media sync,
+  preflight, RESET, park, trial programming and the final reboot. It checks
+  that a failed park prevents trial writes and that a failed reboot restores
+  the old boot register. The test models the flash and connector.
+- On a B1 IIgs with a compatible older Golden, enter **About** in the
+  initial menu. For the local test, disable Ethernet and put `BOOT.BIN` in
+  the SD root. Select **Update Golden Boot...**. For the online test, start
+  with an older Golden, enable Ethernet, remove pending update files and
+  select **Update boot...** when a newer stable image is available. Check
+  Cancel first. After confirmation, keep power on through both reboots.
+  Check the UART log for trial verification and primary repair, then check
+  `BOOT.OK`, the Golden version in About and the saved startup choice.
 - When a newer stable release is available, install one product at a
   time from the initial menu. Verify the product and version in Golden's
   log, check that the saved startup choice still boots, and check both

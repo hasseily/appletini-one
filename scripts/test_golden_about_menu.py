@@ -559,7 +559,7 @@ static void check_iigs_about(const config_menu_t *base, const unsigned sizes[][2
 {
     const unsigned local=update_requests, checks=online_checks, cancels=online_cancels;
     const unsigned downloads=online_downloads, installs=online_installs;
-    const uint8_t firmware=(1U<<ONLINE_UPDATE_FIRMWARE)|(1U<<ONLINE_UPDATE_MULTITINI);
+    const uint8_t targets=(1U<<ONLINE_UPDATE_KIND_COUNT)-1U;
     config_menu_t menu=*base;
     menu.platform.get_online_update_allowed=online_allowed;
     menu.platform.get_online_update_check_allowed=online_check_allowed;
@@ -571,7 +571,10 @@ static void check_iigs_about(const config_menu_t *base, const unsigned sizes[][2
     online.state=ONLINE_UPDATE_AVAILABLE;
     assert(config_menu_poll_online_update(&menu));
     for (unsigned reset_ready=0;reset_ready<2;++reset_ready) {
-        online_allowed_mask=reset_ready?firmware:0;
+        online_allowed_mask=reset_ready?targets:0;
+        update_allowed=reset_ready;
+        config_menu_refresh_golden_boot(&menu);
+        assert(menu.golden_boot_update_allowed==reset_ready);
         menu.item_focus=0;
         expected_check_action="Check for updates";
         check_action_rows=0;
@@ -581,14 +584,13 @@ static void check_iigs_about(const config_menu_t *base, const unsigned sizes[][2
         }
         assert(check_action_rows==8);
         expected_check_action=NULL;
-        /* A check-only host denies every installer. A GS with a safe
-         * reset still denies both the online and local Golden actions. */
-        for (unsigned item=reset_ready?3:1;item<=4;++item) {
+        if (reset_ready) break;
+        /* A check-only host denies every installer. */
+        for (unsigned item=1;item<=4;++item) {
             menu.item_focus=item;
             press(&menu,UI_KEY_ENTER);
             assert(menu.status_warning && !menu.online_update_confirm && !menu.golden_boot_update_confirm);
         }
-        if (reset_ready) continue;
         menu.item_focus=0;
         online.check_wait=ONLINE_UPDATE_WAIT_DHCP_RETRY;
         assert(config_menu_poll_online_update(&menu));
@@ -626,16 +628,21 @@ static void check_iigs_about(const config_menu_t *base, const unsigned sizes[][2
         online.state=ONLINE_UPDATE_AVAILABLE;
         assert(config_menu_poll_online_update(&menu));
     }
-    online.state=ONLINE_UPDATE_READY;
-    online.kind=ONLINE_UPDATE_BOOT;
-    assert(config_menu_poll_online_update(&menu));
-    menu.item_focus=3;
+    menu.item_focus=4;
     press(&menu,UI_KEY_ENTER);
-    assert(!menu.online_update_confirm && menu.status_warning);
+    assert(menu.golden_boot_update_confirm && !menu.golden_boot_confirm_update);
+    press(&menu,UI_KEY_ENTER);
+    assert(!menu.golden_boot_update_confirm && update_requests==local);
+    press(&menu,UI_KEY_ENTER);
+    press(&menu,UI_KEY_RIGHT);
+    update_allowed=0;
+    press(&menu,UI_KEY_ENTER);
+    assert(!menu.golden_boot_update_confirm && menu.status_warning);
     assert(update_requests==local && online_downloads==downloads && online_installs==installs);
-    puts("PASS IIgs check-only retry, stale queue blocked after handoff, live cancel, firmware-only buttons at eight sizes, local and online Golden blocked");
+    update_allowed=1;
+    puts("PASS IIgs update controls at eight sizes, check-only hosts and local Golden confirmation revocation");
 
-    const uint8_t kinds[]={ONLINE_UPDATE_FIRMWARE,ONLINE_UPDATE_MULTITINI};
+    const uint8_t kinds[]={ONLINE_UPDATE_FIRMWARE,ONLINE_UPDATE_MULTITINI,ONLINE_UPDATE_BOOT};
     for (unsigned i=0;i<sizeof(kinds);++i) {
         for (unsigned staged=0;staged<2;++staged) {
             const unsigned before_downloads=online_downloads,before_installs=online_installs;
@@ -652,12 +659,12 @@ static void check_iigs_about(const config_menu_t *base, const unsigned sizes[][2
             assert(!menu.online_update_confirm);
             press(&menu,UI_KEY_ENTER);
             press(&menu,UI_KEY_RIGHT);
-            online_allowed_mask=firmware & ~(1U<<kinds[i]);
+            online_allowed_mask=targets & ~(1U<<kinds[i]);
             press(&menu,UI_KEY_ENTER);
             assert(!menu.online_update_confirm && menu.status_warning && strstr(menu.status,"NO LONGER SAFE"));
             assert(!menu.online_update_download_pending && !menu.online_update_install_pending);
             assert(online_downloads==before_downloads && online_installs==before_installs);
-            online_allowed_mask=firmware;
+            online_allowed_mask=targets;
             press(&menu,UI_KEY_ENTER);
             press(&menu,UI_KEY_RIGHT);
             press(&menu,UI_KEY_ENTER);
@@ -668,8 +675,12 @@ static void check_iigs_about(const config_menu_t *base, const unsigned sizes[][2
             assert(config_menu_poll_online_update(&menu));
         }
     }
-    update_allowed=1;
-    puts("PASS IIgs Appletini and Multitini downloads and staged retries default to Cancel and recheck permission on confirmation");
+    menu.item_focus=4;
+    press(&menu,UI_KEY_ENTER);
+    press(&menu,UI_KEY_RIGHT);
+    press(&menu,UI_KEY_ENTER);
+    assert(menu.golden_boot_update_pending && update_requests==local+1);
+    puts("PASS IIgs local Golden, all downloads and staged retries default to Cancel and recheck permission on confirmation");
 }
 int main(void)
 {
@@ -952,7 +963,7 @@ int main(void)
     (OUT / "validation.json").write_text(json.dumps({
         "hardware_test": False, "native_production_functions": True,
         "network_flash_and_storage_callbacks_mocked": True,
-        "iigs_update_controls": "check-only retry and cancellation, firmware-only download and staged confirmation, revoked approval and Golden exclusion",
+        "iigs_update_controls": "check-only retry and cancellation, local Golden, all three downloads, staged confirmation and revoked approval",
         "progress_metrics": "elapsed12.3seconds and44.0KiB/s visibly rendered across all8outputs",
         "credits_scope": "wrapped scroll reachability and viewport bounds across all8outputs",
         "signature_alignment": "actual emitted glyph right edge equals body text edge at wide and compact outputs; muted signature and blank section rows checked",

@@ -153,6 +153,7 @@ static uint8_t g_firmware_switch_active;
 static uint8_t g_firmware_switch_fault;
 static char g_installed_golden_version[32] = "Unknown";
 static uint8_t g_golden_boot_update_request;
+static uint8_t g_golden_boot_update_gs;
 #ifdef APPLETINI_HTTP_SERVICE
 typedef enum {
     UI_MENU_CLOSE_NONE,
@@ -2029,7 +2030,7 @@ static uint8_t menu_platform_get_golden_boot_file_present(void *ctx)
             (info.fattrib & AM_DIR) == 0U) ? 1U : 0U;
 }
 
-static uint8_t control_golden_boot_update_allowed(void)
+static uint8_t control_legacy_update_allowed(void)
 {
     if (control_onee_isolated() != 0U) {
         return 1U;
@@ -2039,25 +2040,6 @@ static uint8_t control_golden_boot_update_allowed(void)
      * handoff must not reset the running Apple or discard its bus traffic. */
     return (boot_menu_service_host_bus_master_allowed() != 0U &&
             boot_menu_service_initial_menu_active() != 0U) ? 1U : 0U;
-}
-
-static uint8_t menu_platform_get_golden_boot_update_allowed(void *ctx)
-{
-    (void)ctx;
-    return control_golden_boot_update_allowed();
-}
-
-static int menu_platform_request_golden_boot_update(void *ctx)
-{
-    (void)ctx;
-    if (g_golden_boot_update_request != 0U ||
-        g_firmware_switch_request != MB_PRODUCT_NONE ||
-        g_firmware_switch_active != 0U || g_firmware_switch_fault != 0U) {
-        return -1;
-    }
-    /* Run only after input dispatch and the USB stack have returned. */
-    g_golden_boot_update_request = 1U;
-    return 0;
 }
 
 static uint8_t menu_platform_get_multiboot_status(void *ctx,
@@ -2107,12 +2089,34 @@ static uint8_t control_gs_update_check_allowed(void)
 
 static uint8_t control_iigs_reboot_ready(void);
 
-static uint8_t control_gs_firmware_update_allowed(void)
+static uint8_t control_gs_update_allowed(void)
 {
     return (uint8_t)(config_menu_is_active(g_config_menu_state) &&
         !control_onee_isolated() && control_gs_update_check_allowed() &&
         !control_sd_shared(g_config_menu_state) && !vtw_service_boot_start_pending() &&
         !vtw_service_boot_handoff_pending() && control_iigs_reboot_ready());
+}
+
+static uint8_t menu_platform_get_golden_boot_update_allowed(void *ctx)
+{
+    (void)ctx;
+    return control_legacy_update_allowed() || control_gs_update_allowed();
+}
+
+static int menu_platform_request_golden_boot_update(void *ctx)
+{
+    (void)ctx;
+    if (g_golden_boot_update_request != 0U ||
+        g_firmware_switch_request != MB_PRODUCT_NONE ||
+        g_firmware_switch_active != 0U || g_firmware_switch_fault != 0U) {
+        return -1;
+    }
+    /* Keep the approved reset path across deferred input dispatch. */
+    const uint8_t gs = !control_legacy_update_allowed();
+    if (gs && !control_gs_update_allowed()) return -1;
+    g_golden_boot_update_gs = gs;
+    g_golden_boot_update_request = 1U;
+    return 0;
 }
 
 static uint8_t control_online_update_ethernet_enabled(const config_menu_t *menu)
@@ -2129,9 +2133,8 @@ static uint8_t control_online_update_ethernet_enabled(const config_menu_t *menu)
 static uint8_t control_online_update_kind_allowed(uint8_t kind)
 {
     if (kind >= ONLINE_UPDATE_KIND_COUNT) return 0U;
-    if (control_golden_boot_update_allowed()) return 1U;
-    return (kind == ONLINE_UPDATE_FIRMWARE || kind == ONLINE_UPDATE_MULTITINI) &&
-           control_gs_firmware_update_allowed();
+    if (control_legacy_update_allowed()) return 1U;
+    return control_gs_update_allowed();
 }
 
 static uint8_t menu_platform_get_online_update_allowed(void *ctx, uint8_t kind)
@@ -2168,7 +2171,7 @@ static uint8_t control_online_update_network_wait(const config_menu_t *menu)
 static uint8_t menu_platform_get_online_update_check_allowed(void *ctx)
 {
     (void)ctx;
-    return control_golden_boot_update_allowed() || control_gs_update_check_allowed();
+    return control_legacy_update_allowed() || control_gs_update_check_allowed();
 }
 
 static int menu_platform_request_online_update_check(void *ctx)
@@ -2192,7 +2195,7 @@ static int menu_platform_request_online_update_download(void *ctx, uint8_t kind)
     rc = online_update_start(kind);
     if (rc == 0) {
         g_online_update_approved_kind = kind;
-        g_online_update_gs_approved = !control_golden_boot_update_allowed();
+        g_online_update_gs_approved = !control_legacy_update_allowed();
     }
     return rc;
 }
@@ -2221,7 +2224,7 @@ static int menu_platform_request_online_update_install(void *ctx, uint8_t kind)
         return -1;
     if (kind == ONLINE_UPDATE_BOOT)
         return menu_platform_request_golden_boot_update(NULL);
-    if (!control_golden_boot_update_allowed()) {
+    if (!control_legacy_update_allowed()) {
         /* Golden scans both firmware filenames. Preserve the startup
          * product and remember to recheck the GS menu before RESET. */
         g_firmware_switch_request = CONFIG_MENU_FIRMWARE_TARGET_GS_UPDATE;
@@ -2245,11 +2248,10 @@ static uint8_t control_online_update_allowed(const config_menu_t *menu)
     if (g_online_update_gs_approved && g_online_update_approved_kind < ONLINE_UPDATE_KIND_COUNT) {
         online_update_status(&status);
         return status.kind == g_online_update_approved_kind &&
-            (status.kind == ONLINE_UPDATE_FIRMWARE || status.kind == ONLINE_UPDATE_MULTITINI) &&
             (status.state == ONLINE_UPDATE_DOWNLOADING || status.state == ONLINE_UPDATE_VERIFYING ||
-             status.state == ONLINE_UPDATE_READY) && control_gs_firmware_update_allowed();
+             status.state == ONLINE_UPDATE_READY) && control_gs_update_allowed();
     }
-    if (control_golden_boot_update_allowed()) return 1U;
+    if (control_legacy_update_allowed()) return 1U;
     if (!control_gs_update_check_allowed()) return 0U;
     /* The poller also drives file downloads. Only a queued lookup or a
      * live version check can proceed under the narrower GS permission. */
@@ -2364,7 +2366,7 @@ static void control_service_cogs(config_menu_t *menu)
     }
     const uint8_t owner = http_service_getowner();
     const uint8_t allowed = (uint8_t)(config_menu_cogs_active(menu) &&
-        control_golden_boot_update_allowed() && !g_firmware_switch_active &&
+        control_legacy_update_allowed() && !g_firmware_switch_active &&
         !g_golden_boot_update_request && g_firmware_switch_request == MB_PRODUCT_NONE &&
         !vtw_service_boot_start_pending() && !vtw_service_boot_handoff_pending() &&
         control_online_update_ethernet_enabled(menu) && !menu->ethernet_dhcp_pending &&
@@ -2488,7 +2490,7 @@ static int control_hold_apple_reset(uint32_t *saved_ctrl, uint8_t *requested)
     return -1;
 }
 
-/* Only a physical IIgs may use the GS reset interlock for Reboot card.
+/* Only a physical IIgs may use the GS reset interlock.
  * Check both the boot ROM report and the live FPGA identity. */
 static uint8_t control_iigs_reboot_ready(void)
 {
@@ -2567,6 +2569,24 @@ static void control_handoff_failed(config_menu_t *menu, const handoff_state_t *s
     compositor_request_full_refresh();
 }
 
+/* Convert the timed GS RESET to a latched park before any slow work.
+ * Once STOP or HOLD has gone out we cannot promise a return to the menu. */
+static const char *control_park_iigs(handoff_state_t *state)
+{
+    if (!control_iigs_reboot_ready() || !control_iigs_media_idle())
+        return "IIGS BUS OR STORAGE BUSY; REBOOT CANCELLED";
+    if (!vtw_service_hold_iigs_reset(&state->shutdown_started))
+        return state->shutdown_started ? "IIGS RESET HOLD FAILED; POWER CYCLE REQUIRED" :
+                                         "IIGS BUS BUSY; REBOOT CANCELLED";
+    state->shutdown_started = 1U;
+    if (board_revision_park_bus() != 0 ||
+        (REG_READ(CARD_CTRL_APPLE_RESET_STATUS_REG) & CARD_CTRL_APPLE_RESET_RES_BIT))
+        return "IIGS BUS PARK FAILED; POWER CYCLE REQUIRED";
+    if (!control_iigs_media_idle())
+        return "IIGS STORAGE BUSY AFTER PARK; POWER CYCLE REQUIRED";
+    return NULL;
+}
+
 static void control_service_firmware_switch(config_menu_t *menu)
 {
     const uint32_t product = g_firmware_switch_request;
@@ -2582,7 +2602,7 @@ static void control_service_firmware_switch(config_menu_t *menu)
         return;
     }
     g_firmware_switch_request = MB_PRODUCT_NONE;
-    if (gs_install && !control_gs_firmware_update_allowed()) {
+    if (gs_install && !control_gs_update_allowed()) {
         error = "FIRMWARE STAGED; RETURN TO INITIAL IIGS BOOT MENU";
         goto failed;
     }
@@ -2621,7 +2641,7 @@ static void control_service_firmware_switch(config_menu_t *menu)
         }
     }
 #ifdef APPLETINI_HTTP_SERVICE
-    if (product == MB_PRODUCT_APPLETINI && control_golden_boot_update_allowed() == 0U) {
+    if (product == MB_PRODUCT_APPLETINI && control_legacy_update_allowed() == 0U) {
         error = "UPDATE FIRMWARE FROM THE INITIAL BOOT MENU";
         goto failed;
     }
@@ -2642,7 +2662,7 @@ static void control_service_firmware_switch(config_menu_t *menu)
         goto failed;
     }
     state.dma_reserved = 1U;
-    if (gs_install && (!control_gs_firmware_update_allowed() ||
+    if (gs_install && (!control_gs_update_allowed() ||
                        boot_menu_service_machine_mode() != CARD_MACHINE_MODE_IIGS)) {
         error = "FIRMWARE STAGED; IIGS UPDATE REBOOT CANCELLED";
         goto failed;
@@ -2728,29 +2748,13 @@ static void control_service_firmware_switch(config_menu_t *menu)
     }
     /* The IIgs keeps running during the SD writes. Recheck before STOP,
      * then convert the short RESET pulse to a sticky park without delay. */
-    if (gs_install && (!gs_reboot || !control_gs_firmware_update_allowed())) {
+    if (gs_install && (!gs_reboot || !control_gs_update_allowed())) {
         error = "FIRMWARE STAGED; IIGS UPDATE REBOOT CANCELLED";
         goto failed;
     }
-    if (gs_reboot && (!control_iigs_reboot_ready() || !control_iigs_media_idle())) {
-        error = "IIGS BUS OR STORAGE BUSY; REBOOT CANCELLED";
-        goto failed;
-    }
     if (gs_reboot) {
-        if (!vtw_service_hold_iigs_reset(&state.shutdown_started)) {
-            error = state.shutdown_started ? "IIGS RESET HOLD FAILED; POWER CYCLE REQUIRED" :
-                                             "IIGS BUS BUSY; REBOOT CANCELLED";
-            goto failed;
-        }
-        if (board_revision_park_bus() != 0 ||
-            (REG_READ(CARD_CTRL_APPLE_RESET_STATUS_REG) & CARD_CTRL_APPLE_RESET_RES_BIT)) {
-            error = "IIGS BUS PARK FAILED; POWER CYCLE REQUIRED";
-            goto failed;
-        }
-        if (!control_iigs_media_idle()) {
-            error = "IIGS STORAGE BUSY AFTER PARK; POWER CYCLE REQUIRED";
-            goto failed;
-        }
+        error = control_park_iigs(&state);
+        if (error) goto failed;
     }
     state.shutdown_started = 1U;
     if (amp_hold_core1() != 0) {
@@ -2794,6 +2798,15 @@ failed:
     control_handoff_failed(menu, &state, error);
 }
 
+/* The file, primary and recovery checks can take seconds. Leave the GS
+ * running until they pass, then recheck ownership before the first erase. */
+static const char *control_park_iigs_for_golden(void *context)
+{
+    if (!control_gs_update_allowed())
+        return "IIGS UPDATE NO LONGER SAFE; GOLDEN UNCHANGED";
+    return control_park_iigs(context);
+}
+
 static void control_service_golden_boot_update(config_menu_t *menu)
 {
     golden_self_update_result_t result;
@@ -2803,7 +2816,9 @@ static void control_service_golden_boot_update(config_menu_t *menu)
     if (g_golden_boot_update_request == 0U) {
         return;
     }
+    const uint8_t gs_update = g_golden_boot_update_gs;
     g_golden_boot_update_request = 0U;
+    g_golden_boot_update_gs = 0U;
     memset(&result, 0, sizeof(result));
     if (screenshot_service_busy() != 0U || printer_service_job_active() != 0U ||
         http_download_active() ||
@@ -2819,7 +2834,7 @@ static void control_service_golden_boot_update(config_menu_t *menu)
         error = "BOOT.BIN is no longer available on SD";
         goto failed;
     }
-    if (control_golden_boot_update_allowed() == 0U) {
+    if (!(gs_update ? control_gs_update_allowed() : control_legacy_update_allowed())) {
         error = "Update Golden Boot from the initial boot menu";
         goto failed;
     }
@@ -2840,7 +2855,12 @@ static void control_service_golden_boot_update(config_menu_t *menu)
         goto failed;
     }
     state.dma_reserved = 1U;
-    if (control_onee_isolated() == 0U) {
+    if (gs_update) {
+        if (!control_gs_update_allowed()) {
+            error = "IIGS UPDATE NO LONGER SAFE; GOLDEN UNCHANGED";
+            goto failed;
+        }
+    } else if (control_onee_isolated() == 0U) {
         if (boot_menu_service_host_bus_master_allowed() == 0U) {
             if (control_hold_quiet_connector(&state.saved_onee_request,
                                              &state.temporary_isolation) != 0) {
@@ -2849,7 +2869,7 @@ static void control_service_golden_boot_update(config_menu_t *menu)
             }
         } else {
             /* Recheck after draining commands: the boot ROM may have handed off. */
-            if (control_golden_boot_update_allowed() == 0U) {
+            if (control_legacy_update_allowed() == 0U) {
                 error = "Update Golden Boot from the initial boot menu";
                 goto failed;
             }
@@ -2892,11 +2912,18 @@ static void control_service_golden_boot_update(config_menu_t *menu)
     (void)compositor_tick();
     /* This validates BOOT.BIN, primary and a live recovery firmware before
      * writing trial. It does not require the old Golden to support multiboot. */
-    if (golden_self_update_run("0:/BOOT.BIN", UART0_BASE, UART1_BASE, &result) != 0 ||
+    if (golden_self_update_run_guarded("0:/BOOT.BIN", UART0_BASE, UART1_BASE,
+                                       gs_update ? control_park_iigs_for_golden : NULL,
+                                       &state, &result) != 0 ||
         result.updated == 0 || result.verified == 0 || result.reset_required == 0 ||
         result.boot_offset != GOLDEN_SELF_UPDATE_TRIAL_OFFSET) {
         error = result.error_msg[0] != '\0' ? result.error_msg :
             "Golden trial was not verified; update cancelled";
+        goto failed;
+    }
+    if (gs_update && (!state.shutdown_started ||
+                      (REG_READ(CARD_CTRL_APPLE_RESET_STATUS_REG) & CARD_CTRL_APPLE_RESET_RES_BIT))) {
+        error = "IIGS RESET LOST; POWER CYCLE REQUIRED";
         goto failed;
     }
     state.boot_register_attempted = 1U;
@@ -2915,7 +2942,7 @@ static void control_service_golden_boot_update(config_menu_t *menu)
     compositor_set_paused(1U);
     if (state.apple_reset_requested != 0U) {
         REG_WRITE(CARD_CTRL_VTW_CTRL_REG, CARD_CTRL_VTW_CTRL_APPLE_RES_BIT);
-    } else {
+    } else if (!gs_update) {
         vtw_service_onee_stop();
         vtw_service_set_enabled(0U);
     }
@@ -2923,11 +2950,15 @@ static void control_service_golden_boot_update(config_menu_t *menu)
     usb_sdd_service_stop();
     (void)usb_storage_service_disconnect();
     Xil_DCacheFlush();
-    uart_puts(UART0_BASE, "Golden Boot: trial verified; rebooting into the new Golden\r\n");
-    if (board_revision_park_bus() != 0) {
+    if (gs_update && (REG_READ(CARD_CTRL_APPLE_RESET_STATUS_REG) & CARD_CTRL_APPLE_RESET_RES_BIT)) {
+        error = "IIGS RESET LOST; POWER CYCLE REQUIRED";
+        goto failed;
+    }
+    if (!gs_update && board_revision_park_bus() != 0) {
         error = "Apple bus park timed out; power cycle required";
         goto failed;
     }
+    uart_puts(UART0_BASE, "Golden Boot: trial verified; rebooting into the new Golden\r\n");
     control_reboot_preselected_golden();
     return;
 

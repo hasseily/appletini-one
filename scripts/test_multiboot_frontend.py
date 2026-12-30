@@ -84,6 +84,7 @@ typedef struct {
 static mb_platform_status_t live_status, g_multiboot_status;
 static uint8_t g_multiboot_status_valid, g_firmware_switch_active, g_firmware_switch_fault;
 static uint8_t g_golden_boot_update_request;
+static uint8_t g_golden_boot_update_gs;
 static uint32_t g_firmware_switch_request, g_card_slot_enable_mask;
 static unsigned status_rc, golden_rc, request_rc, default_rc, menu_request_rc;
 static unsigned clear_rc, multiboot_fail, multiboot_restore_fail, multiboot_writes, hw_multiboot;
@@ -154,7 +155,7 @@ static int online_update_prepare_restart(void) {
     ++online_prepare_calls;
     return online_prepare_result;
 }
-static uint8_t control_golden_boot_update_allowed(void) { return (uint8_t)update_allowed; }
+static uint8_t control_legacy_update_allowed(void) { return (uint8_t)update_allowed; }
 static void config_menu_online_update_finished(config_menu_t *menu,const char *error) {
     assert(error && error[0]); ++online_failures; menu->online_update_install_pending=0;
 }
@@ -349,7 +350,7 @@ static void control_reboot_preselected_golden(void) {
     code += function(runtime, "control_hold_quiet_connector") + "\n"
     code += function(runtime, "control_hold_apple_reset") + "\n"
     for name in ("control_sd_shared", "control_uart_sd_blocked",
-                 "control_gs_update_check_allowed", "control_gs_firmware_update_allowed",
+                 "control_gs_update_check_allowed", "control_gs_update_allowed",
                  "menu_platform_request_golden_boot_update", "control_online_update_kind_allowed",
                  "menu_platform_request_online_update_install", "control_request_restart"):
         code += function(runtime, name) + "\n"
@@ -441,7 +442,7 @@ static void check_gs_reboot(void) {
         config_menu_t menu=gs_prepare(accelerating);
         /* Reboot card must also work in a menu opened after storage handoff. */
         g_config_menu_state=&menu;
-        assert(!gs_initial && !control_gs_firmware_update_allowed());
+        assert(!gs_initial && !control_gs_update_allowed());
         pending_count=3; reset_ack_delay=4;
         control_service_firmware_switch(&menu);
         assert(resets==1 && gs_stops==accelerating && gs_holds==1 && gs_parks==1 && !pending_count);
@@ -512,13 +513,15 @@ static void gs_stage_install(config_menu_t *menu, unsigned accelerating, uint8_t
     live_status.default_product=first_install ? MB_PRODUCT_APPLETINI : MB_PRODUCT_MULTITINI;
     control_refresh_multiboot();
     config_menu_refresh_multiboot(menu);
-    assert(control_gs_firmware_update_allowed());
+    assert(control_gs_update_allowed());
     /* Only the verified installer can queue this internal target. */
     assert(menu_platform_request_firmware_switch(NULL,CONFIG_MENU_FIRMWARE_TARGET_GS_UPDATE)!=0);
     staged=(online_update_snapshot_t){.state=ONLINE_UPDATE_READY,.kind=ONLINE_UPDATE_BOOT};
     staged_path="0:/BOOT.BIN";
-    assert(menu_platform_request_online_update_install(NULL,ONLINE_UPDATE_BOOT)!=0);
-    assert(!g_golden_boot_update_request);
+    assert(!menu_platform_request_online_update_install(NULL,ONLINE_UPDATE_BOOT));
+    assert(g_golden_boot_update_request && g_golden_boot_update_gs);
+    assert(g_firmware_switch_request==MB_PRODUCT_NONE);
+    g_golden_boot_update_request=g_golden_boot_update_gs=0;
     staged.kind=kind;
     assert(menu_platform_request_online_update_install(NULL,kind)!=0);
     assert(g_firmware_switch_request==MB_PRODUCT_NONE);

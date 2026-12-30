@@ -30,6 +30,7 @@ static uint8_t g_online_update_gs_approved;
 static XTime g_online_update_network_probe_after;
 static config_menu_t *g_config_menu_state;
 static uint8_t g_golden_boot_update_request, g_firmware_switch_active, g_firmware_switch_fault;
+static uint8_t g_golden_boot_update_gs;
 static uint8_t g_usb0_sd_handover_pending, g_shared_sd_active;
 static uint32_t g_firmware_switch_request;
 static online_update_snapshot_t live;
@@ -99,7 +100,7 @@ int uthernet2_dhcp_poll(uthernet2_network_config_t *config,char *detail,size_t s
 void uthernet2_dhcp_cancel(void) { ++dhcp_cancels; }
 static void boot_timing_log(const char *text,XTime started) { (void)text;(void)started;++timing_logs; }
 
-static uint8_t control_golden_boot_update_allowed(void);
+static uint8_t menu_platform_get_golden_boot_update_allowed(void *ctx);
 static void http_service_poll_budget(uint32_t max_us) {
     assert(max_us && max_us<=2000);last_http_budget=max_us;
     ++http_calls;clock_ticks+=http_cost<max_us?http_cost:max_us;
@@ -158,7 +159,7 @@ void config_menu_set_status(config_menu_t *menu, uint8_t warning, const char *te
     if (warning) ++finish_calls;
 }
 void config_menu_refresh_golden_boot(config_menu_t *menu)
-{ menu->golden_boot_update_allowed = control_golden_boot_update_allowed(); }
+{ menu->golden_boot_update_allowed = menu_platform_get_golden_boot_update_allowed(NULL); }
 uint8_t config_menu_save_settings(config_menu_t *menu) { (void)menu; return 1; }
 static void config_menu_ethernet_set_status_ip(config_menu_t *menu,const char *prefix,
                                              uint8_t warning,const uthernet2_network_config_t *config)
@@ -185,7 +186,7 @@ static void reset(config_menu_t *menu, ui_state_t *ui)
     link_up=ip_assigned=1;
     live.state = ONLINE_UPDATE_AVAILABLE; live.available_mask = (1U << ONLINE_UPDATE_KIND_COUNT) - 1U;
     g_online_update_approved_kind = ONLINE_UPDATE_KIND_COUNT;
-    g_golden_boot_update_request = g_firmware_switch_active = g_firmware_switch_fault = 0;
+    g_golden_boot_update_request = g_golden_boot_update_gs = g_firmware_switch_active = g_firmware_switch_fault = 0;
     g_firmware_switch_request = MB_PRODUCT_NONE;
     service_active = poll_allowed = poll_busy = disconnected = 0;
     boot_start = boot_handoff = http_busy = screenshot_busy = printer_busy = 0;
@@ -234,7 +235,7 @@ static void select_iigs(unsigned external)
         (slots << CARD_CTRL_IIGS_SLOT_IO_SHIFT) | (slots << CARD_CTRL_IIGS_SLOT_ROM_SHIFT);
     card_control_apply_slot_policy();
     assert(!!(g_card_slot_effective_mask & (1U << 1)) == !!external);
-    assert(!control_golden_boot_update_allowed());
+    assert(!control_legacy_update_allowed());
 }
 
 static void check_iigs_discovery(config_menu_t *menu, ui_state_t *ui)
@@ -358,7 +359,7 @@ static void begin_iigs_download(config_menu_t *menu, ui_state_t *ui, unsigned ex
     reset(menu,ui);
     select_iigs(external);
     gs_reboot_ready = 1;
-    assert(control_gs_firmware_update_allowed());
+    assert(control_gs_update_allowed());
     assert(!menu_platform_request_online_update_download(NULL,kind));
     assert(start_calls == 1 && started_kind == kind);
     assert(g_online_update_gs_approved && g_online_update_approved_kind == kind);
@@ -369,10 +370,11 @@ static void begin_iigs_download(config_menu_t *menu, ui_state_t *ui, unsigned ex
 
 static void check_iigs_installs(config_menu_t *menu, ui_state_t *ui)
 {
-    const uint8_t firmware[] = {ONLINE_UPDATE_FIRMWARE, ONLINE_UPDATE_MULTITINI};
+    const uint8_t targets[] = {ONLINE_UPDATE_FIRMWARE, ONLINE_UPDATE_MULTITINI, ONLINE_UPDATE_BOOT};
     for (unsigned external = 0; external < 2; ++external) {
-        for (unsigned i = 0; i < sizeof(firmware); ++i) {
-            const uint8_t kind = firmware[i];
+        for (unsigned i = 0; i < sizeof(targets); ++i) {
+            const uint8_t kind = targets[i];
+            const uint8_t other = targets[(i+1)%sizeof(targets)];
             begin_iigs_download(menu,ui,external,kind);
             filter_hold = 1;
             card_control_apply_slot_policy();
@@ -396,7 +398,10 @@ static void check_iigs_installs(config_menu_t *menu, ui_state_t *ui)
             assert(poll_allowed && menu->online_update_install_pending);
             if (external) assert(poll_calls == ready_after_polls);
             assert(!g_online_update_gs_approved && g_online_update_approved_kind == ONLINE_UPDATE_KIND_COUNT);
-            assert(!g_golden_boot_update_request && g_firmware_switch_request == CONFIG_MENU_FIRMWARE_TARGET_GS_UPDATE);
+            assert(g_golden_boot_update_request == (kind == ONLINE_UPDATE_BOOT));
+            assert(g_golden_boot_update_gs == (kind == ONLINE_UPDATE_BOOT));
+            assert(g_firmware_switch_request == (kind == ONLINE_UPDATE_BOOT ?
+                MB_PRODUCT_NONE : CONFIG_MENU_FIRMWARE_TARGET_GS_UPDATE));
 
             // Retry a verified file after the NIC has been switched off.
             reset(menu,ui);
@@ -408,27 +413,38 @@ static void check_iigs_installs(config_menu_t *menu, ui_state_t *ui)
             control_service_online_update(ui,menu);
             no_install();
             assert(menu_platform_request_online_update_download(NULL,kind) != 0 && !start_calls);
-            assert(menu_platform_request_online_update_install(NULL,firmware[1-i]) != 0);
+            assert(menu_platform_request_online_update_install(NULL,other) != 0);
             live.state = ONLINE_UPDATE_VERIFYING;
             assert(menu_platform_request_online_update_install(NULL,kind) != 0);
-            ready(firmware[1-i]);
+            ready(other);
             live.kind = kind;  // Status and path name different products.
             assert(menu_platform_request_online_update_install(NULL,kind) != 0);
             no_install();
             ready(kind);
             assert(!menu_platform_request_online_update_install(NULL,kind));
-            assert(!g_golden_boot_update_request && g_firmware_switch_request == CONFIG_MENU_FIRMWARE_TARGET_GS_UPDATE);
+            assert(g_golden_boot_update_request == (kind == ONLINE_UPDATE_BOOT));
+            assert(g_golden_boot_update_gs == (kind == ONLINE_UPDATE_BOOT));
+            assert(g_firmware_switch_request == (kind == ONLINE_UPDATE_BOOT ?
+                MB_PRODUCT_NONE : CONFIG_MENU_FIRMWARE_TARGET_GS_UPDATE));
         }
     }
-    puts("PASS both IIgs firmware targets queue the GS updater only after verification, including offline retry with either slot 1 map");
+    puts("PASS IIgs firmware and Golden queue distinct installers after verification, including offline retry with either slot 1 map");
 
     reset(menu,ui);
     select_iigs(1);
-    gs_reboot_ready = 1;
     menu->golden_boot_file_present = 1;
     config_menu_start_golden_boot_update(menu);
     assert(!menu->golden_boot_update_allowed && menu->status_warning && !menu->golden_boot_update_confirm);
-    const uint8_t rejected[] = {ONLINE_UPDATE_BOOT, ONLINE_UPDATE_KIND_COUNT, UINT8_MAX};
+    assert(menu_platform_request_golden_boot_update(NULL) != 0);
+    gs_reboot_ready = 1;
+    menu->ethernet_slot1_enabled = 0;
+    config_menu_start_golden_boot_update(menu);
+    assert(menu->golden_boot_update_allowed && menu->golden_boot_update_confirm);
+    assert(!menu_platform_request_golden_boot_update(NULL) && g_golden_boot_update_gs);
+    reset(menu,ui);
+    select_iigs(1);
+    gs_reboot_ready = 1;
+    const uint8_t rejected[] = {ONLINE_UPDATE_KIND_COUNT, UINT8_MAX};
     for (unsigned i = 0; i < sizeof(rejected); ++i) {
         ready(rejected[i]);
         assert(menu_platform_request_online_update_download(NULL,rejected[i]) != 0 && !start_calls);
@@ -438,13 +454,15 @@ static void check_iigs_installs(config_menu_t *menu, ui_state_t *ui)
     service_result = -1;
     assert(menu_platform_request_online_update_download(NULL,ONLINE_UPDATE_FIRMWARE) != 0 && start_calls == 1);
     assert(!g_online_update_gs_approved && g_online_update_approved_kind == ONLINE_UPDATE_KIND_COUNT);
-    puts("PASS reset-capable IIgs rejects local and online Golden, unknown products and failed starts");
+    puts("PASS local Golden needs RESET but no Ethernet; unknown targets and failed starts stay blocked");
 }
 
 static void check_iigs_revocation(config_menu_t *menu, ui_state_t *ui)
 {
-    for (unsigned cause = 0; cause < 13; ++cause) {
-        begin_iigs_download(menu,ui,1,ONLINE_UPDATE_MULTITINI);
+    for (unsigned test = 0; test < 26; ++test) {
+        unsigned cause = test % 13;
+        uint8_t kind = test < 13 ? ONLINE_UPDATE_MULTITINI : ONLINE_UPDATE_BOOT;
+        begin_iigs_download(menu,ui,1,kind);
         live.state = ONLINE_UPDATE_VERIFYING;
         switch (cause) {
         case 0: gs_reboot_ready = 0; break;
@@ -465,7 +483,7 @@ static void check_iigs_revocation(config_menu_t *menu, ui_state_t *ui)
         assert(!poll_allowed && !http_calls && !g_online_update_gs_approved);
         assert(g_online_update_approved_kind == ONLINE_UPDATE_KIND_COUNT);
         service_active = 0;
-        ready(ONLINE_UPDATE_MULTITINI);
+        ready(kind);
         assert(menu_platform_request_online_update_install(NULL,live.kind) != 0);
         assert(menu_platform_request_online_update_download(NULL,live.kind) != 0 && start_calls == 1);
         no_install();

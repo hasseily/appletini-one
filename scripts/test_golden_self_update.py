@@ -208,13 +208,13 @@ def test_shared_reader_frontends_use_one_update_engine() -> None:
     )
     memory_frontend = source[source.index("int golden_self_update_run_memory("):]
     require("reader.read = file_read;" in file_frontend and
-            "golden_self_update_common(&reader, out)" in file_frontend,
+            "golden_self_update_common(&reader, guard, context, out)" in file_frontend,
             "file front end must feed the common updater through file_read")
     require("f_rename(" not in file_frontend and "f_unlink(" not in file_frontend and
             "Source file retained until primary repair completes" in file_frontend,
             "staging must retain BOOT.BIN so a cut before trial repair can retry")
     require("reader.read = memory_read;" in memory_frontend and
-            "golden_self_update_common(&reader, out)" in memory_frontend,
+            "golden_self_update_common(&reader, NULL, NULL, out)" in memory_frontend,
             "memory front end must feed the same common updater through memory_read")
     require("raw Zynq Bootgen image" in header and
             "32-byte golden_self_update_manifest_t trailer" in header,
@@ -311,6 +311,8 @@ def test_preflight_and_ab_commit_order() -> None:
         "target_preflight(reader, &target, out)",
         "primary_bootgen_preflight(&nor, out)",
         "fallback_preflight(&nor, capacity, reader, out)",
+        "const char *error = guard(context);",
+        "result_error(out, GSU_E_TRIAL_GUARD, error);",
         "install_slot_image(&nor, TRIAL_FLASH_OFFSET, reader, &target,",
         "out->boot_offset = TRIAL_FLASH_OFFSET;",
     ]

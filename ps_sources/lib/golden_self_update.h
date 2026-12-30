@@ -51,6 +51,16 @@ int golden_self_update_run(const char *source_path,
                            uint32_t mirror_uart_base,
                            golden_self_update_result_t *out);
 
+/* The guard runs once after all read-only checks, before the first trial
+ * write. Return NULL to proceed or an error string to leave flash intact. */
+typedef const char *(*golden_trial_guard_t)(void *context);
+int golden_self_update_run_guarded(const char *source_path,
+                                   uint32_t uart_base,
+                                   uint32_t mirror_uart_base,
+                                   golden_trial_guard_t guard,
+                                   void *context,
+                                   golden_self_update_result_t *out);
+
 /* image points to the same payload-plus-trailer form used by the file API. */
 int golden_self_update_run_memory(const uint8_t *image,
                                   uint32_t image_size,

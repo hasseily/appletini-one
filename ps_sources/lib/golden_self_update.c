@@ -77,7 +77,8 @@ enum {
     GSU_E_FINAL_IDENT = 19,
     GSU_E_RENAME = 20,
     GSU_E_PRIMARY_IMAGE = 21,
-    GSU_E_TRIAL_IMAGE = 22
+    GSU_E_TRIAL_IMAGE = 22,
+    GSU_E_TRIAL_GUARD = 23
 };
 
 typedef int (*image_read_fn)(void *ctx, uint32_t offset, void *dst, uint32_t len);
@@ -906,6 +907,8 @@ static int install_slot_image(qspi_nor_t *nor,
 }
 
 static int golden_self_update_common(const image_reader_t *reader,
+                                     golden_trial_guard_t guard,
+                                     void *context,
                                      golden_self_update_result_t *out)
 {
     target_image_t target;
@@ -928,6 +931,13 @@ static int golden_self_update_common(const image_reader_t *reader,
     log_puts("[GSU] Validating recovery firmware fallback...\r\n");
     if (fallback_preflight(&nor, capacity, reader, out) != XST_SUCCESS) {
         return XST_FAILURE;
+    }
+    if (guard != NULL) {
+        const char *error = guard(context);
+        if (error != NULL) {
+            result_error(out, GSU_E_TRIAL_GUARD, error);
+            return XST_FAILURE;
+        }
     }
 
     if (install_slot_image(&nor, TRIAL_FLASH_OFFSET, reader, &target,
@@ -1146,6 +1156,17 @@ int golden_self_update_run(const char *source_path,
                            uint32_t mirror_uart_base,
                            golden_self_update_result_t *out)
 {
+    return golden_self_update_run_guarded(source_path, uart_base, mirror_uart_base,
+                                          NULL, NULL, out);
+}
+
+int golden_self_update_run_guarded(const char *source_path,
+                                   uint32_t uart_base,
+                                   uint32_t mirror_uart_base,
+                                   golden_trial_guard_t guard,
+                                   void *context,
+                                   golden_self_update_result_t *out)
+{
     FIL file;
     FRESULT fr;
     FSIZE_t file_size;
@@ -1181,7 +1202,7 @@ int golden_self_update_run(const char *source_path,
     reader.read = file_read;
     reader.ctx = &file_ctx;
     reader.size = (uint32_t)file_size;
-    rc = golden_self_update_common(&reader, out);
+    rc = golden_self_update_common(&reader, guard, context, out);
     fr = f_close(&file);
     if (rc != XST_SUCCESS) {
         return XST_FAILURE;
@@ -1224,5 +1245,5 @@ int golden_self_update_run_memory(const uint8_t *image,
     reader.read = memory_read;
     reader.ctx = &memory_ctx;
     reader.size = image_size;
-    return golden_self_update_common(&reader, out);
+    return golden_self_update_common(&reader, NULL, NULL, out);
 }

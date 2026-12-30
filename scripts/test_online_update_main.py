@@ -25,7 +25,7 @@ def main():
     assert loop.index('control_service_online_update(&ui, &config_menu);') < \
         loop.index('if (vtw_service_boot_handoff_pending() != 0U)'), \
         'boot handoff must receive update safety cancellation first'
-    names = ('control_golden_boot_update_allowed', 'menu_platform_request_golden_boot_update',
+    names = ('control_legacy_update_allowed',
              'control_iigs_virtual_slots_active',
              'card_control_normalize_slot_mask', 'card_control_apply_slot_policy',
              'card_control_write_slot_mask', 'control_apply_disk2_policy',
@@ -35,7 +35,8 @@ def main():
              'menu_platform_ethernet_test', 'menu_platform_ethernet_dhcp_start',
              'menu_platform_ethernet_dhcp_poll', 'menu_platform_ethernet_dhcp_cancel',
              'control_sd_shared', 'control_gs_update_check_allowed',
-             'control_gs_firmware_update_allowed', 'control_online_update_kind_allowed',
+             'control_gs_update_allowed', 'menu_platform_get_golden_boot_update_allowed',
+             'menu_platform_request_golden_boot_update', 'control_online_update_kind_allowed',
              'control_online_update_ethernet_enabled',
              'control_online_update_network_wait',
              'menu_platform_get_online_update_status', 'menu_platform_get_online_update_check_allowed',
@@ -78,7 +79,7 @@ def main():
         'hardware_test': False, 'production_main_functions': names,
         'production_menu_functions': menu_names,
         'online_service_storage_http_and_flash_mocked': True,
-        'scope': 'IIgs discovery, firmware approval, staged retries, Golden exclusion and legacy installer queues',
+        'scope': 'IIgs discovery, firmware and Golden approval, staged retries and legacy installer queues',
         'iigs_reboot_readiness_mocked': True,
         'main_loop_source_order': 'update safety poll before boot-start early continue and handoff branch',
         'scheduling_checks': 'maximum8 foreground passes, cooperative2000us budget, only safe maintenance HTTP pumping,10Hz progress paints with immediate input/stage/error/terminal/full-refresh',

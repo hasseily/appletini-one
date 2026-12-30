@@ -37,6 +37,26 @@ This path leaves the startup firmware choice and legacy DMA policy alone.
   off and on. Check the Golden startup log and saved boot choice each
   time. Finish all disk writes before each reboot.
 
+## About updates on a physical IIgs
+
+- Run `python scripts/test_online_update_main.py` and
+  `python scripts/test_golden_about_menu.py` for both slot 1 settings,
+  confirmation, cancellation, staged retries and the boot menu restriction.
+  Run `python scripts/test_online_update.py` for download, verification,
+  conflicting SD files and cleanup.
+- Run `python scripts/test_multiboot_frontend.py` for the GS reboot after
+  either firmware download. Losing the menu during command drain or SD
+  sync must cancel the reboot before the accelerator stops.
+- On B1 hardware, start with no pending firmware files and a compatible
+  Golden. Enable Ethernet. In the initial menu, try a version check with
+  slot 1 set to Printer, then Your Card. Cancel and retry. Confirm that
+  About blocks both Golden self-update options. After boot, open About
+  again and verify it directs you to the initial menu.
+- When a newer stable release is available, install one product at a
+  time from the initial menu. Verify the product and version in Golden's
+  log, check that the saved startup choice still boots, and check both
+  versions in About. Include a first Multitini install on a spare card.
+
 ## IIgs RAM cache
 
 Run `python scripts/test_gs_dma_probe.py --phi975`. The L2 bench fills

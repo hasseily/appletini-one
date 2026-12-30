@@ -423,6 +423,10 @@ static int stage_open(void)
     }
     if (result==FR_OK) return ONLINE_UPDATE_E_CONFLICT;
     if (result!=FR_NO_FILE) return storage_error(result,ONLINE_UPDATE_E_STORAGE);
+    if (update.status.kind==ONLINE_UPDATE_FIRMWARE) {
+        int rc=update_check_firmware_root(&update.status);
+        if (rc) return rc;
+    }
     result=f_stat(update.part,&info);
     if (result==FR_OK) return ONLINE_UPDATE_E_CONFLICT;
     if (result!=FR_NO_FILE) return storage_error(result,ONLINE_UPDATE_E_STORAGE);
@@ -516,18 +520,20 @@ void online_update_poll(uint8_t allowed,uint8_t busy)
      * remains busy or has already withdrawn menu permission. */
     if (update.cleanup && update.phase==P_NONE) { (void)cleanup();return; }
     if (update.phase!=P_NONE) stage();
-    if (!allowed || busy) {
-        /* Handover callers retain the mounted volume until active() clears.
-         * Only close/unlink our own partial file after permission is lost. */
-        fail(ONLINE_UPDATE_E_UNSAFE,"Update cancelled by storage or menu activity");
-        return;
-    }
+    /* A user cancellation also revokes GS download permission. Report the
+     * cancellation and run only cleanup, even if permission is gone. */
     if (update.cancel) {
         update.cancel=0; update.phase=P_NONE;
         update.status.state=ONLINE_UPDATE_CANCELLED;
         update.status.result=ONLINE_UPDATE_E_CANCELLED;
         if (cleanup()) update.status.state=ONLINE_UPDATE_FAILED;
         failure_detail("Update cancelled");
+        return;
+    }
+    if (!allowed || busy) {
+        /* Handover callers retain the mounted volume until active() clears.
+         * Only close/unlink our own partial file after permission is lost. */
+        fail(ONLINE_UPDATE_E_UNSAFE,"Update cancelled by storage or menu activity");
         return;
     }
     if (update.cleanup) { (void)cleanup();return; }
@@ -667,10 +673,15 @@ void online_update_poll(uint8_t allowed,uint8_t busy)
         update.phase=P_STAGE_RENAME;break;
     }
     case P_STAGE_RENAME: {
-        FILINFO info;
-        FRESULT exists=f_stat(update.final,&info);
-        if (exists==FR_OK) {result=ONLINE_UPDATE_E_CONFLICT;break;}
-        if (exists!=FR_NO_FILE) {result=storage_error(exists,ONLINE_UPDATE_E_STORAGE);break;}
+        if (update.status.kind==ONLINE_UPDATE_FIRMWARE) {
+            result=update_check_firmware_root(&update.status);
+            if (result) break;
+        } else {
+            FILINFO info;
+            FRESULT exists=f_stat(update.final,&info);
+            if (exists==FR_OK) {result=ONLINE_UPDATE_E_CONFLICT;break;}
+            if (exists!=FR_NO_FILE) {result=storage_error(exists,ONLINE_UPDATE_E_STORAGE);break;}
+        }
         FRESULT renamed=f_rename(update.part,update.final);
         if (renamed!=FR_OK) {result=storage_error(renamed,renamed==FR_EXIST?ONLINE_UPDATE_E_CONFLICT:ONLINE_UPDATE_E_RENAME);break;}
         update.owns_part=0; update.phase=P_NONE;

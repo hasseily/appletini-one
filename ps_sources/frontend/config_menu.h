@@ -51,6 +51,9 @@ enum { CONFIG_SAVE_FAILED, CONFIG_SAVED, CONFIG_SAVE_DEFERRED };
 #define CONFIG_MENU_BOOT_ITEM_COUNT \
     (CONFIG_MENU_BOOT_USB_BIND_FIRST_ITEM + CONFIG_MENU_USB_BIND_ACTION_COUNT)
 #define CONFIG_MENU_FIRMWARE_TARGET_GOLDEN_UPDATER UINT32_MAX
+/* A verified firmware install needs the initial GS menu until RESET.
+ * A manual reboot into the same updater does not. */
+#define CONFIG_MENU_FIRMWARE_TARGET_GS_UPDATE (UINT32_MAX - 1U)
 #define CONFIG_MENU_PROFILE_ITEM_COUNT 5U
 #define CONFIG_MENU_ETHERNET_ADDRESS_STATIC 0U
 #define CONFIG_MENU_ETHERNET_ADDRESS_DHCP 1U
@@ -190,6 +193,8 @@ typedef struct {
     /* Snapshot only; requests queue work for the main loop. No network or
      * flash operation runs inside the menu input/render callbacks. */
     void (*get_online_update_status)(void *ctx, online_update_snapshot_t *status);
+    uint8_t (*get_online_update_check_allowed)(void *ctx);
+    uint8_t (*get_online_update_allowed)(void *ctx, uint8_t kind);
     int (*request_online_update_check)(void *ctx);
     int (*request_online_update_download)(void *ctx, uint8_t kind);
     void (*cancel_online_update)(void *ctx);

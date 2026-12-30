@@ -6,6 +6,16 @@ lists results for the implementation and pending board tests.
 
 ## Decisions
 
+We support the **original ONE (A3) only on the Apple //e**.
+**ONE+ (B1)** supports the Apple II, II+, Europlus, //e and IIgs.
+
+> [!WARNING]
+> **Do not install ONE+ in physical slot 7 on an Apple II, II+ or Europlus.**
+> Use physical slots **1–6** and leave slot 7 empty. Some motherboards
+> route the 14 MHz clock to pin 24, where ONE+ drives DMA OUT. This can
+> stop the computer from booting. The boot menu and SmartPort still use
+> **logical slot 7**. [ONE+ hardware details](README_A3_B1.md)
+
 1. **SmartPort is required in logical slot 7 on every supported host.** Keep the
    boot menu, SmartPort discovery signature, entry points and existing
    handoff behaviour there. Keep bit 7 required in both the PL and PS
@@ -22,7 +32,7 @@ lists results for the implementation and pending board tests.
    old slot-3 profile extends its pre-report contention risk to slot 3.
    Remove the “IIgs physical slot 3” setting. Native GS video placement
    follows the motherboard wiring for M2B0.
-3. Use the same placement rules on A3 and B1. Every listed connector
+3. Follow the placement rules below for each board. Every listed connector
    supports boot and SmartPort. On a GS, placement decides whether the
    native GS picture is correct. The card does not check the placement.
    In the other GS slots the picture is undefined, and the video output
@@ -30,9 +40,10 @@ lists results for the implementation and pending board tests.
 
 | Physical host | Boot and SmartPort | Appletini video placement |
 | --- | --- | --- |
-| II, II+, unenhanced, enhanced or Platinum //e with a 6502 or 65C02 | Physical slots 1–7, logical slot 7 | Legacy Apple video in slots 1–7 |
-| IIgs ROM 0/1 motherboard | Physical slots 1–7, logical slot 7 | Native GS video correct in slot 3 only |
-| IIgs ROM 3 motherboard | Physical slots 1–7, logical slot 7 | Native GS video correct in slots 1–6 only |
+| II, II+ or Europlus with ONE+ (B1) | **Physical slots 1–6 only**, logical slot 7 | Legacy Apple video in slots 1–6 |
+| Unenhanced, enhanced or Platinum //e (6502 or 65C02) with ONE (A3) or ONE+ (B1) | Physical slots 1–7, logical slot 7 | Legacy Apple video in slots 1–7 |
+| IIgs ROM 0/1 motherboard with ONE+ (B1) | Physical slots 1–7, logical slot 7 | Native GS video correct in slot 3 only |
+| IIgs ROM 3 motherboard with ONE+ (B1) | Physical slots 1–7, logical slot 7 | Native GS video correct in slots 1–6 only |
 
 The GS rows follow the motherboard wiring even with a replacement ROM.
 Set GS slot 7 to **Your Card** and the startup slot to 7, or use a
@@ -129,7 +140,7 @@ the drivers off. ONE//e activity cannot qualify a physical read.
 | --- | --- |
 | Valid external C7 read, including the first after reset | Return the addressed byte. When B1 sits in slot 3 its `/IOSEL` can stay high throughout this read. A3 uses its address and soft-switch decoder. |
 | Internal Cx ROM selected on a //e, or internal or fast C7 access on a **confirmed** GS | Leave the data pins released and do not claim C8. The //e's internal **C3** setting alone still permits external C7. |
-| Internal or fast GS access **before its report** | If the sampled pins satisfy the default legacy C7 decode, the card may drive. Measure this case on both boards. |
+| Internal or fast GS access **before its report** | If the sampled pins satisfy the default legacy C7 decode, the card may drive. Simulate both revisions and measure B1 on the IIgs. |
 | Write to C7, stale address outside the CPU read phase, or bus parked | No boot-ROM data drive. |
 
 Once the Apple enters `$C700`, follow the existing sequence. The ROM
@@ -153,7 +164,7 @@ The cause is pin 39:
 
 | Host | Pin 39 | Level on a C7 read |
 | --- | --- | --- |
-| II, II+ | USER1 | B1 biases it high through 100 kΩ (R533). Verify the A3 bus-side level. |
+| II, II+ | USER1 | B1 biases it high through 100 kΩ (R533). |
 | //e | CPU SYNC | High on each opcode fetch, low on data reads. |
 | IIgs | `/M2SEL` | Low on slow external slot-ROM reads. High on fast internal slot-ROM reads. |
 
@@ -173,8 +184,7 @@ pin 39. This keeps the pre-report contention risk on a GS that
 `README_IIGS_SAFETY.md` records. It ends at the report. On a GS that
 keeps slot 7 internal the ROM never runs, so it lasts as long as the
 card is powered, as it does in F1.3.11. No timeout, motherboard ROM
-bytes or reset-code fingerprint enters this decision. Confirm the A3
-pin-39 level on a II+; the resistor above is from the B1 netlist.
+bytes or reset-code fingerprint enters this decision.
 [Bus sampling](hdl/apple/apple_bus_wrapper.sv) · [Connector inputs](hdl/constraints/appletini_yarz.xdc)
 
 ### Confirmed IIgs with no map
@@ -281,7 +291,9 @@ public entry addresses and `$CA00–$CA0F` scratch file in place.
 
 ### Confirmed IIgs policy
 
-Use one GS policy on both board revisions. Keep live `$C02D`, global
+The shared logic applies the same slot checks to a GS host report on
+both revisions. Only ONE+ (B1) supports a physical IIgs.
+Keep live `$C02D`, global
 internal ROM, slot-3 soft switches, active-low `/M2SEL` and C8 ownership
 checks in `apple_iigs_slot_access`. Apply masks for C0n I/O and Cn ROM
 separately. Beyond the boot session, a confirmed ID, valid live map,
@@ -323,8 +335,8 @@ and the same GS host-master restrictions. ONE//e keeps its private bus.
 
 Show the legacy picture until the host report, as F1.3.11 does, and
 keep it on a confirmed non-GS in any slot. An unidentified host keeps
-it too. On a confirmed GS start native GS video at the `$24` report on
-both boards, in every slot. This is what the slot-3 setting did. It
+it too. The shared video logic starts native GS capture at the `$24`
+report regardless of the connector. This is what the slot-3 setting did. It
 needs no motherboard ROM version byte or user setting.
 
 The card does not test whether its connector carries M2B0 on pin 35.
@@ -434,7 +446,7 @@ drive the physical Apple bus.
 
    | Stimulus | Expected result |
    | --- | --- |
-   | External C7 probe on II/II+/IIe, with no prior connector access | Both boards return the first signature byte requested. Repeat with B1 in slots 7 and 3. Only slot 7 asserts its local `/IOSEL`. Both complete the boot sequence. |
+   | Simulated external C7 probe on II/II+/IIe, with no prior connector access | Both boards return the first signature byte requested. Model B1 in slots 7 and 3 in simulation only. Only slot 7 asserts its local `/IOSEL`. Both complete the boot sequence. |
    | //e internal Cx, then only C3 internal | C7 stays silent with global internal ROM. With only C3 internal, external C7 boots from connector 3. |
    | GS **Your Card**, earlier map write deliberately omitted | A real slow external C7 starts the session from a supported connector. Complete `$24`, `$27` and map import through virtual C0F. A later live remap takes effect. |
    | GS slot 7 internal, host unknown | Record any false legacy C7 reply or C8 claim. Check that the ordinary internal-slot boot does not open a report session or grant DMA. |
@@ -516,26 +528,28 @@ drive the physical Apple bus.
   still needs pin traces, including after a restart and on a ROM 0
   motherboard. The record below gives the //e and GS traces.
   [Emulator trace record](README_IIGS_VALIDATION.md#rom-bootstrap-trace)
-- **Legacy boards.** Test A3 and B1 in slots 1–7 on the II/II+, //e and
-  enhanced //e. Capture pin 39, connector selects and the data-driver
+- **Legacy boards.** On the II, II+ and Europlus, test only ONE+ (B1)
+  in slots 1–6. Leave physical slot 7 empty. On unenhanced and enhanced
+  //e systems, test both ONE (A3) and ONE+ (B1) in slots 1–7.
+  Capture pin 39, connector selects and the data-driver
   enable against PHI0 through the first C7 read. Include PAL/Europlus,
   cold and warm starts, manual slot-7 entry, SmartPort I/O and return
   from ONE//e. On B1 probe `/IOSEL`, `/IOSTRB` and `/DEVSEL`.
   Repeat on the same host with a stock monitor and a ROMx replacement.
   Record the motherboard, selected ROMx image, physical slot, first
   reply and reported family. Mark unexercised configurations pending.
-- **Primary GS bench.** On ROM 1, install each board revision in slot 3,
+- **Primary GS bench.** On ROM 1, install ONE+ (B1) in slot 3,
   keep slot 3 internal and set slot 7 to **Your Card**. With the GS
   checkbox removed, verify cold boot, warm reset, both signatures,
   SmartPort reads/writes, native video and continued physical DMA
-  blocking. On **each** GS motherboard and board revision, repeat the
+  blocking. On **each** GS motherboard, repeat the
   boot and a SmartPort block read in **all seven slots**. Check the
   native GS picture in the slots the placement table lists; the other
   slots need boot and SmartPort only. Capture the ROM's `$C068` write at
   the connector and check that `/M2SEL` is low in that cycle. On B1 probe Y20, DMA IN, DMA OUT and
   physical `/DMA` with a second DMA card in the priority chain. For the
   ONE//e power-on case, scope the connector driver enables against PHI0
-  as GS power comes up on each card. Verify that Appletini leaves the
+  as GS power comes up. Verify that Appletini leaves the
   shared lines released throughout isolation.
 - **Restart bench.** Restart the card on a running GS, which leaves the
   host unknown. Test slot 7 set to **Your Card** and then internal.

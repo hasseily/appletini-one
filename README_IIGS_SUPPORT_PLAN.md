@@ -1,6 +1,8 @@
 # Apple IIgs support plan
 
-The A3/B1 candidate implements automatic slot-7 boot and GS identification.
+**The Apple IIgs requires ONE+ (B1).** We support the original ONE (A3)
+only on the Apple //e. The shared firmware implements automatic slot-7
+boot and GS identification.
 Use the [current safety policy](README_IIGS_SAFETY.md) for installation and
 bus permissions. The checkpoints below describe the earlier slot-3 design.
 

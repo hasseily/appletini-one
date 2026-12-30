@@ -1,7 +1,8 @@
 # Appletini settings service v2
 
-Appletini ONE supports this service on the Apple //e. ONE+ supports the
-Apple II, II+, //e and IIgs. Standalone ONE//e uses the //e settings.
+We support the original ONE (A3) only on the Apple //e. ONE+ (B1) supports
+the Apple II, II+, Europlus, //e and IIgs. The settings service works on
+each supported host. Standalone ONE//e uses the //e settings.
 The API works independently of Apple II DeskTop, which needs 128 KB
 and double hi-res graphics.
 

@@ -3,8 +3,11 @@
 In F1.4.0dev1 the slot-7 boot ROM identifies a physical IIgs and sends
 `$24`. The FPGA then starts observing native video. The ROM replays the
 State register and video switches and sends the current video controls.
-Native rendering starts once the FPGA receives those controls. Use slot 3
-on ROM 0/1 or slots 1–6 on ROM 3 for the M2B0 bank signal. ONE//e uses
+Native rendering starts once the FPGA receives those controls.
+
+The physical IIgs requires ONE+ (B1). We support the original ONE (A3)
+only on the Apple //e. For the M2B0 bank signal, install ONE+ in slot 3
+on ROM 0/1 or slots 1–6 on ROM 3. ONE//e uses
 its private capture path. [Simulation and board checks](README_IIGS_VALIDATION.md#a3b1-automatic-slot-selection)
 
 ## Record layout

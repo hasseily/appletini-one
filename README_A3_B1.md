@@ -1,5 +1,31 @@
 # Appletini ONE A3 and ONE+ B1 candidate
 
+We support the **original ONE (A3) only on the Apple //e**.
+**ONE+ (B1)** supports the Apple II, II+, Europlus, //e and IIgs.
+See the [slot table](README_SLOT_DECODE_PLAN.md#decisions) for each model.
+
+> [!WARNING]
+> **Do not install ONE+ in physical slot 7 on an Apple II, II+ or Europlus.**
+> With both the computer and card off, use a free slot from **1 through 6**
+> and leave physical slot 7 empty. The boot menu and SmartPort still use
+> **logical slot 7**. This restriction does not apply to the //e or IIgs.
+
+## Why ONE+ needs slots 1–6 on the II, II+ and Europlus
+
+Some motherboards route the 14 MHz master clock to pin 24 of slot 7
+for video cards. On ONE+, [U434 drives DMA OUT on pin 24](#b1-probe-points)
+even when acceleration is off. These two outputs can conflict and disrupt
+CPU and memory timing before the boot menu runs. Firmware cannot disable
+the output of this [two-input AND gate](https://www.ti.com/lit/ds/symlink/sn74ahct1g08.pdf#page=8).
+Leave the card's DMA priority connection intact for the next slot.
+
+On the Europlus we tested, the owner measured 0 Ω between slot 7 pin 24
+and the [14 MHz input at C2 pin 10](https://mirrors.apple2.org.za/ftp.apple.asimov.net/documentation/hardware/machines/The%20Apple%20II%20Circuit%20Description.pdf#page=25).
+The machine stalled in the motherboard ROM with RESET released.
+Moving ONE+ to physical slot 4 restored normal startup.
+
+## Board support
+
 The comparison point is F1.3.11 at `d225b7512e7b1fdf7162a1d90a55e4ef2927ad9d`.
 That release shipped with Golden B2.0.6. The B1 drawings and
 `AppleTini ONE.NET` define the B1 connections. Karl's firmware note used
@@ -237,15 +263,15 @@ It only governs physical DMA. ONE//e isolates the physical bus and can
 run without an Apple clock.
 
 The board ID controls the pad wiring and DMA arbitration. Host detection
-still controls Apple model permissions. Keep the existing
-[IIgs safety profile](README_IIGS_SAFETY.md) for a physical IIgs on either
-board. B1 learns its physical slot from a
+still controls Apple model permissions. The shared firmware enforces the
+[IIgs safety profile](README_IIGS_SAFETY.md) on both revisions.
+Only ONE+ (B1) supports a physical IIgs. B1 learns its physical slot from a
 qualified /IOSEL access. Both boards can serve the slot-7 boot ROM
 before the host or connector is known. SmartPort stays in logical slot 7.
 On the GS set slot 7 to **Your Card** and slot 3 to **Built-in Text Display**.
-For native video, install Appletini in physical connector 3 on ROM 0/1 or
-connectors 1–6 on ROM 3. Boot and storage use the same policy in all
-seven connectors. See the [slot tests and bench procedure](README_SLOT_DECODE_PLAN.md#verification-and-release).
+For native video, install ONE+ in physical connector 3 on ROM 0/1 or
+connectors 1–6 on ROM 3. Boot and storage work in all seven IIgs
+connectors. See the [slot tests and bench procedure](README_SLOT_DECODE_PLAN.md#verification-and-release).
 
 ## Installation and recovery
 
@@ -364,8 +390,9 @@ the rising T path that releases the driver. Compare T with DIR on a
 scope. The FPGA report cannot prove that the two drivers never overlap.
 
 The slot-7 simulation checks reads at 490 ns and just before 630 ns
-and release at the falling edge. Repeat both cycles on //e and IIgs
-and check the byte at the host sampling point.
+and release at the falling edge. Repeat both cycles on the //e with
+each board and on the IIgs with B1 only. Check the byte at the host
+sampling point.
 
 ### B1 probe points
 
@@ -389,9 +416,11 @@ these points.
 
 ### External TransWarp cold boot on A3 and B1
 
-On a II, II+ or IIe, disable Appletini's virtual TransWarp and install
-the physical TransWarp with logical slot 7 reserved for Appletini.
-Cold boot once with Appletini in slot 3 and once in slot 7. Trigger on
+Disable Appletini's virtual TransWarp and install the physical TransWarp
+with logical slot 7 reserved for Appletini. On a //e, test A3 and B1
+in physical slots 3 and 7. On a II, II+ or Europlus, test B1 only
+in physical slots 3 and 4. Leave slot 7 empty on those machines.
+Cold boot for each run. Trigger on
 the first `$C705` read and capture PHI0, R/W, data and slot pin 22
 (`/DMA`). With TransWarp holding `/DMA` low, expect `$03` at `$C705`,
 `$A9` on entry at `$C700`, the `A:APPLETINI` prompt, the correct host
@@ -400,16 +429,16 @@ check that T22 stays released and DMA OUT follows DMA IN.
 
 ### A3 bench procedure
 
-1. Cold boot on a supported Apple II. Confirm board ID `11`, host
+1. Cold boot on an Apple //e. Confirm board ID `11`, host
    identification, Apple reset hold and release, and startup menu access.
    During configuration check that V18 and Y20 follow their board
    resistors. Check that the normal A3 main and auxiliary enable levels
    return after startup.
 2. Read the card's slot ROM and expansion ROM with a second slot card
    present. Confirm both cards can use the shared window in turn.
-   Exercise DMA on a host that allows it, then check IRQ timing and DMA
-   handback. On a physical IIgs verify that the existing restrictions block
-   physical DMA, even when the same feature can use memory in ONE//e.
+   Exercise DMA on the //e, then check IRQ timing and DMA handback.
+   In simulation, verify that a IIgs host report blocks physical DMA
+   on A3, even when the same feature can use memory in ONE//e.
 3. Check that the activity interlock rejects ONE//e while the host is live.
    Enter ONE//e with PHI0 absent and verify that the drivers stay off.
    Restore PHI0 and check that the guard stops ONE//e. Compare audio

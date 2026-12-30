@@ -1,6 +1,9 @@
 # ONEWWW web browser
 
-ONEWWW is a web browser for an Apple II+ or Apple //e with an Appletini ONE.
+ONEWWW is a web browser for the Apple II+ and Apple //e.
+We support the original ONE (A3) only on the Apple //e.
+Use ONE+ (B1) on the II+ or the //e.
+
 The card gets each page, lays it out, draws it and sends the picture to its
 HDMI output. The Apple program is small: it sends the keys and the mouse to
 the card.

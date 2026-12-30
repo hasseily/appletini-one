@@ -1,5 +1,9 @@
 # Virtual TransWarp
 
+We support the original ONE (A3) only on the Apple //e.
+ONE+ (B1) supports the Apple II, II+, Europlus, //e and IIgs.
+See [slot placement](README_SLOT_DECODE_PLAN.md#decisions) before installation.
+
 For the four USB keyboard bindings, Num Lock and the two Boot Settings
 commands, see [USB keypad with TransWarp](README_USB1.md#usb-keypad-with-transwarp).
 

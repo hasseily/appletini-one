@@ -1,5 +1,10 @@
 # Boot and firmware updates
 
+ONE (A3) and ONE+ (B1) share current firmware downloads.
+We support the original ONE (A3) only on the Apple //e.
+For a physical Apple II, II+, Europlus or IIgs, use
+[ONE+ (B1)](README_SLOT_DECODE_PLAN.md#decisions).
+
 Golden boot validates and installs firmware from the physical SD card or
 the USB-to-UART console. Appletini and Multitini occupy separate flash slots.
 Golden itself has a primary slot and a trial slot for updates.

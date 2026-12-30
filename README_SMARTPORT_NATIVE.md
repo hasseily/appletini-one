@@ -1,5 +1,8 @@
 # SmartPort block transfers on the IIe and IIgs
 
+We support the original ONE (A3) only on the Apple //e.
+The //e can also use ONE+ (B1). A physical IIgs requires ONE+.
+
 F1.4.0dev24 adds a faster 512-byte transfer for a physical Apple IIe with
 vTW off. The motherboard CPU owns the bus throughout. The card supplies
 instructions and samples completed bus cycles. It leaves /DMA and /RDY

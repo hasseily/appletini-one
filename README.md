@@ -1,7 +1,22 @@
-# Appletini One
+# Appletini ONE and ONE+
 
-Appletini One is firmware and FPGA logic for an Apple //e expansion card built
-around a Xilinx Zynq-7020. The PL handles cycle-sensitive Apple bus behavior;
+We support the **original Appletini ONE (A3) only on the Apple //e**.
+This includes enhanced and unenhanced models, NTSC and PAL.
+**Appletini ONE+ (B1)** supports the Apple II, II+, Europlus, //e and IIgs.
+
+> [!WARNING]
+> **Do not install Appletini ONE+ in physical slot 7 on an Apple II, II+ or Europlus.**
+> Turn off the computer and the card, then use a free slot from **1 through 6**.
+> Leave physical slot 7 empty. Some motherboards put the 14 MHz clock on
+> pin 24, where ONE+ drives its DMA priority signal. The two signals can
+> conflict and stop the computer from booting, even with acceleration off.
+>
+> **Logical slot 7 still works.** The boot menu and SmartPort use it
+> automatically. Leave the jumpers and settings as they are.
+> [Slot choices for each Apple model](README_SLOT_DECODE_PLAN.md#decisions)
+
+Both cards share firmware and FPGA logic for the Xilinx Zynq-7020.
+The PL handles cycle-sensitive Apple bus behavior;
 the two ARM cores provide storage, video rendering, USB services, configuration,
 and higher-level peripheral emulation.
 

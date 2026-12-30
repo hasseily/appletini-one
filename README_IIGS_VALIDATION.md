@@ -1,5 +1,9 @@
 # Apple IIgs support validation
 
+**The Apple IIgs requires ONE+ (B1).** We support the original ONE (A3)
+only on the Apple //e. Some simulations also run the shared logic with
+an A3 board model to check bus isolation and host detection.
+
 The IIgs menu calls the uncapped speed **TURBO**. Earlier tests call it
 **Max** or **Max (cached)**. All three names refer to saved preset 0.
 
@@ -3006,6 +3010,9 @@ baseline for hardware tests of the new B1 DMA path.
 
 ## A3/B1 automatic slot selection
 
+The tests below use simulated hosts. For physical slot choices, see the
+[supported boards and hosts](README_SLOT_DECODE_PLAN.md#decisions).
+
 | Test | Result |
 | --- | --- |
 | `scripts/test_slot7_pads.py` | The production Apple bus wrapper and pad logic served the boot and runtime signatures in 28 cases (two revisions, seven connectors, legacy or GS). It checked missed and live GS slot maps, the first SmartPort and Disk II opcodes, warm-reset storage access, isolation and fresh identification after a GS card restart. |
@@ -3307,8 +3314,8 @@ before the first slot-7 probe after reset release. [IIgs Technical Note 68](http
 - Check cold, warm, and alternate-slot boot on ROM 01 and ROM 03. Capture
   reset, `/M2SEL`, physical `/DEVSEL`, address, and data around C02D and the
   first C7 probe. Test the default physical-slot-7 setup alongside slot 3.
-- Retest cold and warm boot on unenhanced and enhanced IIe, Europlus in
-  physical slot 4, vTW reboot, and default-profile LINTXT when another
+- Retest cold and warm boot on unenhanced and enhanced IIe, Europlus with
+  ONE+ in physical slot 4, vTW reboot, and default-profile LINTXT when another
   slot boots.
 - Confirm slot-3 SmartPort boot, reads, and writes before testing the other
   virtual cards. Scope data-direction release, shared IRQ, and the continued

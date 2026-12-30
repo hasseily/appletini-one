@@ -106,7 +106,8 @@ turns and changes in absolute brightness. The usage names follow the
 
 ## USB keypad with TransWarp
 
-On a physical II+ or //e, plug a USB HID keypad into USB1. With TransWarp
+Use ONE+ (B1) on the Apple II+. The //e supports both ONE (A3) and ONE+.
+Plug a USB HID keypad into USB1. With TransWarp
 running, the Apple keyboard and keypad work together. Open **TransWarp >
 Keyboard**, pick a function, press Return or USB OK, then press the USB key.
 Esc cancels. If another function uses that key, the two swap keys. Settings

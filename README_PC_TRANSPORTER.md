@@ -82,7 +82,8 @@ placement and timing checks and take the held-read comparison out of the
 register-write path. The pin simulation passes on both boards. The combined
 image routes with 0.061 ns of setup slack and 0.040 ns of hold slack, and
 every pad bound passes (timing run `20261208T192026Z-76f7f9c4-full`). It
-still needs a physical option 1 boot, on a //e and on a II+.
+still needs a physical option 1 boot on a //e and on a II+.
+Use ONE+ (B1) for the II+ test.
 
 ## Implementation choices
 

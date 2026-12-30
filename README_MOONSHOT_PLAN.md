@@ -5,7 +5,7 @@ Start from Appletini `1.4.0dev2` on branch `moonshot`. Use the 65816 from Multit
 | Milestone | Where the 65816 runs | What earns a pass |
 |---|---|---|
 | 1 | Isolated ONE//e on A3 and B1 | Real software boots in emulation mode. Native-mode code runs across banks. The Apple connector stays inactive. |
-| 2 | Physical //e first, then II and II+ on A3 and B1 | The same CPU and memory map pass real slot I/O, interrupt, DMA takeover, reset and handback tests. |
+| 2 | Physical //e on A3 and B1, then II and II+ on B1 only | The same CPU and memory map pass real slot I/O, interrupt, DMA takeover, reset and handback tests. |
 | 3 | Physical IIgs on B1 only | The accelerator boots GS software and shares memory transparently with an independent DMA card. ROM 0/1 and ROM 3 each need hardware evidence. |
 
 **A3 must never become a IIgs bus master.** The ARM must reject that request from the menu, UART and saved profiles. Enforce it independently at the FPGA pads. Unknown board IDs and unknown or conflicting host reports must also keep the master drivers inactive. Board revision, host model and the CPU running the menu are three separate facts.
@@ -19,7 +19,11 @@ Start from Appletini `1.4.0dev2` on branch `moonshot`. Use the 65816 from Multit
 
 ## 2. Run the same core on the physical Apple II family
 
-Start with a //e. Qualify A3 and B1 there before repeating on the II and II+. Reuse the existing legacy-host DMA path and board-specific pad controls. Test a real slot card, physical IRQ/NMI, reset during a transfer, accelerator disable, pending video writes and the II/II+ refresh behavior. Boot through logical slot 7 and check SmartPort transfers in both directions. The original host CPU must resume through the documented handback sequence.
+We support the original ONE (A3) only on the Apple //e. Qualify A3 and B1
+on the //e first. Repeat on the II and II+ with ONE+ (B1) only, using
+[physical slots 1–6](README_SLOT_DECODE_PLAN.md#decisions).
+
+Reuse the existing legacy-host DMA path and board-specific pad controls. Test a real slot card, physical IRQ/NMI, reset during a transfer, accelerator disable, pending video writes and the II/II+ refresh behavior. Boot through logical slot 7 and check SmartPort transfers in both directions. The original host CPU must resume through the documented handback sequence.
 
 Use the normal Vivado implementation, constraint audit and packaging flow for a bench candidate. Dev3 used the +0.050 ns setup target. For dev4 and later development candidates, set `APPLETINI_POSITIVE_SLACK_ONLY=1` and require routed setup slack strictly above zero with passing hold, pulse-width, pad and bus-skew checks. Report application throughput separately from FPGA slack. Keep physical IIgs master permission off through this milestone.
 

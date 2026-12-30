@@ -1,10 +1,19 @@
 # Apple IIgs safety profile
 
-A3 and B1 reserve logical slot 7 for the boot menu and SmartPort. Either board
-can occupy connector 1–7 on a II, II+, //e or IIgs. Start Appletini from
-logical slot 7. On a IIgs set that slot to **Your Card**. Leave other physical cards
-out of the logical windows reserved for Appletini. The motherboard supplies
-M2B0 for native video in slot 3 on ROM 0/1 and slots 1–6 on ROM 3.
+**The Apple IIgs requires ONE+ (B1).** We support the original ONE (A3)
+only on the Apple //e. Both cards can use slots 1–7 on the //e.
+
+On the IIgs, ONE+ can boot and use SmartPort in any physical slot from
+1 through 7. For native video, use slot 3 on ROM 0/1 or slots 1–6 on
+ROM 3. These slots supply M2B0. Set **Slot 7** to **Your Card** and
+boot from logical slot 7. Keep other cards out of slot 7 and the slots
+you assign to virtual cards.
+
+> [!WARNING]
+> **On an Apple II, II+ or Europlus, do not install ONE+ in physical slot 7.**
+> Use slots 1–6 and leave slot 7 empty. Some motherboards put the 14 MHz
+> clock on [the same pin that ONE+ drives for DMA OUT](README_A3_B1.md#b1-probe-points).
+> The boot menu and SmartPort still work in **logical slot 7**.
 
 Keep **Slots → Slot 3** on **Built-in Text Display**, even when Appletini
 occupies connector 3. Check this setting after power loss on a IIgs without
@@ -371,10 +380,12 @@ after U434, `/DMA` at the connector, DIR_A, DIR_D and XCVR_OE#.
    and the IIgs must restart.
 9. Put a second DMA card in a higher slot. It must get the grant while
    the probe is idle and lose it only while the probe owns the bus.
-10. Fit an A3 in the same IIgs. `dma gs read` must print `BLOCKED`, and
-    `/DMA` and DIR_A must stay quiet.
 
-Repeat on a ROM 01 and a ROM 3 machine.
+Repeat with B1 on a ROM 01 and a ROM 3 machine.
+
+Check the A3 interlock separately on an isolated bench fixture. With a
+IIgs host report, `dma gs read` must print `BLOCKED`, and `/DMA` and
+DIR_A must stay quiet.
 
 ### ROM 01 bench run
 

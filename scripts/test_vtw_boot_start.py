@@ -406,7 +406,8 @@ static uint32_t card_regs[256], boot_regs[9];
 static uint8_t c8_rom[512], gs_rom[128];
 static unsigned reset_test, sync_count, sync_fail, rearm_count;
 static unsigned gs_hold, gs_ignore_reset, gs_stop_stuck;
-static uint32_t sync_addr[4];
+static uint32_t sync_cmd[4];
+static unsigned lc_ram_read;
 static XTime now_ticks, enabled_at;
 static unsigned ctrl_sticks,core_echo,core_writes,reset_writes,shadow_writes;
 static unsigned first_core_ctrl,first_core_target,slot7_hidden,restore_before_echo;
@@ -451,9 +452,15 @@ static void test_reg_write(uint32_t address,uint32_t value) {
                (CARD_CTRL_VTW_STATUS_BUS_OWNED|CARD_CTRL_VTW_STATUS_CORE_RUN))
                ==CARD_CTRL_VTW_STATUS_BUS_OWNED);
         assert(sync_count<4);
-        sync_addr[sync_count++]=value;
-        card_regs[reg_index(CARD_CTRL_VTW_SYNC_STATUS_REG)]=sync_fail ?
-            CARD_CTRL_VTW_SYNC_STATUS_BUSY : CARD_CTRL_VTW_SYNC_STATUS_DONE;
+        sync_cmd[sync_count++]=value;
+        if (sync_count==sync_fail) {
+            card_regs[reg_index(CARD_CTRL_VTW_SYNC_STATUS_REG)]=CARD_CTRL_VTW_SYNC_STATUS_BUSY;
+            return;
+        }
+        /* The II+ language card keeps its read mapping through RESET.
+         * The data bus at its ROM select switch can float. */
+        if (value==(CARD_CTRL_VTW_SYNC_CMD_RW_BIT|0xC082U)) lc_ram_read=0;
+        card_regs[reg_index(CARD_CTRL_VTW_SYNC_STATUS_REG)]=CARD_CTRL_VTW_SYNC_STATUS_DONE|0xFFU;
         return;
     }
     if(address==BOOT_MENU_REG_GS_VTW) {
@@ -549,6 +556,8 @@ static void fixture(unsigned target) {
     boot_regs[8]=BOOT_MENU_GS_VTW_SIGNATURE;
     memset(c8_rom,0,sizeof(c8_rom));now_ticks=enabled_at=0;
     ctrl_sticks=core_echo=1;core_writes=reset_writes=shadow_writes=0;
+    lc_ram_read=0;
+    sync_count=sync_fail=rearm_count=0;
     first_core_ctrl=first_core_target=slot7_hidden=restore_before_echo=0;
     begin_scan=trace_gate_cleared=0;
     configured_ram=isolated=0;aux_write_sticks=1U;
@@ -587,17 +596,21 @@ static unsigned speed(void) {
     return (card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)]>>CARD_CTRL_VTW_CTRL_SPEED_SHIFT)&
         CARD_CTRL_VTW_CTRL_SPEED_MASK;
 }
+static void finish_takeover(void) {
+    assert(g_state==VTW_ST_TAKE_BUS);
+    millis(1);vtw_service_poll();assert(g_state==VTW_ST_RES_HOLD);
+    millis(99);vtw_service_poll();assert(g_state==VTW_ST_RES_HOLD);
+    millis(1);vtw_service_poll();assert(g_state==VTW_ST_RES_SETTLE);
+    millis(49);vtw_service_poll();assert(g_state==VTW_ST_RES_SETTLE);
+    millis(1);vtw_service_poll();assert(g_state==VTW_ST_LOAD_ROM);
+}
 static void reach_load(void) {
     assert(vtw_service_boot_start_pending());
     vtw_service_poll();assert(g_state==VTW_ST_TAKE_BUS);
     /* Tight CPU0 loops cannot mistake 64 polls for the hardware's 80 cycles. */
     for(unsigned i=0;i<128;++i) vtw_service_poll();
     assert(g_state==VTW_ST_TAKE_BUS && g_vtw_boot_gate_armed);
-    millis(1);vtw_service_poll();assert(g_state==VTW_ST_RES_HOLD);
-    millis(99);vtw_service_poll();assert(g_state==VTW_ST_RES_HOLD);
-    millis(1);vtw_service_poll();assert(g_state==VTW_ST_RES_SETTLE);
-    millis(49);vtw_service_poll();assert(g_state==VTW_ST_RES_SETTLE);
-    millis(1);vtw_service_poll();assert(g_state==VTW_ST_LOAD_ROM);
+    finish_takeover();
 }
 static void single_boot(void) {
     for(unsigned target=1;target<=2;++target) for(unsigned timeout=0;timeout<=1;++timeout) {
@@ -854,16 +867,31 @@ static void computer_reset(void) {
     reset_test=1;
     for(unsigned id=1;id<=3;id++) {
         fixture(1);report(id,0);vtw_service_set_enabled(0);
-        rearm_count=sync_count=0;
+        lc_ram_read=(id==1);
         assert(vtw_service_reset_host(0));
         assert(reset_writes==1&&!rearm_count&&!sync_count&&!core_writes);
+        assert(lc_ram_read==(id==1));
         assert(vtw_service_reset_host(1));
         assert(reset_writes==2&&rearm_count==1&&!core_writes&&!g_intent_enabled);
         assert(!card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)]&&!g_vtw_boot_gate_armed);
-        assert(sync_count==(id==1 ? 2 : 4));
-        if(id!=1) assert(sync_addr[0]==0xC004 && sync_addr[1]==0xC002);
-        assert(sync_addr[sync_count-2]==0x03F3 && sync_addr[sync_count-1]==0x03F4);
+        assert(!lc_ram_read);
+        assert(sync_count==(id==1 ? 3 : 4));
+        if(id==1) assert(sync_cmd[2]==(CARD_CTRL_VTW_SYNC_CMD_RW_BIT|0xC082U));
+        else assert(sync_cmd[0]==0xC004 && sync_cmd[1]==0xC002);
+        unsigned start=id==1 ? 0 : 2;
+        assert(sync_cmd[start]==0x03F3 && sync_cmd[start+1]==0x03F4);
     }
+    /* A II+ starts the accelerator only after native SmartPort handoff. */
+    fixture(1);report(1,0);boot_regs[4]=5U;
+    lc_ram_read=1;
+    vtw_service_poll();finish_takeover();vtw_service_poll();
+    assert(g_state==VTW_ST_RUN&&core_writes==1);
+    assert(vtw_service_reset_host(0)&&lc_ram_read&&!sync_count&&g_state==VTW_ST_RUN);
+    assert(vtw_service_reset_host(1)&&!lc_ram_read&&g_state==VTW_ST_IDLE);
+    assert(sync_count==3&&sync_cmd[0]==0x03F3&&sync_cmd[1]==0x03F4);
+    assert(sync_cmd[2]==(CARD_CTRL_VTW_SYNC_CMD_RW_BIT|0xC082U));
+    assert(rearm_count==1&&g_intent_enabled&&g_vtw_boot_gate_armed);
+    puts("PASS native and accelerated II+ cold reboot selects ROM, warm reset preserves language-card RAM");
     fixture(2);report(1,0);vtw_service_set_enabled(0);
     rearm_count=sync_count=0;
     ctrl_sticks=0;
@@ -871,7 +899,10 @@ static void computer_reset(void) {
     ctrl_sticks=1;sync_fail=1;
     assert(!vtw_service_reset_host(1)&&sync_count==1&&!rearm_count);
     assert(!card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)]);
-    sync_fail=0;
+    fixture(1);report(1,0);vtw_service_set_enabled(0);
+    sync_fail=3;lc_ram_read=1;
+    assert(!vtw_service_reset_host(1)&&sync_count==3&&lc_ram_read&&!rearm_count);
+    assert(reset_writes==1&&!card_regs[reg_index(CARD_CTRL_VTW_CTRL_REG)]);
     fixture(1);report(4,0);
     sync_count=0;
     assert(!vtw_service_reset_host(1)&&!vtw_service_reset_host(0)&&!reset_writes);

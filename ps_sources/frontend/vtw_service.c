@@ -488,9 +488,9 @@ static uint8_t vtw_wait_status(uint32_t reg, uint32_t mask, uint32_t value)
     return 0U;
 }
 
-static uint8_t vtw_host_zero(uint16_t address)
+static uint8_t vtw_host_sync(uint32_t command)
 {
-    REG_WRITE(CARD_CTRL_VTW_SYNC_CMD_REG, address);
+    REG_WRITE(CARD_CTRL_VTW_SYNC_CMD_REG, command);
     return vtw_wait_status(CARD_CTRL_VTW_SYNC_STATUS_REG,
                            CARD_CTRL_VTW_SYNC_STATUS_BUSY | CARD_CTRL_VTW_SYNC_STATUS_DONE,
                            CARD_CTRL_VTW_SYNC_STATUS_DONE);
@@ -585,8 +585,13 @@ uint8_t vtw_service_reset_host(uint8_t cold)
         /* Select main RAM on the IIe. The Autostart ROM requires the
          * high byte of the warm vector XOR $A5 to match $03F4. */
         ok = (mode != CARD_MACHINE_MODE_IIE ||
-              (vtw_host_zero(0xC004U) && vtw_host_zero(0xC002U))) &&
-             vtw_host_zero(0x03F3U) && vtw_host_zero(0x03F4U);
+              (vtw_host_sync(0xC004U) && vtw_host_sync(0xC002U))) &&
+             vtw_host_sync(0x03F3U) && vtw_host_sync(0x03F4U);
+        /* II/II+ RESET leaves language-card RAM mapped over $FFFC.
+         * Read $C082 while we still own the bus to select ROM and
+         * write-protect RAM. Only the bus cycle matters, not its data. */
+        if (ok && mode == CARD_MACHINE_MODE_IIPLUS)
+            ok = vtw_host_sync(CARD_CTRL_VTW_SYNC_CMD_RW_BIT | 0xC082U);
     }
 
     REG_WRITE(CARD_CTRL_VTW_CTRL_REG, ctrl | res);

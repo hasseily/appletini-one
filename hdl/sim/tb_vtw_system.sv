@@ -28,6 +28,7 @@ module tb_vtw_system #(
 
     logic enable = 0;
     logic arm_issue = 0;
+    logic arm_read = 1;
     logic [15:0] arm_target = 0;
     wire arm_done;
     logic clk = 0;
@@ -294,7 +295,7 @@ module tb_vtw_system #(
         .sh_rdata(sh_rdata),
         .arm_req_valid(arm_issue),
         .arm_req_addr(arm_target),
-        .arm_req_rw(!MENU_REBOOT),
+        .arm_req_rw(arm_read),
         .arm_req_wdata('0),
         .arm_req_busy(),
         .arm_resp_valid(arm_done),
@@ -860,8 +861,18 @@ module tb_vtw_system #(
     int c7_bus_reads = 0;
     bit collect_c000 = 0;
     int c000_stamps[$];
+    // II+ RESET leaves the slot-0 language card mapped over the ROM.
+    bit lc_ram_selected = 1;
     always @(negedge phi0) begin
         apple_cyc_cnt++;
+        if (MENU_REBOOT && apple_addr_pin[15:4] === 12'hC08) begin
+            check(bus_owned && !apple_dma_pin && tini_addr_dir_pin &&
+                  apple_res_pin && !tb_assert_res && wrecs.size() == 2,
+                  "language card switch after warm-vector writes under DMA before RESET");
+            check(apple_addr_pin == 16'hC082 && apple_rw_pin && lc_ram_selected,
+                  "one physical read of $C082");
+            lc_ram_selected = 0;
+        end
         if (monitors_armed && apple_rw_pin === 1'b1) begin
             if (apple_addr_pin[15:8] == 8'hC6) c6_bus_reads++;
             if (apple_addr_pin[15:8] == 8'hC7) c7_bus_reads++;
@@ -872,8 +883,8 @@ module tb_vtw_system #(
         end
     end
 
-    task automatic clear_warm_byte(input logic [15:0] address);
-        @(negedge clk); arm_target = address; arm_issue = 1;
+    task automatic reboot_cycle(input logic [15:0] address, input bit read_cycle);
+        @(negedge clk); arm_target = address; arm_read = read_cycle; arm_issue = 1;
         @(negedge clk); arm_issue = 0;
         wait (arm_done === 1'b1);
         @(negedge clk);
@@ -890,11 +901,13 @@ module tb_vtw_system #(
         enable = 1;
         wait (bus_owned === 1'b1);
         #8us;
-        clear_warm_byte(16'h03F3);
-        clear_warm_byte(16'h03F4);
+        reboot_cycle(16'h03F3, 1'b0);
+        reboot_cycle(16'h03F4, 1'b0);
+        reboot_cycle(16'hC082, 1'b1);
         #3us;
         check(mb_ram[16'h03F2] === 8'h12 && mb_ram[16'h03F3] === 0 &&
               mb_ram[16'h03F4] === 0 && wrecs.size() == 2, "warm vector invalidated");
+        check(!lc_ram_selected, "ROM reset vector visible before RESET");
         tb_assert_res = 1;
         wait (ab_read.res === 1'b0);
         #5us;

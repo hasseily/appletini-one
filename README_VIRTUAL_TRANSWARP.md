@@ -7,13 +7,18 @@ See [slot placement](README_SLOT_DECODE_PLAN.md#decisions) before installation.
 For the four USB keyboard bindings, Num Lock and the two Boot Settings
 commands, see [USB keypad with TransWarp](README_USB1.md#usb-keypad-with-transwarp).
 
-On a physical II+ or //e, **Computer reset** pulses RESET and leaves the
-current CPU and slot 7 handoff in place. **Computer reboot** gives the
-ARM the bus with the accelerated CPU stopped. The ARM selects main RAM
-on the //e and zeros the warm vector high byte and check byte at $03F3
-and $03F4. It then asserts RESET, gives the bus back, restores the slot
-7 boot ROM, and releases RESET. The saved acceleration setting controls
-the next boot. A native II+ needs no running TransWarp CPU for this.
+On a physical Apple II, II+, Europlus or //e, **Computer reset** pulses
+RESET and leaves the current CPU and slot 7 handoff in place.
+**Computer reboot** gives the ARM the bus with the accelerated CPU
+stopped. The ARM selects main RAM on the //e and clears the warm
+vector high byte and check byte at `$03F3` and `$03F4` on all four hosts.
+
+On the II, II+ and Europlus, RESET alone leaves the language card's
+memory mapping intact. The ARM reads `$C082` on the Apple bus so the
+6502 will fetch the reset vector from ROM even if a program had selected
+language-card RAM. The ARM then asserts RESET, gives the bus back,
+restores the logical slot 7 boot ROM and releases RESET. This works
+with TransWarp off. The saved acceleration setting controls the next boot.
 
 On a physical IIgs both actions stop the guest and pulse motherboard
 RESET. For **Computer reboot**, hold **Open Apple** on the IIgs keyboard

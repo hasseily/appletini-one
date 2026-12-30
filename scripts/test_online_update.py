@@ -285,6 +285,7 @@ def main():
             print(done.stdout,end='')
         for scenario in ('success','boot-success','current','downgrade','boot-current','firmware-current',
                          'http-owner-busy','start-owner-busy','root-conflict','part-conflict',
+                         'alternate-conflict','sibling-race','cancel-revoked',
                          'power-leftover','old-boot-preserved','readonly','write-fail','short-write',
                          'sync-fail','close-fail','read-fail','rename-fail','rename-race','truncated',
                          'http-fail','http404','cancel','lost-allowed','storage-busy','cleanup-retry',

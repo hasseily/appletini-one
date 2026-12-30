@@ -214,7 +214,7 @@ static int keep_existing(const char *path)
     return strcmp(name,"core.cfg") && (!ext || strcmp(ext,".bin"));
 }
 
-static int check_root(online_update_snapshot_t *s)
+int update_check_firmware_root(online_update_snapshot_t *s)
 {
     static const char *const names[]={"0:/FIRMWARE.BIN","0:/FIRMWARE-APPLETINI.BIN",FW_PATH};
     FILINFO info;
@@ -289,7 +289,7 @@ int update_bundle_begin(const uint8_t *zip, uint32_t size, uint8_t require_b1,
     bundle.require_b1=require_b1;
     int rc=parse_zip(zip,size);
     if (rc) return rc;
-    rc=check_root(s);
+    rc=update_check_firmware_root(s);
     if (rc) return rc;
     const member_t *fw=&bundle.files[bundle.count-1U];
     if (bundle.duplicate.data && (bundle.duplicate.size!=fw->size ||
@@ -414,7 +414,7 @@ static int finish_cleanup(online_update_snapshot_t *s)
 
 static int publish(online_update_snapshot_t *s)
 {
-    int rc=check_root(s);
+    int rc=update_check_firmware_root(s);
     if (rc) return rc;
     FRESULT fr = advance(PUBLISH);
     if (fr != FR_OK) return io_error(s, fr, ONLINE_UPDATE_E_RENAME);

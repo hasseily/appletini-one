@@ -19,6 +19,20 @@ The card queues an automatic check at boot and when you enable Ethernet.
 The check runs when the initial boot menu or an isolated ONE//e menu is open,
 SD storage is available, and the Ethernet card has an IP address.
 Use **Check for updates** in About to retry a failed check.
+On a IIgs, open **About** in the initial Appletini boot menu. Leave
+Ethernet enabled in Appletini. Slot 1 can use either Printer or Your Card.
+After boot, About shows the last result and asks you to check from the
+initial menu. A new check would close the running Apple's Ethernet sockets.
+
+On a B1 IIgs with working RESET, About can install Appletini and Multitini
+firmware. A first Multitini install needs a compatible multiboot Golden.
+The card verifies the download, saves media and settings, then uses the
+same RESET and bus park sequence as **Reboot card**. Golden installs the
+firmware from SD and keeps the saved startup choice. If the reboot fails
+after verification, the file stays on SD. Retry **Install staged firmware**
+or move the file out of the SD root before the next reboot. Golden Boot
+self-updates, including local `BOOT.BIN`, remain unavailable on a IIgs.
+
 With the cable unplugged, the About row waits for a link. Reconnecting the
 cable starts a fresh DHCP request if the saved configuration uses DHCP.
 With static addressing, the check starts once the link and IP address are
@@ -56,9 +70,11 @@ assets do not enable an update button. No update is installed merely because
 a check found one.
 
 Appletini and Golden downloads use `.part` files until verification and close succeed. Existing
-SD-root `.BIN` or `.part` files are kept; move or remove them before retrying
-an online download. The local **Update Golden Boot...** action remains
-available for a manually copied `BOOT.BIN`.
+SD-root files stay in place. Move any pending `FIRMWARE.BIN`,
+`FIRMWARE-APPLETINI.BIN` or `FIRMWARE-MULTITINI.BIN` out of the SD root
+before downloading firmware. Clear any matching `.part` file too. Where
+Golden self-update is available, **Update Golden Boot...** accepts a
+manually copied `BOOT.BIN`.
 
 ### Multitini firmware and SD files
 

@@ -25,7 +25,8 @@ def main():
     assert loop.index('control_service_online_update(&ui, &config_menu);') < \
         loop.index('if (vtw_service_boot_handoff_pending() != 0U)'), \
         'boot handoff must receive update safety cancellation first'
-    names = ('menu_platform_request_golden_boot_update',
+    names = ('control_golden_boot_update_allowed', 'menu_platform_request_golden_boot_update',
+             'control_iigs_virtual_slots_active',
              'card_control_normalize_slot_mask', 'card_control_apply_slot_policy',
              'card_control_write_slot_mask', 'control_apply_disk2_policy',
              'control_set_slot_enabled',
@@ -33,8 +34,12 @@ def main():
              'menu_platform_ethernet_read_config', 'menu_platform_ethernet_write_config',
              'menu_platform_ethernet_test', 'menu_platform_ethernet_dhcp_start',
              'menu_platform_ethernet_dhcp_poll', 'menu_platform_ethernet_dhcp_cancel',
-             'control_online_update_ethernet_enabled', 'control_online_update_network_wait',
-             'menu_platform_get_online_update_status', 'menu_platform_request_online_update_check',
+             'control_sd_shared', 'control_gs_update_check_allowed',
+             'control_gs_firmware_update_allowed', 'control_online_update_kind_allowed',
+             'control_online_update_ethernet_enabled',
+             'control_online_update_network_wait',
+             'menu_platform_get_online_update_status', 'menu_platform_get_online_update_check_allowed',
+             'menu_platform_request_online_update_check',
              'menu_platform_request_online_update_download', 'menu_platform_cancel_online_update',
              'menu_platform_request_online_update_install', 'ticks_to_us',
              'control_online_update_allowed', 'control_online_update_busy',
@@ -44,10 +49,15 @@ def main():
                   'config_menu_ethernet_card_access', 'config_menu_start_ethernet_dhcp',
                   'config_menu_apply_ethernet_config', 'config_menu_poll_ethernet',
                   'config_menu_ethernet_toggle_slot', 'config_menu_online_update_busy',
-                  'config_menu_online_update_check')
+                  'config_menu_online_update_check_allowed',
+                  'config_menu_online_update_check', 'config_menu_start_golden_boot_update')
     fixture = (ROOT / 'scripts/fixtures/online_update_main_harness.c').read_text(encoding='utf-8')
     bodies = '\n'.join(extract_function(menu, name)[1] for name in menu_names)
     bodies += '\n' + '\n'.join(extract_function(runtime, name)[1] for name in names)
+    # Exercise the outer HTTP poll as well as the bounded maintenance pump.
+    start = loop.index('if (http_service_getowner() != HTTP_OWNER_UPDATE')
+    gate = loop[start:loop.index('net_service_poll();', start)]
+    bodies += '\nstatic void poll_transport(config_menu_t config_menu) {\n' + gate + '\n}\n'
     generated = fixture.replace('/* PRODUCTION_FUNCTIONS */', bodies)
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / 'xiicps.h').write_text('#pragma once\ntypedef struct {int unused;} XIicPs;\n', encoding='utf-8')
@@ -68,7 +78,8 @@ def main():
         'hardware_test': False, 'production_main_functions': names,
         'production_menu_functions': menu_names,
         'online_service_storage_http_and_flash_mocked': True,
-        'scope': 'authorization, polling gates and deferred installer queues; not flash execution',
+        'scope': 'IIgs discovery, firmware approval, staged retries, Golden exclusion and legacy installer queues',
+        'iigs_reboot_readiness_mocked': True,
         'main_loop_source_order': 'update safety poll before boot-start early continue and handoff branch',
         'scheduling_checks': 'maximum8 foreground passes, cooperative2000us budget, only safe maintenance HTTP pumping,10Hz progress paints with immediate input/stage/error/terminal/full-refresh',
         'source_sha256': {name: hashlib.sha256((FRONT / name).read_bytes()).hexdigest()

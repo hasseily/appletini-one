@@ -4608,6 +4608,13 @@ void config_menu_online_update_finished(config_menu_t *menu, const char *error)
         sizeof(menu->online_update_ui_error), "%s", menu->status);
 }
 
+static uint8_t config_menu_online_update_allowed(const config_menu_t *menu, uint8_t kind)
+{
+    if (menu->platform.get_online_update_allowed != NULL)
+        return menu->platform.get_online_update_allowed(menu->platform.ctx, kind);
+    return menu->golden_boot_update_allowed;
+}
+
 static void config_menu_start_online_update(config_menu_t *menu, uint8_t kind)
 {
     const uint8_t staged = (uint8_t)(menu->online_update.state == ONLINE_UPDATE_READY &&
@@ -4617,7 +4624,7 @@ static void config_menu_start_online_update(config_menu_t *menu, uint8_t kind)
         menu->online_update.state == ONLINE_UPDATE_CHECKING) {
         return;
     }
-    if (menu->golden_boot_update_allowed == 0U) {
+    if (!config_menu_online_update_allowed(menu, kind)) {
         config_menu_set_status(menu, 1U, "UPDATE FROM INITIAL BOOT MENU OR ISOLATED ONE//e");
         return;
     }
@@ -4639,9 +4646,20 @@ static void config_menu_start_online_update(config_menu_t *menu, uint8_t kind)
         "CONFIRM INSTALL AND RESTART" : "CONFIRM DOWNLOAD, INSTALL AND RESTART");
 }
 
+static uint8_t config_menu_online_update_check_allowed(const config_menu_t *menu)
+{
+    return menu->platform.get_online_update_check_allowed == NULL ||
+           menu->platform.get_online_update_check_allowed(menu->platform.ctx);
+}
+
 static void config_menu_online_update_check(config_menu_t *menu)
 {
     const uint8_t wait = menu->online_update.check_wait;
+    if (menu->online_update.state != ONLINE_UPDATE_CHECKING &&
+        !config_menu_online_update_check_allowed(menu)) {
+        config_menu_set_status(menu, 1U, "CHECK FOR UPDATES FROM INITIAL BOOT MENU");
+        return;
+    }
     if (menu->online_update.state == ONLINE_UPDATE_CHECKING ||
         (menu->ethernet_slot1_enabled && wait != ONLINE_UPDATE_WAIT_NONE &&
          (wait != ONLINE_UPDATE_WAIT_DHCP_RETRY || menu->ethernet_dhcp_pending))) {
@@ -4712,7 +4730,7 @@ static uint8_t config_menu_online_update_handle_input(config_menu_t *menu, ui_in
             const uint8_t install = menu->online_update_confirm_install;
             int result = -1;
             config_menu_refresh_golden_boot(menu);
-            if (menu->golden_boot_update_allowed == 0U) {
+            if (!config_menu_online_update_allowed(menu, kind)) {
                 config_menu_online_update_finished(menu, "UPDATE NO LONGER SAFE; RETURN TO INITIAL BOOT MENU");
                 break;
             }
@@ -10668,7 +10686,7 @@ static void config_menu_draw_online_update_row(uint16_t *fb,
     const char *latest = multi ? (update->multitini_failed ? "Check failed" : update->latest_m) :
         kind == ONLINE_UPDATE_FIRMWARE ? update->latest_f : update->latest_b;
     const uint8_t staged = (uint8_t)(update->state == ONLINE_UPDATE_READY && update->kind == kind);
-    const uint8_t disabled = (uint8_t)(menu->golden_boot_update_allowed == 0U ||
+    const uint8_t disabled = (uint8_t)(!config_menu_online_update_allowed(menu, kind) ||
         config_menu_online_update_busy(menu) != 0U || update->state == ONLINE_UPDATE_CHECKING ||
         (staged == 0U && (menu->ethernet_slot1_enabled == 0U ||
                         (update->available_mask & (1U << kind)) == 0U)));
@@ -10706,8 +10724,12 @@ static void config_menu_draw_about(uint16_t *fb,
     int cursor = y + 10;
     const int bottom = cmui_compact_active() ? 10000 : y + h - 8;
     const uint8_t button_disabled = (uint8_t)(menu->golden_boot_update_allowed == 0U);
+    const uint8_t check_allowed = menu->online_update.state == ONLINE_UPDATE_CHECKING ||
+                                  config_menu_online_update_check_allowed(menu);
     const char *check_button = "Check for updates";
-    if (menu->online_update.state == ONLINE_UPDATE_CHECKING) {
+    if (!check_allowed) {
+        check_button = "Check from initial boot menu";
+    } else if (menu->online_update.state == ONLINE_UPDATE_CHECKING) {
         check_button = "Checking GitHub... (Enter to cancel)";
     } else if (menu->ethernet_slot1_enabled && menu->online_update.check_wait != ONLINE_UPDATE_WAIT_NONE) {
         if (menu->ethernet_dhcp_pending) {
@@ -10727,7 +10749,7 @@ static void config_menu_draw_about(uint16_t *fb,
     cursor += 38;
     cmui_row(fb, x + 18, cursor, w - 36,
         (uint8_t)(menu->about_credits_active == 0U && menu->item_focus == 0U),
-        (uint8_t)(menu->platform.request_online_update_check == NULL ||
+        (uint8_t)(!check_allowed || menu->platform.request_online_update_check == NULL ||
                   menu->ethernet_slot1_enabled == 0U ||
                   config_menu_online_update_busy(menu) != 0U),
         check_button);

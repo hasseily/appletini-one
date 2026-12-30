@@ -64,7 +64,15 @@ static uint8_t file_present, update_allowed=1;
 static online_update_snapshot_t online;
 static unsigned online_reads, online_checks, online_downloads, online_cancels, online_installs;
 static unsigned online_reject;
-static uint8_t online_kind;
+static uint8_t online_kind, online_allowed_mask;
+static uint8_t check_allowed=1;
+static uint8_t online_check_allowed(void *ctx) { (void)ctx; return check_allowed; }
+static uint8_t online_allowed(void *ctx, uint8_t kind)
+{
+    (void)ctx;
+    assert(kind < ONLINE_UPDATE_KIND_COUNT);
+    return !!(online_allowed_mask & (1U << kind));
+}
 static void online_status(void *ctx, online_update_snapshot_t *status)
 { (void)ctx; ++online_reads; *status=online; }
 static int online_check(void *ctx) { (void)ctx; ++online_checks; return online_reject; }
@@ -131,8 +139,10 @@ void config_menu_toggle(config_menu_t *m) { m->active=!m->active; }
         "config_menu_about_scroll", "config_menu_about_handle_input"))
     code += "\n".join(function(source, name) for name in (
         "config_menu_online_update_busy", "config_menu_poll_online_update",
-        "config_menu_online_update_finished", "config_menu_start_online_update",
-        "config_menu_online_update_check", "config_menu_online_update_handle_input",
+        "config_menu_online_update_finished", "config_menu_online_update_allowed",
+        "config_menu_start_online_update",
+        "config_menu_online_update_check_allowed", "config_menu_online_update_check",
+        "config_menu_online_update_handle_input",
         "config_menu_refresh_golden_boot", "config_menu_golden_boot_update_finished",
         "config_menu_start_golden_boot_update", "config_menu_golden_boot_handle_input",
         "config_menu_on_tab_entered"))
@@ -197,16 +207,29 @@ static void assert_covered(const char *text,const uint8_t *covered)
 }
 static unsigned diagnostic_case, diagnostic_visible, diagnostic_code_visible;
 static const char *expected_check_action;
-static unsigned check_action_rows;
+static unsigned check_action_rows, expected_check_disabled;
+static unsigned online_rows, online_enabled;
+static void record_online_button(const char *text, unsigned dim)
+{
+    /* In the available-release fixture Multitini is not yet installed. */
+    unsigned kind;
+    if (!strcmp(text,"Update firmware...")) kind=ONLINE_UPDATE_FIRMWARE;
+    else if (!strcmp(text,"Install firmware...")) kind=ONLINE_UPDATE_MULTITINI;
+    else if (!strcmp(text,"Update boot...")) kind=ONLINE_UPDATE_BOOT;
+    else return;
+    online_rows |= 1U << kind;
+    if (!dim) online_enabled |= 1U << kind;
+}
 static const char *diagnostic_marker, *diagnostic_code;
 static int body_x, body_y, body_w, body_h;
 static void record_row(uint16_t *fb,int x,int y,int w,uint8_t focus,uint8_t dim,const char *text)
 {
     if (expected_check_action && !strcmp(text,expected_check_action)) {
-        assert(focus && !dim);
+        assert(focus && !!dim==expected_check_disabled);
         ++check_action_rows;
     }
     if (!cmui_compact_active()) {
+        record_online_button(text,dim);
         assert(x>=body_x && x+w<=body_x+body_w && y>=body_y && y+CMUI_ROW_H<=body_y+body_h);
         assert(cmui_text_width(text,CMUI_BODY_SCALE)<=w-34);
         if(audit_credits)last_action_bottom=y+CMUI_ROW_H;
@@ -287,6 +310,7 @@ void test_compact_tab(int x,int y,int w,int h,const char *label)
 }
 void test_compact_row(const char *text,unsigned focus,unsigned dim,unsigned index,unsigned first,unsigned visible)
 {
+    record_online_button(text,dim);
     if(audit_credits) {
         if(!strncmp(text,"Update Golden Boot...",21)||!strncmp(text,"Update boot...",14))logical_action=(int)index;
         if(!strcmp(text,"Contributors"))logical_contributors=(int)index;
@@ -365,6 +389,7 @@ static uint64_t render(config_menu_t *menu,unsigned width,unsigned height,unsign
     unsigned old_reads=version_reads,old_checks=file_checks,old_allowed=allowed_checks,old_online=online_reads;
     drawn_button=drawn_version=focused_buttons=disabled_buttons=compact_focus=compact_button=compact_disabled=0;
     native_badges=compact_badges=0;
+    online_rows=online_enabled=0;
     diagnostic_visible=diagnostic_code_visible=0;
     progress_rate_visible=0;
     hint_visible=0;
@@ -530,6 +555,122 @@ static void scroll_case(config_menu_t *menu,unsigned width,unsigned height,unsig
     printf("SECTION_GEOMETRY %ux%u failed%u: compact=%u versions_gap=%d contributors_gap=%d signature_gap_px=%d right_aligned_hits=%u\n",
         width,height,failed,compact,action_gap,contributor_gap,signature_gap,signature_hits);
 }
+static void check_iigs_about(const config_menu_t *base, const unsigned sizes[][2])
+{
+    const unsigned local=update_requests, checks=online_checks, cancels=online_cancels;
+    const unsigned downloads=online_downloads, installs=online_installs;
+    const uint8_t firmware=(1U<<ONLINE_UPDATE_FIRMWARE)|(1U<<ONLINE_UPDATE_MULTITINI);
+    config_menu_t menu=*base;
+    menu.platform.get_online_update_allowed=online_allowed;
+    menu.platform.get_online_update_check_allowed=online_check_allowed;
+    menu.item_focus=0;
+    menu.online_update_ui_error[0]=0;
+    update_allowed=0;
+    config_menu_on_tab_entered(&menu);
+    assert(menu.golden_boot_file_present && !menu.golden_boot_update_allowed);
+    online.state=ONLINE_UPDATE_AVAILABLE;
+    assert(config_menu_poll_online_update(&menu));
+    for (unsigned reset_ready=0;reset_ready<2;++reset_ready) {
+        online_allowed_mask=reset_ready?firmware:0;
+        menu.item_focus=0;
+        expected_check_action="Check for updates";
+        check_action_rows=0;
+        for(unsigned s=0;s<8;++s) {
+            render(&menu,sizes[s][0],sizes[s][1],0);
+            assert(online_rows==7 && online_enabled==online_allowed_mask);
+        }
+        assert(check_action_rows==8);
+        expected_check_action=NULL;
+        /* A check-only host denies every installer. A GS with a safe
+         * reset still denies both the online and local Golden actions. */
+        for (unsigned item=reset_ready?3:1;item<=4;++item) {
+            menu.item_focus=item;
+            press(&menu,UI_KEY_ENTER);
+            assert(menu.status_warning && !menu.online_update_confirm && !menu.golden_boot_update_confirm);
+        }
+        if (reset_ready) continue;
+        menu.item_focus=0;
+        online.check_wait=ONLINE_UPDATE_WAIT_DHCP_RETRY;
+        assert(config_menu_poll_online_update(&menu));
+        press(&menu,UI_KEY_ENTER);
+        assert(online_checks==checks+1 && !strcmp(menu.status,"UPDATE CHECK QUEUED"));
+        online.check_wait=ONLINE_UPDATE_WAIT_QUEUED;
+        assert(config_menu_poll_online_update(&menu));
+        /* Handoff can leave an old queued status on the About page. */
+        check_allowed=0;
+        expected_check_action="Check from initial boot menu";
+        expected_check_disabled=1;
+        check_action_rows=0;
+        for(unsigned s=0;s<8;++s) render(&menu,sizes[s][0],sizes[s][1],0);
+        assert(check_action_rows==8);
+        expected_check_action=NULL;
+        expected_check_disabled=0;
+        press(&menu,UI_KEY_ENTER);
+        assert(menu.status_warning && !strcmp(menu.status,"CHECK FOR UPDATES FROM INITIAL BOOT MENU"));
+        assert(online_cancels==cancels && online_checks==checks+1);
+        check_allowed=1;
+        press(&menu,UI_KEY_ENTER);
+        assert(online_cancels==cancels+1 && !strcmp(menu.status,"UPDATE CHECK CANCELLED"));
+        online.check_wait=ONLINE_UPDATE_WAIT_NONE;
+        online.state=ONLINE_UPDATE_CHECKING;
+        assert(config_menu_poll_online_update(&menu));
+        check_allowed=0;
+        expected_check_action="Checking GitHub... (Enter to cancel)";
+        check_action_rows=0;
+        render(&menu,1920,1080,0);
+        assert(check_action_rows==1);
+        expected_check_action=NULL;
+        press(&menu,UI_KEY_ENTER);
+        assert(online_cancels==cancels+2 && online_checks==checks+1);
+        check_allowed=1;
+        online.state=ONLINE_UPDATE_AVAILABLE;
+        assert(config_menu_poll_online_update(&menu));
+    }
+    online.state=ONLINE_UPDATE_READY;
+    online.kind=ONLINE_UPDATE_BOOT;
+    assert(config_menu_poll_online_update(&menu));
+    menu.item_focus=3;
+    press(&menu,UI_KEY_ENTER);
+    assert(!menu.online_update_confirm && menu.status_warning);
+    assert(update_requests==local && online_downloads==downloads && online_installs==installs);
+    puts("PASS IIgs check-only retry, stale queue blocked after handoff, live cancel, firmware-only buttons at eight sizes, local and online Golden blocked");
+
+    const uint8_t kinds[]={ONLINE_UPDATE_FIRMWARE,ONLINE_UPDATE_MULTITINI};
+    for (unsigned i=0;i<sizeof(kinds);++i) {
+        for (unsigned staged=0;staged<2;++staged) {
+            const unsigned before_downloads=online_downloads,before_installs=online_installs;
+            online.kind=kinds[i];
+            online.state=staged?ONLINE_UPDATE_READY:ONLINE_UPDATE_AVAILABLE;
+            online.available_mask=staged?0:7;
+            menu.ethernet_slot1_enabled=!staged;
+            assert(config_menu_poll_online_update(&menu));
+            menu.item_focus=1+i;
+            press(&menu,UI_KEY_ENTER);
+            assert(menu.online_update_confirm && !menu.online_update_confirm_update);
+            assert(menu.online_update_confirm_kind==kinds[i] && menu.online_update_confirm_install==staged);
+            press(&menu,UI_KEY_ENTER);
+            assert(!menu.online_update_confirm);
+            press(&menu,UI_KEY_ENTER);
+            press(&menu,UI_KEY_RIGHT);
+            online_allowed_mask=firmware & ~(1U<<kinds[i]);
+            press(&menu,UI_KEY_ENTER);
+            assert(!menu.online_update_confirm && menu.status_warning && strstr(menu.status,"NO LONGER SAFE"));
+            assert(!menu.online_update_download_pending && !menu.online_update_install_pending);
+            assert(online_downloads==before_downloads && online_installs==before_installs);
+            online_allowed_mask=firmware;
+            press(&menu,UI_KEY_ENTER);
+            press(&menu,UI_KEY_RIGHT);
+            press(&menu,UI_KEY_ENTER);
+            assert(online_kind==kinds[i] && online_downloads==before_downloads+!staged &&
+                   online_installs==before_installs+staged && update_requests==local);
+            assert(menu.online_update_download_pending==!staged && menu.online_update_install_pending==staged);
+            online.state=ONLINE_UPDATE_CANCELLED;
+            assert(config_menu_poll_online_update(&menu));
+        }
+    }
+    update_allowed=1;
+    puts("PASS IIgs Appletini and Multitini downloads and staged retries default to Cancel and recheck permission on confirmation");
+}
 int main(void)
 {
     config_menu_t menu={0}; menu.active=1; menu.tab=CONFIG_TAB_ABOUT; menu.item_focus=4;
@@ -684,6 +825,7 @@ int main(void)
     menu.online_update_confirm=0; menu.item_focus=1;
     for(unsigned s=0;s<8;++s) render(&menu,sizes[s][0],sizes[s][1],0);
     puts("PASS: queued online check/download/install, Cancel default, cancellation, progress, eligibility recheck and staged retry");
+    check_iigs_about(&menu,sizes);
     static const struct {
         const char *stage,*detail,*marker,*code;
         int result,http_status,http_result,fatfs,validation,cleanup;
@@ -810,6 +952,7 @@ int main(void)
     (OUT / "validation.json").write_text(json.dumps({
         "hardware_test": False, "native_production_functions": True,
         "network_flash_and_storage_callbacks_mocked": True,
+        "iigs_update_controls": "check-only retry and cancellation, firmware-only download and staged confirmation, revoked approval and Golden exclusion",
         "progress_metrics": "elapsed12.3seconds and44.0KiB/s visibly rendered across all8outputs",
         "credits_scope": "wrapped scroll reachability and viewport bounds across all8outputs",
         "signature_alignment": "actual emitted glyph right edge equals body text edge at wide and compact outputs; muted signature and blank section rows checked",

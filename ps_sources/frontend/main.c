@@ -161,6 +161,7 @@ typedef enum {
 } ui_menu_close_t;
 static ui_menu_close_t g_deferred_menu_close;
 static uint8_t g_online_update_approved_kind = ONLINE_UPDATE_KIND_COUNT;
+static uint8_t g_online_update_gs_approved;
 static XTime g_online_update_network_probe_after;
 static void menu_platform_cancel_online_update(void *ctx);
 #endif
@@ -2096,18 +2097,54 @@ static int menu_platform_request_firmware_switch(void *ctx, uint32_t target)
     return 0;
 }
 
+/* A release lookup needs the card's NIC, but never takes over the Apple
+ * bus or resets the host. Keep the GS exception in the initial menu. */
+static uint8_t control_gs_update_check_allowed(void)
+{
+    return (uint8_t)(boot_menu_service_machine_id() == 4U &&
+        control_iigs_virtual_slots_active() && boot_menu_service_initial_menu_active());
+}
+
+static uint8_t control_iigs_reboot_ready(void);
+
+static uint8_t control_gs_firmware_update_allowed(void)
+{
+    return (uint8_t)(config_menu_is_active(g_config_menu_state) &&
+        !control_onee_isolated() && control_gs_update_check_allowed() &&
+        !control_sd_shared(g_config_menu_state) && !vtw_service_boot_start_pending() &&
+        !vtw_service_boot_handoff_pending() && control_iigs_reboot_ready());
+}
+
+static uint8_t control_online_update_ethernet_enabled(const config_menu_t *menu)
+{
+    const uint32_t ethernet = 1UL << 1;
+    /* The IIgs can keep its internal printer in slot 1. CPU0 can still
+     * claim the configured NIC without exposing Uthernet to the Apple. */
+    return (uint8_t)(menu != NULL && menu->ethernet_slot1_enabled != 0U &&
+        ((g_card_slot_effective_mask & ethernet) != 0U ||
+         ((g_card_slot_enable_mask & ethernet) != 0U && control_gs_update_check_allowed())));
+}
+
 #ifdef APPLETINI_HTTP_SERVICE
+static uint8_t control_online_update_kind_allowed(uint8_t kind)
+{
+    if (kind >= ONLINE_UPDATE_KIND_COUNT) return 0U;
+    if (control_golden_boot_update_allowed()) return 1U;
+    return (kind == ONLINE_UPDATE_FIRMWARE || kind == ONLINE_UPDATE_MULTITINI) &&
+           control_gs_firmware_update_allowed();
+}
+
+static uint8_t menu_platform_get_online_update_allowed(void *ctx, uint8_t kind)
+{
+    (void)ctx;
+    return control_online_update_kind_allowed(kind);
+}
+
 static void menu_platform_get_online_update_status(void *ctx,
                                                    online_update_snapshot_t *status)
 {
     (void)ctx;
     online_update_status(status);
-}
-
-static uint8_t control_online_update_ethernet_enabled(const config_menu_t *menu)
-{
-    return (uint8_t)(menu != NULL && menu->ethernet_slot1_enabled != 0U &&
-        (g_card_slot_effective_mask & (1UL << 1)) != 0U);
 }
 
 static uint8_t control_online_update_network_wait(const config_menu_t *menu)
@@ -2128,10 +2165,15 @@ static uint8_t control_online_update_network_wait(const config_menu_t *menu)
     return ONLINE_UPDATE_WAIT_NONE;
 }
 
-static int menu_platform_request_online_update_check(void *ctx)
+static uint8_t menu_platform_get_online_update_check_allowed(void *ctx)
 {
     (void)ctx;
-    if (control_golden_boot_update_allowed() == 0U ||
+    return control_golden_boot_update_allowed() || control_gs_update_check_allowed();
+}
+
+static int menu_platform_request_online_update_check(void *ctx)
+{
+    if (!menu_platform_get_online_update_check_allowed(ctx) ||
         !control_online_update_ethernet_enabled(g_config_menu_state) ||
         online_update_active()) return -1;
     g_online_update_network_probe_after = 0U;
@@ -2143,13 +2185,15 @@ static int menu_platform_request_online_update_download(void *ctx, uint8_t kind)
 {
     int rc;
     (void)ctx;
-    if (kind >= ONLINE_UPDATE_KIND_COUNT ||
-        control_golden_boot_update_allowed() == 0U ||
+    if (!control_online_update_kind_allowed(kind) ||
         !control_online_update_ethernet_enabled(g_config_menu_state) ||
         online_update_active() || g_config_menu_state->ethernet_dhcp_pending != 0U ||
         control_online_update_network_wait(g_config_menu_state) != ONLINE_UPDATE_WAIT_NONE) return -1;
     rc = online_update_start(kind);
-    if (rc == 0) g_online_update_approved_kind = kind;
+    if (rc == 0) {
+        g_online_update_approved_kind = kind;
+        g_online_update_gs_approved = !control_golden_boot_update_allowed();
+    }
     return rc;
 }
 
@@ -2157,6 +2201,7 @@ static void menu_platform_cancel_online_update(void *ctx)
 {
     (void)ctx;
     g_online_update_approved_kind = ONLINE_UPDATE_KIND_COUNT;
+    g_online_update_gs_approved = 0U;
     online_update_cancel();
 }
 
@@ -2166,8 +2211,8 @@ static int menu_platform_request_online_update_install(void *ctx, uint8_t kind)
     const char *path = online_update_ready_path();
     (void)ctx;
     online_update_status(&status);
-    if (kind >= ONLINE_UPDATE_KIND_COUNT || status.state != ONLINE_UPDATE_READY ||
-        status.kind != kind || path == NULL || control_golden_boot_update_allowed() == 0U ||
+    if (!control_online_update_kind_allowed(kind) || status.state != ONLINE_UPDATE_READY ||
+        status.kind != kind || path == NULL ||
         g_firmware_switch_request != MB_PRODUCT_NONE ||
         g_golden_boot_update_request != 0U || g_firmware_switch_active != 0U ||
         g_firmware_switch_fault != 0U || online_update_active() ||
@@ -2176,6 +2221,12 @@ static int menu_platform_request_online_update_install(void *ctx, uint8_t kind)
         return -1;
     if (kind == ONLINE_UPDATE_BOOT)
         return menu_platform_request_golden_boot_update(NULL);
+    if (!control_golden_boot_update_allowed()) {
+        /* Golden scans both firmware filenames. Preserve the startup
+         * product and remember to recheck the GS menu before RESET. */
+        g_firmware_switch_request = CONFIG_MENU_FIRMWARE_TARGET_GS_UPDATE;
+        return 0;
+    }
     /* Golden scans the SD root before boot selection. A new Multitini
      * install has no bootable target yet. Keep the startup choice intact. */
     g_firmware_switch_request = kind == ONLINE_UPDATE_MULTITINI ?
@@ -2185,12 +2236,26 @@ static int menu_platform_request_online_update_install(void *ctx, uint8_t kind)
 
 static uint8_t control_online_update_allowed(const config_menu_t *menu)
 {
-    return (uint8_t)(config_menu_is_active(menu) &&
-        !config_menu_cogs_active(menu) && !cogs_service_active() &&
-        control_golden_boot_update_allowed() && !g_firmware_switch_active &&
-        !g_firmware_switch_fault && !g_golden_boot_update_request &&
-        g_firmware_switch_request == MB_PRODUCT_NONE &&
-        !vtw_service_boot_start_pending() && !vtw_service_boot_handoff_pending());
+    if (!config_menu_is_active(menu) || config_menu_cogs_active(menu) ||
+        cogs_service_active() || g_firmware_switch_active || g_firmware_switch_fault ||
+        g_golden_boot_update_request || g_firmware_switch_request != MB_PRODUCT_NONE ||
+        vtw_service_boot_start_pending() || vtw_service_boot_handoff_pending())
+        return 0U;
+    online_update_snapshot_t status;
+    if (g_online_update_gs_approved && g_online_update_approved_kind < ONLINE_UPDATE_KIND_COUNT) {
+        online_update_status(&status);
+        return status.kind == g_online_update_approved_kind &&
+            (status.kind == ONLINE_UPDATE_FIRMWARE || status.kind == ONLINE_UPDATE_MULTITINI) &&
+            (status.state == ONLINE_UPDATE_DOWNLOADING || status.state == ONLINE_UPDATE_VERIFYING ||
+             status.state == ONLINE_UPDATE_READY) && control_gs_firmware_update_allowed();
+    }
+    if (control_golden_boot_update_allowed()) return 1U;
+    if (!control_gs_update_check_allowed()) return 0U;
+    /* The poller also drives file downloads. Only a queued lookup or a
+     * live version check can proceed under the narrower GS permission. */
+    if (!online_update_active()) return online_update_check_wait() != ONLINE_UPDATE_WAIT_NONE;
+    online_update_status(&status);
+    return status.state == ONLINE_UPDATE_CHECKING;
 }
 
 static uint8_t control_online_update_busy(const config_menu_t *menu)
@@ -2276,10 +2341,12 @@ static void control_service_online_update(ui_state_t *ui, config_menu_t *menu)
         if (!allowed || busy || status.state == ONLINE_UPDATE_FAILED ||
             status.state == ONLINE_UPDATE_CANCELLED) {
             g_online_update_approved_kind = ONLINE_UPDATE_KIND_COUNT;
+            g_online_update_gs_approved = 0U;
         } else if (status.state == ONLINE_UPDATE_READY &&
                    status.kind == g_online_update_approved_kind) {
             const uint8_t kind = g_online_update_approved_kind;
             g_online_update_approved_kind = ONLINE_UPDATE_KIND_COUNT;
+            g_online_update_gs_approved = 0U;
             if (menu_platform_request_online_update_install(NULL, kind) == 0) {
                 menu->online_update_install_pending = 1U;
             } else {
@@ -2503,7 +2570,8 @@ static void control_handoff_failed(config_menu_t *menu, const handoff_state_t *s
 static void control_service_firmware_switch(config_menu_t *menu)
 {
     const uint32_t product = g_firmware_switch_request;
-    const uint8_t golden_updater = product == CONFIG_MENU_FIRMWARE_TARGET_GOLDEN_UPDATER;
+    const uint8_t gs_install = product == CONFIG_MENU_FIRMWARE_TARGET_GS_UPDATE;
+    const uint8_t golden_updater = gs_install || product == CONFIG_MENU_FIRMWARE_TARGET_GOLDEN_UPDATER;
     uint32_t golden_offset = MB_GOLDEN_OFFSET;
     handoff_state_t state = {0};
     uint8_t request_attempted = 0U;
@@ -2514,6 +2582,10 @@ static void control_service_firmware_switch(config_menu_t *menu)
         return;
     }
     g_firmware_switch_request = MB_PRODUCT_NONE;
+    if (gs_install && !control_gs_firmware_update_allowed()) {
+        error = "FIRMWARE STAGED; RETURN TO INITIAL IIGS BOOT MENU";
+        goto failed;
+    }
     if (screenshot_service_busy() != 0U || printer_service_job_active() != 0U ||
         http_download_active() ||
 #ifdef APPLETINI_HTTP_SERVICE
@@ -2570,6 +2642,11 @@ static void control_service_firmware_switch(config_menu_t *menu)
         goto failed;
     }
     state.dma_reserved = 1U;
+    if (gs_install && (!control_gs_firmware_update_allowed() ||
+                       boot_menu_service_machine_mode() != CARD_MACHINE_MODE_IIGS)) {
+        error = "FIRMWARE STAGED; IIGS UPDATE REBOOT CANCELLED";
+        goto failed;
+    }
     if (control_onee_isolated() == 0U) {
         if (golden_updater && boot_menu_service_machine_mode() == CARD_MACHINE_MODE_IIGS) {
             if (!control_iigs_reboot_ready()) {
@@ -2651,6 +2728,10 @@ static void control_service_firmware_switch(config_menu_t *menu)
     }
     /* The IIgs keeps running during the SD writes. Recheck before STOP,
      * then convert the short RESET pulse to a sticky park without delay. */
+    if (gs_install && (!gs_reboot || !control_gs_firmware_update_allowed())) {
+        error = "FIRMWARE STAGED; IIGS UPDATE REBOOT CANCELLED";
+        goto failed;
+    }
     if (gs_reboot && (!control_iigs_reboot_ready() || !control_iigs_media_idle())) {
         error = "IIGS BUS OR STORAGE BUSY; REBOOT CANCELLED";
         goto failed;
@@ -4877,6 +4958,8 @@ int main(void)
         menu_platform.request_golden_boot_update = menu_platform_request_golden_boot_update;
 #ifdef APPLETINI_HTTP_SERVICE
         menu_platform.get_online_update_status = menu_platform_get_online_update_status;
+        menu_platform.get_online_update_check_allowed = menu_platform_get_online_update_check_allowed;
+        menu_platform.get_online_update_allowed = menu_platform_get_online_update_allowed;
         menu_platform.request_online_update_check = menu_platform_request_online_update_check;
         menu_platform.request_online_update_download = menu_platform_request_online_update_download;
         menu_platform.cancel_online_update = menu_platform_cancel_online_update;
@@ -5141,7 +5224,7 @@ int main(void)
                 ((REG_READ(CARD_CTRL_ONEE_VIDEO_REG) & CARD_CTRL_ONEE_VIDEO_ACTIVE_50HZ_BIT) ?
                     1017812U : 1025641U) : 0U);
             if (http_service_getowner() != HTTP_OWNER_UPDATE ||
-                (g_card_slot_effective_mask & (1UL << 1)) != 0U) {
+                control_online_update_ethernet_enabled(&config_menu)) {
                 http_service_poll();
             }
             net_service_poll();

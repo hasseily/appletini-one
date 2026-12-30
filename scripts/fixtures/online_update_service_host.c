@@ -504,6 +504,7 @@ int main(int argc,char **argv)
         assert(find("0:/FIRMWARE.BIN.part")<0);puts("PASS start-owner-busy keeps other owner");return 0;
     }
     if(is("root-conflict"))make("0:/FIRMWARE.BIN","OLD FIRMWARE",12);
+    if(is("alternate-conflict"))make("0:/FIRMWARE-APPLETINI.BIN","OTHER",5);
     if(is("part-conflict")||is("power-leftover"))make("0:/FIRMWARE.BIN.part","FOREIGN PART",12);
     if(is("old-boot-preserved"))make("0:/BOOT.BIN","OLD BOOT",8);
     if(is("readonly"))readonly_sd=1;
@@ -520,6 +521,20 @@ int main(int argc,char **argv)
     if(is("missing-fw"))assert(online_update_start(ONLINE_UPDATE_FIRMWARE)<0);
     if(is("missing-boot"))assert(online_update_start(ONLINE_UPDATE_BOOT)<0);
     int start_result=online_update_start(use_boot?ONLINE_UPDATE_BOOT:ONLINE_UPDATE_FIRMWARE);
+    if(is("alternate-conflict")||is("sibling-race")) {
+        assert(!start_result);
+        if(is("sibling-race")) {
+            step(1,0);
+            assert(handles==1);
+            make("0:/FIRMWARE-MULTITINI.BIN","OTHER",5);
+        }
+        terminal();
+        assert(snapshot().result==ONLINE_UPDATE_E_CONFLICT&&!renames);
+        assert(find("0:/FIRMWARE.BIN.part")<0 && find("0:/FIRMWARE.BIN")<0);
+        assert(creates==(unsigned)is("sibling-race"));
+        expect_old(is("sibling-race")?"0:/FIRMWARE-MULTITINI.BIN":"0:/FIRMWARE-APPLETINI.BIN","OTHER");
+        printf("PASS %s preserved pending firmware\n",scenario);return 0;
+    }
     if(is("root-conflict")||is("part-conflict")||is("power-leftover")) {
         if(!start_result)terminal();
         assert(!creates&&!renames&&!unlinks);expect_old(is("root-conflict")?"0:/FIRMWARE.BIN":"0:/FIRMWARE.BIN.part",is("root-conflict")?"OLD FIRMWARE":"FOREIGN PART");
@@ -564,11 +579,14 @@ int main(int argc,char **argv)
         cancel_block=CANCEL_UNBLOCKED;terminal();assert(!renames&&find("0:/FIRMWARE.BIN.part")<0);
         printf("PASS %s heldHTTPowner across deferredrestore; noverify/publish\n",scenario);return 0;
     }
-    if(is("cancel")||is("lost-allowed")||is("storage-busy")||is("cleanup-retry")) {
+    if(is("cancel")||is("cancel-revoked")||is("lost-allowed")||is("storage-busy")||is("cleanup-retry")) {
         for(unsigned i=0;i<10&&!snapshot().received;++i)step(1,0);
         assert(snapshot().received||!online_update_active());
         if(is("cleanup-retry"))unlink_error=1;
-        if(is("cancel")||is("cleanup-retry"))online_update_cancel();
+        if(is("cancel-revoked")) {
+            online_update_cancel();step(0,0);
+            assert(snapshot().state==ONLINE_UPDATE_CANCELLED && snapshot().result==ONLINE_UPDATE_E_CANCELLED);
+        } else if(is("cancel")||is("cleanup-retry"))online_update_cancel();
         else if(is("lost-allowed"))step(0,0);
         else step(1,1);
         for(unsigned i=0;i<10&&online_update_active();++i)step(1,0);

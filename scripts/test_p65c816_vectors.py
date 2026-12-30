@@ -14,6 +14,25 @@ PIN = "c5f9c8b32c7d9a207340df6960571bbda252c8fa"
 REGISTERS = ("pc", "s", "p", "a", "x", "y", "dbr", "d", "pbr", "e")
 
 
+def pinned_vector(vectors, path, oid):
+    def matches(data):
+        return hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest() == oid
+
+    # Partial Git checkouts can have the exact file but no local blob.
+    # Accept only bytes matching the pinned tree, including after CRLF conversion.
+    if path.is_file():
+        data = path.read_bytes()
+        if matches(data):
+            return data
+        data = data.replace(b"\r\n", b"\n")
+        if matches(data):
+            return data
+    data = subprocess.check_output(["git", "-C", str(vectors), "cat-file", "blob", oid])
+    if not matches(data):
+        raise ValueError(f"Vector file differs from {PIN}: {path}")
+    return data
+
+
 def pack_vectors(path, data, output, boundaries):
     records = json.loads(data)
     with output.open("wb") as stream:
@@ -68,8 +87,9 @@ def main():
     if policy["commit"] != PIN or len(policy["vectors"]) != 44:
         raise ValueError("Unexpected Multitini boundary policy")
     subprocess.run(["verilator", "--cc", "--exe", "--build", "--assert", "-j", "4", "-Wno-fatal",
-                    "--public-flat-rw", "--top-module", "P65C816", "-GSPLIT_READ=1", "--Mdir", str(model),
-                    "-CFLAGS", "-std=c++20", *(str(ROOT / s) for s in SOURCES),
+                    "--public-flat-rw", "--top-module", "P65C816", "-GSPLIT_READ=1",
+                    "--Mdir", str(model),
+                    "-CFLAGS", "-std=c++20 -DVL_TIME_CONTEXT", *(str(ROOT / s) for s in SOURCES),
                     str(ROOT / "hdl/sim/p65c816_single_step.cpp")], check=True)
 
     total = known = 0
@@ -78,13 +98,8 @@ def main():
         for opcode in args.opcodes:
             for mode in ("e", "n"):
                 path = vectors / f"v1/{opcode:02x}.{mode}.json"
-                # Read the pinned blob. A Windows checkout may translate
-                # JSON line endings even when Git reports a clean tree.
                 oid = blobs[path.relative_to(vectors).as_posix()]
-                data = subprocess.check_output(["git", "-C", str(vectors), "cat-file", "blob", oid])
-                blob = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
-                if blob != oid:
-                    raise ValueError(f"Vector file differs from {PIN}: {path}")
+                data = pinned_vector(vectors, path, oid)
                 boundaries = {b["index"]: b for b in policy["vectors"] if b["file"] == path.name}
                 count = pack_vectors(path, data, packed, boundaries)
                 result = subprocess.run([str(model / "VP65C816"), str(packed)] +

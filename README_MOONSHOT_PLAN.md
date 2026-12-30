@@ -240,8 +240,10 @@ The core can take an address operand on the opcode edge
 direct modes with a zero low byte in D skip two. The instruction vectors
 pass with it, and it cut the copy to 313 clocks. It adds 1.3 ns to the
 path from the cache into the microcode register, and the island then
-missed 10 ns by that much. `FOLD_OPERANDS` is therefore 0. The same
+missed 10 ns by that much. That build used `FOLD_OPERANDS=0`. The same
 fold on the 66.67 MHz design missed whole-card timing by 0.137 ns.
+The [current //e TURBO path](README_TURBO.md#execution-and-memory)
+checks the program counter early and enables operand folding.
 
 The whole-card build closed at +0.097 ns setup and +0.046 ns hold with
 `APPLETINI_POSITIVE_SLACK_ONLY=1` and

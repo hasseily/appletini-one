@@ -48,6 +48,7 @@ SOURCES = [
     "hdl/apple/vtw_video_policy.sv",
     "hdl/apple/vtw_video_bank_sync.sv",
     "hdl/apple/vtw_core_top.sv",
+    "hdl/apple/apple_gs_fast_ram.sv",
     "hdl/sim/vtw_core_probe.sv",
     "hdl/apple/apple_dma_engine.sv",
     "hdl/apple/ps_dma_command.sv",

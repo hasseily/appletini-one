@@ -326,7 +326,12 @@ module tb_apple_gs_boot_master;
         .D_OUT(host_wdata), .A_OUT(host_address), .WE(host_rw), .VPA(host_vpa), .VDA(host_vda)
     );
     logic [7:0] live_divider = 0;
+    wire gs_gfx_we;
+    wire [15:0] gs_gfx_waddr, gs_gfx_raddr;
+    wire [8:0] gs_gfx_wdata, gs_gfx_rdata;
     vtw_core_top vtw (
+        .gs_gfx_owner(video_local),
+        .gs_gfx_we, .gs_gfx_waddr, .gs_gfx_wdata, .gs_gfx_raddr, .gs_gfx_rdata,
         .gs_pace_divider(live_divider),
         .clk(clk), .rstn(reset_n),
         .enable(1'b0), .core_run(1'b0), .cpu_65c02(1'b0), .virtual_motherboard(1'b0),
@@ -344,7 +349,8 @@ module tb_apple_gs_boot_master;
         .gs_test_vpa(vpa), .gs_test_active(active), .gs_test_ack(ack), .gs_test_rdata(rdata)
     );
     // PHI0 is high for eight clocks in the short period.
-    apple_gs_boot_master #(.A14_DELAY(6'd2)) dut (
+    apple_gs_boot_master #(.A14_DELAY(6'd2), .SHARED_GRAPHICS(1'b1)) dut (
+        .gs_gfx_we, .gs_gfx_waddr, .gs_gfx_wdata, .gs_gfx_raddr, .gs_gfx_rdata,
         .ram_mode, .fast_extended(extended),
         .guest_slow, .ram_fill, .ram_flush,
         .private_video, .video_local, .video_valid, .video_addr, .video_data, .video_ready,
@@ -671,10 +677,78 @@ module tb_apple_gs_boot_master;
     wire [31:0] backing = read_aux ? vtw.shadow_i.mem_aux[guest_addr[15:2]] :
                                      vtw.shadow_i.mem_main[guest_addr[15:2]];
     wire guest_opcode = vtw.acc_island_i.vpa && vtw.acc_island_i.vda && vtw.acc_island_i.rw;
+    wire guest_fold = vtw.acc_island_i.cpu_fold;
+    wire [23:0] operand_addr = guest_addr + 24'd1;
+    wire [7:0] operand = vtw.acc_island_i.accelerator_cpu.OPND_L0;
+    wire cross_word = guest_addr[1:0] == 3;
+    bit no_fold, no_cross;
+    int rom_folds, ram_folds, cross_rom, cross_ram;
+    // Look up the operand independently, using the GS controller map
+    // and the operand's own L0 slot, shadow word or expansion line.
+    task automatic check_operand;
+        globals::gs_ram_map_t m;
+        logic [7:0] operand_slot;
+        logic [19:0] tag;
+        logic fixed, translated, aux;
+        logic [31:0] shadow;
+        logic [7:0] expected;
+        m = dut.fast_ram_i.current_map;
+        operand_slot = {operand_addr[9:4] ^ operand_addr[15:10], operand_addr[3:2]};
+        tag = vtw.acc_island_i.main_meta[operand_slot];
+        fixed = globals::gs_fixed_rom(m,operand_addr);
+        translated = globals::gs_alt_rom(m,operand_addr);
+        if (vtw.acc_island_i.rom_read !== (fixed || globals::gs_rom_alias(m,operand_addr,1'b1)))
+            $fatal(1,"GS mapping changed at folded operand %h",operand_addr);
+        if (cross_word && (no_cross || vtw.acc_island_i.cross_valid_q !== 1'b1 ||
+            vtw.acc_island_i.cross_ok !== 1'b1 || vtw.acc_island_i.msg_valid || vtw.acc_island_i.spare_q ||
+            vtw.acc_island_i.cross_source_q !== guest_addr[23:2] ||
+            vtw.acc_island_i.cross_slot_q !== operand_slot ||
+            operand !== vtw.acc_island_i.cross_byte_q ||
+            operand !== vtw.acc_island_i.g_lane[0].main_mem[operand_slot] ||
+            {tag[19:12],tag[9:4]} !== {operand_addr[23:16],operand_addr[15:10]}))
+            $fatal(1,"wrong next word at %h slot=%h tag=%h",operand_addr,operand_slot,tag);
+        if (vtw.acc_island_i.rom_read) begin
+            if (tag[11:10] !== {1'b1,translated} || tag[operand_addr[1:0]] !== 1'b1 ||
+                (!fixed && (guest_addr[15:0]==16'hC07F || operand_addr[15:0]==16'hCFFF ||
+                 (operand_addr[15:8]==8'hC3 && !m.external_rom[3] && !m.intc8rom))))
+                $fatal(1,"invalid folded ROM byte at %h tag=%h",operand_addr,tag);
+            expected = fixed ? fixture_rom(operand_addr) :
+                       rom_ff[operand_addr[15:0] ^ (translated ? 16'h4000 : 16'h0000)];
+            if (cross_word) cross_rom++;
+        end else begin
+            if (cross_word && {tag[11],tag[3:0]} !== {1'b0,vtw.acc_island_i.epoch_q})
+                $fatal(1,"stale next RAM tag at %h tag=%h",operand_addr,tag);
+            if (operand_addr < 24'h00C000) begin
+                aux = globals::gs_use_aux(m,operand_addr[15:0],1'b1);
+                shadow = aux ? vtw.shadow_i.mem_aux[operand_addr[15:2]] :
+                               vtw.shadow_i.mem_main[operand_addr[15:2]];
+                expected = shadow[8*operand_addr[1:0] +: 8];
+            end else begin
+                if (m.all_banks || operand_addr < 24'h020000 ||
+                    operand_addr >= (m.extended ? 24'hE00000 : 24'h800000))
+                    $fatal(1,"unmapped expansion operand at %h",operand_addr);
+                expected = expected_ram[operand_addr[23:3]][8*operand_addr[2:0] +: 8];
+            end
+            if (cross_word) cross_ram++;
+        end
+        if (operand !== expected)
+            $fatal(1,"folded operand at %h got %h expected %h",operand_addr,operand,expected);
+    endtask
+    always @(posedge clk) if (run && vtw.acc_island_i.crst_n) begin
+        if (guest_fold !== (vtw.acc_island_i.cpu_advance &&
+                            vtw.acc_island_i.accelerator_cpu.FOLD_ADDRESS))
+            $fatal(1,"wrong GS fold pulse at %h",guest_addr);
+        if (guest_fold && (no_fold || !guest_opcode || !vtw.acc_island_i.free_hit ||
+                           !vtw.acc_island_i.vector_n || disk_timing || vtw.acc_island_i.slow_q ||
+                           vtw.acc_island_i.pace_clocks_q != 0 || guest_addr[7:0]==8'hFF ||
+                           guest_addr < 24'h000200 ||
+                           $isunknown(operand)))
+            $fatal(1,"invalid GS fold at %h operand=%h",guest_addr,operand);
+    end
     always @(posedge clk) if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce) begin
         if (full_copy && dut.fast_ram_i.rom3 !== installed_rom3)
             $fatal(1,"slow RAM sweep changed native TEXT2 capability");
-        guest_cycles++;
+        if (vtw.acc_island_i.active) guest_cycles += guest_fold ? 2 : 1;
         if (map_test && guest_opcode && guest_addr==24'hE10000) begin
             if (!slow_calls) begin
                 first_call_grant=host_resets;
@@ -727,6 +801,8 @@ module tb_apple_gs_boot_master;
                 if (vtw.acc_island_i.l0_byte !== backing[guest_addr[1:0]*8 +: 8])
                     $fatal(1,"stale local RAM at %h aux=%b",guest_addr,read_aux);
             end else if (vtw.acc_island_i.rom_read) begin
+                if (extended && (guest_addr[23:8]==16'hFF03 || guest_addr[23:8]==16'hFC03))
+                    $fatal(1,"cached GS sizing page at %h",guest_addr);
                 if (vtw.acc_island_i.l0_byte !==
                     (guest_addr[23:18]==6'h3F ? fixture_rom(guest_addr) :
                      rom_ff[guest_addr[15:0] ^ (vtw.acc_island_i.alt_rom ? 16'h4000 : 16'h0000)]))
@@ -767,6 +843,15 @@ module tb_apple_gs_boot_master;
             $fdisplay(trace_fd,"%06h %b%b%b%b %02h",guest_addr,vtw.acc_island_i.rw,
                 vtw.acc_island_i.vpa,vtw.acc_island_i.vda,vtw.acc_island_i.vector_n,
                 vtw.acc_island_i.rw ? vtw.acc_island_i.accelerator_cpu.D_IN : vtw.acc_island_i.wdata);
+        // Keep the guest trace in CPU bus order. Stop a bounded reset
+        // trace at the last opcode even when it consumed an operand.
+        if (guest_fold) begin
+            check_operand();
+            if (vtw.acc_island_i.rom_read) rom_folds++;
+            else ram_folds++;
+            if (trace_fd && (!real_rom || rom_fetches+1 < rom_goal))
+                $fdisplay(trace_fd,"%06h 1101 %02h",operand_addr,operand);
+        end
         if (guest_opcode) begin
             recent_pc[rom_fetches%16]=guest_addr;
             rom_fetches++;
@@ -786,7 +871,7 @@ module tb_apple_gs_boot_master;
         end else begin
             expected_steps <= steps;
             if (run && vtw.acc_island_i.crst_n && vtw.acc_island_i.ce && vtw.acc_island_i.active)
-                steps <= steps+1;
+                steps <= steps + (vtw.acc_island_i.accelerator_cpu.FOLD_ADDRESS ? 2 : 1);
         end
     end
     always @(negedge clk) if (reset_n && gs_retired_cycles !== expected_steps)
@@ -924,7 +1009,15 @@ module tb_apple_gs_boot_master;
         map_test=$test$plusargs("ROM_MAP");
         sizing=sizing_rom3 || $test$plusargs("SIZE01") || map_test;
         if ($test$plusargs("PHI975")) period=130;
-        if ($test$plusargs("GUEST_TRACE")) trace_fd=$fopen("guest.trace","w");
+        no_fold=$test$plusargs("NO_FOLD");
+        if (no_fold) force vtw.acc_island_i.l0_next_valid = 1'b0;
+        no_cross=$test$plusargs("NO_CROSS");
+        if (no_cross) force vtw.acc_island_i.cross_valid_q = 1'b0;
+        if ($test$plusargs("GUEST_TRACE")) begin
+            if (map_test) trace_fd=$fopen("map.trace","w");
+            else trace_fd=$fopen("guest.trace","w");
+            if (!trace_fd) $fatal(1,"cannot open GS guest trace");
+        end
         void'($value$plusargs("OPCODES%d",rom_goal));
         void'($value$plusargs("SKIP%d",trace_skip));
         foreach (main_ram[i]) begin
@@ -1011,6 +1104,16 @@ module tb_apple_gs_boot_master;
                                map_reads,map_hits,slot_reads,c8_reads,c3_reads);
                     $display("PASS GS ROM map revision=%0d reads=%0d L0=%0d C7=%0d C8=%0d C3=%0d",
                              installed_rom3 ? 3 : 1,map_reads,map_hits,slot_reads,c8_reads,c3_reads);
+                    // Each of the 256 iterations has two CMP operands
+                    // in the opcode's word. Allow for cold fills and conflicts.
+                    if (!no_fold && rom_folds - cross_rom < 500)
+                        $fatal(1,"only %0d same-word ROM folds",rom_folds-cross_rom);
+                    // LDA at FF/F40B reads its first operand from FF/F40C.
+                    if (!no_fold && !no_cross && cross_rom < 240)
+                        $fatal(1,"only %0d cross-word ROM folds",cross_rom);
+                    $display("PASS GS folds ROM=%0d RAM=%0d cross_ROM=%0d cross_RAM=%0d cycles=%0d",
+                             rom_folds,ram_folds,cross_rom,cross_ram,guest_cycles);
+                    if (trace_fd) $fclose(trace_fd);
                     $finish;
                 end else if (sizing) begin
                     wait(local_main['h1629]==8'hA5);

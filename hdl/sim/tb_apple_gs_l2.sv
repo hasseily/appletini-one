@@ -17,9 +17,14 @@ module tb_apple_gs_l2;
     logic [23:3] gs_probe_addr;
     wire gs_probe_hit, gs_probe_blocked;
     wire [63:0] gs_probe_data;
+    logic iie = 0, iie_enable = 0, iie_valid = 0;
+    wire iie_issue, iie_accept, iie_done;
+    wire [63:0] iie_rline;
     apple_gs_fast_ram dut (
         .gs_probe, .gs_probe_addr, .gs_probe_hit, .gs_probe_blocked, .gs_probe_data,
-        .clk, .rstn, .start, .busy(rstn), .run, .bus_in, .mode(2'd2), .clearing,
+        .iie_enable, .iie_valid, .iie_rw(rw), .iie_addr(address), .iie_wline(cpu_wline),
+        .iie_issue, .iie_accept, .iie_done, .iie_rline,
+        .clk, .rstn, .start, .busy(rstn && !iie), .run, .bus_in, .mode(2'd2), .clearing,
         .private_video(1'b1), .video_ready(1'b1), .bank_latch(1'b1), .slow_local(1'b1),
         .capture, .lookup, .retire(1'b0), .io_cycle(1'b0), .initial_slots('0),
         .initial_intcxrom(1'b0), .initial_intc8rom(1'b0), .installed_rom3(1'b1),
@@ -34,32 +39,37 @@ module tb_apple_gs_l2;
     // Stall both request and response. Poison the input on writes and
     // outside the completion clock to catch early or wrong-source fills.
     logic [63:0] mem [0:2097151];
+    wire port_valid = iie ? iie_issue : line_valid;
+    wire port_rw = iie ? rw : line_rw;
+    wire [23:0] port_addr = iie ? address : line_addr;
+    wire [63:0] port_data = iie ? cpu_wline : line_wdata;
     int reads, writes;
     initial forever begin
         logic [88:0] command;
         @(negedge clk);
-        if (line_valid) begin
-            command = {line_rw, line_addr, line_wdata};
-            if (line_addr[2:0]) $fatal(1,"unaligned PSRAM access");
+        if (port_valid) begin
+            command = {port_rw, port_addr, port_data};
+            if (port_addr[2:0]) $fatal(1,"unaligned PSRAM access");
             repeat (2) begin
                 @(negedge clk);
-                if (!line_valid || command !== {line_rw, line_addr, line_wdata})
+                if (!port_valid || command !== {port_rw, port_addr, port_data})
                     $fatal(1,"PSRAM command changed");
             end
             line_accept = 1;
             @(negedge clk);
             line_accept = 0;
+            #1ps; // Let the requester drop valid after the handshake.
             repeat (3) begin
-                if (line_valid || ready || cpu_ack || sp_local_ready)
+                if (port_valid || iie_done || ready || cpu_ack || sp_local_ready)
                     $fatal(1,"early response or overlapping PSRAM command");
                 @(negedge clk);
             end
-            if (line_rw) begin
+            if (port_rw) begin
                 reads++;
-                line_rdata = mem[line_addr[23:3]];
+                line_rdata = mem[port_addr[23:3]];
             end else begin
                 writes++;
-                mem[line_addr[23:3]] = line_wdata;
+                mem[port_addr[23:3]] = port_data;
             end
             line_done = 1;
             @(negedge clk);
@@ -142,6 +152,23 @@ module tb_apple_gs_l2;
     task automatic counts(input int r, w);
         if (reads != r || writes != w)
             $fatal(1,"expected %0d reads %0d writes, got %0d and %0d",r,w,reads,writes);
+    endtask
+
+    task automatic iie_line(input logic [23:0] a, input bit rd, input logic [63:0] value,
+                            input bit hold = 0);
+        rw = rd;
+        address = a;
+        cpu_wline = rd ? 'x : value;
+        iie_valid = 1;
+        do @(posedge clk); while (!iie_accept);
+        if (iie_done) $fatal(1,"//e early response");
+        @(negedge clk);
+        iie_valid = 0;
+        if (hold) iie_enable = 0;
+        do @(posedge clk); while (!iie_done);
+        if ((rd ? iie_rline : mem[a[23:3]]) !== value)
+            $fatal(1,"//e line mismatch %h read=%b expected %h got %h",a,rd,value,iie_rline);
+        @(negedge clk);
     endtask
 
     localparam logic [23:0] A = 24'h020000, CONFLICT = 24'h030200;
@@ -229,6 +256,48 @@ module tb_apple_gs_l2;
         cpu(24'hE10310,1,DATA);
         cpu(24'hE10310,1,DATA);
         counts(1,0);
+        // The //e uses this same physical bank for native or RamWorks
+        // memory. Read through the scrub, then exercise every clean slot.
+        run = 0;
+        iie = 1;
+        iie_enable = 1;
+        mem[24'hE10310 >> 3] = ~DATA;
+        iie_line(24'hE10310,1,~DATA);
+        counts(2,0);
+        repeat (512) @(negedge clk);
+        for (int i=0; i<512; i++) begin
+            mem[A[23:3]+i] = DATA ^ i;
+            iie_line(A+8*i,1,DATA ^ i);
+        end
+        for (int i=511; i>=0; i--) iie_line(A+8*i,1,DATA ^ i);
+        counts(514,0);
+        iie_line(A,0,~DATA);
+        iie_line(A,1,~DATA);
+        counts(514,1);
+        iie_line(CONFLICT,0,DATA);
+        iie_line(CONFLICT,1,DATA);
+        iie_line(A,1,~DATA);
+        counts(515,2);
+        // A DMA hold can start while a miss is pending. Complete the
+        // request, drain the dirty line, then let DMA replace both.
+        iie_line(CONFLICT,1,DATA,1);
+        iie_line(A,0,DATA);
+        counts(516,3);
+        mem[CONFLICT[23:3]] = ~DATA;
+        mem[A[23:3]] = 0;
+        iie_enable = 1;
+        repeat (512) @(negedge clk);
+        iie_line(CONFLICT,1,~DATA);
+        iie_line(A,1,0);
+        counts(518,3);
+        // Return to a GS takeover with different contents in the loader.
+        iie_enable = 0;
+        iie = 0;
+        mem[A[23:3]] = DATA;
+        takeover();
+        cpu(A,1,DATA);
+        counts(1,0);
+        $display("PASS //e L2: 512 lines, conflicts, dirty writeback, DMA hold and host changes");
         $display("PASS GS L2: 512 lines, conflicts, write-through, SmartPort abort, split slow banks and takeover");
         $finish;
     end

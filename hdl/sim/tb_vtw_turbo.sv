@@ -173,6 +173,37 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     logic [63:0] ramworks_data;
     integer ramworks_delay;
     integer ramworks_operations = 0;
+    integer line_operations = 0;
+
+    // Replay the same physical line trace with and without the shared L2.
+    // Only the comparison changes this switch, and only during reset.
+    bit bypass_l2 = 0;
+    wire use_l2 = NATIVE_BANK_TEST && !bypass_l2;
+    wire iie_issue, iie_accept, iie_done;
+    wire [63:0] iie_rline;
+    wire line_accept = use_l2 ? iie_accept : rw_req_ready;
+    if (NATIVE_BANK_TEST) begin : g_native_l2
+        apple_gs_fast_ram #(.SHARED_GRAPHICS(1'b1)) ram (
+            .clk, .rstn, .start(1'b0), .busy(1'b0), .run(1'b0), .bus_in(ab_read),
+            .mode('0), .private_video(1'b0), .bank_latch(1'b0), .video_ready(1'b0),
+            .capture(1'b0), .lookup(1'b0), .retire(1'b0), .io_cycle(1'b0),
+            .initial_slots('0), .initial_intcxrom(1'b0), .initial_intc8rom(1'b0),
+            .installed_rom3(1'b0), .address('0), .wdata('0), .rw(1'b1),
+            .vector_n(1'b1), .ramrd(1'b0), .ramwrt(1'b0), .flat_low(1'b0),
+            .sp_copy(1'b0), .sp_write(1'b0), .data_tick(1'b0), .sp_addr('0),
+            .sp_wdata('0), .sp_local(1'b0), .sp_local_valid(1'b0), .sp_local_last(1'b0),
+            .sp_to_ram(1'b0), .sp_payload('0), .sh_rdata('0), .cpu_line(1'b0), .cpu_wline('0),
+            .iie_enable(enable && core_run && bus_owned && ab_read.res && !arm_rw_hold_state),
+            .iie_valid(use_l2 && rw_req_valid), .iie_rw(rw_req_rw),
+            .iie_addr(rw_req_addr), .iie_wline(rw_req_wline),
+            .iie_issue, .iie_accept, .iie_done, .iie_rline,
+            .line_accept(rw_req_ready), .line_done(rw_resp_valid), .line_rdata(rw_resp_rline)
+        );
+    end
+    always @(posedge clk) begin
+        if (!rstn) line_operations <= 0;
+        else if (rw_req_valid && line_accept) line_operations <= line_operations + 1;
+    end
 
     // A real request/response boundary with variable latency, including
     // dirty-line writeback. The host changes this storage only while held.
@@ -182,7 +213,7 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         if (!rstn) begin
             ramworks_busy <= 1'b0;
             ramworks_operations <= 0;
-        end else if (rw_req_valid && !ramworks_busy) begin
+        end else if ((use_l2 ? iie_issue : rw_req_valid) && !ramworks_busy) begin
             ramworks_busy <= 1'b1;
             ramworks_read <= rw_req_rw;
             ramworks_address <= {rw_req_addr[23:3], 3'b000};
@@ -252,8 +283,8 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         .ab_read(cpu_read), .ab_write(vtw_ab_write),
         .rw_req_valid(rw_req_valid), .rw_req_rw(rw_req_rw),
         .rw_req_addr(rw_req_addr), .rw_req_wline(rw_req_wline),
-        .rw_req_ready(rw_req_ready), .rw_resp_valid(rw_resp_valid),
-        .rw_resp_rline(rw_resp_rline),
+        .rw_req_ready(line_accept), .rw_resp_valid(use_l2 ? iie_done : rw_resp_valid),
+        .rw_resp_rline(use_l2 ? iie_rline : rw_resp_rline),
         .sp_active(1'b0), .sp_boot_suppress(1'b0),
         .sp_req_valid(), .sp_req_target(), .sp_req_addr(), .sp_req_rw(),
         .sp_req_wdata(), .sp_req_ready(1'b1), .sp_resp_valid(1'b0),
@@ -283,14 +314,21 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
     integer code_pos;
     integer fabric_cycles = 0;
     integer acc_steps = 0, acc_opcodes = 0;
+    integer blocking_requests = 0;
     always @(posedge clk) begin
+        if (dut.acc_res_n && dut.acc_island_i.send_blocking)
+            blocking_requests <= blocking_requests + 1;
         if (dut.acc_res_n && dut.acc_island_i.accelerator_cpu.EN) begin
             // A folded fetch stands for two guest cycles.
             acc_steps <= acc_steps + (dut.acc_island_i.fold ? 2 : 1);
             if (dut.acc_island_i.fold &&
                 (!dut.acc_island_i.free_hit || !dut.acc_island_i.vpa || !dut.acc_island_i.vda ||
-                 dut.acc_island_i.a[23:16] != 0 || dut.acc_island_i.a[1:0] == 2'd3 ||
-                 dut.acc_island_i.a[15:12] == 4'hC || dut.acc_island_i.a[15:9] == 7'd0))
+                 !dut.acc_island_i.pace_off ||
+                 (dut.acc_island_i.a[1:0] == 2'd3 &&
+                  (!dut.acc_island_i.cross_ok || dut.acc_island_i.a[7:0] == 8'hFF ||
+                   dut.acc_island_i.cross_source_q != dut.acc_island_i.a[23:2])) ||
+                 (dut.acc_island_i.a[23:16] == 0 &&
+                  (dut.acc_island_i.a[15:12] == 4'hC || dut.acc_island_i.a[15:9] == 7'd0))))
                 $fatal(1, "65816 folded an unqualified program read at %06h", dut.acc_island_i.a);
             if (dut.acc_island_i.vpa && dut.acc_island_i.vda)
                 acc_opcodes <= acc_opcodes + 1;
@@ -731,16 +769,17 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
               "TURBO RamWorks resumed with pre-DMA cache contents");
         freeze_core();
         sh_check(18'h09000, 8'h11);
-        check(ramworks_operations >= 9,
+        check(line_operations >= 9,
               "RamWorks test did not exercise line fills and dirty evictions");
     endtask
 
-    task automatic start_program;
+    task automatic start_program(input bit wait_owner = 0);
         enable = 1'b1;
         #10us;
         @(negedge clk);
         res_drive_low = 1'b0;
         #4us;
+        if (wait_owner) wait(bus_owned);
         @(negedge clk);
         core_run = 1'b1;
     endtask
@@ -757,6 +796,158 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
         check(marker_count[index] >= wanted,
               $sformatf("marker %0d timed out at PC $%04X after %0d writes",
                         index, dut.core_addr, marker_count[index]));
+    endtask
+
+    // Both logical banks select one L0 slot but different physical L2
+    // sets. Every load must leave L0 and miss the single dirty-line buffer.
+    task automatic native_l2_benchmark(input bit bypass, output integer hot_clocks);
+        integer cold_clocks, warm_start, warm_reads, warm_lines;
+        begin_program(2'd3);
+        bypass_l2 = bypass;
+        ramworks_en = 1;
+        ramworks_16mb = 0;
+        psram_model[24'hFF6010] = 8'h55;
+        psram_model[24'hFE6010] = 8'hAA;
+        emit(8'h18); emit(8'hFB);       // CLC / XCE, 8-bit A and X
+        immediate(8'hA2, 8'hFF);
+        emit(8'hCA); immediate(8'hD0, 8'hFD);  // Wait through the tag scrub.
+        absolute(8'h8D, 16'hA107);
+        absolute(8'hAF, 16'h6010); emit(8'h02); // F00A: LDA $02:6010
+        absolute(8'h8D, 16'hA100);
+        absolute(8'hAF, 16'h6010); emit(8'h03);
+        absolute(8'h8D, 16'hA101);
+        absolute(8'h4C, 16'hF00A);
+        start_program(1);
+        wait_marker(1, 1);
+        cold_clocks = marker_cycle[1] - marker_cycle[7];
+        check(ramworks_operations == 2, "expected two cold PSRAM reads");
+        wait_marker(1, 4);
+        warm_start = marker_cycle[1];
+        warm_reads = ramworks_operations;
+        warm_lines = line_operations;
+        wait_marker(1, 104);
+        hot_clocks = marker_cycle[1] - warm_start;
+        check(marker_value[0] === 8'h55 && marker_value[1] === 8'hAA,
+              "native banks aliased in L2");
+        check(line_operations - warm_lines == 200 &&
+              ramworks_operations - warm_reads == (bypass ? 200 : 0),
+              "wrong line or PSRAM read count on the hot native loop");
+        $display("VTW 65816 L2 enabled=%b cold_pair=%0d hot_100_pairs=%0d hot_psram_reads=%0d",
+                 use_l2, cold_clocks, hot_clocks, ramworks_operations - warm_reads);
+        @(negedge clk);
+        arm_rw_flush_req = 1;
+        @(negedge clk);
+        arm_rw_flush_req = 0;
+        wait (arm_rw_flush_done);
+        @(negedge clk);
+        check(arm_rw_hold_state && !ramworks_busy, "native DMA started with a line in flight");
+        psram_model[24'hFF6010] = 8'h21;
+        psram_model[24'hFE6010] = 8'h43;
+        arm_rw_hold_release = 1;
+        @(negedge clk);
+        arm_rw_hold_release = 0;
+        wait_marker(1, 200);
+        check(marker_value[0] === 8'h21 && marker_value[1] === 8'h43,
+              "native L2 reused data after a host DMA write");
+    endtask
+
+    // A live resize must retire the old RamWorks bank before it becomes
+    // native storage. $FE selects physical $FF, the new native bank $02.
+    task automatic native_resize(input bit disable_banks);
+        logic [7:0] bank, native;
+        logic [23:0] physical;
+        bank = disable_banks ? 8'h03 : 8'hFE;
+        native = 8'd0 - bank;
+        physical = {bank + 8'd1, 16'h6000};
+        begin_program(2'd3);
+        ramworks_en = 1;
+        ramworks_16mb = 1;
+        psram_model[physical] = 8'h42;
+        sh_write(18'h16000, 8'h11);
+        immediate(8'hA9, bank);
+        absolute(8'h8D, 16'hC073);
+        absolute(8'h8D, 16'hC005);             // RAMWRT on
+        absolute(8'hAF, 16'h6000); emit(native); // Loop until the new bank appears.
+        immediate(8'hC9, 8'hFF);
+        immediate(8'hF0, 8'hF8);
+        immediate(8'hA9, 8'h8D);
+        absolute(8'h8D, 16'h6000);             // Must write base auxiliary RAM.
+        absolute(8'hAF, 16'h6000); emit(native);
+        absolute(8'h8F, 16'h6010); emit(native); // Force any dirty alias to PSRAM.
+        absolute(8'h8D, 16'hC004);
+        absolute(8'h8D, 16'hA100);
+        halt_loop();
+        start_program(1);
+        wait (dut.vsss.sw_ramworks_bank == bank && dut.vsss.sw_ramwrt &&
+              dut.xstate_q == dut.X_DEAD && dut.acc_addr == {native,16'h6000});
+        @(negedge clk);
+        arm_rw_flush_req = 1;
+        @(negedge clk);
+        arm_rw_flush_req = 0;
+        wait (arm_rw_flush_done);
+        @(negedge clk);
+        ramworks_16mb = 0;
+        ramworks_en = !disable_banks;
+        repeat (8) @(negedge clk);
+        arm_rw_hold_release = 1;
+        @(negedge clk);
+        arm_rw_hold_release = 0;
+        wait_marker(0, 1);
+        $display("VTW resize disabled=%b selector=%02h native=%02h PSRAM=%02h",
+                 disable_banks, dut.vsss.sw_ramworks_bank, marker_value[0], psram_model[physical]);
+        check(marker_value[0] === 8'h42 && psram_model[physical] === 8'h42,
+              "retired RamWorks selector aliased a newly installed native bank");
+        check(dut.vsss.sw_ramworks_bank == 0, "resize retained an absent bank");
+        sh_check(18'h16000, 8'h8D);
+    endtask
+
+    task automatic native_cached_code;
+        integer requests, reads, first;
+        logic [7:0] code [0:16];
+        begin_program(2'd3);
+        ramworks_en = 1;
+        ramworks_16mb = 0;
+        sh_write(18'h00001, 8'h57);
+        emit(8'h18); emit(8'hFB);
+        immediate(8'hA2, 8'h80);        // LDX #128
+        immediate(8'hA5, 8'h01);        // Prime the bank-zero slot.
+        absolute(8'h8D, 16'hA106);
+        absolute(8'h5C, 16'h0000); emit(8'h02); // JML $02:0000
+        code = '{8'hA9, 8'h36,                 // 0000: LDA #$36
+                 8'h8D, 8'h00, 8'hA1,          //       STA $A100
+                 8'hCA, 8'hD0, 8'hF8,          //       DEX / BNE $0000
+                 8'hA9, 8'hA3,                 //       LDA #$A3
+                 8'h8F, 8'h01, 8'h00, 8'h02,   //       STA $02:0001
+                 8'h4C, 8'h00, 8'h00};         //       JMP $0000
+        foreach (code[i]) psram_model[24'hFF0000 + i] = code[i];
+        start_program(1);
+        wait_marker(0, 4);
+        requests = blocking_requests;
+        reads = ramworks_operations;
+        first = marker_cycle[0];
+        wait_marker(0, 104);
+        check(marker_value[6] === 8'h57 && marker_value[0] === 8'h36,
+              "native instruction bytes aliased bank-zero data");
+        check(requests == blocking_requests && reads == ramworks_operations,
+              "hot native code left L0");
+        $display("VTW 65816 native L0 hot_100_loops=%0d blocking=0 psram=0", marker_cycle[0]-first);
+        wait_marker(0, 129);
+        check(marker_value[0] === 8'hA3, "native code missed a store to its cached operand");
+        @(negedge clk);
+        arm_rw_flush_req = 1;
+        @(negedge clk);
+        arm_rw_flush_req = 0;
+        wait (arm_rw_flush_done);
+        @(negedge clk);
+        check(arm_rw_hold_state && psram_model[24'hFF0001] === 8'hA3,
+              "native code patch did not reach PSRAM");
+        psram_model[24'hFF0001] = 8'h7E;
+        arm_rw_hold_release = 1;
+        @(negedge clk);
+        arm_rw_hold_release = 0;
+        wait_marker(0, 140);
+        check(marker_value[0] === 8'h7E, "native code missed a host patch to its operand");
+        sh_check(18'h00001, 8'h57);
     endtask
 
     task automatic freeze_core;
@@ -1386,15 +1577,43 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
               "failed to execute a patched, folded absolute operand");
     endtask
 
-    // The host replaces the low address byte while the CPU fetches the
-    // opcode and its operand from its own cache. The fetch in flight may
-    // use either byte; the one after must use the new byte.
-    task automatic host_patches_address_operand;
-        integer waited;
+    // Change a nonfoldable immediate load into a direct-page load of
+    // the same length. A store to cached code must replace its decode.
+    task automatic selfmod_fold_opcode;
+        integer patched_folds;
         begin_program(2'd3);
         absolute(8'h4C, 16'h6000);
-        load_main_code(16'h6000, '{8'hEA,8'hEA,8'hAD,8'h00,8'h90, // LDA $9000
-                                   8'h8D,8'h00,8'hA1,8'h4C,8'h00,8'h60});
+        load_main_code(16'h6000, '{8'hA9,8'h34,       // LDA #$34, later LDA $34
+                                   8'h8D,8'h00,8'hA1, // completion marker
+                                   8'hA9,8'hA5,
+                                   8'h8D,8'h00,8'h60, // patch opcode
+                                   8'h4C,8'h00,8'h60});
+        sh_write(18'h00034, 8'h62);
+        start_program();
+        wait_marker(0, 1);
+        check(marker_value[0] == 8'h34, "initial immediate load failed");
+        patched_folds = 0;
+        while (marker_count[0] < 6) begin
+            @(negedge clk);
+            if (dut.acc_island_i.accelerator_cpu.EN && dut.acc_island_i.fold &&
+                dut.acc_island_i.a == 24'h006000)
+                patched_folds++;
+        end
+        freeze_core();
+        check(patched_folds > 0 && marker_value[0] == 8'h62,
+              "patched direct-page opcode did not fold correctly");
+    endtask
+
+    // Write the operand on the fetch edge or one clock later. The next
+    // execution must use the new low byte in both cases.
+    task automatic host_patches_address_operand(input bit after_fetch, input logic [15:0] opcode_addr);
+        integer waited;
+        logic [15:0] start_addr;
+        start_addr = opcode_addr - 16'd2;
+        begin_program(2'd3);
+        absolute(8'h4C, start_addr);
+        load_main_code(start_addr, '{8'hEA,8'hEA,8'hAD,8'h00,8'h90, // LDA $9000
+                                     8'h8D,8'h00,8'hA1,8'h4C,start_addr[7:0],start_addr[15:8]});
         sh_write(18'h09000, 8'h11);
         sh_write(18'h09001, 8'h22);
         start_program();
@@ -1405,13 +1624,13 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
             @(negedge clk);
             waited++;
         end while (waited < 4096 &&
-            !(dut.acc_island_i.a == 24'h006002 && dut.acc_island_i.free_hit &&
+            !(dut.acc_island_i.a == {8'h00,opcode_addr} && dut.acc_island_i.free_hit &&
               dut.acc_island_i.fold));
         check(waited < 4096, "missed the folded opcode fetch");
-        @(negedge clk);
+        if (after_fetch) @(negedge clk);
         sh_en = 1'b1;
         sh_we = 1'b1;
-        sh_addr = 18'h06003;
+        sh_addr = {2'b00,opcode_addr} + 18'd1;
         sh_wdata = 8'h01;
         @(negedge clk);
         sh_en = 1'b0;
@@ -2355,6 +2574,14 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
             $finish;
         end
         if (NATIVE_BANK_TEST) begin
+            integer direct_clocks, cached_clocks;
+            native_resize(0);
+            native_resize(1);
+            native_l2_benchmark(1, direct_clocks);
+            native_l2_benchmark(0, cached_clocks);
+            check(cached_clocks < direct_clocks, "shared L2 did not shorten the native loop");
+            native_cached_code();
+            ramworks_program();
             for (int config_id = 0; config_id < 3; config_id++) begin
                 begin_program(2'd3);
                 ramworks_en = config_id != 0;
@@ -2585,7 +2812,13 @@ module tb_vtw_turbo #(parameter bit NATIVE_BANK_TEST = 1'b0,
             selfmod_program();
             if (dut.acc_island_i.FOLD_OPERANDS) begin
                 selfmod_address_operand();
-                host_patches_address_operand();
+                selfmod_fold_opcode();
+                // Patch in the same word, the next word and the next line.
+                for (int i = 0; i < 2; i++) begin
+                    host_patches_address_operand(i[0], 16'h6002);
+                    host_patches_address_operand(i[0], 16'h6003);
+                    host_patches_address_operand(i[0], 16'h6007);
+                end
             end
             $display("ONE//e 65816 TURBO PASS");
             $finish;

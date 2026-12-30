@@ -49,6 +49,29 @@ def run(tool, *args):
     return result.stdout
 
 
+def compare_rom_map(snapshot, phi, version, opts):
+    """Compare guest accesses and retired cycles with no, same-word and cross-word folding."""
+    marker = f"PASS GS ROM map revision={version} "
+    baseline = None
+    for extra in (["NO_FOLD"], ["NO_CROSS"], []):
+        output = run("xsim", snapshot, *phi, "--testplusarg", "ROM_MAP", "--testplusarg", "GUEST_TRACE",
+                     *(arg for opt in opts + extra for arg in ("--testplusarg", opt)), "--runall")
+        if marker not in output or "PASS GS dispatcher calls=128 " not in output or "Fatal:" in output:
+            raise RuntimeError(output)
+        summary = next(line for line in output.splitlines() if line.startswith("PASS GS folds"))
+        timing = next(line for line in output.splitlines() if line.startswith("TIMING GS dispatcher"))
+        print(*extra, summary)
+        print(*extra, timing)
+        trace = (BUILD / "map.trace").read_bytes()
+        cycles = int(summary.split("cycles=")[1])
+        if not trace or (baseline is not None and (trace, cycles) != baseline):
+            raise RuntimeError(f"ROM {version:02d} folded guest trace or cycle count mismatch")
+        baseline = trace, cycles
+    print(f"PASS ROM {version:02d} folded guest trace", len(trace.splitlines()), hashlib.sha256(trace).hexdigest())
+    print(next(line for line in output.splitlines() if line.startswith(marker)))
+    print(next(line for line in output.splitlines() if line.startswith("PASS GS dispatcher")))
+
+
 def compare_reset(snapshot, phi, image):
     """Compare the first 15,000 opcodes, before the intentional size difference."""
     for i, bank in enumerate(("fe", "ff")):
@@ -75,6 +98,7 @@ def compare_reset(snapshot, phi, image):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-dir", type=Path, help="use a separate simulator directory")
     parser.add_argument("--rom01", type=Path, help="private 131072-byte 342-0077-B chip dump (FF, FE)")
     parser.add_argument("--boot-only", action="store_true")
     parser.add_argument("--fast-only", action="store_true", help="run only the local GS RAM boots")
@@ -93,6 +117,8 @@ if __name__ == "__main__":
         parser.error("--compare-rom01 uses --sizing-rom01 in FE/FF order, without --rom01")
     if args.fast_only:
         BUILD = ROOT / "build" / "gs_fast_ram"
+    if args.build_dir:
+        BUILD = args.build_dir.resolve()
     BUILD.mkdir(parents=True, exist_ok=True)
     sizing_cases = []
     for path, version, bank, entry in ((args.sizing_rom01, 1, 0xFF, 0x02FC),
@@ -154,14 +180,7 @@ if __name__ == "__main__":
         phi = ["--testplusarg", "PHI975"] if args.phi975 and bench == "tb_apple_gs_boot_master" else []
         if bench == "tb_apple_gs_boot_master":
             for version, opts in ((1, ["FAST8", "VIDEO_ROM01"]), (3, ["FAST14", "PRIVATE_VIDEO"])):
-                output = run("xsim", bench + "_snap", *phi, "--testplusarg", "ROM_MAP",
-                             *(arg for opt in opts for arg in ("--testplusarg", opt)), "--runall")
-                marker = f"PASS GS ROM map revision={version} "
-                if marker not in output or "PASS GS dispatcher calls=128 " not in output or "Fatal:" in output:
-                    raise RuntimeError(output)
-                print(next(line for line in output.splitlines() if line.startswith(marker)))
-                print(next(line for line in output.splitlines() if line.startswith("PASS GS dispatcher")))
-                print(next(line for line in output.splitlines() if line.startswith("TIMING GS dispatcher")))
+                compare_rom_map(bench + "_snap", phi, version, opts)
                 if version == 1:
                     control = run("xsim", bench + "_snap", *phi, "--testplusarg", "ROM_MAP",
                                   "--testplusarg", "PHYSICAL_DISPATCH",
@@ -210,6 +229,8 @@ if __name__ == "__main__":
             if "PASS GS CPU slow RAM" not in output:
                 raise RuntimeError(output)
             print(next(line for line in output.splitlines() if line.startswith("PASS GS CPU slow RAM")))
+        if bench == "tb_apple_gs_stream" and "PASS GS stream cross-word" not in output:
+            raise RuntimeError(output)
         if bench == "tb_gs_rom_copy" and not all(
                 f"PASS GS ROM copy version={v} bytes={n} slow=28672 " in output
                 for v, n in ((1, 131072), (3, 262144))):

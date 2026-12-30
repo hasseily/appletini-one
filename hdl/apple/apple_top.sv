@@ -1228,6 +1228,9 @@ module apple_top(
     wire gs_video_valid, gs_video_ready, gs_video_local, gs_private_video;
     wire [16:0] gs_video_addr;
     wire [7:0] gs_video_data;
+    wire gs_gfx_we;
+    wire [15:0] gs_gfx_waddr, gs_gfx_raddr;
+    wire [8:0] gs_gfx_wdata, gs_gfx_rdata;
     wire gs_sp_guest_copy;
     globals::SoftSwitchState                  capture_sss;
     logic                                     overlay_devsel_enabled;
@@ -1424,6 +1427,12 @@ module apple_top(
     wire [7:0] vtw_sh_rdata;
     wire vtw_rw_req_ready, vtw_rw_resp_valid;
     wire [63:0] vtw_rw_resp_rline;
+    logic        vtw_rw_req_valid;
+    logic        vtw_rw_req_rw;
+    logic [23:0] vtw_rw_req_addr;
+    logic [63:0] vtw_rw_req_wline;
+    wire iie_l2_enable, iie_issue, iie_accept, iie_done;
+    wire [63:0] iie_rline;
     globals::AppleBus_write gs_sp_bus;
     wire gs_sp_start, gs_sp_poll, gs_sp_to_ram, gs_sp_busy, gs_sp_finished;
     wire gs_sp_bank_valid, gs_sp_guest_grant, gs_sp_guest_request;
@@ -1544,7 +1553,7 @@ module apple_top(
         .step(gs_sp_step), .ram_byte(gs_sp_byte),
         .bus_out(gs_sp_bus), .write_cycle(gs_sp_write), .write_data(gs_sp_wdata)
     );
-    apple_gs_boot_master gs_boot_master_i (
+    apple_gs_boot_master #(.SHARED_GRAPHICS(1'b1)) gs_boot_master_i (
         .scc_cycle(gs_scc_cycle),
         .a14_cycle(gs_a14_cycle),
         .private_video(gs_private_video), .video_local(gs_video_local),
@@ -1554,11 +1563,15 @@ module apple_top(
         .initial_intcxrom(sss.sw_intcxrom), .initial_intc8rom(sss.c8_internal_rom),
         .video_valid(gs_video_valid), .video_addr(gs_video_addr),
         .video_data(gs_video_data), .video_ready(gs_video_ready),
+        .gs_gfx_we, .gs_gfx_waddr, .gs_gfx_wdata, .gs_gfx_raddr, .gs_gfx_rdata,
         .ram_mode(gs_ram_mode), .fast_extended(gs_fast_extended),
         .guest_slow(gs_guest_slow), .ram_fill(gs_ram_fill), .ram_flush(gs_ram_flush),
         .sh_en(gs_sh_en), .sh_we(gs_sh_we), .sh_word_we(gs_sh_word_we),
         .sh_addr(gs_sh_addr), .sh_wdata(gs_sh_wdata), .sh_rdata(vtw_sh_rdata),
         .gs_probe, .gs_probe_addr, .gs_probe_hit, .gs_probe_blocked, .gs_probe_data,
+        .iie_enable(iie_l2_enable), .iie_valid(vtw_rw_req_valid),
+        .iie_rw(vtw_rw_req_rw), .iie_addr(vtw_rw_req_addr), .iie_wline(vtw_rw_req_wline),
+        .iie_issue, .iie_accept, .iie_done, .iie_rline,
         .ram_map(gs_ram_map), .cpu_line(gs_line_req), .cpu_wline(gs_cpu_wline), .cpu_ack(gs_line_ack),
         .line_valid(gs_line_valid), .line_rw(gs_line_rw), .line_addr(gs_line_addr),
         .line_wdata(gs_line_wdata), .line_accept(vtw_rw_req_ready),
@@ -1819,12 +1832,9 @@ module apple_top(
     /* PSRAM serves aux/RamWorks when frontend policy enables AUX_PROVIDE
      * and provides the PS DMA staging port. Main RAM, language-card RAM,
      * and Disk II track staging are owned by other memory paths. */
-    /* vTW RamWorks line port (vtw_core_top <-> psram_simple). */
+    /* Both hosts share the L2 in fast_ram_i. A //e dirty line always
+     * writes through this port, including during a hold or reset. */
     logic        vtw_video_phase_1mhz;
-    logic        vtw_rw_req_valid;
-    logic        vtw_rw_req_rw;
-    logic [23:0] vtw_rw_req_addr;
-    logic [63:0] vtw_rw_req_wline;
 
     psram_simple psram_simple_i (
         .clk(clk),
@@ -1841,7 +1851,7 @@ module apple_top(
         .dma_ready(mc_dma_ready),
         .dma_rdata(mc_dma_rdata),
         .dma_rvalid(mc_dma_rvalid),
-        .vtw_valid(gs_boot_busy ? gs_line_valid : vtw_rw_req_valid),
+        .vtw_valid(gs_boot_busy ? gs_line_valid : iie_issue),
         .vtw_rw(gs_boot_busy ? gs_line_rw : vtw_rw_req_rw),
         .vtw_addr(gs_boot_busy ? gs_line_addr : vtw_rw_req_addr),
         .vtw_wline(gs_boot_busy ? gs_line_wdata : vtw_rw_req_wline),
@@ -2624,6 +2634,8 @@ module apple_top(
     wire vtw_host_is_iiplus_eff =
         !onee_enable_effective && vtw_host_is_iiplus_q;
     wire vtw_core_run_eff = vtw_enable_eff && vtw_ctrl_q[1];
+    assign iie_l2_enable = vtw_core_run_eff && vtw_bus_owned &&
+                           ab_read.res && !vtw_arm_rw_hold_state;
     // Mode terms that change only between sessions. Register them, so the
     // host and identity decode stays out of the accelerator's cache paths.
     // The core flushes its caches when either output changes.
@@ -2812,6 +2824,8 @@ module apple_top(
         as_common.awaddr == CARD_CTRL_REG_VTW_KEYBOARD && (&as_common.wstrb[1:0]);
 
     vtw_core_top vtw_core_top_i (
+        .gs_gfx_owner(gs_video_local),
+        .gs_gfx_we, .gs_gfx_waddr, .gs_gfx_wdata, .gs_gfx_raddr, .gs_gfx_rdata,
         .gs_test_run(gs_boot_run && gs_probe_allowed && !vtw_enable_eff),
         .gs_boot_run(gs_boot_run), .gs_retired_cycles, .gs_disk_timing(gs_disk_timing), .gs_vector_n(gs_vector_n),
         .gs_pace_divider(gs_pace_divider),
@@ -2889,9 +2903,9 @@ module apple_top(
         .rw_req_rw(vtw_rw_req_rw),
         .rw_req_addr(vtw_rw_req_addr),
         .rw_req_wline(vtw_rw_req_wline),
-        .rw_req_ready(vtw_rw_req_ready),
-        .rw_resp_valid(vtw_rw_resp_valid),
-        .rw_resp_rline(vtw_rw_resp_rline),
+        .rw_req_ready(iie_accept),
+        .rw_resp_valid(iie_done),
+        .rw_resp_rline(iie_rline),
         .sp_active(vtw_sp_active),
         // ONE//e hides slot 7 at the card bus gate, so its unclaimed reads
         // still get scanner data. The private suppression is physical-only.

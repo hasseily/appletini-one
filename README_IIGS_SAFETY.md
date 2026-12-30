@@ -1211,6 +1211,18 @@ with the physical ROM address. A miss reads PSRAM without changing the
 DMA bank or writing back dirty expansion RAM. Reset and takeover clear
 the tags. Bus handbacks keep them.
 
+At Max the CPU may consume the first address byte with a cached opcode.
+RAM fills supply all four bytes. ROM fills supply just one, so the
+opcode probe checks the next byte's valid bit too. If the opcode ends
+a four-byte word, the next word needs its own tag hit. RAM must match
+the current generation. ROM must match the bank, ROMBANK selection
+and first byte's valid bit. The CPU checks the saved word address on
+use and discards the byte on a flush or a conflicting write.
+The CPU skips cross-word folds across pages and in the `$C07x` alias.
+An alias at `$CFFE` fetches `$CFFF` separately to
+preserve the slot release. The same offsets in fixed ROM have no slot
+side effect. Paced operation and disk timing keep both reads separate.
+
 - Direct reads use the installed banks only. In 14 MB mode the CPU skips
   fills on the two sizing pages. The controller adjusts instruction
   operands after lookup and keeps the original bytes for data reads.
@@ -1243,12 +1255,20 @@ controller keeps the current bank for `$C000–C06F`. Flat RAM, vector
 pulls, the private DMA bank, native Sound GLU writes and slot accesses
 retain their own rules.
 
-The controller uses 22 RAMB36E1 blocks. Graphics use 18 and text uses
-one. The ROM cache, boot trace and L2 data use one each. One RAMB18E1
-holds the L2 tags. The graphics store uses two blocks per bit for eight
-data bits and one valid bit. This layout avoids a 16-way read mux and
-the write enable decode that limited timing with sixteen 4K × 9 blocks.
-Run `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
+In private video mode the IIgs uses the AUX half of the //e video
+mirror for its two 32 KiB graphics banks. Only one host can run at a
+time. The IIgs holds the //e scanner in reset while it owns the RAM,
+including during native handbacks and SmartPort DMA. It clears all
+65,536 entries before the guest starts. Each byte uses the //e dirty
+bit to record whether the IIgs wrote it. Until then a read goes to the
+motherboard. On release the scanner clears both //e dirty maps before
+accepting a new write.
+
+The shared mirror uses 36 RAMB36E1 blocks. The GS controller uses one
+more each for text, the ROM cache, the boot trace and L2 data, plus
+one RAMB18E1 for L2 tags. Run
+`vivado -mode batch -source scripts/test_gs_cache_resources.tcl` and
+`vivado -mode batch -source scripts/test_vtw_video_resources.tcl`
 when changing the memory ports.
 
 On a physical read, the GS controller captures the slot reply, motherboard

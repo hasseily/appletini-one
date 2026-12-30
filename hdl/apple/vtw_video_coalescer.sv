@@ -9,6 +9,10 @@ module vtw_video_coalescer (
     input  logic        clk,
     input  logic        rstn,
     input  logic        clear,
+    input  logic        gs_gfx_owner, gs_gfx_we,
+    input  logic [15:0] gs_gfx_waddr, gs_gfx_raddr,
+    input  logic [8:0]  gs_gfx_wdata,
+    output logic [8:0]  gs_gfx_rdata,
     input  logic        write_valid,
     input  logic [16:0] write_addr,
     input  logic [7:0]  write_data,
@@ -26,8 +30,15 @@ module vtw_video_coalescer (
 );
     // Data needs no reset. The dirty bitmap is cleared through its scan
     // port after reset; this keeps both arrays in block RAM.
-    (* ram_style = "block" *) logic [7:0] data_mem [0:131071];
-    (* ram_style = "block" *) logic       dirty_mem [0:131071];
+    // The IIgs can take over only with //e vTW off. It borrows AUX for
+    // its two 32 KiB slow graphics banks. The dirty bit becomes a valid
+    // bit. The GS clears all 64K entries before releasing its CPU. On
+    // return the //e scanner must start with an empty bitmap again.
+    wire enabled = rstn && !clear && !gs_gfx_owner;
+    (* ram_style = "block" *) logic [7:0] main_data [0:65535];
+    (* ram_style = "block" *) logic       main_dirty [0:65535];
+    (* ram_style = "block" *) logic [7:0] aux_data [0:65535];
+    (* ram_style = "block" *) logic       aux_dirty [0:65535];
     // Each flag has two single-writer halves. The writer makes them
     // different (dirty) and the scanner makes them equal (clean). This
     // lets the two ports update different pages in the same clock.
@@ -37,8 +48,10 @@ module vtw_video_coalescer (
     logic [9:0] active_count;       // 0..512 pages in both banks
     logic [16:0] scan_addr_q;
     logic [8:0] next_page_q;
-    logic [7:0] scan_data_q;
-    logic scan_dirty_q;
+    logic [7:0] main_data_q, aux_data_q;
+    logic main_dirty_q, aux_dirty_q;
+    wire [7:0] scan_data_q = scan_addr_q[16] ? aux_data_q : main_data_q;
+    wire scan_dirty_q = scan_addr_q[16] ? aux_dirty_q : main_dirty_q;
     logic scan_collision_q;
 
     typedef enum logic [2:0] { CLEAR_BITMAP, SELECT_PAGE, FETCH_BYTE,
@@ -55,7 +68,7 @@ module vtw_video_coalescer (
     logic [7:0]  push_data;
     logic        push_active;
     always_ff @(posedge clk) begin
-        push <= rstn && !clear && accept;
+        push <= enabled && accept;
         push_addr <= write_addr;
         push_data <= write_data;
         push_active <= write_active;
@@ -90,32 +103,32 @@ module vtw_video_coalescer (
     end
 
     always_ff @(posedge clk) begin
-        if (!rstn || clear)
+        if (!enabled)
             active_count <= '0;
         else if (mark_active != take_active)
             active_count <= mark_active ? active_count + 1'b1 : active_count - 1'b1;
     end
 
-    assign write_ready = rstn && !clear && (state_q != CLEAR_BITMAP);
-    assign mirror_valid = rstn && !clear && (state_q == SEND_BYTE);
+    assign write_ready = enabled && (state_q != CLEAR_BITMAP);
+    assign mirror_valid = enabled && (state_q == SEND_BYTE);
     assign mirror_addr = scan_addr_q;
     assign mirror_data = scan_data_q;
-    assign drained = rstn && !clear && (state_q == SELECT_PAGE) &&
+    assign drained = enabled && (state_q == SELECT_PAGE) &&
                      (dirty_count[0] == 0) && (dirty_count[1] == 0) && !push && !accept;
-    assign active_drained = rstn && !clear && (state_q == SELECT_PAGE) &&
+    assign active_drained = enabled && (state_q == SELECT_PAGE) &&
         (active_count == 0) && !(push && push_active) &&
         !(accept && write_active);
     for (genvar bank = 0; bank < 2; bank++) begin : bank_empty
         wire add_page = mark_dirty && push_addr[16] == 1'(bank);
         wire remove_page = take_dirty && next_page_q[8] == 1'(bank);
         always_ff @(posedge clk) begin
-            if (!rstn || clear)
+            if (!enabled)
                 dirty_count[bank] <= '0;
             else if (add_page != remove_page)
                 dirty_count[bank] <= add_page ? dirty_count[bank] + 1'b1 :
                                                 dirty_count[bank] - 1'b1;
         end
-        assign bank_drained[bank] = rstn && !clear &&
+        assign bank_drained[bank] = enabled &&
             (state_q != CLEAR_BITMAP) &&
             (dirty_count[bank] == 0) &&
             ((state_q == SELECT_PAGE) || (scan_addr_q[16] != 1'(bank))) &&
@@ -127,30 +140,43 @@ module vtw_video_coalescer (
     // clears its dirty bit on the SAME edge. A coincident writer keeps the
     // bit set, so a newer byte can never be lost while an old snapshot
     // waits for the physical bus. The page bit below schedules that retry.
+    wire collision = push && push_addr == scan_addr_q;
+    wire scrub = enabled && (clearing || (fetch && !collision));
+    wire [15:0] aux_read = gs_gfx_owner ? gs_gfx_raddr : scan_addr_q[15:0];
+    wire [15:0] aux_write = gs_gfx_owner ? gs_gfx_waddr : push_addr[15:0];
+    wire [8:0] aux_byte = gs_gfx_owner ? gs_gfx_wdata : {1'b1, push_data};
+    wire aux_we = gs_gfx_owner ? gs_gfx_we : push && push_addr[16];
+    assign gs_gfx_rdata = {aux_dirty_q, aux_data_q};
     always_ff @(posedge clk) begin
-        if (state_q == CLEAR_BITMAP && rstn && !clear) begin
-            dirty_mem[scan_addr_q] <= 1'b0;
-        end else if (fetch) begin
-            scan_dirty_q <= dirty_mem[scan_addr_q];
-            scan_data_q <= data_mem[scan_addr_q];
-            // Cross-port read-during-write data is device-dependent. Keep
-            // the dirty bit and retry instead of publishing that snapshot.
-            scan_collision_q <= push && push_addr == scan_addr_q;
-            if (!(push && push_addr == scan_addr_q)) begin
-                dirty_mem[scan_addr_q] <= 1'b0;
-            end
+        if (fetch) scan_collision_q <= collision;
+        if (fetch && !scan_addr_q[16]) begin
+            main_data_q <= main_data[scan_addr_q[15:0]];
+            main_dirty_q <= main_dirty[scan_addr_q[15:0]];
         end
+        if (scrub && !scan_addr_q[16]) main_dirty[scan_addr_q[15:0]] <= 1'b0;
+        // GS stores and reads never overlap. Keep the read port idle
+        // on writes so a held CPU address cannot cause a BRAM collision.
+        if (gs_gfx_owner ? !gs_gfx_we : (fetch && scan_addr_q[16])) begin
+            aux_data_q <= aux_data[aux_read];
+            aux_dirty_q <= aux_dirty[aux_read];
+        end
+        if (scrub && scan_addr_q[16]) aux_dirty[aux_read] <= 1'b0;
     end
-    // Separate clocked processes express the two physical BRAM ports.
+    // Both writers present registered data and addresses. GS ownership
+    // spans the initial clear and every handback, including SmartPort DMA.
     always_ff @(posedge clk) begin
-        if (push) begin
-            data_mem[push_addr] <= push_data;
-            dirty_mem[push_addr] <= 1'b1;
+        if (push && !push_addr[16]) begin
+            main_data[push_addr[15:0]] <= push_data;
+            main_dirty[push_addr[15:0]] <= 1'b1;
+        end
+        if (aux_we) begin
+            aux_data[aux_write] <= aux_byte[7:0];
+            aux_dirty[aux_write] <= aux_byte[8];
         end
     end
 
     always_ff @(posedge clk) begin
-        if (!rstn || clear) begin
+        if (!enabled) begin
             state_q <= CLEAR_BITMAP;
             scan_addr_q <= 17'd0;
             next_page_q <= 9'd0;

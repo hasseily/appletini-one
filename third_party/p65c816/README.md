@@ -36,10 +36,16 @@ core takes the low address byte with the opcode and goes to state 2. A
 direct mode (`x1`, `x5`, `x6`, `x7`, `x12`) with a zero low byte in D goes
 to state 3. `FOLD_ADDRESS` reports a fold. `mcode.sv` checks at elaboration
 that each skipped microcode word is the one the fold stands for. The
-vector script runs this with `--fold-address`. The island leaves it off to
-keep the fetch path short.
+vector script runs this with `--fold-address`. The island enables it for
+//e TURBO and IIgs Max. At the end of a word the island can offer the
+first byte of the next cached word on the same page. It checks both
+tags and matches the saved address to PC and the program bank. On IIgs
+ROM hits it checks the operand's valid bit and preserves the mapped
+CFFF read.
+Paced modes and controller replies fetch each byte separately. Only an
+accepted fold adds an extra guest cycle to the IIgs count.
 
-The single-clock experiment targets 133.33 MHz. The CPU exposes the program
+The CPU and fabric share the 133 MHz clock. The CPU exposes the program
 bank and marks sequential fetches. The cache can read the next program word
 without issuing a bus cycle. A taken branch keeps the current word. On each
 use the cache checks the full bank and word address against the current PC.

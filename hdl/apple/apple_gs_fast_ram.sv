@@ -2,7 +2,9 @@
 
 // Fabric port for GS DMA, video, paced accesses and CPU line transfers.
 // The boot master holds the FIFO entry through lookup and any video copy.
-module apple_gs_fast_ram (
+module apple_gs_fast_ram #(
+    parameter bit SHARED_GRAPHICS = 1'b0
+) (
     input  logic clk, rstn, start, busy, run,
     input  globals::AppleBus_read bus_in,
     input  logic [1:0] mode,
@@ -12,6 +14,10 @@ module apple_gs_fast_ram (
     output logic video_local, video_valid,
     output logic [16:0] video_addr,
     output logic [7:0] video_data,
+    output logic gs_gfx_we,
+    output logic [15:0] gs_gfx_waddr, gs_gfx_raddr,
+    output logic [8:0] gs_gfx_wdata,
+    input logic [8:0] gs_gfx_rdata = '0,
     input  logic capture, lookup, retire, io_cycle,
     input  logic [7:1] initial_slots,
     input  logic initial_intcxrom, initial_intc8rom, installed_rom3,
@@ -38,6 +44,12 @@ module apple_gs_fast_ram (
     input  logic [23:3] gs_probe_addr = '0,
     output logic gs_probe_hit, gs_probe_blocked,
     output logic [63:0] gs_probe_data,
+    // The //e line port already carries physical PSRAM addresses.
+    input logic iie_enable = 1'b0, iie_valid = 1'b0, iie_rw = 1'b1,
+    input logic [23:0] iie_addr = '0,
+    input logic [63:0] iie_wline = '0,
+    output logic iie_issue, iie_accept, iie_done,
+    output logic [63:0] iie_rline,
     input logic cpu_line,
     input logic [63:0] cpu_wline,
     output logic cpu_ack,
@@ -210,7 +222,9 @@ module apple_gs_fast_ram (
     logic dma_line, flush_line;
     wire dma_load = sp_local_valid && state == IDLE && busy && !clearing && !video_valid;
     always_ff @(posedge clk) begin
-        if (cpu_line && state == IDLE) begin
+        if (!busy && iie_valid) begin
+            phys <= iie_addr;
+        end else if (cpu_line && state == IDLE) begin
             phys <= address;
         end else if (dma_load) begin
             // The command already selected the physical guest bank.
@@ -251,10 +265,8 @@ module apple_gs_fast_ram (
     // Slow video RAM has its own copy. A write to an inhibited fast page
     // must never leak through an E0/E1 read. Bit 8 means the guest has
     // written the byte since takeover. Untouched bytes still read the GS.
-    // Keep the default bit-wide strips (18 RAMB36). Sixteen 4096 x 9
-    // blocks save two RAMB36s but put a 16-way read mux and a block
-    // decode on the write enable, and both then limit timing.
-    (* ram_style = "block" *) logic [8:0] graphics [0:65535];
+    // On the card the idle //e mirror supplies 64K x 9. Text keeps
+    // its own port so both arrays can clear during the low-bank wipe.
     (* ram_style = "block" *) logic [8:0] text_pages [0:4095];
     logic [8:0] graphics_q, text_q;
     wire [16:0] screen = sp_copy ? sp_addr[16:0] : phys[16:0];
@@ -270,11 +282,28 @@ module apple_gs_fast_ram (
     wire [8:0] slow_byte = phys[15:13] == 0 ? text_q : graphics_q;
     logic slow_miss;
     assign mirror = shadow_q || (slow_q && read_q && slow_miss);
+    // Read from the physical CPU address in LOOKUP. The write port
+    // takes a registered copy of each accepted store, including DMA.
+    // video_valid holds off the next lookup until that write commits.
+    assign gs_gfx_raddr = {phys[16], phys[14:0]};
     always_ff @(posedge clk) begin
-        graphics_q <= graphics[gfx_index];
+        gs_gfx_we <= rstn && ((clearing && video_local) ||
+                              (video_write && screen[15:13] != 0));
+        gs_gfx_waddr <= gfx_index;
+        gs_gfx_wdata <= screen_byte;
+    end
+    if (SHARED_GRAPHICS) begin : g_shared_graphics
+        assign graphics_q = gs_gfx_rdata;
+    end else begin : g_local_graphics
+        // Standalone DMA models have no //e controller.
+        (* ram_style = "block" *) logic [8:0] graphics [0:65535];
+        always_ff @(posedge clk) begin
+            graphics_q <= graphics[gs_gfx_raddr];
+            if (gs_gfx_we) graphics[gs_gfx_waddr] <= gs_gfx_wdata;
+        end
+    end
+    always_ff @(posedge clk) begin
         text_q <= text_pages[txt_index];
-        if ((clearing && video_local) || (video_write && screen[15:13] != 0))
-            graphics[gfx_index] <= screen_byte;
         if ((clearing && video_local) || (video_write && screen[15:13] == 0))
             text_pages[txt_index] <= screen_byte;
         if (!run) video_valid <= 0;
@@ -318,16 +347,52 @@ module apple_gs_fast_ram (
     assign gs_probe_data = l2_data_q;
     // Select the address from the port owner alone. The grant only
     // enables a read, keeping late cancellation off the BRAM address pins.
-    wire [8:0] read_index = cpu_line && state == IDLE ? l2_slot(address[23:3]) :
-                            state == IDLE && !lookup ? l2_slot(gs_probe_addr) : l2_index;
-    wire [8:0] tag_index = clearing ? clear_index[8:0] : l2_index;
     wire l2_hit = l2_tag_q == {1'b1, phys[23:12]};
-    wire l2_fill = state == WAIT_LINE && line_done && run;
+    // The //e keeps its dirty line until a full writeback completes.
+    // Every write still reaches PSRAM. Reads check the clean L2 before
+    // using the same port. Retain the physical address through completion.
+    // Never serve an old tag on re-entry or after an ARM DMA hold. Let
+    // reads pass through to PSRAM while clearing the 512 tags.
+    typedef enum logic [2:0] {IIE_IDLE, IIE_READ, IIE_CHECK, IIE_SEND,
+                              IIE_ACK, IIE_REPLY} iie_state_t;
+    iie_state_t iie_state;
+    logic [9:0] iie_clear;
+    logic iie_pending;
+    wire iie_owned = !busy && !start && !clearing && iie_enable;
+    wire iie_scrub = iie_owned && !iie_clear[9];
+    wire iie_live = iie_owned && iie_clear[9];
+    assign iie_issue = iie_valid && (!iie_rw || iie_state == IIE_SEND);
+    assign iie_accept = !busy && (line_accept || iie_state == IIE_ACK);
+    assign iie_done = !busy && (line_done || iie_state == IIE_REPLY);
+    assign iie_rline = iie_state == IIE_REPLY ? l2_data_q : line_rdata;
+    always_ff @(posedge clk) begin
+        if (!rstn || !iie_owned) iie_clear <= 0;
+        else if (iie_scrub) iie_clear <= iie_clear + 1'b1;
+        if (!rstn || !iie_live || line_done) iie_pending <= 0;
+        else if (line_accept) iie_pending <= 1;
+
+        if (!rstn || busy) iie_state <= IIE_IDLE;
+        else case (iie_state)
+            IIE_IDLE: if (iie_valid && iie_rw)
+                iie_state <= iie_live ? IIE_READ : IIE_SEND;
+            IIE_READ: iie_state <= IIE_CHECK;
+            IIE_CHECK: iie_state <= iie_live && l2_hit ? IIE_ACK : IIE_SEND;
+            IIE_SEND: if (line_accept) iie_state <= IIE_IDLE;
+            IIE_ACK: iie_state <= IIE_REPLY;
+            default: iie_state <= IIE_IDLE;
+        endcase
+    end
+    wire [8:0] read_index = cpu_line && state == IDLE ? l2_slot(address[23:3]) :
+                            run && state == IDLE && !lookup ? l2_slot(gs_probe_addr) : l2_index;
+    wire [8:0] tag_index = clearing ? clear_index[8:0] :
+                           iie_scrub ? iie_clear[8:0] : l2_index;
+    wire l2_fill = line_done && ((state == WAIT_LINE && run) || (iie_pending && iie_live));
     logic [63:0] line;
     always_ff @(posedge clk) begin
-        if (clearing || l2_fill) l2_tags[tag_index] <= {!clearing, phys[23:12]};
+        if (clearing || iie_scrub || l2_fill) l2_tags[tag_index] <= {l2_fill, phys[23:12]};
         if (l2_fill) l2_data[l2_index] <= line_rw ? line_rdata : line;
-        if (grant || state == DMA_LOOKUP || (state == IDLE && (cpu_line || lookup))) begin
+        if (grant || iie_state == IIE_READ || state == DMA_LOOKUP ||
+            (state == IDLE && (cpu_line || lookup))) begin
             l2_tag_q <= l2_tags[read_index];
             l2_data_q <= l2_data[read_index];
         end
@@ -352,6 +417,10 @@ module apple_gs_fast_ram (
             dma_continue <= 0;
             dma_line <= 0;
             whole_line <= 0;
+            if (!busy && iie_valid) begin
+                line_rw <= iie_rw;
+                line <= iie_wline;
+            end
         end else case (state)
             IDLE: if (cpu_line) begin
                 whole_line <= 1;

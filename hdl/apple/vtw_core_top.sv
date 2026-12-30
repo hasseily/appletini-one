@@ -45,6 +45,10 @@ module vtw_core_top (
     input  logic                    gs_test_run = 1'b0,
     input  logic                    gs_boot_run = 1'b0,
     output logic [31:0]             gs_retired_cycles,
+    input  logic                    gs_gfx_owner = 1'b0, gs_gfx_we = 1'b0,
+    input  logic [15:0]             gs_gfx_waddr = '0, gs_gfx_raddr = '0,
+    input  logic [8:0]              gs_gfx_wdata = '0,
+    output logic [8:0]              gs_gfx_rdata,
     input  logic [7:0]              gs_pace_divider = 8'd0,
     input  globals::gs_ram_map_t    gs_ram_map = '0,
     output logic gs_probe,
@@ -490,6 +494,8 @@ module vtw_core_top (
     logic [31:0] acc_fast_word_q, acc_fast_lword_q;
     wire acc_fast_complete;
     logic acc_shadow_fill_q;
+    wire acc_native_fill, acc_ahead_valid;
+    wire [31:0] acc_native_word, acc_ahead_word;
     // Write-map entry sampled with it, for a store.
     logic [18:0] acc_fast_map_q;
     logic acc_fast_wvalid_q;
@@ -546,34 +552,41 @@ module vtw_core_top (
     always_ff @(posedge clk)
         gs_exp_word <= acc_pin_addr[2] ? gs_ram_line[63:32] : gs_ram_line[31:0];
     assign acc_req_pop = core_en && !legacy_cpu_q;
-    // Count actual 65816 advances on the shared fabric clock, including
-    // local hits. Register the event before driving the counter enable.
-    // GS never folds operands. Keep the last count until the next run.
-    wire cpu_advance;
-    logic gs_running_q, gs_counting_q, advance_q;
+    // Retire one guest cycle per CPU advance plus the operand read on
+    // an accepted fold. Register both events together. Keep the count
+    // through handback until the next boot.
+    wire cpu_advance, cpu_fold;
+    wire iie_opcode;
+    wire [15:2] iie_opcode_word;
+    logic gs_running_q, gs_counting_q, advance_q, fold_q;
     always_ff @(posedge clk) begin
         gs_running_q <= rstn && gs_boot_run;
         gs_counting_q <= rstn && gs_boot_run && gs_test_q && island_ready;
         advance_q <= cpu_advance;
+        fold_q <= cpu_fold;
         if (!rstn || (gs_boot_run && !gs_running_q))
             gs_retired_cycles <= 0;
         else if (gs_counting_q && advance_q)
-            gs_retired_cycles <= gs_retired_cycles + 1'b1;
+            gs_retired_cycles <= gs_retired_cycles + (fold_q ? 32'd2 : 32'd1);
     end
 
     vtw_acc_island acc_island_i (
         .clk(clk), .res_n(acc_res_n || gs_test_q),
         .nmi_n((gs_test_q && !gs_boot_run) || ab_read.nmi),
         .irq_n(gs_test_q ? (!gs_boot_run || ab_read.irq) : core_irq_n),
-        .permit(island_permit), .locked(acc_locked), .ready(island_ready), .cpu_advance,
+        .permit(island_permit), .locked(acc_locked), .ready(island_ready), .cpu_advance, .cpu_fold,
+        .iie_opcode, .iie_opcode_word,
         .pace_clocks(gs_test_q ? gs_live_pace : {4'd0, acc_pace_clocks}),
         .req_valid(island_valid), .req_respond(req_respond),
         .req_addr(acc_pin_addr), .req_pc(acc_pin_pc), .req_wdata(acc_pin_wdata),
         .req_rw(acc_pin_rw), .req_vpa(acc_pin_vpa), .req_vda(acc_pin_vda),
         .req_active(acc_pin_active), .req_vector_n(gs_vector_n), .req_ticks(req_ticks),
+        .gs_fold_hold(!gs_boot_run || gs_disk_timing),
         .gs_cache_run, .gs_probe, .gs_probe_addr, .gs_probe_hit,
         .gs_probe_blocked, .gs_probe_data,
-        .req_line, .req_wline(gs_cpu_wline), .reply_line(gs_ram_line), .reply_map(gs_ram_map),
+        .req_line, .req_wline(gs_cpu_wline), .reply_map(gs_ram_map),
+        .reply_line(gs_test_q ? gs_ram_line : {acc_ahead_word, 32'd0}),
+        .reply_ahead(!gs_test_q && acc_ahead_valid),
         .sh_en(gs_sh_en), .sh_we(gs_sh_we), .sh_addr(gs_sh_addr),
         .sh_wdata(gs_sh_data), .sh_word(gs_sh_word),
         .req_pop(gs_test_q ? gs_pop : acc_req_pop),
@@ -584,13 +597,15 @@ module vtw_core_top (
         .reply_fill(gs_test_q ? gs_boot_run && gs_ram_fill &&
                     !(gs_extended && (acc_pin_addr[23:8] == 16'hFF03 ||
                                       acc_pin_addr[23:8] == 16'hFC03)) :
-                    (acc_fast_complete || acc_shadow_fill_q)),
+                    (acc_fast_complete || acc_shadow_fill_q || acc_native_fill)),
         .reply_gs(gs_test_q && gs_boot_run),
         .reply_word(gs_test_q ? (acc_pin_addr[23:17] == 0 ? sh_rdata32 : gs_exp_word) :
+                    acc_native_fill ? acc_native_word :
                     acc_fast_low_q && !acc_shadow_fill_q ? acc_fast_lword_q : acc_fast_word_q),
         // A GS bus reply uses the unused writable flag to
         // deliver the speed change with the completed switch access.
-        .reply_writable(gs_test_q ? gs_guest_slow && !gs_disk_timing : acc_reply_writable),
+        .reply_writable(gs_test_q ? gs_guest_slow && !gs_disk_timing :
+                        !acc_native_fill && acc_reply_writable),
         .reply_free(island_permit),
         .invalidate(acc_invalidate || (gs_reply && gs_ram_flush))
     );
@@ -1244,8 +1259,7 @@ module vtw_core_top (
     localparam logic [1:0] SPEED_1MHZ    = 2'd2;
     localparam logic [1:0] SPEED_TURBO   = 2'd3;
 
-    // A reply to the 65816 takes about twelve clocks to cross to its clock
-    // and back, so the controller cannot pace it faster than that. At MAX
+    // The request and reply queues add several clocks of latency. At MAX
     // and at the fast divided settings the 65816 runs as in TURBO, from
     // its own cache, and paces itself to the speed asked for.
     // The divider compare is registered to keep it off the paths that the
@@ -1378,7 +1392,7 @@ module vtw_core_top (
     logic turbo_read_valid_q, turbo_write_valid_q, turbo_write_fast_q;
     wire [17:0] turbo_write_phys;
     logic [1:0] turbo_mode_q;
-    logic turbo_ramworks_q, turbo_post_wide_q, turbo_overlay_q;
+    logic turbo_ramworks_q, turbo_size_q, turbo_post_wide_q, turbo_overlay_q;
     TranslateState turbo_mapping_q;
     // Typed, not a fixed width: a 19-bit wire cut off 80STORE when the
     // RamWorks bank became 8 bits, and 80STORE changes then left stale
@@ -1399,6 +1413,7 @@ module vtw_core_top (
         if (!rstn) begin
             turbo_mode_q <= SPEED_FULL;
             turbo_ramworks_q <= 1'b0;
+            turbo_size_q <= 1'b0;
             turbo_post_wide_q <= 1'b0;
             turbo_overlay_q <= 1'b0;
             turbo_mapping_q <= '0;
@@ -1406,6 +1421,7 @@ module vtw_core_top (
         else begin
             turbo_mode_q <= run_mode;
             turbo_ramworks_q <= ramworks_en;
+            turbo_size_q <= ramworks_16mb;
             turbo_post_wide_q <= post_main_wide_eff;
             turbo_overlay_q <= overlay_capture_armed;
             turbo_mapping_q <= turbo_mapping;
@@ -1426,6 +1442,7 @@ module vtw_core_top (
     end
     wire turbo_remap = !core_res_n ||
         (run_mode != turbo_mode_q) || (ramworks_en != turbo_ramworks_q) ||
+        (ramworks_en && ramworks_16mb != turbo_size_q) ||
         (post_main_wide_eff != turbo_post_wide_q) ||
         (overlay_capture_armed != turbo_overlay_q) ||
         (|mapping_changed);
@@ -1544,7 +1561,9 @@ module vtw_core_top (
     // edge can read a continuation, with the CPU store winning on return.
     wire ira_store_wait = !legacy_cpu_q && (xstate_q == X_TURBO_DONE) &&
                           !cycle_rw_q && !retire_phase && turbo_hit;
-    wire ira_capture = request_ready && xstate_q == X_CAPTURE &&
+    // An opcode taken from L0 never enters the FIFO. Its continuation
+    // can borrow an idle read port before the next request arrives.
+    wire ira_capture = xstate_q == X_CAPTURE &&
                        (legacy_cpu_q || core_rwb);
     wire ira_issue = (ira_capture || ira_store_wait) && (ira_pending_ready || ira_guess) &&
                      !turbo_invalidate && !rw_hold_q && !pause;
@@ -1587,7 +1606,8 @@ module vtw_core_top (
         end else if (ira_evicted || ira_accept) begin
             ira_armed_q   <= 1'b0;
             ira_pending_q <= 1'b0;
-        end else if (ira_armed_q && ira_normal_hit) begin
+        end else if (ira_armed_q && (ira_normal_hit ||
+                     (iie_opcode && iie_opcode_word == ira_word_q))) begin
             ira_armed_q   <= 1'b0;
             ira_pending_q <= 1'b1;
         end
@@ -1642,6 +1662,22 @@ module vtw_core_top (
         acc_fast_tag_q == {acc_addr_q[15:TURBO_BYTE_INDEX_BITS], acc_fast_map_q[9:0]};
     wire acc_snoop_low_hit = acc_fast_low_q && acc_fast_lvalid_q &&
         acc_fast_laux_q == acc_fast_map_q[8];
+
+    // Reuse the same-page read already issued by the shadow controller.
+    // The reply can stall in X_MEM_DONE, so retain the word with its offer.
+    logic ahead_held_q;
+    logic [31:0] ahead_data_q;
+    always_ff @(posedge clk) begin
+        if (!acc_shadow_fill_q || turbo_invalidate || !acc_permit || core_en)
+            ahead_held_q <= 1'b0;
+        else if (ra_fill_q && cycle_is_pc_q) begin
+            ahead_held_q <= 1'b1;
+            ahead_data_q <= shadow_a_rdata32;
+        end
+    end
+    assign acc_ahead_valid = acc_shadow_fill_q && acc_permit && !turbo_invalidate &&
+                             ((ra_fill_q && cycle_is_pc_q) || ahead_held_q);
+    assign acc_ahead_word = ra_fill_q ? shadow_a_rdata32 : ahead_data_q;
     wire turbo_write_address = (xstate_q == X_TURBO_DONE) && !cycle_rw_q;
     // The full translation still authorizes the store. Start the low
     // bank comparison without waiting for the bank 0/1 validity check.
@@ -1978,6 +2014,7 @@ module vtw_core_top (
     );
     assign video_mirror_ready = !eng_post_full && engine_enable;
     vtw_video_coalescer video_coalescer_i (
+        .gs_gfx_owner, .gs_gfx_we, .gs_gfx_waddr, .gs_gfx_wdata, .gs_gfx_raddr, .gs_gfx_rdata,
         .clk(clk), .rstn(rstn), .clear(!ab_read.res),
         .write_valid(video_mirror_accept), .write_addr(xl_decoded[16:0]),
         .write_data(cycle_wdata_q), .write_ready(video_coalesce_ready),
@@ -2048,6 +2085,11 @@ module vtw_core_top (
     wire complete_mem    = (xstate_q == X_MEM_DONE)    && pace_ok;
     wire complete_bus    = (xstate_q == X_BUS_DONE)    && pace_ok;
     wire complete_rw     = (xstate_q == X_RW_DONE)     && pace_ok;
+    // Only native banks have a stable bank tag for this PSRAM word.
+    // The controller keeps ownership of every store and the dirty line.
+    assign acc_native_fill = complete_rw && cycle_native_q && cycle_rw_q &&
+                             rwc_hit && native_bank_present && acc_permit && !turbo_invalidate;
+    assign acc_native_word = native_addr_q[2] ? rwc_data_q[63:32] : rwc_data_q[31:0];
     wire complete_sp     = (xstate_q == X_SP_DONE)     && pace_ok;
     wire complete_status = (xstate_q == X_STATUS_DONE) && pace_ok &&
                            (!status_vbl_data_phase_q ||

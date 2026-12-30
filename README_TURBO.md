@@ -45,8 +45,41 @@ second route stage. The shared fabric clock stays at about 133 MHz.
 
 The //e 65816 and 65C02 share the primary fabric read port. The
 65816 also has 512 bytes for zero page and stack and 1 KiB of tagged
-words on its CPU clock. A shadow RAM miss now returns the whole word
+words on the shared clock. A shadow RAM miss returns the whole word
 to that cache. A hold, remap or host write cancels a pending fill.
+On an aligned program read the //e can also install the following shadow
+word in a spare write slot. After a data hit or a posted store, the second
+read port fetches the word at PC again. Stores that could change that word
+force a fresh lookup.
+
+In //e TURBO and IIgs Max (TURBO), the 65816 can take the first address
+byte with its opcode. Absolute and long modes can fold this read.
+Direct-page modes also require a zero low byte in D. The CPU checks D
+and interrupts when it accepts the opcode. The first 512 bytes of bank
+zero, I/O, controller replies, fixed speeds and slow cycles keep the
+two reads separate.
+
+When the opcode ends a four-byte word, the second L0 port can supply
+the first byte of the following word, even across an eight-byte line.
+The CPU saves that byte and its tag check with the opcode word's bank
+and address. It checks that address again on use. A cache flush, a
+conflicting write or a pending spare fill cancels the saved byte.
+The fold never crosses a 256-byte page or requests a fill.
+
+The //e caches whole words in RAM and shadow ROM. On the IIgs a RAM
+hit supplies the whole word. A ROM hit requires a separate valid bit
+for the next byte. The CPU checks that bit on the same probe as the
+opcode. It keeps the first internal C3 claim and the mapped `$CFFF`
+release on the controller path. Each accepted fold
+counts as two guest cycles for the IIgs retired-cycle counter or the
+//e Disk II timer.
+
+Native 65816 reads can fill tagged words from installed PSRAM banks.
+The controller still handles all native stores and drops a matching word
+from the CPU cache. Changing the RamWorks size flushes the mapping.
+A selector outside the new range returns to base AUX, keeping RamWorks
+writes out of native memory.
+
 The IIgs uses the CPU cache for private RAM and the installed ROM,
 including mapped ROM aliases. Its 2 KiB controller ROM cache handles
 local ROM misses. The GS writes low RAM through a one-byte register
@@ -62,9 +95,17 @@ and loss of free execution drain the lines. See the
 [GS bus rules](README_IIGS_SAFETY.md#gs-accelerated-video-and-ram-ordering)
 for mirrored writes.
 
-The IIgs controller holds a 4 KiB direct-mapped L2 for expansion RAM
-and local slow RAM. It indexes 512 eight-byte lines by physical address
-after bank selection. CPU refills, paced byte accesses and SmartPort DMA
+Both hosts use the same 4 KiB direct-mapped L2. It indexes 512 eight-byte
+lines by physical PSRAM address after bank selection. On the //e, reads
+check it after a miss in the eight-byte line buffer. Dirty lines still
+write back to PSRAM. The controller clears all 512 tags on entry and
+after an ARM DMA hold. It sends reads straight to PSRAM during the clear.
+In XSim, a cold pair of reads at `$02:6010` and `$03:6010` took 108 fabric
+clocks with the L2 and 102 without. Both addresses use the same CPU cache
+slot. Repeating the pair 100 times took 4,800 clocks with the L2 and 10,320
+without. The L2 eliminated all 200 warm PSRAM reads.
+
+On the IIgs, CPU refills, paced byte accesses and SmartPort DMA
 share this cache. A completed PSRAM read or write replaces the indexed
 line. SmartPort holds partial writes separately until the end of a line
 or block. Aborting a partial write leaves the clean copy intact.
@@ -90,7 +131,7 @@ state invalidate both caches; harmless I/O polling retains cached RAM.
 This preserves soft-switch ordering, language-card double-access rules,
 and C8 ROM ownership. ARM shadow writes, RAMWorks DMA hold requests, resets,
 mode changes, and changes to write-through policy also invalidate caches.
-PSRAM and private-card responses never enter the word cache.
+PSRAM and private-card responses never enter the 65C02 word cache.
 
 ### Extended-memory transfers
 
@@ -229,6 +270,49 @@ Use a fixed speed preset for software that depends on those details. Selecting
 1 MHz restores the classic path; throttling TURBO instructions alone would
 not restore omitted cycles. An instruction already shortened before a live
 mode change cannot recover its elapsed cycles.
+
+## //e 65816 measurements
+
+XSim ran the same warm workloads on the physical //e bus model at 7.5 ns
+per fabric clock. The middle column enables only `FOLD_OPERANDS` on dev79.
+The last column includes the cache and video changes. Lower counts are faster.
+
+| Workload in fabric clocks | dev79 | Fold only | dev80 |
+| --- | ---: | ---: | ---: |
+| 16-byte copy from either `$9000` or `$9080` | 349 | 333 | 284 |
+| Zero page, stack and subroutines | 1,550 | 1,453 | 1,242 |
+| Bank `$00`, 8-byte loop | 768 | 768 | 640 |
+| Bank `$01`, 8-byte loop | 4,224 | 4,224 | 640 |
+| Bank `$00`, 13-byte loop | 1,152 | 1,152 | 1,088 |
+| Bank `$01`, 13-byte loop | 11,084 | 11,084 | 1,088 |
+| Applesoft Mandelbrot inner loop | 256,512 | 244,488 | 216,468 |
+
+The first two rows average eight warm passes. Each native loop covers
+64 passes and fits in L0. The 13-byte bank-one loop made 128 PSRAM reads
+on dev79 and none on dev80. The Mandelbrot sample covers 45,647 instructions
+after warm-up. It took 1.624 ms with 11,865 folded reads. The expanded
+trace matched all 151,231 guest cycles. These figures exclude boot and disk
+I/O. Board measurements are still pending.
+
+The dev80 whole-card route met the 7.499 ns fabric period after extra
+post-route optimization. Setup, hold and pulse width slack reached
++0.050, +0.055 and +0.265 ns. The design uses 118 of 140 block RAM tiles,
+down from 136. It uses 41,528 LUTs, up from 40,544.
+
+### //e cross-word folding
+
+XSim repeated these tests on dev81 and dev82. Each expanded trace
+matched byte for byte. Mandelbrot took 1.602 ms with 14,817 folds and
+151,231 guest cycles on dev82. The 65C02 control took 157,795 clocks
+on both builds.
+
+| Warm workload in fabric clocks | dev81 | dev82 | Less time |
+| --- | ---: | ---: | ---: |
+| 16-byte copy from either `$9000` or `$9080` | 284 | 284 | 0% |
+| Zero page, stack and subroutines | 1,242 | 1,193 | 3.95% |
+| Bank `$00` or `$01`, 8-byte loop | 640 | 640 | 0% |
+| Bank `$00` or `$01`, 13-byte loop | 1,088 | 1,024 | 5.88% |
+| Applesoft Mandelbrot inner loop | 216,468 | 213,596 | 1.33% |
 
 ## Validation and build
 

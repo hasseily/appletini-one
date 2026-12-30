@@ -270,6 +270,10 @@ module soft_switch_manager (
                 && (ab_read.data[7] == 1'b0 ||
                     (ramworks_16mb && ab_read.data != 8'hFF)))
                 ss_ramworks_bank <= ab_read.data;
+            // ONE//e can shrink RamWorks while the CPU is paused. Return
+            // to base AUX if the old bank now belongs to native 65816 RAM.
+            else if (!ramworks_en || (!ramworks_16mb && ss_ramworks_bank[7]))
+                ss_ramworks_bank <= 8'd0;
             /* bank_sel 0x80 and above use PSRAM address bit 23. Keep that
              * bit in the translated address. */
 

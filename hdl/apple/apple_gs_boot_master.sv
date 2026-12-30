@@ -4,7 +4,8 @@
 module apple_gs_boot_master #(
     // Fabric clocks from the PHI0 rise to the A14 rise of a device store.
     // Benches with a short PHI0 give a smaller value.
-    parameter logic [5:0] A14_DELAY = 6'd9
+    parameter logic [5:0] A14_DELAY = 6'd9,
+    parameter bit SHARED_GRAPHICS = 1'b0
 ) (
     input logic clk, rstn, start, stop, allowed,
     input logic [1:0] ram_mode = 2'd1,
@@ -14,6 +15,10 @@ module apple_gs_boot_master #(
     output logic video_local, video_valid,
     output logic [16:0] video_addr,
     output logic [7:0] video_data,
+    output logic gs_gfx_we,
+    output logic [15:0] gs_gfx_waddr, gs_gfx_raddr,
+    output logic [8:0] gs_gfx_wdata,
+    input logic [8:0] gs_gfx_rdata = '0,
     input logic video_ready = 1'b1, sp_to_ram = 1'b0,
     output logic fast_extended,
     output logic sh_en, sh_we, sh_word_we,
@@ -25,6 +30,11 @@ module apple_gs_boot_master #(
     input  logic [23:3] gs_probe_addr = '0,
     output logic gs_probe_hit, gs_probe_blocked,
     output logic [63:0] gs_probe_data,
+    input logic iie_enable = 1'b0, iie_valid = 1'b0, iie_rw = 1'b1,
+    input logic [23:0] iie_addr = '0,
+    input logic [63:0] iie_wline = '0,
+    output logic iie_issue, iie_accept, iie_done,
+    output logic [63:0] iie_rline,
     input logic cpu_line = 1'b0,
     input logic [63:0] cpu_wline = 64'd0,
     output logic cpu_ack,
@@ -154,11 +164,12 @@ module apple_gs_boot_master #(
     assign rdata = patch_operand == 1 && raw_data == 8'h7F ? 8'hDE :
                    patch_operand == 2 && raw_data == 8'h60 ? 8'h01 : raw_data;
     wire map_bank = address[23:17] == 0 || (fast_range && all_banks);
-    apple_gs_fast_ram fast_ram_i (
+    apple_gs_fast_ram #(.SHARED_GRAPHICS(SHARED_GRAPHICS)) fast_ram_i (
         .clk, .rstn, .start(state == IDLE && start && allowed && bus_in.res),
         .bus_in, .private_video, .bank_latch, .slow_local(slow_copy),
         .video_local, .video_valid,
         .video_addr, .video_data, .video_ready,
+        .gs_gfx_we, .gs_gfx_waddr, .gs_gfx_wdata, .gs_gfx_raddr, .gs_gfx_rdata,
         .busy, .run, .mode(ram_mode), .extended(fast_extended), .clearing,
         .capture, .lookup(state == CACHE_LOOKUP), .retire(ack && valid && bus_cycle),
         .io_cycle(issue_io), .address, .wdata, .rw, .vector_n, .ramrd, .ramwrt, .flat_low,
@@ -172,6 +183,8 @@ module apple_gs_boot_master #(
         .ram_map, .initial_slots, .initial_intcxrom, .initial_intc8rom,
         .installed_rom3(rom3), .rom_read(cache_read), .rom_a14(mapped_a14),
         .gs_probe, .gs_probe_addr, .gs_probe_hit, .gs_probe_blocked, .gs_probe_data,
+        .iie_enable, .iie_valid, .iie_rw, .iie_addr, .iie_wline,
+        .iie_issue, .iie_accept, .iie_done, .iie_rline,
         .cpu_line, .cpu_wline, .cpu_ack,
         .line_valid(ram_valid), .line_rw(ram_rw), .line_addr(ram_addr), .line_wdata(ram_wline),
         .line_accept, .line_done, .line_rdata

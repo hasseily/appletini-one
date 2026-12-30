@@ -25,12 +25,15 @@ def main():
     sources = ["hdl/globals.sv", "hdl/apple/apple_cycle_capture_pkg.sv",
                "hdl/sim/xpm_fifo_sync_model.sv", "hdl/apple/apple_cycle_capture.sv",
                "hdl/apple/apple_cycle_egress.sv", "hdl/apple/vtw_video_coalescer.sv",
+               "hdl/apple/apple_gs_fast_ram.sv", "hdl/sim/tb_vtw_shared_video_pair.sv",
+               "hdl/sim/tb_vtw_shared_video.sv",
                "hdl/sim/vtw_video_coalescer_reference.sv",
                "hdl/sim/tb_vtw_video_coalescer.sv",
                "hdl/sim/tb_apple_cycle_capture.sv", "hdl/sim/tb_apple_cycle_egress.sv",
                "hdl/sim/tb_gs_capture_recovery.sv"]
     run("xvlog", ["--sv", *(str(ROOT / s) for s in sources)], "compile.log")
     for top, marker in [("tb_vtw_video_coalescer", "VTW VIDEO COALESCER PASS"),
+                        ("tb_vtw_shared_video", "VTW SHARED VIDEO PASS"),
                         ("tb_apple_cycle_capture", "APPLE CYCLE CAPTURE PASS"),
                         ("tb_apple_cycle_egress", "APPLE CYCLE EGRESS RING FLAGS PASS"),
                         ("tb_gs_capture_recovery", "GS CAPTURE RECOVERY PASS")]:

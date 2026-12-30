@@ -12,14 +12,15 @@
 // save up to sixteen clocks of credit beyond the next guest period.
 //
 // The //e caches bank zero outside $Cxxx in 128 low words and 256
-// tagged words. The IIgs uses both for bank-zero fast RAM. Its tagged
+// tagged words. Only the tagged words can hold native PSRAM banks.
+// The IIgs uses both for bank-zero fast RAM. Its tagged
 // words also hold expansion RAM or fixed ROM bytes. Private GS RAM has
 // a local controller. Only ordered cycles and PSRAM lines use the FIFOs.
 module vtw_acc_island #(
     parameter bit STAGE_ADDRESS = 1'b1,
     // Take an address operand along with its opcode when both sit in one
-    // cached word. Leave this off to keep the decode path short.
-    parameter bit FOLD_OPERANDS = 1'b0
+    // cached word. Paced execution still takes both steps.
+    parameter bit FOLD_OPERANDS = 1'b1
 ) (
     input  logic        clk,
     input  logic        res_n,          // low holds the CPU in reset
@@ -36,6 +37,10 @@ module vtw_acc_island #(
     output logic        ready,
     // The core masks CE during WAI and STP. Includes internal cycles.
     output wire         cpu_advance,
+    output wire         cpu_fold,       // accepted advance consumed two guest cycles
+    // Report a consumed bank-zero opcode for the shadow read-ahead tracker.
+    output logic        iie_opcode,
+    output logic [15:2] iie_opcode_word,
 
     // Head of the request FIFO. req_pop retires it.
     output logic        req_valid,
@@ -62,8 +67,11 @@ module vtw_acc_island #(
     input  logic        reply_free,
     input  globals::gs_ram_map_t reply_map = '0,
     input  logic [63:0] reply_line = 64'd0,
+    // A //e instruction fill can also send the following word in [63:32].
+    input  logic        reply_ahead = 1'b0,
     output logic        req_line,
     input  logic gs_cache_run = 1'b1,
+    input  logic gs_fold_hold = 1'b0,
     output logic gs_probe,
     output logic [23:3] gs_probe_addr,
     input  logic gs_probe_hit = 1'b0, gs_probe_blocked = 1'b0,
@@ -191,13 +199,16 @@ module vtw_acc_island #(
     // The first blocking reply sets the session type.
     // Do not run locally until the tags have been cleared for their new use.
     logic gs_q = 1'b0;
-    wire        low = a[15:9] == 7'd0 && (!gs_q || a[23:17] == 0);
+    wire        low = a[15:9] == 7'd0 && a[23:17] == 0 && (gs_q || !a[16]);
     wire        gs_base = gs_q && a[23:17] == 0 && a[15:12] < 12;
     // The installed range stays fixed. SPEED.4 changes flush RAM.
     wire        gs_ram = gs_q && vector_n &&
                          ((a[23:16] == 0 && a[15:12] < 12) ||
                           (a[23:17] != 0 && a[23:16] < 8'hE0));
     wire        cacheable = !gs_q && a[23:16] == 8'h00 && a[15:12] != 4'hC;
+    // Only mapped native reads can install a tag. Keep all native stores
+    // ordered through the controller, even when they hit a cached word.
+    wire        native_bank = !gs_q && a[23:16] != 0;
     wire        fixed_rom = gs_q && globals::gs_fixed_rom(ram_map_q, a);
     wire        rom_read = rw && (fixed_rom || (gs_q && globals::gs_rom_alias(ram_map_q, a, vector_n)));
     wire        alt_rom = globals::gs_alt_rom(ram_map_q, a);
@@ -232,8 +243,18 @@ module vtw_acc_island #(
                                 main_entry[10] == alt_rom && main_entry[9:4] == a[15:10];
     wire        rom_hit = same_rom_word && main_entry[a[1:0]] && (fixed_rom || !c8_change);
     wire        cache_match = !wiping_q && (rom_read ? rom_hit :
-                          (cacheable || gs_ram) && (low ? low_hit : main_hit));
+                          (cacheable || native_bank || gs_ram) && (low ? low_hit : main_hit));
     wire        writable = low ? low_entry[4] : main_entry[10];
+
+    // ROM fills one byte at a time. Sample the neighboring valid bit
+    // alongside the opcode tag and word. A hit already checks the map,
+    // bank, alternate ROM and C3 claim. An aliased CFFF must reach the
+    // controller to release C8, even if it was cached on an earlier map.
+    wire [1:0] operand_lane = a[1:0] + 2'd1;
+    logic rom_operand_block_q;
+    always_ff @(posedge clk)
+        rom_operand_block_q <= rom_read && a[1:0] != 2'd3 && (!main_entry[operand_lane] ||
+                                (!fixed_rom && a[15:0] == 16'hCFFE));
 
     logic       fill_write, store_write, drop_write;
     // One spare write on the clock after a lower-word instruction fill.
@@ -249,13 +270,14 @@ module vtw_acc_island #(
     wire [7:0] write_index = spare_slot ? spare_index : main_index;
     // Each fill and each store holds its address for at least one
     // clock. Decode the target before driving the RAM write enables.
-    logic low_q, rom_read_q, cacheable_q, gs_base_q, gs_ram_q;
+    logic low_q, rom_read_q, cacheable_q, native_bank_q, gs_base_q, gs_ram_q;
     logic [1:0] write_lane_q;
     logic [7:0] write_data_q;
     always_ff @(posedge clk) begin
         low_q <= low;
         rom_read_q <= rom_read;
         cacheable_q <= cacheable;
+        native_bank_q <= native_bank;
         gs_base_q <= gs_base;
         gs_ram_q <= gs_ram;
         write_lane_q <= a[1:0];
@@ -298,12 +320,16 @@ module vtw_acc_island #(
     logic [21:0] word_tag_q;
     logic [1:0] lane_q;
     logic probed_q, hit_q, stream_q;
-    wire take_ahead = pc_cycle && pc_sequential && &pc[1:0];
+    wire take_ahead = pc_cycle && pc_sequential && pc[1] && (pc[0] || fold);
     wire stream = stream_q && hit_q && pc_cycle && vector_n && word_tag_q == {pbr, pc[15:2]};
     wire present = (probed_q && hit_q) || stream;
     wire [1:0] lane_sel = pc_cycle ? pc[1:0] : lane_q;
     assign l0_byte = word_q[8*lane_sel +: 8];
-    assign l0_next = lane_sel[1] ? word_q[31:24] : lane_sel[0] ? word_q[23:16] : word_q[15:8];
+    logic [7:0] cross_byte_q, cross_slot_q;
+    logic [21:0] cross_source_q;
+    logic cross_valid_q;
+    assign l0_next = lane_sel[1] ? (lane_sel[0] ? cross_byte_q : word_q[31:24]) :
+                                   (lane_sel[0] ? word_q[23:16] : word_q[15:8]);
 
     wire meta_write = wiping_q || fill_write || drop_write;
     wire [3:0] meta_epoch = (wiping_q || drop_write) ? 4'd0 : epoch_q;
@@ -374,6 +400,10 @@ module vtw_acc_island #(
 
     wire can_free = free_q && !sent_q && address_ready && !wiping_q && !tick_block && pace_ok_q;
     wire free_hit = can_free && is_read && present;
+    always_ff @(posedge clk) begin
+        iie_opcode <= crst_n && !gs_q && free_hit && vpa && vda && pbr == 0;
+        iie_opcode_word <= pc[15:2];
+    end
     wire free_idle = can_free && is_idle;
     wire free_store = can_free && probed_q && is_store && cacheable_q && !c2f_full;
     wire wants_store = !gs_q && is_store && (!probed_q || cacheable_q);
@@ -392,11 +422,13 @@ module vtw_acc_island #(
     // The GS issues one blocking request at a time. Hold its wide fields
     // once, outside the queues used by //e stores and notices. A notice
     // can delay a reply but must never replace its data or RAM map.
+    logic ahead_reply_q;
     always_ff @(posedge clk) begin
         if (send_line) req_wline <= line_wdata;
         if (reply_valid) begin
             msg_map <= reply_map;
             line_data <= reply_line;
+            ahead_reply_q <= reply_ahead;
         end
     end
 `ifndef SYNTHESIS
@@ -424,7 +456,18 @@ module vtw_acc_island #(
     );
     assign ce = free_hit || free_idle || free_store || reply_now;
 
-    assign l0_next_valid = FOLD_OPERANDS && !gs_q && free_q && present && !low && a[1:0] != 2'd3;
+    // Keep lane zero of the next word with the address of the source
+    // word. A jump or a data access can change the fetch register.
+    // A queued invalidation must not let us skip the operand fetch.
+    wire cross_ok = cross_valid_q && cross_source_q == word_tag_q && !msg_valid && !spare_q;
+    // Streamed words are always complete RAM hits. ROM can only hit
+    // through a held probe. Only the L0 input can offer an operand.
+    // Keep the //e speed logic and GS reply path out of opcode
+    // decode. The registered grant still gates all local reads.
+    wire gs_fold_ok = !gs_fold_hold && !(probed_q && rom_operand_block_q);
+    assign l0_next_valid = FOLD_OPERANDS && free_q && pace_off && (!gs_q || gs_fold_ok) &&
+                           (pbr != 0 || pc[15:9] != 0) && (pc[1:0] != 2'd3 || cross_ok);
+    assign cpu_fold = cpu_advance && free_hit && fold;
 
     wire [3:0] cycle_ticks = (free_hit && fold) ? 4'd2 : 4'd1;
     wire [3:0] ticks_now = tick_q + cycle_ticks;
@@ -448,14 +491,14 @@ module vtw_acc_island #(
         store_match_q <= cache_match && !flush;
         writable_q <= writable;
     end
-    wire store_done = ce && is_store && cacheable_q && store_match_q;
+    wire store_done = ce && is_store && (cacheable_q || native_bank_q) && store_match_q;
     // A bank-one or remapped store can alias the bank-zero view.
     wire gs_store = reply_now && is_store && (gs_base_q || (gs_ram_q && msg_fill));
     assign store_write = (store_done && writable_q) ||
                          (gs_store && msg_fill && store_match_q);
     assign drop_write = (store_done && !writable_q) || (gs_store && !msg_fill);
     assign fill_write = reply_now && msg_fill && !msg_old && is_read &&
-                        ((local_q || msg_gs) ? (rom_read_q || gs_ram_q) : cacheable_q);
+                        ((local_q || msg_gs) ? (rom_read_q || gs_ram_q) : (cacheable_q || native_bank_q));
 
     // A notice at the head is taken at once, also while a reply is awaited.
     wire notice_now = msg_valid && msg_notice && !wiping_q;
@@ -464,26 +507,62 @@ module vtw_acc_island #(
     assign cancel_probe = !free_q || !gs_q || !gs_cache_run || flush ||
                           wiping_q || bus_reply || !ram_map_q.enabled || forward_cycle;
     wire stream_ok = crst_n && !cancel_probe;
+    // The //e never launches a GS probe. It reuses the two L0 read ports
+    // and the spare write slot on a valid, aligned controller reply.
+    wire iie_stream = crst_n && !gs_q && free_q && !flush && !wiping_q;
+    wire iie_spare = iie_stream && bus_reply && !msg_gs && msg_free &&
+                     ahead_reply_q && !low_q;
+    wire gs_spare = stream_ok && local_q && upper_valid && gs_ram_q &&
+                    !rom_read_q && a[23:17] != 0;
     always_ff @(posedge clk) begin
-        spare_q <= stream_ok && fill_write && pc_cycle && local_q && upper_valid &&
-                   gs_ram_q && !rom_read_q && a[23:17] != 0 && !a[2];
+        spare_q <= fill_write && pc_cycle && !a[2] && (gs_spare || iie_spare);
         spare_index <= {main_slot[7:1], 1'b1};
-        spare_tag <= {a[23:16], 1'b0, msg_writable, a[15:10], epoch_q};
-        spare_word <= upper_word;
+        spare_tag <= {a[23:16], 1'b0, gs_q && msg_writable, a[15:10], epoch_q};
+        spare_word <= gs_q ? upper_word : line_data[63:32];
     end
     // A fill just retired, so no new demand can write until a probe or
     // request has latched. Check those flops instead of the late CPU CE.
     assign spare_slot = spare_q && !sent_q && !probed_q && !wiping_q;
-    assign spare_write = spare_slot && stream_ok && !is_store;
+    assign spare_write = spare_slot && (stream_ok || iie_stream) && !is_store;
+
+    // On program cycles the second port reads PC's successor word.
+    // Keep both bytes on the same page. The opcode probe checks the
+    // GS ROM map and C3 claim. The C07x alias ends within its page.
+    // A ROM neighbor needs its own logical tag, A14 and lane-zero bit.
+    wire cross_rom_hit = ahead_entry[11] && ahead_entry[0] &&
+                         ahead_entry[19:12] == pbr && ahead_entry[9:4] == ahead_pc[15:10] &&
+                         ahead_entry[10] == alt_rom && (fixed_rom || pc[15:8] != 8'hC0);
+    always_ff @(posedge clk) begin
+        if (pc_cycle) begin
+            cross_source_q <= {pbr, pc[15:2]};
+            cross_slot_q <= ahead_slot;
+            cross_byte_q <= ahead_word[7:0];
+        end
+        // During data cycles the port restores PC. Retain the neighbor
+        // unless a fill, eviction or store could change its slot. A
+        // simultaneous spare fill also leaves the old read unusable.
+        if (!crst_n || flush || wiping_q || spare_q)
+            cross_valid_q <= 1'b0;
+        else if (pc_cycle)
+            cross_valid_q <= pc[7:2] != 6'h3F && !ahead_low &&
+                             (rom_read ? cross_rom_hit : ahead_hit);
+        else if ((meta_write || store_write) && write_index == cross_slot_q)
+            cross_valid_q <= 1'b0;
+    end
 
     // Never sample old data from a slot that this transfer can change.
     // Bank 01 writes can invalidate a bank 00 alias. The registered PC
     // and program bank must still match on the next program read.
     wire clash = ahead_low ? a[8:2] == pc[8:2] : main_slot == ahead_slot;
-    wire resume_pc = stream_ok && !pc_cycle &&
+    wire resume_gs = stream_ok && !pc_cycle &&
                      ((pbr == 0 && pc[15:12] < 12) || (pbr >= 2 && pbr < 8'hE0)) &&
                      (free_hit || (reply_now && local_q && !clash &&
                                    (is_store || (is_read && msg_fill && !rom_read_q))));
+    // A data hit or a posted store can finish as we read PC. Never
+    // capture a pre-store value from the slot the store can change.
+    wire resume_iie = iie_stream && !pc_cycle && (pbr != 0 || pc[15:12] != 12) &&
+                      (free_hit || (free_store && !clash));
+    wire resume_pc = resume_gs || resume_iie;
     // Probe only held cycles. An ordered request, store, reset or
     // invalidation ends the stream. ROM fills only validate one byte.
     always_ff @(posedge clk) begin

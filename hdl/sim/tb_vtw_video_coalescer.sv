@@ -19,7 +19,11 @@ module tb_vtw_video_coalescer;
     int accepted = 0, emitted = 0, cycles = 0;
     bit automatic_drain = 0;
     logic [31:0] random_q = 32'h6532ACE1;
-    vtw_video_coalescer dut (.*);
+    vtw_video_coalescer dut (
+        .gs_gfx_owner(1'b0), .gs_gfx_we(1'b0),
+        .gs_gfx_waddr('0), .gs_gfx_wdata('0), .gs_gfx_raddr('0), .gs_gfx_rdata(),
+        .*
+    );
 
     logic ref_write_ready, ref_mirror_valid, ref_drained, ref_active_drained;
     logic [1:0] ref_bank_drained;

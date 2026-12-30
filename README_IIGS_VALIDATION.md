@@ -52,11 +52,23 @@ holds its outgoing line, incoming line and RAM map in registers. The
 test changes the reply inputs outside the valid clock and sends cache
 invalidation notices before and with a reply.
 
-Run `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
-to check the controller alone. Expect 22 RAMB36E1 blocks and one
-RAMB18E1. The graphics array uses 18 full blocks, two per bit including
-the valid bit. The text pages, ROM cache, boot trace and L2 data each
-use one full block. The L2 tags use the half block.
+Run `python scripts/test_vtw_video_path.py` to check the //e mirror
+against its reference and switch the same RAM between both hosts.
+XSim matched 1,338,990 //e cycles. The shared test counted two
+65,536-byte GS clears and eight graphics writes. Only the three //e
+writes reached the //e mirror output. The test checks both sides of
+`$7FFF/$8000` in banks `$E0` and `$E1`, stalls the renderer and checks
+that the next takeover sees no stale bytes.
+
+Vivado synthesis outside the full design gave these block counts.
+
+- `vivado -mode batch -source scripts/test_gs_cache_resources.tcl`
+  used four RAMB36E1 blocks for GS text, ROM cache, boot trace and L2
+  data, plus one RAMB18E1 for L2 tags.
+- `vivado -mode batch -source scripts/test_vtw_video_resources.tcl`
+  connected GS fast RAM to the //e mirror. The mirror and GS graphics
+  together used 36 RAMB36E1 blocks. GS text and L2 added two full
+  blocks and one half block. Sharing graphics saves 18 full blocks.
 
 ## Slow RAM in PSRAM
 
@@ -85,8 +97,19 @@ board comparison at the same acceleration and mirroring settings.
 Run `python scripts/test_gs_dma_probe.py --phi975`. The motherboard
 cache bench checks bank tags, code and data sharing, store invalidation,
 empty-socket readback, all-bank shadowing, SmartPort and competing DMA.
-The boot bench checks the counter against CPU advances, including stops
-in `WAI` and `STP` and a fresh start.
+At Max the boot bench counts each CPU advance once and each accepted
+address fold once more. It checks the result in `GS_RETIRED_CYCLES`,
+including stops in `WAI` and `STP` and a fresh start. For ROM 01 and 03
+it runs the same map test with folding off, with same-word folds only
+and with cross-word folds too. The traces include
+the operand read that shares an opcode edge. Both the expanded memory
+trace and the guest cycle total must match.
+
+Run `python scripts/test_vtw.py` for the island tests. They check cold
+and warm ROM lanes, a change of ROMBANK, the last byte of a word,
+the CFFF release, fixed ROM at the same offset, a fixed speed and a
+guest slowdown. They also hold off folding for one warm pass in RAM
+and ROM, then check that it resumes on the next pass.
 
 With a 975 ns PHI0 period, the simulated loop in bank `$02` read a
 byte in bank `$03` and stored a byte in bank `$00` on each pass. Over
@@ -99,6 +122,72 @@ cross-bank reads in simulation. Actual speed depends on the workload.
 Run `xsdb scripts/measure_gs_speed.tcl --self-test` to check wrap and
 sample rejection offline. Omit `--self-test` to measure a running dev66
 card over JTAG.
+
+## IIgs Max operand folding
+
+XSim ran the same guest code on dev80 and dev81 with 14 MB of fast RAM,
+private graphics, 975 ns PHI0 and a 7.5 ns fabric clock. The table shows
+warm fabric clocks. All expanded memory traces and guest cycle counts
+matched. These windows exclude boot and external bus traffic.
+
+| Workload | dev80 | dev81 | Guest cycles | Less time |
+|---|---:|---:|---:|---:|
+| Speedo 1.02, 42 instruction loops | 361,329 | 347,091 | 269,388 | 3.94% |
+| 8,192 stores, bank `$00` | 119,900 | 110,684 | 90,144 | 7.69% |
+| 8,192 stores, bank `$02` | 119,900 | 110,684 | 90,144 | 7.69% |
+| 1,024 graphics writes and readbacks at PC `$8000` | 54,124 | 54,124 | 21,504 | 0% |
+| Same code at PC `$8001` | 54,124 | 51,740 | 21,504 | 4.40% |
+| 1,024 fixed ROM iterations at `$FF/F900` | 33,792 | 27,648 | 17,408 | 18.18% |
+
+The 42 loops include loop overhead. Of those, 36 ran faster and six
+took the same time. At `$8000` the long STA and CMP opcodes both fell
+at the end of a word. Shifting the loop by one byte let both fold.
+The ROM loop folded two direct-page loads and an absolute load per
+iteration. Each saved two fabric clocks. These tests measure specific
+loops in simulation. Use a real machine for application timings.
+
+The 128-call dispatcher test took 723.96 ns per call on dev80 and
+694.19 ns on dev81 for both ROM 01 and ROM 03. Turning folding off on
+dev81 restored the dev80 time. The physical RAM control took 18,678.54
+ns per call on both builds.
+
+The dev81 whole-card route kept the shared 7.499 ns clock. The first
+route had 4 ps of setup slack at the board limits. Three extra physical
+optimization passes raised setup slack to 59 ps. Hold slack reached
+48 ps and pulse width slack reached 265 ps. Vivado used 41,536 LUTs
+and 118 of 140 block RAM tiles. The //e tests matched dev80 clock for
+clock.
+
+### Max across four-byte words
+
+XSim repeated the same tests on dev81 and dev82 and added a second
+placement of the ROM loop. Each PC marks the start of a loop. The
+counts measure fabric clocks after warm-up.
+
+| Workload | dev81 | dev82 | New folds | Less time |
+|---|---:|---:|---:|---:|
+| Speedo 1.02, 42 instruction loops | 347,091 | 342,807 | 4,284 | 1.23% |
+| 8,192 stores, bank `$00` | 110,684 | 108,632 | 2,052 | 1.85% |
+| 8,192 stores, bank `$02` | 110,684 | 108,632 | 2,052 | 1.85% |
+| 1,024 graphics writes and readbacks at PC `$8000` | 54,124 | 51,740 | 2,048 | 4.40% |
+| Same code at PC `$8001` | 51,740 | 51,740 | 0 | 0% |
+| 1,024 fixed ROM iterations at `$FF/F900` | 27,648 | 27,648 | 0 | 0% |
+| Same code at `$FF/F903` | 31,744 | 27,648 | 2,048 | 12.90% |
+
+Fifteen Speedo loops ran faster and 27 took the same time. The empty
+and NOP controls also matched. All seven expanded traces matched over
+532,036 guest cycles, including both controls. Dev82 credited 480,486
+CPU advances and 51,550 folds. Of the 12,484 new folds, 6,490 crossed
+an eight-byte line. The dispatcher still took 694.19 ns per call on
+both ROM revisions. These are simulation results.
+
+The dev82 whole-card build kept the shared 7.499 ns period. Its three
+first routes missed setup by 100, 549 and 254 ps at the board limits.
+Further routing and physical optimization on the third design gave
+60 ps of setup slack, 51 ps of hold slack and 265 ps of pulse-width
+slack. The paths into and out of the new registers had at least 81 ps
+and 137 ps of setup slack, respectively. Vivado used 41,516 LUTs and
+118 of 140 block RAM tiles.
 
 ## Direct IIgs DMA bank changes
 

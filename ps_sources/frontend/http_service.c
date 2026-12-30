@@ -8,7 +8,6 @@
 #include "uthernet2_control.h"
 #include "ftp_sd_service.h"
 #include "card_control_regs.h"
-#include "usb_sdd_service.h"
 #include "../lib/common.h"
 #include "../lib/uart.h"
 #include "sd_volume.h"
@@ -456,9 +455,15 @@ static int normal_layout(void)
            uthernet2_read_reg(W5100_REG_TMSR, &tx) || tx != W5100_SOCKET_MEM_4_2_1_1;
 }
 
+static int sd_shared(void)
+{
+    /* USB0 only takes the volume when it exports the SD card. */
+    return storage_busy || ftp_sd_service_active();
+}
+
 static int claim(void)
 {
-    if (ftp_sd_service_active() || usb_sdd_service_active()) return HTTP_E_STORAGE_BUSY;
+    if (sd_shared()) return HTTP_E_STORAGE_BUSY;
     if (uthernet2_claim(ETH_HTTP)) return HTTP_E_BUSY;
     g_http.saved_mask = REG_READ(CARD_CTRL_SLOT_ENABLE_REG);
     REG_WRITE(CARD_CTRL_SLOT_ENABLE_REG, g_http.saved_mask & ~(1UL << 1));
@@ -810,7 +815,7 @@ int http_service_start_owned(const http_request_t *request, uint8_t owner)
         owner != HTTP_OWNER_WWW)
         return HTTP_E_ARGUMENT;
     if (g_http.owner != HTTP_OWNER_NONE || g_http.owns_eth || http_service_active() || console.active) return HTTP_E_BUSY;
-    if (storage_busy || ftp_sd_service_active() || usb_sdd_service_active()) return HTTP_E_STORAGE_BUSY;
+    if (sd_shared()) return HTTP_E_STORAGE_BUSY;
     if (!request || !request->url || !request->method || request->body_length > sizeof(g_http.body) ||
         (request->body_length && !request->body) || strlen(request->method) >= sizeof(g_http.method) ||
         (request->headers && strlen(request->headers) >= sizeof(g_http.headers)) ||
@@ -1153,7 +1158,8 @@ int http_service_command(int argc, char **argv, uint32_t uart)
             noise.max_repeat,noise.max_symbol_count,(unsigned long)noise.elapsed_us);
         uart_puts(uart,line);return 1;
     }
-    if (g_http.owner != HTTP_OWNER_NONE || http_service_active() || console.active || http_bench_active() || storage_busy || ftp_sd_service_active() || usb_sdd_service_active()) { uart_puts(uart,"[http] busy\r\n"); return 1; }
+    if (g_http.owner != HTTP_OWNER_NONE || http_service_active() || console.active ||
+        http_bench_active() || sd_shared()) { uart_puts(uart,"[http] busy\r\n"); return 1; }
 #ifdef APPLETINI_HTTP_BENCH
     if(argc==3&&!strcmp(argv[1],"stress")) {
         char *end;unsigned long seconds=strtoul(argv[2],&end,10);

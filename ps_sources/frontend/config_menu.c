@@ -4537,6 +4537,38 @@ static uint8_t config_menu_online_update_busy(const config_menu_t *menu)
         menu->online_update.state == ONLINE_UPDATE_VERIFYING;
 }
 
+static void config_menu_update_wait_status(config_menu_t *menu)
+{
+    const uint8_t timeout = menu->online_update.check_timeout;
+    uint8_t wait = timeout ? timeout : menu->online_update.check_wait;
+    const char *text;
+
+    if (wait == ONLINE_UPDATE_WAIT_QUEUED && menu->ethernet_dhcp_pending)
+        wait = ONLINE_UPDATE_WAIT_DHCP;
+    switch (wait) {
+    case ONLINE_UPDATE_WAIT_LINK:
+        text = timeout ? "UPDATE CHECK TIMED OUT - NO ETHERNET LINK" :
+                         "UPDATE CHECK WAITING FOR ETHERNET LINK";
+        break;
+    case ONLINE_UPDATE_WAIT_IP:
+        text = timeout ? "UPDATE CHECK TIMED OUT - NO IP ADDRESS" :
+                         "UPDATE CHECK WAITING FOR IP ADDRESS";
+        break;
+    case ONLINE_UPDATE_WAIT_DHCP:
+    case ONLINE_UPDATE_WAIT_DHCP_RETRY:
+        text = timeout ? "UPDATE CHECK TIMED OUT - NO DHCP LEASE" :
+               wait == ONLINE_UPDATE_WAIT_DHCP_RETRY ? "DHCP FAILED - RETRY UPDATE CHECK" :
+                                                       "GETTING IP ADDRESS FOR UPDATE CHECK";
+        break;
+    case ONLINE_UPDATE_WAIT_QUEUED:
+        text = timeout ? "UPDATE CHECK TIMED OUT - RETRY IN ABOUT" : "UPDATE CHECK QUEUED";
+        break;
+    default:
+        return;
+    }
+    config_menu_set_status(menu, timeout || wait == ONLINE_UPDATE_WAIT_DHCP_RETRY, text);
+}
+
 uint8_t config_menu_poll_online_update(config_menu_t *menu)
 {
     online_update_snapshot_t status;
@@ -4556,20 +4588,29 @@ uint8_t config_menu_poll_online_update(config_menu_t *menu)
     status.detail[sizeof(status.detail) - 1U] = '\0';
     status.stage[sizeof(status.stage) - 1U] = '\0';
     comparison = menu->online_update;
-    comparison.check_wait = status.check_wait; /* A queued check can coexist with a staged image. */
+    /* Queue changes must redraw without replaying a previous result, e.g.
+     * a verified download that the user can still install after a timeout. */
+    const uint8_t queue_changed = comparison.check_wait != status.check_wait ||
+                                  comparison.check_timeout != status.check_timeout;
+    comparison.check_wait = status.check_wait;
+    comparison.check_timeout = status.check_timeout;
     changed = (uint8_t)(memcmp(&comparison, &status, sizeof(status)) != 0);
     comparison.received = status.received;
     comparison.total = status.total;
     comparison.elapsed_ms = status.elapsed_ms;
     comparison.bytes_per_second = status.bytes_per_second;
     comparison.sd_writes = status.sd_writes;
-    redraw = (uint8_t)(menu->online_update.check_wait != status.check_wait ||
-                       memcmp(&comparison, &status, sizeof(status)) != 0);
+    redraw = (uint8_t)(queue_changed || memcmp(&comparison, &status, sizeof(status)) != 0);
     previous_state = menu->online_update.state;
     menu->online_update = status;
     if (previous_state != status.state && (status.state == ONLINE_UPDATE_CHECKING ||
         status.state == ONLINE_UPDATE_DOWNLOADING)) {
         menu->online_update_ui_error[0] = '\0';
+    }
+    if (previous_state != status.state && status.state == ONLINE_UPDATE_CHECKING) {
+        config_menu_set_status(menu, 0U, "CHECKING GITHUB FOR UPDATES");
+    } else if (previous_state != status.state && status.state == ONLINE_UPDATE_VERIFYING) {
+        config_menu_set_status(menu, 0U, "VERIFYING UPDATE");
     }
     if (changed != 0U && (status.state == ONLINE_UPDATE_FAILED ||
         status.state == ONLINE_UPDATE_CANCELLED || status.state == ONLINE_UPDATE_READY ||
@@ -4586,6 +4627,10 @@ uint8_t config_menu_poll_online_update(config_menu_t *menu)
              status.state == ONLINE_UPDATE_CURRENT ? "NO NEWER STABLE UPDATE" :
              status.state == ONLINE_UPDATE_AVAILABLE ? "UPDATE AVAILABLE" : "UPDATE FAILED"));
     }
+    /* A fresh request can arrive with the first snapshot of the last result.
+     * Show the new wait in the footer and keep the result in About. */
+    if (queue_changed && menu->ethernet_slot1_enabled && menu->active)
+        config_menu_update_wait_status(menu);
     /* Main paints progress periodically using its monotonic clock. Counter
      * changes alone must not turn every socket read into a full UI redraw. */
     return redraw;
@@ -4684,7 +4729,6 @@ static void config_menu_online_update_check(config_menu_t *menu)
     } else {
         menu->online_update_ui_error[0] = '\0';
         (void)config_menu_poll_online_update(menu);
-        config_menu_set_status(menu, 0U, "UPDATE CHECK QUEUED");
     }
 }
 
@@ -10732,7 +10776,7 @@ static void config_menu_draw_about(uint16_t *fb,
     } else if (menu->online_update.state == ONLINE_UPDATE_CHECKING) {
         check_button = "Checking GitHub... (Enter to cancel)";
     } else if (menu->ethernet_slot1_enabled && menu->online_update.check_wait != ONLINE_UPDATE_WAIT_NONE) {
-        if (menu->ethernet_dhcp_pending) {
+        if (menu->ethernet_dhcp_pending || menu->online_update.check_wait == ONLINE_UPDATE_WAIT_DHCP) {
             check_button = "Getting IP address (Enter to cancel)";
         } else {
             switch (menu->online_update.check_wait) {
@@ -10742,6 +10786,8 @@ static void config_menu_draw_about(uint16_t *fb,
             default: check_button = "Update check queued (Enter to cancel)"; break;
             }
         }
+    } else if (menu->ethernet_slot1_enabled && menu->online_update.check_timeout != ONLINE_UPDATE_WAIT_NONE) {
+        check_button = "Check timed out (Enter to retry)";
     }
 
     cmui_text(fb, x, cursor, "Versions", CMUI_COLOR_ACCENT,

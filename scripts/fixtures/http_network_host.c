@@ -28,8 +28,9 @@ static int last_packet;
 static int fail_ir, counter_changing, delay_dns_close;
 static uint8_t host_dns[4];
 void uart_puts(uint32_t uart,const char *text) { (void)uart;(void)text; }
-uint8_t ftp_sd_service_active(void) { return 0; }
-int usb_sdd_service_active(void) { return 0; }
+static uint8_t ftp_sharing;
+uint8_t ftp_sd_service_active(void) { return ftp_sharing; }
+int usb_sdd_service_active(void) { return 1; }
 void net_service_reset(void) {}
 uint32_t net_service_json_max_us(void) { return 0; }
 uint16_t uthernet2_w5100_socket_reg(uint8_t socket,uint16_t offset)
@@ -129,6 +130,26 @@ static void dns_answer(int negative)
 }
 int main(void)
 {
+    http_request_t request = {.method="GET", .url="https://example.test/release", .retain=1};
+    char *get[] = {"http", "get", "http://example.test/"};
+    setup(HTTP_S_IDLE);
+    for (unsigned ftp = 0; ftp < 2; ++ftp) {
+        ftp_sharing = ftp;
+        http_service_storage_busy(!ftp);
+        assert(http_service_start_owned(&request,HTTP_OWNER_UPDATE)==HTTP_E_STORAGE_BUSY);
+        assert(claim()==HTTP_E_STORAGE_BUSY && !g_http.owns_eth && !closes);
+        assert(http_service_command(3,get,0) && !console.active);
+    }
+    ftp_sharing = 0;
+    http_service_storage_busy(0);
+    assert(!http_service_start_owned(&request,HTTP_OWNER_UPDATE));
+    assert(!claim() && g_http.owns_eth && closes==4);
+    assert(!release_ethernet());
+    setup(HTTP_S_IDLE);
+    assert(http_service_command(3,get,0) && console.active);
+    console.active=0;
+    puts("PASS SDD permits HTTP requests, Ethernet claim and console. USB and FTP SD sharing block all three.");
+
     setup(HTTP_S_READ);
     g_http.owner = HTTP_OWNER_NET;
     strcpy(g_http.headers,"X-App: private\r\nAuthorization: secret\r\n");

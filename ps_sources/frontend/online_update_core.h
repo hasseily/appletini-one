@@ -49,6 +49,7 @@ typedef struct {
     char latest_f[ONLINE_UPDATE_VERSION_BYTES], latest_b[ONLINE_UPDATE_VERSION_BYTES];
     char installed_m[ONLINE_UPDATE_VERSION_BYTES], latest_m[ONLINE_UPDATE_VERSION_BYTES];
     uint8_t multitini_supported, multitini_failed;
+    uint8_t check_timeout; /* Expired wait reason, independent of the last result. */
     char detail[96];
     /* Diagnostic fields describe this attempt and survive cleanup/retries.
      * result is the original cause; cleanup_result is a secondary FRESULT.

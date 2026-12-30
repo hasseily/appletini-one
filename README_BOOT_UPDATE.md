@@ -42,11 +42,18 @@ The same B1 IIgs initial menu supports Golden Boot updates. Choose
 a local `BOOT.BIN`. The local option works without Ethernet. A IIgs
 without a working B1 RESET path can still check versions.
 
-With the cable unplugged, the About row waits for a link. Reconnecting the
-cable starts a fresh DHCP request if the saved configuration uses DHCP.
-With static addressing, the check starts once the link and IP address are
-available. Press Enter on the row to cancel the wait, or to retry if DHCP
-fails with the cable connected.
+The About row and footer show when the check waits for a cable, an IP
+address or DHCP. Reconnecting the cable during the wait starts a fresh
+DHCP request if the saved configuration uses DHCP. With static addressing,
+the check starts once the link and IP address are available.
+
+A manual check waits up to 30 seconds to start. An automatic check waits
+up to 90 seconds, starting when you open a menu that allows checks with
+Ethernet enabled. Press Enter on the row to cancel a wait, or to retry
+after a DHCP failure or timeout. A timeout leaves the last result and
+any verified download intact. Once the footer shows **Checking GitHub
+for updates**, the HTTP transfer has its own time limits.
+
 Closing the menu during a check cancels the check. The menu finishes closing
 as soon as the updater releases its HTTP and SD resources. ONE//e resumes
 after the menu closes and the controls are released.
@@ -122,8 +129,10 @@ SHA-256 hashes. It also exercised cancellation, write and read errors,
 rollback and collisions with user media. Card testing is still pending.
 
 The installed Golden can stay at B2.0.6. The online updater needs working
-Ethernet, a writable FAT SD card, and the correct RTC time for HTTPS. SD
-sharing, printing, screenshots, or a firmware handoff pause or cancel it.
+Ethernet, a writable FAT SD card, and the correct RTC time for HTTPS.
+You can leave **SuperDuperDisplay stream (USB0)** enabled. USB or FTP
+SD sharing, printing, screenshots, or a firmware handoff can delay or
+cancel an update.
 It does not take Ethernet from a running physical Apple session.
 
 About keeps the last update result in the page, including the failed step and

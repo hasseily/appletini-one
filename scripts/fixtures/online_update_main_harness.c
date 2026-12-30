@@ -28,6 +28,7 @@ static uint8_t compositor_full_refresh_active(void) { return force_refresh; }
 static uint8_t g_online_update_approved_kind = ONLINE_UPDATE_KIND_COUNT;
 static uint8_t g_online_update_gs_approved;
 static XTime g_online_update_network_probe_after;
+static XTime g_online_update_queue_deadline;
 static config_menu_t *g_config_menu_state;
 static uint8_t g_golden_boot_update_request, g_firmware_switch_active, g_firmware_switch_fault;
 static uint8_t g_golden_boot_update_gs;
@@ -48,7 +49,7 @@ static const char *ready_path;
 static XTime g_ethernet_dhcp_started;
 static unsigned nic_reads,nic_tests,nic_writes,dhcp_starts,dhcp_polls,dhcp_cancels,timing_logs;
 static unsigned writes_at_dhcp_start;
-static int dhcp_result;
+static int dhcp_result, nic_error;
 static uint32_t g_card_slot_enable_mask,g_card_slot_effective_mask,slot_register,filter_seen;
 static uint8_t onee_isolated,filter_hold;
 static uint8_t control_onee_isolated(void) { return onee_isolated; }
@@ -81,7 +82,7 @@ int uthernet2_test(uthernet2_test_result_t *result) {
     result->link_up=link_up;
     result->config.ip[0]=ip_assigned?192U:0U;
     ++nic_tests;
-    return 0;
+    return nic_error;
 }
 int uthernet2_dhcp_start(const uint8_t mac[UTHERNET2_MAC_LEN],const uthernet2_network_config_t *initial,char *detail,size_t size) {
     if (initial) ++nic_writes;
@@ -133,7 +134,15 @@ static void online_update_status(online_update_snapshot_t *status) {
     *status = live;
     status->check_wait = check_pending;
 }
-static void online_update_set_check_wait(uint8_t wait) { check_pending=wait; }
+static void online_update_set_check_wait(uint8_t wait) {
+    check_pending=wait;
+    if (wait) live.check_timeout=0;
+}
+static void online_update_expire_check(void) {
+    assert(check_pending && !service_active);
+    live.check_timeout=check_pending;
+    check_pending=0;
+}
 static uint8_t online_update_check_wait(void) { return check_pending; }
 static int online_update_start(uint8_t kind) { ++start_calls; started_kind = kind; return service_result; }
 static void online_update_cancel(void) { ++cancel_calls; check_pending=0; }
@@ -180,6 +189,7 @@ static void reset(config_menu_t *menu, ui_state_t *ui)
     menu->ethernet_slot1_enabled=1;
     g_config_menu_state=menu;
     g_online_update_network_probe_after=0;
+    g_online_update_queue_deadline=0;
     check_pending=0;
     cogs_open=cogs_active=cogs_allowed=transport_active=g_usb0_sd_handover_pending=0U;
     cogs_polls=0U;
@@ -208,7 +218,7 @@ static void reset(config_menu_t *menu, ui_state_t *ui)
     last_http_budget=0;
     http_owner=HTTP_OWNER_UPDATE;
     g_ethernet_dhcp_started=0;
-    dhcp_result=0;
+    dhcp_result=nic_error=0;
     nic_reads=nic_tests=nic_writes=dhcp_starts=dhcp_polls=dhcp_cancels=timing_logs=0;
     g_card_slot_enable_mask=g_card_slot_effective_mask=slot_register=filter_seen=0;
     g_card_slot_enable_mask=g_card_slot_effective_mask=1U<<1;
@@ -518,6 +528,84 @@ static void check_iigs_revocation(config_menu_t *menu, ui_state_t *ui)
     puts("PASS IIgs ignores stale UI status and late READY after mismatched product, invalid state, cancellation, isolation or lost reset");
 }
 
+static void check_queue_timeout(config_menu_t *menu, ui_state_t *ui)
+{
+    /* Waiting for a service or a network probe must spend the same budget
+     * as link, IP and DHCP waits, even if the reason changes. */
+    for (unsigned cause=0;cause<8;++cause) {
+        reset(menu,ui);
+        http_owner=HTTP_OWNER_NONE;
+        if (cause==0) http_owner=HTTP_OWNER_NET;
+        if (cause==1) nic_error=-1;
+        if (cause==2) usb_remote=1;
+        if (cause==3) ftp_remote=1;
+        if (cause==4) ssc_pending=1;
+        if (cause==5) link_up=0;
+        if (cause==6) ip_assigned=0;
+        if (cause==7) menu->ethernet_dhcp_pending=1;
+        clock_ticks=5000000000ULL;
+        config_menu_online_update_check(menu);
+        control_service_online_update(ui,menu);
+        clock_ticks+=29999999;
+        control_service_online_update(ui,menu);
+        assert(check_pending && !check_calls && !menu->online_update.check_timeout);
+        if (cause==1) assert(nic_tests==2);
+        if (cause==2 || cause==3) {
+            assert(menu_platform_request_online_update_download(NULL,ONLINE_UPDATE_FIRMWARE)!=0);
+            assert(!nic_tests && !start_calls);
+        }
+        if (cause==5) assert(strstr(menu->status,"ETHERNET LINK"));
+        if (cause==6) assert(strstr(menu->status,"IP ADDRESS"));
+        clock_ticks++;
+        const unsigned seq=ui->input_seq;
+        control_service_online_update(ui,menu);
+        assert(!check_pending && !check_calls && menu->online_update.check_timeout);
+        assert(menu->status_warning && strstr(menu->status,"TIMED OUT") && ui->input_seq>seq);
+        assert(!cancel_calls && !dhcp_cancels && !start_calls);
+        assert(menu->online_update.state==ONLINE_UPDATE_AVAILABLE && menu->online_update.available_mask);
+        http_owner=HTTP_OWNER_NONE;
+        usb_remote=ftp_remote=nic_error=ssc_pending=menu->ethernet_dhcp_pending=0;
+        link_up=ip_assigned=1;
+        clock_ticks+=1000000;
+        config_menu_set_status(menu,0,"OTHER ACTION");
+        control_service_online_update(ui,menu);
+        assert(!check_calls && !strcmp(menu->status,"OTHER ACTION"));
+        config_menu_online_update_check(menu);
+        assert(check_pending && !menu->online_update.check_timeout);
+        control_service_online_update(ui,menu);
+        assert(check_calls==1 && !check_pending);
+        live.state=ONLINE_UPDATE_CHECKING;
+        service_active=1;
+        clock_ticks+=91000000;
+        control_service_online_update(ui,menu);
+        assert(!menu->online_update.check_timeout && strstr(menu->status,"CHECKING GITHUB"));
+        no_install();
+    }
+    reset(menu,ui);
+    http_owner=HTTP_OWNER_NONE;
+    menu->active=0;
+    online_update_set_check_wait(ONLINE_UPDATE_WAIT_QUEUED);
+    control_service_online_update(ui,menu);
+    clock_ticks+=100000000;
+    menu->active=1;
+    menu->ethernet_slot1_enabled=0;
+    control_service_online_update(ui,menu);
+    clock_ticks+=100000000;
+    menu->ethernet_slot1_enabled=1;
+    link_up=0;
+    control_service_online_update(ui,menu);
+    assert(check_pending==ONLINE_UPDATE_WAIT_LINK);
+    clock_ticks+=89999999;
+    link_up=1;
+    ip_assigned=0;
+    control_service_online_update(ui,menu);
+    assert(check_pending==ONLINE_UPDATE_WAIT_IP);
+    clock_ticks++;
+    control_service_online_update(ui,menu);
+    assert(!check_pending && !check_calls && menu->online_update.check_timeout==ONLINE_UPDATE_WAIT_IP);
+    puts("PASS automatic and manual queue deadlines, wait transitions, late release, retry and active check");
+}
+
 int main(void)
 {
     config_menu_t menu;
@@ -525,7 +613,9 @@ int main(void)
     check_iigs_discovery(&menu,&ui);
     check_iigs_installs(&menu,&ui);
     check_iigs_revocation(&menu,&ui);
+    check_queue_timeout(&menu,&ui);
     reset(&menu, &ui);
+    sdd_busy=1;
     http_owner=HTTP_OWNER_NONE;
     assert(menu_platform_request_online_update_check(NULL) == 0 && !check_calls && check_pending);
     control_service_online_update(&ui,&menu);
@@ -605,6 +695,7 @@ int main(void)
     config_menu_ethernet_toggle_slot(&menu);
     assert(menu.ethernet_slot1_enabled && check_pending && !dhcp_starts && !nic_writes);
     config_menu_ethernet_toggle_slot(&menu);
+    assert(!check_pending && !g_online_update_queue_deadline);
     menu.usb_owned=0;
     config_menu_ethernet_toggle_slot(&menu);
     assert(menu.ethernet_dhcp_pending && dhcp_starts==1 && writes_at_dhcp_start==1);
@@ -649,15 +740,20 @@ int main(void)
         control_service_online_update(&ui,&menu);
     }
     assert(check_pending == ONLINE_UPDATE_WAIT_DHCP_RETRY && dhcp_starts==1 && !check_calls);
+    clock_ticks+=27000000;
     config_menu_online_update_check(&menu); /* Enter retries a failed lease. */
     control_service_online_update(&ui,&menu);
+    clock_ticks+=2000000; /* Past the first deadline. */
+    control_service_online_update(&ui,&menu);
+    assert(check_pending==ONLINE_UPDATE_WAIT_DHCP && !menu.online_update.check_timeout);
     assert(menu.ethernet_dhcp_pending && dhcp_starts==2);
     config_menu_online_update_check(&menu);
     dhcp_result=1;
     config_menu_poll_ethernet(&menu);
-    clock_ticks+=250000;
+    clock_ticks+=31000000;
     control_service_online_update(&ui,&menu);
     assert(!check_pending && menu.ethernet_dhcp_acquired && !check_calls && cancel_calls==1);
+    assert(!menu.online_update.check_timeout && strstr(menu.status,"CANCELLED"));
     puts("PASS failed DHCP waits for Retry, and cancelling a check during DHCP survives lease completion");
 
     reset(&menu,&ui);http_owner=HTTP_OWNER_NONE;
@@ -703,18 +799,33 @@ int main(void)
     }
     puts("PASS cancel, failed verification/HTTP disconnect and safety loss revoke automatic install permanently");
 
-    for (unsigned cause = 0; cause < 8; ++cause) {
+    reset(&menu,&ui);
+    sdd_busy=1;
+    assert(!menu_platform_request_online_update_download(NULL,ONLINE_UPDATE_FIRMWARE));
+    service_active=1;
+    live.state=ONLINE_UPDATE_DOWNLOADING;
+    control_service_online_update(&ui,&menu);
+    assert(poll_allowed && !poll_busy && http_calls);
+    service_active=0;
+    ready(ONLINE_UPDATE_FIRMWARE);
+    control_service_online_update(&ui,&menu);
+    assert(menu.online_update_install_pending && g_firmware_switch_request==MB_PRODUCT_APPLETINI);
+    puts("PASS SDD permits update checks, download and verified install request");
+
+    for (unsigned cause = 0; cause < 10; ++cause) {
         reset(&menu, &ui);
         assert(!menu_platform_request_online_update_download(NULL, ONLINE_UPDATE_FIRMWARE));
         ready(ONLINE_UPDATE_FIRMWARE);
         if (cause == 0) http_busy = 1;
         if (cause == 1) screenshot_busy = 1;
         if (cause == 2) printer_busy = 1;
-        if (cause == 3) sdd_busy = 1;
+        if (cause == 3) g_usb0_sd_handover_pending = 1;
         if (cause == 4) menu.ethernet_dhcp_pending = 1;
         if (cause == 5) ssc_pending = CARD_CTRL_SSC_STATUS_COUNT_MASK;
         if (cause == 6) usb_remote = 1;
         if (cause == 7) ftp_remote = 1;
+        if (cause == 8) g_shared_sd_active = 1;
+        if (cause == 9) menu.usb_save_failed = 1;
         control_service_online_update(&ui, &menu); no_install();
         assert(poll_busy && g_online_update_approved_kind == ONLINE_UPDATE_KIND_COUNT);
     }
@@ -735,7 +846,7 @@ int main(void)
                g_online_update_approved_kind == ONLINE_UPDATE_KIND_COUNT);
         if (cause != 4 && cause != 5) no_install();
     }
-    puts("PASS all 16 storage/service/boot/handoff conflicts reach the poll gate and revoke approval without starting installation");
+    puts("PASS all 18 storage/service/boot/handoff conflicts revoke approval without starting installation");
 
     for (uint8_t kind = 0; kind < ONLINE_UPDATE_KIND_COUNT; ++kind) {
         for (unsigned cause = 0; cause < 10; ++cause) {

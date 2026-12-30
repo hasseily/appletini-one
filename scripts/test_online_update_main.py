@@ -46,7 +46,7 @@ def main():
              'control_online_update_allowed', 'control_online_update_busy',
              'control_prepare_update_network', 'control_service_online_update', 'control_service_cogs',
              'ui_transfer_composite_due')
-    menu_names = ('config_menu_poll_online_update', 'config_menu_online_update_finished',
+    menu_names = ('config_menu_update_wait_status', 'config_menu_poll_online_update', 'config_menu_online_update_finished',
                   'config_menu_ethernet_card_access', 'config_menu_start_ethernet_dhcp',
                   'config_menu_apply_ethernet_config', 'config_menu_poll_ethernet',
                   'config_menu_ethernet_toggle_slot', 'config_menu_online_update_busy',

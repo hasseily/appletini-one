@@ -463,6 +463,7 @@ int main(int argc,char **argv)
     }
     step(1,0);
     if(is("restart-cancel-checking")) {
+        online_update_expire_check();
         assert(snapshot().state==ONLINE_UPDATE_CHECKING && http_service_active());
         assert(online_update_prepare_restart()==0);
         assert(snapshot().state==ONLINE_UPDATE_CANCELLED && snapshot().result==ONLINE_UPDATE_E_CANCELLED);
@@ -610,7 +611,13 @@ int main(int argc,char **argv)
         assert(!strcmp(online_update_ready_path(),path));assert(!handles&&!occupied);
         if(is("old-boot-preserved"))expect_old("0:/BOOT.BIN","OLD BOOT");
         if(is("cancel-ready")) {
+            online_update_set_check_wait(ONLINE_UPDATE_WAIT_IP);
+            online_update_expire_check();
+            step(1,0);
+            assert(!online_update_check_wait() && snapshot().check_timeout==ONLINE_UPDATE_WAIT_IP);
+            assert(!strcmp(online_update_ready_path(),path) && !occupied && !handles && !unlinks);
             online_update_set_check_wait(ONLINE_UPDATE_WAIT_DHCP);
+            assert(!snapshot().check_timeout);
             online_update_cancel();
             step(1,0);
             assert(snapshot().check_wait==ONLINE_UPDATE_WAIT_NONE && !strcmp(online_update_ready_path(),path));

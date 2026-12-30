@@ -259,7 +259,6 @@ void online_update_init(const char *firmware,const char *boot)
     installed(update.status.installed_f,firmware);
     installed(update.status.installed_b,boot);
     update.status.check_wait = ONLINE_UPDATE_WAIT_QUEUED;
-    detail("Update check waits for the configuration menu");
 }
 void online_update_enable_multitini(const char *version,uint8_t require_b1)
 {
@@ -271,15 +270,24 @@ void online_update_enable_multitini(const char *version,uint8_t require_b1)
 void online_update_set_check_wait(uint8_t wait)
 {
     update.status.check_wait = wait;
+    if (wait != ONLINE_UPDATE_WAIT_NONE) update.status.check_timeout = ONLINE_UPDATE_WAIT_NONE;
 }
 uint8_t online_update_check_wait(void)
 {
     return update.status.check_wait;
 }
+void online_update_expire_check(void)
+{
+    /* A pending lookup can coexist with a verified file or an earlier error. */
+    if (online_update_active() || update.status.check_wait == ONLINE_UPDATE_WAIT_NONE) return;
+    update.status.check_timeout = update.status.check_wait;
+    update.status.check_wait = ONLINE_UPDATE_WAIT_NONE;
+}
 int online_update_check(void)
 {
     if (online_update_active()) return HTTP_E_BUSY;
     update.status.check_wait = ONLINE_UPDATE_WAIT_NONE;
+    update.status.check_timeout = ONLINE_UPDATE_WAIT_NONE;
     memset(&update.release,0,sizeof update.release);
     update.status.available_mask=0;
     update.status.latest_f[0]=update.status.latest_b[0]=update.status.latest_m[0]=0;
@@ -300,6 +308,7 @@ int online_update_start(uint8_t kind)
     if (kind>=ONLINE_UPDATE_KIND_COUNT || !(update.status.available_mask&(1U<<kind)) ||
         !update.release.assets[kind].present) return ONLINE_UPDATE_E_ARGUMENT;
     update.status.check_wait = ONLINE_UPDATE_WAIT_NONE;
+    update.status.check_timeout = ONLINE_UPDATE_WAIT_NONE;
     update.status.kind=kind; update.status.state=ONLINE_UPDATE_DOWNLOADING;
     diagnostics_reset(); update.status.received=0;
     update.status.total=update.release.assets[kind].size;

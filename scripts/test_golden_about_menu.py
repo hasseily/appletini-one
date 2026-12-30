@@ -75,7 +75,15 @@ static uint8_t online_allowed(void *ctx, uint8_t kind)
 }
 static void online_status(void *ctx, online_update_snapshot_t *status)
 { (void)ctx; ++online_reads; *status=online; }
-static int online_check(void *ctx) { (void)ctx; ++online_checks; return online_reject; }
+static int online_check(void *ctx) {
+    (void)ctx;
+    ++online_checks;
+    if (!online_reject) {
+        online.check_timeout=ONLINE_UPDATE_WAIT_NONE;
+        online.check_wait=ONLINE_UPDATE_WAIT_QUEUED;
+    }
+    return online_reject;
+}
 static int online_download(void *ctx,uint8_t kind)
 { (void)ctx; ++online_downloads; online_kind=kind; return online_reject; }
 static int online_install(void *ctx,uint8_t kind)
@@ -138,7 +146,7 @@ void config_menu_toggle(config_menu_t *m) { m->active=!m->active; }
         "config_menu_about_credits_offset", "config_menu_about_reset_scroll",
         "config_menu_about_scroll", "config_menu_about_handle_input"))
     code += "\n".join(function(source, name) for name in (
-        "config_menu_online_update_busy", "config_menu_poll_online_update",
+        "config_menu_online_update_busy", "config_menu_update_wait_status", "config_menu_poll_online_update",
         "config_menu_online_update_finished", "config_menu_online_update_allowed",
         "config_menu_start_online_update",
         "config_menu_online_update_check_allowed", "config_menu_online_update_check",
@@ -596,8 +604,8 @@ static void check_iigs_about(const config_menu_t *base, const unsigned sizes[][2
         assert(config_menu_poll_online_update(&menu));
         press(&menu,UI_KEY_ENTER);
         assert(online_checks==checks+1 && !strcmp(menu.status,"UPDATE CHECK QUEUED"));
-        online.check_wait=ONLINE_UPDATE_WAIT_QUEUED;
-        assert(config_menu_poll_online_update(&menu));
+        assert(menu.online_update.check_wait==ONLINE_UPDATE_WAIT_QUEUED);
+        assert(!config_menu_poll_online_update(&menu));
         /* Handoff can leave an old queued status on the About page. */
         check_allowed=0;
         expected_check_action="Check from initial boot menu";
@@ -768,27 +776,42 @@ int main(void)
     menu.ethernet_slot1_enabled=1;
     menu.item_focus=0; press(&menu,UI_KEY_ENTER);
     assert(online_checks==1 && !online_downloads && !online_installs);
-    const struct { uint8_t wait, dhcp; const char *action; } waits[] = {
-        { ONLINE_UPDATE_WAIT_LINK, 0, "Waiting for cable (Enter to cancel)" },
-        { ONLINE_UPDATE_WAIT_DHCP, 1, "Getting IP address (Enter to cancel)" },
-        { ONLINE_UPDATE_WAIT_DHCP_RETRY, 0, "DHCP failed (Enter to retry)" }
+    const struct { uint8_t wait, dhcp; const char *action, *footer; } waits[] = {
+        { ONLINE_UPDATE_WAIT_LINK, 0, "Waiting for cable (Enter to cancel)", "WAITING FOR ETHERNET LINK" },
+        { ONLINE_UPDATE_WAIT_IP, 0, "Waiting for IP address (Enter to cancel)", "WAITING FOR IP ADDRESS" },
+        { ONLINE_UPDATE_WAIT_DHCP, 1, "Getting IP address (Enter to cancel)", "GETTING IP ADDRESS" },
+        { ONLINE_UPDATE_WAIT_DHCP_RETRY, 0, "DHCP failed (Enter to retry)", "DHCP FAILED" }
     };
     for (unsigned i=0;i<sizeof(waits)/sizeof(waits[0]);++i) {
         online.check_wait=waits[i].wait;
         menu.ethernet_dhcp_pending=waits[i].dhcp;
         assert(config_menu_poll_online_update(&menu));
+        assert(strstr(menu.status,waits[i].footer));
         expected_check_action=waits[i].action;
         check_action_rows=0;
         for(unsigned s=0;s<8;++s) render(&menu,sizes[s][0],sizes[s][1],0);
         assert(check_action_rows==8);
     }
+    online.check_wait=ONLINE_UPDATE_WAIT_NONE;
+    online.check_timeout=ONLINE_UPDATE_WAIT_DHCP_RETRY;
+    assert(config_menu_poll_online_update(&menu));
+    assert(menu.status_warning && strstr(menu.status,"TIMED OUT") && strstr(menu.status,"DHCP"));
+    expected_check_action="Check timed out (Enter to retry)";
+    check_action_rows=0;
+    for(unsigned s=0;s<8;++s) render(&menu,sizes[s][0],sizes[s][1],0);
+    assert(check_action_rows==8);
     expected_check_action=NULL;
+    press(&menu,UI_KEY_ENTER);
+    assert(online_checks==2 && !online_cancels && !menu.status_warning && strstr(menu.status,"QUEUED"));
     online.check_wait=ONLINE_UPDATE_WAIT_NONE;
     online.state=ONLINE_UPDATE_CHECKING; assert(config_menu_poll_online_update(&menu));
+    assert(!strcmp(menu.status,"CHECKING GITHUB FOR UPDATES"));
+    config_menu_set_status(&menu,0,"OTHER ACTION");
     online.received=12345;online.total=1048576;online.elapsed_ms=12345;online.bytes_per_second=45056;
     assert(!config_menu_poll_online_update(&menu));
+    assert(!strcmp(menu.status,"OTHER ACTION"));
     for(unsigned s=0;s<8;++s) render(&menu,sizes[s][0],sizes[s][1],0);
-    press(&menu,UI_KEY_ENTER); assert(online_cancels==1 && online_checks==1);
+    press(&menu,UI_KEY_ENTER); assert(online_cancels==1 && online_checks==2);
     online.state=ONLINE_UPDATE_AVAILABLE; assert(config_menu_poll_online_update(&menu));
     menu.item_focus=1; press(&menu,UI_KEY_ENTER);
     assert(menu.online_update_confirm && !menu.online_update_confirm_update && !online_downloads);

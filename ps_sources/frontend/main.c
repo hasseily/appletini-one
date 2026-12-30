@@ -164,6 +164,7 @@ static ui_menu_close_t g_deferred_menu_close;
 static uint8_t g_online_update_approved_kind = ONLINE_UPDATE_KIND_COUNT;
 static uint8_t g_online_update_gs_approved;
 static XTime g_online_update_network_probe_after;
+static XTime g_online_update_queue_deadline;
 static void menu_platform_cancel_online_update(void *ctx);
 #endif
 static uint8_t g_usb_menu_owned = 0U;
@@ -867,10 +868,10 @@ static void control_set_slot_enabled(void *ctx, uint8_t slot, uint8_t enable)
         slot_mask &= ~slot_bit;
     }
 #ifdef APPLETINI_HTTP_SERVICE
-    if (slot == 1U && ((slot_mask ^ g_card_slot_enable_mask) & slot_bit) != 0U &&
-        enable != 0U) {
+    if (slot == 1U && ((slot_mask ^ g_card_slot_enable_mask) & slot_bit) != 0U) {
         g_online_update_network_probe_after = 0U;
-        online_update_set_check_wait(ONLINE_UPDATE_WAIT_QUEUED);
+        g_online_update_queue_deadline = 0U;
+        online_update_set_check_wait(enable ? ONLINE_UPDATE_WAIT_QUEUED : ONLINE_UPDATE_WAIT_NONE);
     }
 #endif
     card_control_write_slot_mask(slot_mask);
@@ -2176,9 +2177,12 @@ static uint8_t menu_platform_get_online_update_check_allowed(void *ctx)
 
 static int menu_platform_request_online_update_check(void *ctx)
 {
+    XTime now;
     if (!menu_platform_get_online_update_check_allowed(ctx) ||
         !control_online_update_ethernet_enabled(g_config_menu_state) ||
         online_update_active()) return -1;
+    XTime_GetTime(&now);
+    g_online_update_queue_deadline = now + 30ULL * (COUNTS_PER_SECOND);
     g_online_update_network_probe_after = 0U;
     online_update_set_check_wait(ONLINE_UPDATE_WAIT_QUEUED);
     return 0;
@@ -2190,6 +2194,7 @@ static int menu_platform_request_online_update_download(void *ctx, uint8_t kind)
     (void)ctx;
     if (!control_online_update_kind_allowed(kind) ||
         !control_online_update_ethernet_enabled(g_config_menu_state) ||
+        control_sd_shared(g_config_menu_state) ||
         online_update_active() || g_config_menu_state->ethernet_dhcp_pending != 0U ||
         control_online_update_network_wait(g_config_menu_state) != ONLINE_UPDATE_WAIT_NONE) return -1;
     rc = online_update_start(kind);
@@ -2262,12 +2267,10 @@ static uint8_t control_online_update_allowed(const config_menu_t *menu)
 
 static uint8_t control_online_update_busy(const config_menu_t *menu)
 {
-    return (uint8_t)(http_download_active() ||
+    return (uint8_t)(control_sd_shared(menu) || http_download_active() ||
         screenshot_service_busy() || printer_service_job_active() ||
-        usb_sdd_service_active() || menu->ethernet_dhcp_pending ||
-        (REG_READ(CARD_CTRL_SSC_STATUS_REG) & CARD_CTRL_SSC_STATUS_COUNT_MASK) ||
-        config_menu_usb0_sd_remote_active(menu) ||
-        config_menu_ethernet_ftp_sd_remote_active(menu));
+        menu->ethernet_dhcp_pending ||
+        (REG_READ(CARD_CTRL_SSC_STATUS_REG) & CARD_CTRL_SSC_STATUS_COUNT_MASK));
 }
 
 static bool control_prepare_update_network(config_menu_t *menu, XTime now)
@@ -2320,9 +2323,20 @@ static void control_service_online_update(ui_state_t *ui, config_menu_t *menu)
             online_update_poll(allowed, busy);
             break;
         }
-        if (!online_update_active() && online_update_check_wait() != ONLINE_UPDATE_WAIT_NONE &&
-            (!ethernet || !allowed || busy || !control_prepare_update_network(menu, started)))
-            break;
+        if (!online_update_active() && online_update_check_wait() != ONLINE_UPDATE_WAIT_NONE) {
+            /* Arm the boot/enable check only once the menu can show it. Allow
+             * time to plug in a cable. A manual check already has a deadline.
+             * Busy services, link changes and DHCP must not reset either clock. */
+            if (!g_online_update_queue_deadline && config_menu_is_active(menu) &&
+                menu->ethernet_slot1_enabled && menu_platform_get_online_update_check_allowed(NULL))
+                g_online_update_queue_deadline = started + 90ULL * (COUNTS_PER_SECOND);
+            if (g_online_update_queue_deadline && started >= g_online_update_queue_deadline) {
+                online_update_expire_check();
+                break;
+            }
+            if (!ethernet || !allowed || busy || !control_prepare_update_network(menu, started))
+                break;
+        }
         online_update_poll(allowed, busy);
         XTime_GetTime(&now);
         if (allowed == 0U || busy != 0U || !online_update_active() ||

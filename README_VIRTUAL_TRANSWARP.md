@@ -20,6 +20,10 @@ language-card RAM. The ARM then asserts RESET, gives the bus back,
 restores the logical slot 7 boot ROM and releases RESET. This works
 with TransWarp off. The saved acceleration setting controls the next boot.
 
+The boot ROM briefly enables 80 columns to identify a //e. On the II,
+II+ and Europlus it returns HDMI to 40 columns before the prompt or
+menu appears. On a //e it restores the previous column setting.
+
 On a physical IIgs both actions stop the guest and pulse motherboard
 RESET. For **Computer reboot**, hold **Open Apple** on the IIgs keyboard
 from confirmation through reset. The IIgs ROM chooses the cold boot.

@@ -426,8 +426,10 @@ mid_detect:
 mid_check_80col:
           sta $C00D
           lda $C01F
-          bpl mid_ii
+          ; Clear 80COL on HDMI even if the II/II+ probe exits here.
+          ; STA preserves the sign bit from the status read.
           sta $C00C
+          bpl mid_ii
           lda $C01F
           bmi mid_ii
           dex

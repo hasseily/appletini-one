@@ -129,6 +129,9 @@ class RomCpu:
             self.halted = True
             return
         self.counter += 3
+        if self.machine == 1 and self.pc in (self.symbols["SHOW_PROMPT"],
+                                             self.symbols["DIRECT_MENU_SYNC"]):
+            assert not self.columns80, "II/II+ detection left HDMI in 80-column mode"
         if self.pc == self.symbols["SHOW_PROMPT"]:
             self.prompts += 1
         if self.pc in (self.symbols["VBL_MOUSECARD_SYNC"],
@@ -352,9 +355,16 @@ def rom_tests():
         unknown.run(limit=12000)
         assert unknown.events[1] == 0x20 and unknown.gate_passes == 0
         for machine, report in ((1, 0x21), (2, 0x22), (3, 0x22)):
-            legacy = RomCpu(page, expansion, labels, machine=machine, armed=False)
-            legacy.run()
-            assert report in legacy.events and 0x24 not in legacy.events
+            for high in (False, True):
+                legacy = RomCpu(page, expansion, labels, machine=machine, armed=False)
+                # II/II+ can fail either half of the probe. A real //e
+                # reports the switch and must retain its entry setting.
+                legacy.ram[0xC01F] = 0x80 if high else 0
+                legacy.columns80 = high
+                legacy.run()
+                assert report in legacy.events and 0x24 not in legacy.events
+                assert legacy.columns80 == (machine != 1 and high)
+    print("PASS II/II+ 40-column prompt and direct menu, //e column setting preserved in both ROMs")
     print("PASS II/II+ pending prompt and menu keys, one-time delivery and live polling in both ROMs")
     print("PASS actual ROM bytes: 12 saved-IIe holds, accelerated exits and native cancellations; II+/GS bypass")
 
